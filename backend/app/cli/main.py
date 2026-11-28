@@ -239,6 +239,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--port", type=int, default=8000, help="Bind port (default: 8000)"
     )
 
+    # 6. check-alerts (M6c systemd timer sweep)
+    p_chk = subparsers.add_parser(
+        "check-alerts",
+        help="Evaluate active bonus-seat email alerts against live synced inventory",
+    )
+    p_chk.add_argument(
+        "--prune-salts",
+        action="store_true",
+        help="Also purge daily_visitor_salts older than 48 hours",
+    )
+    p_chk.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # 7. rollup-insights (M6d daily snapshot rollup)
+    p_rol = subparsers.add_parser(
+        "rollup-insights",
+        help="Roll up live EL AL bonus inventory into bonus_inventory_snapshots",
+    )
+    p_rol.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # 8. prune-salts (M6a salt hygiene)
+    p_prn = subparsers.add_parser(
+        "prune-salts",
+        help="Purge daily_visitor_salts older than 48 hours",
+    )
+    p_prn.add_argument("--json", action="store_true", help="Output raw JSON")
+
     return parser
 
 
@@ -490,6 +516,40 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.subcommand == "serve":
         run_server(host=args.host, port=args.port, db_path=db_path)
+        return 0
+
+    if args.subcommand == "check-alerts":
+        base_url = client.router.auth_service.get_public_base_url() or "https://breezyflights.com"
+        res = client.router.alert_service.evaluate_alerts(base_url=base_url)
+        if getattr(args, "prune_salts", False):
+            res["salts_pruned"] = client.router.analytics_service.prune_old_salts()
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"Checked {res['checked_alerts']} alerts: sent={res['sent_alerts']}, "
+                f"expired={res['expired_alerts']}, cooldown={res['skipped_cooldown']}, "
+                f"opt_out={res['skipped_opt_out']}, failed={res['failed_smtp']}"
+            )
+        return 0
+
+    if args.subcommand == "rollup-insights":
+        res = client.router.insights_service.rollup_daily_snapshots()
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"Rolled up {res['buckets_upserted']} snapshot buckets for {res['snapshot_date']}"
+            )
+        return 0
+
+    if args.subcommand == "prune-salts":
+        pruned = client.router.analytics_service.prune_old_salts()
+        res = {"status": "ok", "salts_pruned": pruned}
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"Pruned {pruned} expired daily visitor salts.")
         return 0
 
     return 2

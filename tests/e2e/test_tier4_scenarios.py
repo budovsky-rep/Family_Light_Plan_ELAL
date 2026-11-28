@@ -1140,7 +1140,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             health = h_resp.json()
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
-            self.assertEqual(health["tables_count"], 11)
+            self.assertEqual(health["tables_count"], 18)
             s_resp = client.post(
                 "/api/v1/vacations/search",
                 {"date_selection_mode": "HOLIDAY_DIRECT_INTENT", "direct_holiday_code": "PESACH", "direct_target_year": 2027, "airline_selection_mode": "EL_AL_ONLY", "destination_iatas": ["FCO"]},
@@ -1157,7 +1157,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert health is not None
         self.assertEqual(health["status"], "ok")
         self.assertTrue(health["wal_mode"])
-        self.assertEqual(health["tables_count"], 11)
+        self.assertEqual(health["tables_count"], 18)
 
         req = urllib.request.Request(
             f"{base_url}/api/v1/vacations/search",
@@ -8070,6 +8070,121 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertIn("WhatsApp", en_modal["waBtn"])
         self.assertFalse(en_modal["overflow"])
         self.assertEqual(en_modal["jsErrors"], [])
+
+    def test_scenario_34_open_jaw_dual_single_row_booking_buttons_e2e(self) -> None:
+        """Scenario 34: Open-Jaw itineraries render two side-by-side EL AL booking buttons (outbound & return) in a single row without increasing card height, and target each direction cleanly in the handoff modal."""
+        db_path, _repo = self.make_isolated_env(auto_seed=True)
+        client = self.get_client(db_path)
+        browser = self.open_run13_browser(client, viewport=(1440, 900))
+        browser.mount()
+
+        # Switch to Holiday mode (Pesach 2027) and pick MXP + FCO so real seeded MXP/FCO Open-Jaw proposals appear alongside Round-Trip!
+        browser.eval(
+            """(async () => {
+              document.getElementById('tab-mode-holiday').click();
+              for (let i = 0; i < 40; i++) {
+                await new Promise((r) => setTimeout(r, 40));
+                if (document.getElementById('select-direct-holiday')?.options.length > 0) break;
+              }
+              const sel = document.getElementById('select-direct-holiday');
+              if (sel) {
+                sel.value = 'PESACH';
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              const minEl = document.getElementById('input-min-nights');
+              if (minEl) {
+                minEl.value = '6';
+                minEl.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              document.getElementById('btn-dest-picker-toggle').click();
+              await new Promise((r) => setTimeout(r, 60));
+              document.querySelector('[data-dest-option="MXP"]')?.click();
+              await new Promise((r) => setTimeout(r, 40));
+              document.querySelector('[data-dest-option="ROM"]')?.click();
+              await new Promise((r) => setTimeout(r, 40));
+              document.getElementById('btn-run-search').click();
+              for (let i = 0; i < 120; i++) {
+                await new Promise((r) => setTimeout(r, 50));
+                const c = document.querySelector('.proposal-card');
+                if (c && c.textContent && c.textContent.includes('2027-04')) break;
+              }
+              if (!document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]')) {
+                const moreBtn = document.querySelector('button[data-toggle-all-proposals="true"]');
+                if (moreBtn) moreBtn.click();
+              }
+            })()"""
+        )
+        browser.wait_until(
+            "Boolean(document.querySelector('.btn-elal-book-pair[data-open-jaw-actions=\"true\"]'))",
+            "Open-Jaw pair rendered for MXP/FCO",
+        )
+
+        oj_check = browser.eval(
+            """(() => {
+              const pair = document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]');
+              const outBtn = pair.querySelector('a[data-elal-book-direction="outbound"]');
+              const inBtn = pair.querySelector('a[data-elal-book-direction="inbound"]');
+              const outR = outBtn.getBoundingClientRect();
+              const inR = inBtn.getBoundingClientRect();
+              const pairR = pair.getBoundingClientRect();
+              const rtCard = Array.from(document.querySelectorAll('.proposal-card')).find(
+                (c) => !c.querySelector('.btn-elal-book-pair') && c.querySelector('a.btn-elal-book')
+              );
+              const rtBtnH = rtCard ? rtCard.querySelector('a.btn-elal-book').getBoundingClientRect().height : 38;
+              return {
+                sameRow: Math.abs(outR.top - inR.top) <= 1.5,
+                pairHeight: pairR.height,
+                rtBtnH,
+                outHref: decodeURIComponent(outBtn.getAttribute('href') || ''),
+                inHref: decodeURIComponent(inBtn.getAttribute('href') || ''),
+                outText: outBtn.textContent.replace(/\\s+/g, ' ').trim(),
+                inText: inBtn.textContent.replace(/\\s+/g, ' ').trim(),
+                overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
+              };
+            })()"""
+        )
+        self.assertTrue(oj_check["sameRow"], f"Open-jaw buttons must sit on a single row: {oj_check}")
+        self.assertLessEqual(abs(oj_check["pairHeight"] - oj_check["rtBtnH"]), 4.0)
+        self.assertIn("One+way+flights+to+", oj_check["outHref"].replace(" ", "+"))
+        self.assertIn("One+way+flights+to+Tel+Aviv+from+", oj_check["inHref"].replace(" ", "+"))
+        self.assertIn("הלוך", oj_check["outText"])
+        self.assertIn("חזור", oj_check["inText"])
+        self.assertFalse(oj_check["overflow"])
+
+        # Click the Return button -> Handoff modal opens specifically targeting the Return leg (to Tel Aviv)!
+        browser.real_click('.btn-elal-book-pair a[data-elal-book-direction="inbound"]', after_ms=160)
+        handoff_in = browser.eval(
+            """(() => ({
+              open: document.getElementById('booking-handoff-modal')?.classList.contains('is-open'),
+              primaryHref: decodeURIComponent(document.getElementById('btn-handoff-book-full')?.getAttribute('href') || ''),
+              primaryText: (document.getElementById('btn-handoff-book-full')?.textContent || '').trim(),
+              singleHref: decodeURIComponent(document.getElementById('btn-handoff-book-single')?.getAttribute('href') || ''),
+              jsErrors: window.__fvpJsErrors || []
+            }))()"""
+        )
+        self.assertTrue(handoff_in["open"])
+        self.assertIn("Tel+Aviv+from+", handoff_in["primaryHref"].replace(" ", "+"))
+        self.assertIn("Tel+Aviv+from+", handoff_in["singleHref"].replace(" ", "+"))
+        self.assertIn("חזור", handoff_in["primaryText"])
+        self.assertEqual(handoff_in["jsErrors"], [])
+        browser.real_key("Escape", after_ms=80)
+
+        # Mobile 390x844 single-row check
+        browser.set_viewport(390, 844)
+        browser.pump(120)
+        mob_oj = browser.eval(
+            """(() => {
+              const pair = document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]');
+              const outR = pair.querySelector('a[data-elal-book-direction="outbound"]').getBoundingClientRect();
+              const inR = pair.querySelector('a[data-elal-book-direction="inbound"]').getBoundingClientRect();
+              return {
+                sameRow: Math.abs(outR.top - inR.top) <= 1.5,
+                overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
+              };
+            })()"""
+        )
+        self.assertTrue(mob_oj["sameRow"])
+        self.assertFalse(mob_oj["overflow"])
 
 
 if __name__ == "__main__":

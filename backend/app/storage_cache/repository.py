@@ -189,6 +189,13 @@ class SQLiteRepository:
                 "elal_bonus_availability",
                 "flight_itineraries",
                 "vacation_option_proposals",
+                "daily_visitor_salts",
+                "usage_events",
+                "saved_proposals",
+                "proposal_share_links",
+                "saved_alerts",
+                "alert_deliveries",
+                "bonus_inventory_snapshots",
             }
             existing_indexes = {
                 str(r["name"])
@@ -201,6 +208,22 @@ class SQLiteRepository:
                 "idx_auth_sessions_user_id",
                 "idx_auth_sessions_expires",
                 "idx_family_profiles_user_id",
+                "idx_usage_events_type_date",
+                "idx_usage_events_visitor_date",
+                "idx_usage_events_search_dims",
+                "idx_usage_events_zero_results",
+                "idx_usage_events_travel_month",
+                "idx_usage_events_user_id",
+                "idx_saved_proposals_user_active",
+                "idx_saved_proposals_dest_dates",
+                "idx_share_links_user",
+                "idx_share_links_expires",
+                "idx_saved_alerts_user_status",
+                "idx_saved_alerts_active_window",
+                "idx_alert_deliveries_alert_time",
+                "idx_alert_deliveries_retry",
+                "idx_inventory_snap_month_dest",
+                "idx_inventory_snap_date",
             }
             if not expected_tables.issubset(existing_tables) or not expected_indexes.issubset(
                 existing_indexes
@@ -1098,6 +1121,7 @@ class SQLiteRepository:
                 rows = conn.execute(
                     f"""
                     SELECT id,
+                           origin_iata, destination_iata, direction, flight_date,
                            economy_award_seats, economy_seats_is_two_plus,
                            premium_award_seats, premium_seats_is_two_plus,
                            business_award_seats, business_seats_is_two_plus
@@ -1119,21 +1143,50 @@ class SQLiteRepository:
                 delete_ids: list[str] = []
                 updates: list[tuple[int, int, int, int, int, int, str]] = []
                 touched_ids: list[str] = []
+                sold_out_buckets: dict[tuple[str, str], int] = {}
 
                 for r in rows:
                     rid = str(r["id"])
-                    e_seats = 0 if "E" in cabins else int(r["economy_award_seats"] or 0)
+                    prev_e = int(r["economy_award_seats"] or 0)
+                    prev_p = int(r["premium_award_seats"] or 0)
+                    prev_b = int(r["business_award_seats"] or 0)
+                    e_seats = 0 if "E" in cabins else prev_e
                     e_two = 0 if "E" in cabins else int(r["economy_seats_is_two_plus"] or 0)
-                    p_seats = 0 if "A" in cabins else int(r["premium_award_seats"] or 0)
+                    p_seats = 0 if "A" in cabins else prev_p
                     p_two = 0 if "A" in cabins else int(r["premium_seats_is_two_plus"] or 0)
-                    b_seats = 0 if "I" in cabins else int(r["business_award_seats"] or 0)
+                    b_seats = 0 if "I" in cabins else prev_b
                     b_two = 0 if "I" in cabins else int(r["business_seats_is_two_plus"] or 0)
+
+                    had_seats = (prev_e + prev_p + prev_b) > 0
+                    lost_seats = (e_seats < prev_e) or (p_seats < prev_p) or (b_seats < prev_b)
+                    if had_seats and lost_seats and str(r["direction"] or "").upper() == "OUTBOUND":
+                        dest_code = str(r["destination_iata"] or "").strip().upper()
+                        t_month = str(r["flight_date"] or "")[:7]
+                        if dest_code and len(t_month) == 7:
+                            key = (dest_code, t_month)
+                            sold_out_buckets[key] = sold_out_buckets.get(key, 0) + 1
 
                     touched_ids.append(rid)
                     if e_seats <= 0 and p_seats <= 0 and b_seats <= 0:
                         delete_ids.append(rid)
                     else:
                         updates.append((e_seats, e_two, p_seats, p_two, b_seats, b_two, rid))
+
+                # Record sold-out depletion velocity into bonus_inventory_snapshots (M6d)
+                if sold_out_buckets:
+                    snap_today = _now_iso()[:10]
+                    for (dest_code, t_month), inc_cnt in sold_out_buckets.items():
+                        conn.execute(
+                            """
+                            INSERT INTO bonus_inventory_snapshots (
+                                snapshot_date, destination_iata, travel_month, holiday_code,
+                                sold_out_events_count, created_at
+                            ) VALUES (?, ?, ?, '', ?, ?)
+                            ON CONFLICT(snapshot_date, destination_iata, travel_month, holiday_code)
+                            DO UPDATE SET sold_out_events_count = sold_out_events_count + excluded.sold_out_events_count
+                            """,
+                            (snap_today, dest_code, t_month, inc_cnt, _now_iso()),
+                        )
 
                 # Remove any cached itineraries/proposals referencing modified/sold-out bonus rows
                 for chunk_start in range(0, len(touched_ids), 400):

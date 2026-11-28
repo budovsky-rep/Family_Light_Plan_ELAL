@@ -1079,6 +1079,7 @@
     isAuthPopoverOpen: false,
     isBookingHandoffOpen: false,
     bookingHandoffProposal: null,
+    bookingHandoffDirection: null,
     isSharePlanOpen: false,
     sharePlanProposal: null,
     sharePlanEmailSending: false,
@@ -3032,6 +3033,7 @@
               <span class="admin-sync-mode-note">${escapeHtml(guidanceNote)}</span>
             </div>
             <button type="button" class="btn-admin-sync-refresh" id="btn-refresh-admin-sync"${state.isAdminSyncRefreshing ? ' disabled' : ''}>${state.isAdminSyncRefreshing ? (isHe ? '⏳ מרענן...' : '⏳ Refreshing...') : (isHe ? '↻ בדיקת סטטוס חיה' : '↻ Refresh Status')}</button>
+            <a class="btn-admin-analytics-entry" id="btn-open-admin-analytics" href="/admin/analytics">📊 ${isHe ? 'אנליטיקה' : 'Analytics'}</a>
           </div>
           <div class="admin-periods-grid" id="admin-periods-grid">${periodsHtml}</div>
         </div>
@@ -3647,6 +3649,78 @@
     return `https://www.google.com/travel/flights?${params.toString()}`;
   }
 
+  function buildElAlGoogleFlightsPaxPhrase(singleAdultOnly) {
+    if (singleAdultOnly) return '1 adult';
+    const prof = state.lastSearchProfile || state.profile || {};
+    let adt = Math.max(1, Number(prof.adults_count || 2));
+    let chd = 0;
+    let inf = 0;
+    (prof.children || []).forEach((c) => {
+      const age = Number(c.child_age_years ?? 6);
+      const pType = String(c.passenger_Current_type || '').toUpperCase();
+      if (pType === 'INFANT_LAP' || (!pType && age < 2)) {
+        inf += 1;
+      } else if (age < 12 || pType === 'CHILD' || pType === 'INFANT_SEAT') {
+        chd += 1;
+      } else {
+        adt += 1;
+      }
+    });
+    inf = Math.min(inf, adt);
+    const paxParts = [adt === 1 ? '1 adult' : `${adt} adults`];
+    if (chd > 0) paxParts.push(chd === 1 ? '1 child' : `${chd} children`);
+    if (inf > 0) paxParts.push(inf === 1 ? '1 infant' : `${inf} infants`);
+    if (paxParts.length === 1) return paxParts[0];
+    if (paxParts.length === 2) return `${paxParts[0]} and ${paxParts[1]}`;
+    return `${paxParts[0]}, ${paxParts[1]} and ${paxParts[2]}`;
+  }
+
+  function buildElAlGoogleFlightsOneWayUrl(fromIata, toIata, toCityEn, flightDateIso, primaryCabin, singleAdultOnly) {
+    const fromCode = String(fromIata || 'TLV').trim().toUpperCase();
+    const toCode = String(toIata || 'FCO').trim().toUpperCase();
+    const fromPlace = resolveGoogleFlightsPlace(fromCode);
+    const toPlace = resolveGoogleFlightsPlace(toCode, toCityEn);
+    const dateIso = String(flightDateIso || '2027-04-11');
+    const cabinPhrase = resolveGoogleFlightsCabinPhrase(primaryCabin);
+    const paxPhrase = buildElAlGoogleFlightsPaxPhrase(Boolean(singleAdultOnly));
+    const qStr = `One way flights to ${toPlace} from ${fromPlace} on ${dateIso} with ${paxPhrase}${cabinPhrase} nonstop`;
+    const params = new URLSearchParams();
+    params.set('q', qStr);
+    params.set('curr', 'USD');
+    params.set('gl', 'IL');
+    params.set('hl', 'en');
+    return `https://www.google.com/travel/flights?${params.toString()}`;
+  }
+
+  function resolveElAlDirectionalBookingUrl(it, direction, singleAdultOnly) {
+    if (!it || !it.is_elal_flight) return null;
+    const orig = String(it.origin_iata || 'TLV').trim().toUpperCase();
+    const dest = String(it.destination_iata || '').trim().toUpperCase();
+    const retOrig = String(it.return_origin_iata || dest).trim().toUpperCase();
+    const isOpenJaw = Boolean(dest && retOrig && retOrig !== dest);
+    if (!isOpenJaw || (direction !== 'outbound' && direction !== 'inbound')) {
+      return singleAdultOnly ? resolveElAlSingleAdultGoogleFlightsUrl(it) : resolveElAlBookingUrl(it);
+    }
+    if (direction === 'inbound') {
+      return buildElAlGoogleFlightsOneWayUrl(
+        retOrig,
+        orig,
+        null,
+        it.return_date,
+        it.primary_cabin,
+        singleAdultOnly
+      );
+    }
+    return buildElAlGoogleFlightsOneWayUrl(
+      orig,
+      dest,
+      it.destination_city_en,
+      it.departure_date,
+      it.primary_cabin,
+      singleAdultOnly
+    );
+  }
+
   function formatHandoffCabinLabel(primaryCabin, isHe) {
     const code = String(primaryCabin || 'ECONOMY').trim().toUpperCase();
     if (code === 'BUSINESS') return isHe ? 'עסקים' : 'Business';
@@ -3849,8 +3923,26 @@
       </ol>
     `;
 
-    const fullPartyUrl = resolveElAlBookingUrl(it) || 'https://www.google.com/travel/flights';
-    const singleAdultUrl = resolveElAlSingleAdultGoogleFlightsUrl(it) || fullPartyUrl;
+    const handoffDir =
+      isOpenJaw && (state.bookingHandoffDirection === 'outbound' || state.bookingHandoffDirection === 'inbound')
+        ? state.bookingHandoffDirection
+        : null;
+    const dirTagHe =
+      handoffDir === 'outbound'
+        ? `הלוך (\u2066${orig} → ${dest}\u2069)`
+        : handoffDir === 'inbound'
+          ? `חזור (\u2066${retOrig} → ${orig}\u2069)`
+          : '';
+    const dirTagEn =
+      handoffDir === 'outbound'
+        ? `Outbound (${orig} → ${dest})`
+        : handoffDir === 'inbound'
+          ? `Return (${retOrig} → ${orig})`
+          : '';
+    const fullPartyUrl =
+      resolveElAlDirectionalBookingUrl(it, handoffDir, false) || 'https://www.google.com/travel/flights';
+    const singleAdultUrl =
+      resolveElAlDirectionalBookingUrl(it, handoffDir, true) || fullPartyUrl;
     const travelersCountLabel = isHe
       ? (totalTravelers === 1 ? 'נוסע 1' : `${totalTravelers} נוסעים`)
       : (totalTravelers === 1 ? '1 traveler' : `${totalTravelers} travelers`);
@@ -3858,8 +3950,8 @@
     let ctaHtml = '';
     if (seatedCount <= 1) {
       const label = isHe
-        ? '✈️ המשך ל-Google Flights להזמנה באל על'
-        : '✈️ Continue to Google Flights for EL AL';
+        ? (dirTagHe ? `✈️ המשך להזמנת ${dirTagHe} ב-Google Flights` : '✈️ המשך ל-Google Flights להזמנה באל על')
+        : (dirTagEn ? `✈️ Continue to ${dirTagEn} on Google Flights` : '✈️ Continue to Google Flights for EL AL');
       ctaHtml = `
         <a class="btn-handoff-primary" id="btn-handoff-book-full" href="${escapeHtml(fullPartyUrl)}" target="_blank" rel="noopener noreferrer" data-handoff-cta="full-party" data-handoff-priority="primary">
           <span>${escapeHtml(label)}</span>
@@ -3868,11 +3960,11 @@
       `;
     } else if (warnNeeded) {
       const singleLabel = isHe
-        ? '✈️ פתח למבוגר 1 ב-Google Flights (מומלץ)'
-        : '✈️ Open for 1 Adult on Google Flights (Recommended)';
+        ? (dirTagHe ? `✈️ פתח ${dirTagHe} למבוגר 1 (מומלץ)` : '✈️ פתח למבוגר 1 ב-Google Flights (מומלץ)')
+        : (dirTagEn ? `✈️ Open ${dirTagEn} for 1 Adult (Recommended)` : '✈️ Open for 1 Adult on Google Flights (Recommended)');
       const fullLabel = isHe
-        ? `פתיחה לכל ההרכב (${travelersCountLabel})`
-        : `Open for Full Party (${travelersCountLabel})`;
+        ? (dirTagHe ? `פתיחת ${dirTagHe} לכל ההרכב (${travelersCountLabel})` : `פתיחה לכל ההרכב (${travelersCountLabel})`)
+        : (dirTagEn ? `Open ${dirTagEn} for Full Party (${travelersCountLabel})` : `Open for Full Party (${travelersCountLabel})`);
       ctaHtml = `
         <a class="btn-handoff-primary" id="btn-handoff-book-single" href="${escapeHtml(singleAdultUrl)}" target="_blank" rel="noopener noreferrer" data-handoff-cta="single-adult" data-handoff-priority="primary">
           <span>${escapeHtml(singleLabel)}</span>
@@ -3885,11 +3977,11 @@
       `;
     } else {
       const fullLabel = isHe
-        ? `✈️ המשך ל-Google Flights (${travelersCountLabel})`
-        : `✈️ Continue to Google Flights (${travelersCountLabel})`;
+        ? (dirTagHe ? `✈️ המשך ל-${dirTagHe} (${travelersCountLabel})` : `✈️ המשך ל-Google Flights (${travelersCountLabel})`)
+        : (dirTagEn ? `✈️ Continue to ${dirTagEn} (${travelersCountLabel})` : `✈️ Continue to Google Flights (${travelersCountLabel})`);
       const singleLabel = isHe
-        ? 'בדיקה למבוגר 1 בלבד ב-Google Flights'
-        : 'Check for 1 Adult Only on Google Flights';
+        ? (dirTagHe ? `בדיקת ${dirTagHe} למבוגר 1 בלבד` : 'בדיקה למבוגר 1 בלבד ב-Google Flights')
+        : (dirTagEn ? `Check ${dirTagEn} for 1 Adult Only` : 'Check for 1 Adult Only on Google Flights');
       ctaHtml = `
         <a class="btn-handoff-primary" id="btn-handoff-book-full" href="${escapeHtml(fullPartyUrl)}" target="_blank" rel="noopener noreferrer" data-handoff-cta="full-party" data-handoff-priority="primary">
           <span>${escapeHtml(fullLabel)}</span>
@@ -3934,6 +4026,10 @@
 
     state.isBookingHandoffOpen = true;
     state.bookingHandoffProposal = proposal;
+    state.bookingHandoffDirection =
+      options.direction === 'outbound' || options.direction === 'inbound'
+        ? options.direction
+        : null;
     if (!wasOpen) {
       const activeEl = document.activeElement;
       bookingHandoffOpenerEl =
@@ -3990,6 +4086,7 @@
     const wasOpen = Boolean(state.isBookingHandoffOpen);
     state.isBookingHandoffOpen = false;
     state.bookingHandoffProposal = null;
+    state.bookingHandoffDirection = null;
 
     const backdrop = document.getElementById('booking-handoff-backdrop');
     const modal = document.getElementById('booking-handoff-modal');
@@ -6221,14 +6318,44 @@
                     </div>`
           : '';
 
-        const elalBookBtnHtml = elalBookUrl
-          ? `
+        const isOpenJawCard = Boolean(
+          it.return_origin_iata &&
+            it.destination_iata &&
+            String(it.return_origin_iata).trim().toUpperCase() !==
+              String(it.destination_iata).trim().toUpperCase()
+        );
+        const outboundBookUrl = isOpenJawCard
+          ? resolveElAlDirectionalBookingUrl(it, 'outbound', false)
+          : elalBookUrl;
+        const inboundBookUrl = isOpenJawCard
+          ? resolveElAlDirectionalBookingUrl(it, 'inbound', false)
+          : null;
+        const destCodeUpper = String(it.destination_iata || '').trim().toUpperCase();
+        const retOrigCodeUpper = String(it.return_origin_iata || destCodeUpper).trim().toUpperCase();
+        const elalBookBtnHtml =
+          isOpenJawCard && outboundBookUrl && inboundBookUrl
+            ? `
+              <div class="btn-elal-book-pair" data-open-jaw-actions="true">
+                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-outbound" href="${escapeHtml(outboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="outbound" data-proposal-idx="${idx}" title="${isHe ? `הזמנת טיסת הלוך באל על (${it.origin_iata || 'TLV'} → ${destCodeUpper}) ב-Google Flights` : `Book EL AL outbound flight (${it.origin_iata || 'TLV'} → ${destCodeUpper}) on Google Flights`}">
+                  <span>🛫 ${isHe ? 'הלוך' : 'Out'}</span>
+                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(destCodeUpper)}</span>
+                  <span dir="ltr" aria-hidden="true">↗</span>
+                </a>
+                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-inbound" href="${escapeHtml(inboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="inbound" data-proposal-idx="${idx}" title="${isHe ? `הזמנת טיסת חזור באל על (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'}) ב-Google Flights` : `Book EL AL return flight (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'}) on Google Flights`}">
+                  <span>🛬 ${isHe ? 'חזור' : 'Ret'}</span>
+                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(retOrigCodeUpper)}</span>
+                  <span dir="ltr" aria-hidden="true">↗</span>
+                </a>
+              </div>
+            `
+            : elalBookUrl
+              ? `
               <a class="btn-elal-book" href="${escapeHtml(elalBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-proposal-idx="${idx}" title="${isHe ? 'פתיחת הטיסה ב-Google Flights לבדיקת זמינות והזמנה באל על' : 'Open the flight on Google Flights to check availability and book with EL AL'}">
                 <span>✈️ ${isHe ? 'להזמנת טיסת אל על' : 'Book EL AL Flight'}</span>
                 <span dir="ltr" aria-hidden="true">↗</span>
               </a>
             `
-          : '';
+              : '';
         const sharePlanBtnHtml = `
               <button type="button" class="btn-share-plan" data-share-plan-trigger="true" data-proposal-idx="${idx}" aria-haspopup="dialog" aria-controls="share-plan-modal" aria-label="${isHe ? 'שיתוף תוכנית החופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}" title="${isHe ? 'שתף תוכנית חופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}">
                 <span class="btn-share-plan-icon" aria-hidden="true">📤</span>
@@ -6298,6 +6425,7 @@
                       ${topStyleChipHtml}
                     </div>
                     <div class="proposal-header-actions">
+                      <button type="button" class="btn-save-favorite" data-proposal-idx="${idx}" aria-label="${isHe ? 'שמירת חופשה למועדפים' : 'Save trip to shortlist'}"><span class="btn-save-favorite-icon" aria-hidden="true">♡</span><span class="btn-save-favorite-label">${isHe ? 'שמירה' : 'Save'}</span></button>
                       ${sharePlanBtnHtml}
                       ${bookingGuideBtnHtml}
                     </div>
@@ -6691,7 +6819,11 @@
               reqs.map((req) => {
                 try {
                   const u = new URL(req.url);
-                  if (u.pathname.startsWith('/api/')) {
+                  if (
+                    u.pathname.startsWith('/api/') ||
+                    u.pathname.startsWith('/admin/') ||
+                    u.pathname.startsWith('/share/')
+                  ) {
                     return cacheObj.delete(req);
                   }
                 } catch (_uErr) {
@@ -7059,6 +7191,9 @@
       await refreshUpcomingHolidaysFromServer(!state.userEditedMaxNights);
       await loadCalendarForSchoolYear(refIso);
       await runVacationSearch();
+      if (window.FVP_M6 && typeof window.FVP_M6.onAuthLoaded === 'function') {
+        window.FVP_M6.onAuthLoaded();
+      }
     } catch (err) {
       console.error('Initialization error:', err);
     }
@@ -7174,6 +7309,7 @@
         children: inlineChildren.map((c) => ({ ...c }))
       };
       state.proposals = res.proposals || [];
+      state.zeroBonusAlertSuggestion = res.zero_bonus_alert_suggestion || null;
       state.showAllProposals = false;
       state.workdaysBudgetExceeded = Boolean(res.workdays_budget_exceeded);
       state.statusMessageHe = res.status_message_he || null;
@@ -7192,6 +7328,9 @@
     }
     renderProposals();
     syncSearchFiltersSummary();
+    if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
+      window.FVP_M6.onProposalsRendered();
+    }
   }
 
   function bindEvents() {
@@ -7938,6 +8077,9 @@
         const proposal =
           Number.isInteger(idx) && idx >= 0 ? state.visibleRenderableProposals[idx] : null;
         if (proposal) {
+          if (window.FVP_M6 && typeof window.FVP_M6.onOpenProposal === 'function') {
+            window.FVP_M6.onOpenProposal(proposal, 'booking_guide');
+          }
           openBookingHandoffModal(proposal, { opener: guideTriggerBtn });
         }
         return;
@@ -7947,6 +8089,12 @@
           ? target.closest('a.btn-elal-book[data-elal-book-link="true"]')
           : null;
       if (elalBookLink) {
+        const idxB = Number(elalBookLink.getAttribute('data-proposal-idx'));
+        const propB =
+          Number.isInteger(idxB) && idxB >= 0 ? state.visibleRenderableProposals[idxB] : null;
+        if (propB && window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+          window.FVP_M6.onOutboundBookingClick(propB, 'ELAL_BOOKING', elalBookLink.getAttribute('data-elal-book-direction') || 'full_party');
+        }
         const isUnmodifiedLeft =
           ev.button === 0 &&
           !ev.metaKey &&
@@ -7960,7 +8108,8 @@
             Number.isInteger(idx) && idx >= 0 ? state.visibleRenderableProposals[idx] : null;
           if (proposal) {
             ev.preventDefault();
-            openBookingHandoffModal(proposal, { opener: elalBookLink });
+            const bookDir = elalBookLink.getAttribute('data-elal-book-direction') || null;
+            openBookingHandoffModal(proposal, { opener: elalBookLink, direction: bookDir });
             return;
           }
         }
@@ -8170,6 +8319,21 @@
   }
 
   if (typeof window !== 'undefined') {
+    window.FVP_BRIDGE = {
+      getState: () => state,
+      apiGet,
+      apiSend,
+      setDateMode,
+      syncProfileStateFromDom,
+      getSelectedDestinationCodes,
+      runVacationSearch,
+      selectSingleDestinationAndSearch: (code) => {
+        if (!code) return;
+        state.selectedDestinations = [String(code).toUpperCase()];
+        renderDestinationMultiSelect();
+        runVacationSearch();
+      }
+    };
     window.__fvpSetReferenceDate = async function (isoDate) {
       window.__FVP_REFERENCE_DATE__ = isoDate;
       state.userSelectedHoliday = false;

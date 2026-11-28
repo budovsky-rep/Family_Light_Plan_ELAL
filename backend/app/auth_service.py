@@ -258,9 +258,11 @@ class GoogleOAuthService:
         self,
         repository: SQLiteRepository,
         token_exchanger: Optional[TokenExchangerFn] = None,
+        on_signin_callback: Optional[Callable[..., None]] = None,
     ) -> None:
         self.repository = repository
         self.token_exchanger = token_exchanger
+        self.on_signin_callback = on_signin_callback
         self.client_id: Optional[str] = None
         self.client_secret: Optional[str] = None
         self.redirect_uri: Optional[str] = None
@@ -789,6 +791,7 @@ class GoogleOAuthService:
         self,
         request_headers: Optional[dict[str, str]] = None,
         query_params: Optional[dict[str, str]] = None,
+        remote_addr: Optional[str] = None,
     ) -> tuple[int, dict[str, Any], str]:
         q = query_params or {}
         is_https = self.is_https_request(request_headers)
@@ -935,6 +938,18 @@ class GoogleOAuthService:
         )
 
         safe_target = sanitize_return_to(str(state_row.get("return_to") or "/"))
+        if self.on_signin_callback is not None:
+            try:
+                is_new_u = bool(user.get("created_at") and user.get("created_at") == user.get("last_login_at"))
+                self.on_signin_callback(
+                    user=user,
+                    return_to=safe_target,
+                    is_new_user=is_new_u,
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                )
+            except Exception:
+                pass
         headers = {
             "Location": safe_target,
             "Set-Cookie": [

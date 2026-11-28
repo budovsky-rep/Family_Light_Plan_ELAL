@@ -3,12 +3,14 @@
  * Caches core application shell assets for offline resilience and fast mobile startup.
  */
 
-const CACHE_NAME = 'family-vacation-planner-v3';
+const CACHE_NAME = 'family-vacation-planner-v4';
 const STATIC_ASSETS = [
   '/',
   '/manifest.webmanifest',
   '/src/styles/app.css',
-  '/src/app.js'
+  '/src/styles/m6_features.css',
+  '/src/app.js',
+  '/src/m6_features.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -35,7 +37,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  if (
+    request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/admin/') ||
+    url.pathname.startsWith('/share/')
+  ) {
     return;
   }
   event.respondWith(

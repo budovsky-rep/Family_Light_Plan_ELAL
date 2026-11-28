@@ -27,6 +27,16 @@ import sqlite3
 from typing import Any, Optional
 import urllib.parse
 
+from backend.app.alert_service import (
+    AlertError,
+    AlertEvaluatorWorker,
+    AlertService,
+    build_zero_bonus_alert_suggestion,
+)
+from backend.app.analytics_service import (
+    AnalyticsError,
+    AnalyticsService,
+)
 from backend.app.auth_service import (
     AuthError,
     GoogleOAuthService,
@@ -34,9 +44,14 @@ from backend.app.auth_service import (
     redact_pii,
     sha256_hex,
 )
+from backend.app.insights_service import InsightsService
 from backend.app.share_email_service import (
     ShareEmailError,
     ShareEmailService,
+)
+from backend.app.shortlist_service import (
+    ShortlistError,
+    ShortlistService,
 )
 from backend.app.calendar_engine.moe_calendar_service import (
     IsraeliWorkplaceCalendarService,
@@ -1243,10 +1258,24 @@ class VacationPlannerAPIRouter:
         token_exchanger: Optional[TokenExchangerFn] = None,
     ) -> None:
         self.repository = SQLiteRepository(db_path=db_path, auto_seed=True)
+        self.analytics_service = AnalyticsService(self.repository)
         self.auth_service = GoogleOAuthService(
-            self.repository, token_exchanger=token_exchanger
+            self.repository,
+            token_exchanger=token_exchanger,
+            on_signin_callback=self._on_gmail_signin,
         )
         self.share_email_service = ShareEmailService()
+        self.shortlist_service = ShortlistService(
+            self.repository, self.share_email_service, self.analytics_service
+        )
+        self.alert_service = AlertService(
+            self.repository, self.share_email_service, self.analytics_service
+        )
+        self.alert_worker = AlertEvaluatorWorker(
+            self.alert_service,
+            base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
+        )
+        self.insights_service = InsightsService(self.repository)
         self.calendar_service = MoECalendarService(self.repository)
         self.auto_updater = MoECalendarAutoUpdaterService(self.repository)
         self.maximizer_engine = VacationMaximizerEngine(self.calendar_service)
@@ -1259,6 +1288,35 @@ class VacationPlannerAPIRouter:
             self.elal_adapter,
             self.commercial_adapter,
         )
+
+    def _on_gmail_signin(
+        self,
+        *,
+        user: dict[str, Any],
+        return_to: str,
+        is_new_user: bool,
+        request_headers: Optional[dict[str, str]] = None,
+        remote_addr: Optional[str] = None,
+    ) -> None:
+        self.analytics_service.record_event(
+            event_type="gmail_signin",
+            remote_addr=remote_addr,
+            request_headers=request_headers,
+            user_id=str(user.get("id") or "") or None,
+            is_authenticated=True,
+            metadata={"is_new_user": bool(is_new_user), "return_to": str(return_to or "/")[:120]},
+        )
+
+    def _resolve_public_base_url(self, request_headers: Optional[dict[str, str]] = None) -> str:
+        env_pub = self.auth_service.get_public_base_url()
+        if env_pub:
+            return env_pub
+        hdrs = {str(k).lower(): str(v) for k, v in (request_headers or {}).items()}
+        host = hdrs.get("x-forwarded-host") or hdrs.get("host") or ""
+        if host:
+            proto = "https" if self.auth_service.is_https_request(request_headers) else "http"
+            return f"{proto}://{host}".rstrip("/")
+        return "https://breezyflights.com"
 
     def _build_effective_request_profile(
         self,
@@ -1390,6 +1448,8 @@ class VacationPlannerAPIRouter:
         query_params: Optional[dict[str, str]] = None,
         json_body: Optional[dict[str, Any]] = None,
         request_headers: Optional[dict[str, str]] = None,
+        remote_addr: Optional[str] = None,
+        raw_form_body: Optional[dict[str, str]] = None,
     ) -> tuple[int, dict[str, Any], str]:
         """Dispatch an API request and return `(status_code, headers, body_text)`."""
         parsed = urllib.parse.urlsplit(raw_path)
@@ -1407,6 +1467,9 @@ class VacationPlannerAPIRouter:
             or path.startswith("/api/v1/admin")
             or path.startswith("/api/v1/profile")
             or path.startswith("/api/v1/share")
+            or path.startswith("/api/v1/analytics")
+            or path.startswith("/api/v1/favorites")
+            or path.startswith("/api/v1/alerts")
             or path == "/api/v1/moe-calendar/upcoming"
             or (
                 method_u == "GET"
@@ -1424,6 +1487,10 @@ class VacationPlannerAPIRouter:
             "Cache-Control": "no-store, private",
             "Vary": "Cookie",
         }
+        public_insights_headers: dict[str, Any] = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+        }
         active_err_headers = private_json_headers if is_private_route else json_headers
 
         try:
@@ -1436,7 +1503,7 @@ class VacationPlannerAPIRouter:
                     "version": "1.0.0",
                     "sqlite_version": sqlite3.sqlite_version,
                     "wal_mode": bool(health.get("wal_mode", True)),
-                    "tables_count": int(health.get("tables_count", 11)),
+                    "tables_count": int(health.get("tables_count", 18)),
                     "db_path": str(self.repository.db_path),
                 }
                 return 200, json_headers, json.dumps(payload, ensure_ascii=False)
@@ -1488,11 +1555,216 @@ class VacationPlannerAPIRouter:
                     body=dict(json_body),
                     request_headers=request_headers,
                 )
+                self.analytics_service.record_event(
+                    event_type="proposal_emailed",
+                    remote_addr=remote_addr,
+                    request_headers=request_headers,
+                    user_id=session["user_id"],
+                    is_authenticated=True,
+                    metadata={"channel": "email", "items_count": 1},
+                )
                 return (
                     200,
                     private_json_headers,
                     json.dumps(share_res, ensure_ascii=False),
                 )
+
+            # 1c. M6 First-Party Analytics Beacon & Owner-Only Admin Analytics
+            if method_u == "POST" and path == "/api/v1/analytics/events":
+                session = self.auth_service.resolve_session(request_headers)
+                self.analytics_service.ingest_client_beacon(
+                    body=json_body,
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                    session=session,
+                )
+                return 204, {"Cache-Control": "no-store, private", "Vary": "Cookie"}, ""
+
+            if method_u == "GET" and path == "/api/v1/admin/analytics/summary":
+                self.auth_service.require_admin(request_headers)
+                summary = self.analytics_service.get_summary(q_params)
+                return 200, private_json_headers, json.dumps(summary, ensure_ascii=False)
+
+            if method_u == "GET" and path == "/api/v1/admin/analytics/funnel":
+                self.auth_service.require_admin(request_headers)
+                funnel = self.analytics_service.get_funnel(q_params)
+                return 200, private_json_headers, json.dumps(funnel, ensure_ascii=False)
+
+            if method_u == "GET" and path == "/api/v1/admin/analytics/zero-results":
+                self.auth_service.require_admin(request_headers)
+                zr = self.analytics_service.get_zero_results(q_params)
+                return 200, private_json_headers, json.dumps(zr, ensure_ascii=False)
+
+            if method_u == "GET" and path == "/api/v1/admin/analytics/export.csv":
+                self.auth_service.require_admin(request_headers)
+                fname, csv_text = self.analytics_service.export_csv(q_params)
+                csv_headers = {
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": f'attachment; filename="{fname}"',
+                    "Cache-Control": "no-store, private",
+                    "Vary": "Cookie",
+                }
+                return 200, csv_headers, csv_text
+
+            # 1d. M6 Saved Favorite Vacations (Shortlist) & Partner Share Links
+            if method_u == "GET" and path == "/api/v1/favorites":
+                session = self.auth_service.require_session(request_headers)
+                inc_arch = str(q_params.get("include_archived") or "0").strip() in ("1", "true", "yes")
+                recheck = str(q_params.get("recheck") or "0").strip() in ("1", "true", "yes")
+                fav_res = self.shortlist_service.list_favorites(
+                    user_id=session["user_id"],
+                    include_archived=inc_arch,
+                    recheck=recheck,
+                )
+                return 200, private_json_headers, json.dumps(fav_res, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/favorites":
+                session = self.auth_service.require_session(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                st_code, item = self.shortlist_service.save_favorite(
+                    user_id=session["user_id"],
+                    body=json_body,
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                )
+                return st_code, private_json_headers, json.dumps(item, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/favorites/share-link":
+                session = self.auth_service.require_session(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                link_res = self.shortlist_service.create_share_link(
+                    user_id=session["user_id"],
+                    body=json_body,
+                    base_url=self._resolve_public_base_url(request_headers),
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                )
+                return 201, private_json_headers, json.dumps(link_res, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/favorites/email-summary":
+                session = self.auth_service.require_session(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                mail_res = self.shortlist_service.email_summary(
+                    session=session,
+                    body=json_body,
+                    base_url=self._resolve_public_base_url(request_headers),
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                )
+                return 200, private_json_headers, json.dumps(mail_res, ensure_ascii=False)
+
+            if method_u == "DELETE" and path.startswith("/api/v1/favorites/share-links/"):
+                session = self.auth_service.require_session(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                link_id = urllib.parse.unquote(path[len("/api/v1/favorites/share-links/") :]).strip()
+                rev_res = self.shortlist_service.revoke_share_link(
+                    user_id=session["user_id"], link_id=link_id
+                )
+                return 200, private_json_headers, json.dumps(rev_res, ensure_ascii=False)
+
+            if path.startswith("/api/v1/favorites/") and path.count("/") == 4:
+                fav_id = urllib.parse.unquote(path[len("/api/v1/favorites/") :]).strip()
+                if method_u == "PATCH":
+                    session = self.auth_service.require_session(request_headers)
+                    self.auth_service.verify_csrf(session, request_headers)
+                    upd = self.shortlist_service.update_favorite(
+                        user_id=session["user_id"], fav_id=fav_id, body=json_body
+                    )
+                    return 200, private_json_headers, json.dumps(upd, ensure_ascii=False)
+                if method_u == "DELETE":
+                    session = self.auth_service.require_session(request_headers)
+                    self.auth_service.verify_csrf(session, request_headers)
+                    del_res = self.shortlist_service.delete_favorite(
+                        user_id=session["user_id"], fav_id=fav_id
+                    )
+                    return 200, private_json_headers, json.dumps(del_res, ensure_ascii=False)
+
+            if method_u == "GET" and path.startswith("/api/v1/share-links/"):
+                raw_tok = urllib.parse.unquote(path[len("/api/v1/share-links/") :]).strip()
+                pub_res = self.shortlist_service.get_public_share_link_by_token(raw_tok)
+                return 200, private_json_headers, json.dumps(pub_res, ensure_ascii=False)
+
+            # 1e. M6 Bonus-Seat Email Alerts ("צייד כרטיסי בונוס") & RFC 8058 Unsubscribe
+            if method_u == "GET" and path == "/api/v1/alerts":
+                session = self.auth_service.require_session(request_headers)
+                al_res = self.alert_service.list_alerts(user_id=session["user_id"])
+                return 200, private_json_headers, json.dumps(al_res, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/alerts":
+                session = self.auth_service.require_session(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                created = self.alert_service.create_alert(
+                    session=session,
+                    body=json_body,
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                )
+                return 201, private_json_headers, json.dumps(created, ensure_ascii=False)
+
+            if path.startswith("/api/v1/alerts/unsubscribe/"):
+                raw_tok = urllib.parse.unquote(path[len("/api/v1/alerts/unsubscribe/") :]).strip()
+                html_headers = {
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Cache-Control": "no-store, private",
+                    "Vary": "Cookie",
+                }
+                if method_u == "GET":
+                    st_c, html_doc = self.alert_service.render_unsubscribe_confirm_html(raw_tok)
+                    return st_c, html_headers, html_doc
+                if method_u == "POST":
+                    scope_val = "single"
+                    if isinstance(raw_form_body, dict) and raw_form_body.get("scope"):
+                        scope_val = str(raw_form_body.get("scope"))
+                    elif isinstance(json_body, dict) and json_body.get("scope"):
+                        scope_val = str(json_body.get("scope"))
+                    elif q_params.get("scope"):
+                        scope_val = str(q_params.get("scope"))
+                    st_c, html_doc, json_meta = self.alert_service.process_unsubscribe_post(
+                        raw_tok, scope=scope_val
+                    )
+                    accept_hdr = {str(k).lower(): str(v) for k, v in (request_headers or {}).items()}.get("accept", "")
+                    if "application/json" in accept_hdr.lower():
+                        return st_c, private_json_headers, json.dumps(json_meta, ensure_ascii=False)
+                    return st_c, html_headers, html_doc
+
+            if path.startswith("/api/v1/alerts/") and path.count("/") == 4:
+                alert_id = urllib.parse.unquote(path[len("/api/v1/alerts/") :]).strip()
+                if method_u == "PATCH":
+                    session = self.auth_service.require_session(request_headers)
+                    self.auth_service.verify_csrf(session, request_headers)
+                    upd_al = self.alert_service.update_alert(
+                        user_id=session["user_id"], alert_id=alert_id, body=json_body
+                    )
+                    return 200, private_json_headers, json.dumps(upd_al, ensure_ascii=False)
+                if method_u == "DELETE":
+                    session = self.auth_service.require_session(request_headers)
+                    self.auth_service.verify_csrf(session, request_headers)
+                    del_al = self.alert_service.delete_alert(
+                        user_id=session["user_id"], alert_id=alert_id
+                    )
+                    return 200, private_json_headers, json.dumps(del_al, ensure_ascii=False)
+
+            # 1f. M6 User-Facing Data Insights ("תובנות וזמינות") — Public Read-Only
+            if method_u == "GET" and path == "/api/v1/insights/overview":
+                horizon_val = 12
+                if q_params.get("horizon_months"):
+                    horizon_val = _parse_strict_int(
+                        q_params["horizon_months"], "horizon_months", min_val=3, max_val=18
+                    )
+                region_val = str(q_params.get("region") or "ALL").strip().upper()
+                overview = self.insights_service.get_overview(
+                    horizon_months=horizon_val, region=region_val
+                )
+                return 200, public_insights_headers, json.dumps(overview, ensure_ascii=False)
+
+            if method_u == "GET" and path == "/api/v1/insights/route-signal":
+                dest_param = str(q_params.get("destination") or "").strip().upper()
+                month_param = str(q_params.get("month") or "").strip()
+                holiday_param = str(q_params.get("holiday") or "").strip().upper() or None
+                sig = self.insights_service.get_route_signal(
+                    destination=dest_param, month=month_param, holiday=holiday_param
+                )
+                return 200, public_insights_headers, json.dumps(sig, ensure_ascii=False)
 
             if method_u == "GET" and path == "/api/v1/admin/bonus-sync-status":
                 self.auth_service.require_admin(request_headers)
@@ -1513,7 +1785,9 @@ class VacationPlannerAPIRouter:
 
             if method_u == "GET" and path == "/api/v1/auth/google/callback":
                 return self.auth_service.handle_callback(
-                    request_headers=request_headers, query_params=q_params
+                    request_headers=request_headers,
+                    query_params=q_params,
+                    remote_addr=remote_addr,
                 )
 
             if method_u == "GET" and path == "/api/v1/auth/test-oauth-authorize":
@@ -1945,6 +2219,22 @@ class VacationPlannerAPIRouter:
                         default_origin=origin,
                         default_destination=expanded[0] if expanded else "FCO",
                     )
+                    if imported_rows or reconciled_cnt > 0:
+                        self.insights_service.invalidate_cache()
+                    if imported_rows:
+                        touched_dests = sorted(
+                            {
+                                (r.destination_iata if r.direction == "OUTBOUND" else r.origin_iata)
+                                for r in imported_rows
+                            }
+                        )
+                        min_d = min(str(r.flight_date) for r in imported_rows)
+                        max_d = max(str(r.flight_date) for r in imported_rows)
+                        self.alert_worker.enqueue(
+                            touched_destinations=touched_dests,
+                            min_date=min_d,
+                            max_date=max_d,
+                        )
                     resp_payload = {
                         "status": "ok",
                         "origin": origin,
@@ -2196,6 +2486,53 @@ class VacationPlannerAPIRouter:
                 query_dict = query.to_dict()
                 if resolved_ty is not None:
                     query_dict["direct_target_year"] = resolved_ty
+                bonus_results_count = sum(
+                    1
+                    for p in proposals
+                    if getattr(p, "itinerary", None) is not None
+                    and getattr(p.itinerary, "bonus_direction_coverage", "NONE") != "NONE"
+                )
+                zero_bonus_suggestion = build_zero_bonus_alert_suggestion(
+                    query=query,
+                    profile=profile,
+                    proposals=proposals,
+                    repository=self.repository,
+                    workdays_budget_exceeded=workdays_budget_exceeded,
+                )
+                # Server-authoritative first-party analytics event (M6a/M6b)
+                derived_travel_month: Optional[str] = None
+                if proposals and getattr(proposals[0], "itinerary", None) is not None:
+                    dep_v = getattr(proposals[0].itinerary, "departure_date", None)
+                    if dep_v:
+                        derived_travel_month = str(dep_v)[:7]
+                elif query.specific_departure_date:
+                    derived_travel_month = str(query.specific_departure_date)[:7]
+                elif zero_bonus_suggestion and zero_bonus_suggestion.get("window_start_date"):
+                    derived_travel_month = str(zero_bonus_suggestion["window_start_date"])[:7]
+
+                seated_pax_cnt = int(profile.adults_count) + sum(
+                    1 for c in (profile.children or []) if int(c.child_age_years or 0) >= 2
+                )
+                self.analytics_service.record_event(
+                    event_type="search_executed",
+                    remote_addr=remote_addr,
+                    request_headers=request_headers,
+                    user_id=session["user_id"] if session else None,
+                    is_authenticated=bool(session),
+                    calendar_mode=calendar_mode,
+                    date_selection_mode=query.date_selection_mode.value,
+                    airline_selection_mode=query.airline_selection_mode.value,
+                    holiday_code=query.direct_holiday_code,
+                    target_year=(resolved_ty or query.direct_target_year),
+                    travel_month=derived_travel_month,
+                    destination_iata=query.destination_iatas[0] if query.destination_iatas else "ANYWHERE",
+                    destinations_list=list(query.destination_iatas or ["ANYWHERE"]),
+                    seated_passengers_count=max(1, min(12, seated_pax_cnt)),
+                    results_count=len(proposals),
+                    bonus_results_count=bonus_results_count,
+                    is_zero_result=(len(proposals) == 0),
+                    is_zero_bonus_seats=(bonus_results_count == 0),
+                )
                 resp_payload = {
                     "query": query_dict,
                     "calendar_mode": calendar_mode,
@@ -2208,6 +2545,8 @@ class VacationPlannerAPIRouter:
                     "weather_fallback_message_he": weather_fallback_he,
                     "proposals": [p.to_dict() for p in proposals],
                 }
+                if zero_bonus_suggestion is not None:
+                    resp_payload["zero_bonus_alert_suggestion"] = zero_bonus_suggestion
                 return (
                     200,
                     private_json_headers,
@@ -2336,6 +2675,25 @@ class VacationPlannerAPIRouter:
                 share_exc.status_code,
                 private_json_headers,
                 json.dumps(err_body, ensure_ascii=False),
+            )
+        except AnalyticsError as an_exc:
+            return (
+                an_exc.status_code,
+                private_json_headers,
+                json.dumps({"error": an_exc.error_code, "detail": an_exc.detail}, ensure_ascii=False),
+            )
+        except (ShortlistError, AlertError) as dom_exc:
+            err_payload: dict[str, Any] = {
+                "error": dom_exc.error_code,
+                "error_code": dom_exc.error_code,
+                "detail": dom_exc.detail,
+            }
+            if dom_exc.extra:
+                err_payload.update(dom_exc.extra)
+            return (
+                dom_exc.status_code,
+                private_json_headers,
+                json.dumps(err_payload, ensure_ascii=False),
             )
         except (
             ValueError,

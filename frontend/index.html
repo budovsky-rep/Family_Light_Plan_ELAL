@@ -14,7 +14,9 @@
   </noscript>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/src/styles/app.css" />
+  <link rel="stylesheet" href="/src/styles/m6_features.css" />
   <script src="/src/app.js" defer></script>
+  <script src="/src/m6_features.js" defer></script>
 </head>
 <body>
   <!-- Top App Header -->
@@ -53,6 +55,8 @@
     </div>
     <nav class="desktop-zone-nav" aria-label="ניווט אזורי שולחן עבודה" data-aria-he="ניווט אזורי שולחן עבודה" data-aria-en="Workspace zone navigation">
       <button type="button" class="desktop-nav-btn" id="btn-toggle-calendar" data-desktop-zone="zone-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">📅 לוח חופשות</button>
+      <button type="button" class="desktop-nav-btn" id="btn-open-dossier" data-he="♥ מועדפים והתראות" data-en="♥ Shortlist &amp; Alerts">♥ מועדפים והתראות<span class="m6-nav-badge" id="m6-nav-dossier-badge" hidden>0</span></button>
+      <button type="button" class="desktop-nav-btn" id="btn-open-insights" data-he="📊 תובנות וזמינות" data-en="📊 Insights">📊 תובנות וזמינות</button>
     </nav>
     <div class="header-summary-pills">
       <div class="header-auth-wrap" id="header-auth-wrap">
@@ -503,6 +507,9 @@
           </div>
         </div>
 
+        <!-- M6d Quiet Inline Route Scarcity / Opportunity Micro-Signal -->
+        <div id="m6-route-micro-signal" class="m6-route-micro-signal" hidden></div>
+
         <!-- Weather & Duration Progressive Disclosure (<768px) -->
         <button type="button" class="btn-secondary search-filters-toggle-btn" id="btn-toggle-search-filters" aria-expanded="false" aria-controls="search-secondary-drawer">
           <span id="search-filters-summary-text">🌤️ סגנון: הכל</span>
@@ -799,7 +806,20 @@
       <span class="mobile-dock-icon" aria-hidden="true">📅</span>
       <span class="mobile-dock-label" data-he="חופשות" data-en="Calendar">חופשות</span>
     </button>
+    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-dossier">
+      <span class="mobile-dock-icon" aria-hidden="true">♥<span class="m6-nav-badge" id="m6-mobile-dossier-badge" hidden>0</span></span>
+      <span class="mobile-dock-label" data-he="שמורים" data-en="Saved">שמורים</span>
+    </button>
+    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-insights">
+      <span class="mobile-dock-icon" aria-hidden="true">📊</span>
+      <span class="mobile-dock-label" data-he="תובנות" data-en="Insights">תובנות</span>
+    </button>
   </nav>
+
+  <!-- M6 Dedicated Views, Dossier Drawer Overlay & Toast Roots -->
+  <div id="m6-dedicated-view" class="m6-dedicated-view" hidden></div>
+  <div id="m6-overlay-root"></div>
+  <div id="m6-toast-root" class="m6-toast-root" aria-live="polite"></div>
 
   <!-- Legacy Mobile Bottom Navigation (Hidden on Desktop Layout) -->
   <nav class="mobile-bottom-nav" aria-label="ניווט תחתון למובייל" hidden aria-hidden="true">

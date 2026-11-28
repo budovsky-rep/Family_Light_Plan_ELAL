@@ -29,6 +29,104 @@ from backend.app.auth_service import redact_pii
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = (PROJECT_ROOT / "frontend").resolve()
 
+MAX_BEACON_BODY_BYTES = 2048
+MAX_JSON_BODY_BYTES = 128 * 1024
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised when Content-Length exceeds the route's hard body limit."""
+
+
+_ADMIN_FORBIDDEN_HTML = """<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>אזור ניהול פרטי | breezyflights</title></head>
+<body style="margin:0;padding:24px;background:#F2F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:rtl;text-align:right;color:#0B1F3A;">
+  <div style="max-width:460px;margin:64px auto;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:16px;padding:26px;text-align:center;">
+    <div style="font-size:32px;margin-bottom:8px;">🔒</div>
+    <h1 style="margin:0 0 10px 0;font-size:20px;">אזור ניהול פרטי</h1>
+    <p style="margin:0 0 18px 0;color:#475569;font-size:15px;">החשבון המחובר אינו מורשה לצפות בנתוני הניהול.</p>
+    <a href="/" style="display:inline-block;padding:10px 20px;background:#1452A6;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:700;">חזרה למתכנן החופשות</a>
+  </div>
+</body>
+</html>"""
+
+
+def _handle_spa_or_static_get(
+    router: VacationPlannerAPIRouter,
+    raw_path: str,
+    request_headers: Optional[dict[str, str]] = None,
+    remote_addr: Optional[str] = None,
+) -> tuple[int, dict[str, Any], str | bytes]:
+    """Serve SPA routes (`/admin/analytics`, `/insights`, `/share/<token>`, `/`) with access control & page_visit telemetry."""
+    parsed = urllib.parse.urlsplit(raw_path)
+    norm_path = parsed.path.rstrip("/") or "/"
+    private_html_hdrs: dict[str, Any] = {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store, private",
+        "Vary": "Cookie",
+    }
+
+    if norm_path == "/admin/analytics":
+        session = router.auth_service.resolve_session(request_headers)
+        if session is None:
+            return (
+                302,
+                {
+                    "Location": "/api/v1/auth/google/login?return_to=%2Fadmin%2Fanalytics",
+                    "Cache-Control": "no-store, private",
+                    "Vary": "Cookie",
+                    "Content-Type": "text/html; charset=utf-8",
+                },
+                "",
+            )
+        if not router.auth_service.is_admin_session(session):
+            return 403, private_html_hdrs, _ADMIN_FORBIDDEN_HTML
+        status, _, body = serve_static_asset("/index.html")
+        return status, private_html_hdrs, body
+
+    if norm_path == "/insights":
+        session = router.auth_service.resolve_session(request_headers)
+        router.analytics_service.record_event(
+            event_type="page_visit",
+            remote_addr=remote_addr,
+            request_headers=request_headers,
+            user_id=session["user_id"] if session else None,
+            is_authenticated=bool(session),
+            skip_bots=True,
+            metadata={"path": "/insights"},
+        )
+        return serve_static_asset("/index.html")
+
+    if norm_path.startswith("/share/") and len(norm_path) > len("/share/"):
+        session = router.auth_service.resolve_session(request_headers)
+        router.analytics_service.record_event(
+            event_type="page_visit",
+            remote_addr=remote_addr,
+            request_headers=request_headers,
+            user_id=session["user_id"] if session else None,
+            is_authenticated=bool(session),
+            skip_bots=True,
+            metadata={"path": "/share"},
+        )
+        status, _, body = serve_static_asset("/index.html")
+        return status, private_html_hdrs, body
+
+    if norm_path in ("/", "/index.html"):
+        session = router.auth_service.resolve_session(request_headers)
+        router.analytics_service.record_event(
+            event_type="page_visit",
+            remote_addr=remote_addr,
+            request_headers=request_headers,
+            user_id=session["user_id"] if session else None,
+            is_authenticated=bool(session),
+            skip_bots=True,
+            metadata={"path": "/"},
+        )
+        return serve_static_asset(raw_path)
+
+    return serve_static_asset(raw_path)
+
 
 _MIME_OVERRIDES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -189,6 +287,8 @@ class VacationPlannerTestClient:
         params: Optional[dict[str, Any]] = None,
         json_body: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        remote_addr: str = "127.0.0.1",
+        form_body: Optional[dict[str, str]] = None,
     ) -> TestResponse:
         parsed = urllib.parse.urlsplit(path)
         req_headers: dict[str, str] = dict(self.default_headers)
@@ -201,6 +301,20 @@ class VacationPlannerTestClient:
             )
 
         if parsed.path.startswith("/api/"):
+            if json_body is not None:
+                max_bytes = (
+                    MAX_BEACON_BODY_BYTES
+                    if parsed.path.rstrip("/") == "/api/v1/analytics/events"
+                    else MAX_JSON_BODY_BYTES
+                )
+                encoded_sz = len(json.dumps(json_body, ensure_ascii=False).encode("utf-8"))
+                if encoded_sz > max_bytes:
+                    return TestResponse(
+                        status_code=413,
+                        headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, private"},
+                        text=json.dumps({"error": "Payload too large"}),
+                        content=json.dumps({"error": "Payload too large"}).encode("utf-8"),
+                    )
             q_params = (
                 {str(k): str(v) for k, v in params.items()} if params else None
             )
@@ -210,6 +324,8 @@ class VacationPlannerTestClient:
                 query_params=q_params,
                 json_body=json_body,
                 request_headers=req_headers,
+                remote_addr=remote_addr,
+                raw_form_body=form_body,
             )
             flat_headers, set_cookies = self._ingest_headers(resp_headers)
             return TestResponse(
@@ -220,7 +336,9 @@ class VacationPlannerTestClient:
                 set_cookies=set_cookies,
             )
 
-        status, resp_headers, body = serve_static_asset(path)
+        status, resp_headers, body = _handle_spa_or_static_get(
+            self.router, path, request_headers=req_headers, remote_addr=remote_addr
+        )
         flat_headers, set_cookies = self._ingest_headers(resp_headers)
         if isinstance(body, bytes):
             text_val = body.decode("utf-8", errors="replace")
@@ -241,8 +359,9 @@ class VacationPlannerTestClient:
         path: str,
         params: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        remote_addr: str = "127.0.0.1",
     ) -> TestResponse:
-        return self.request("GET", path, params=params, headers=headers)
+        return self.request("GET", path, params=params, headers=headers, remote_addr=remote_addr)
 
     def post(
         self,
@@ -250,9 +369,17 @@ class VacationPlannerTestClient:
         json: Optional[dict[str, Any]] = None,
         params: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        remote_addr: str = "127.0.0.1",
+        form_body: Optional[dict[str, str]] = None,
     ) -> TestResponse:
         return self.request(
-            "POST", path, params=params, json_body=json, headers=headers
+            "POST",
+            path,
+            params=params,
+            json_body=json,
+            headers=headers,
+            remote_addr=remote_addr,
+            form_body=form_body,
         )
 
     def put(
@@ -261,9 +388,22 @@ class VacationPlannerTestClient:
         json: Optional[dict[str, Any]] = None,
         params: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        remote_addr: str = "127.0.0.1",
     ) -> TestResponse:
         return self.request(
-            "PUT", path, params=params, json_body=json, headers=headers
+            "PUT", path, params=params, json_body=json, headers=headers, remote_addr=remote_addr
+        )
+
+    def patch(
+        self,
+        path: str,
+        json: Optional[dict[str, Any]] = None,
+        params: Optional[dict[str, Any]] = None,
+        headers: Optional[dict[str, str]] = None,
+        remote_addr: str = "127.0.0.1",
+    ) -> TestResponse:
+        return self.request(
+            "PATCH", path, params=params, json_body=json, headers=headers, remote_addr=remote_addr
         )
 
     def delete(
@@ -272,9 +412,10 @@ class VacationPlannerTestClient:
         json: Optional[dict[str, Any]] = None,
         params: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        remote_addr: str = "127.0.0.1",
     ) -> TestResponse:
         return self.request(
-            "DELETE", path, params=params, json_body=json, headers=headers
+            "DELETE", path, params=params, json_body=json, headers=headers, remote_addr=remote_addr
         )
 
 
@@ -305,6 +446,13 @@ def create_http_server(
             is_private = (
                 req_path.startswith("/api/v1/auth")
                 or req_path.startswith("/api/v1/profile")
+                or req_path.startswith("/api/v1/admin")
+                or req_path.startswith("/api/v1/analytics")
+                or req_path.startswith("/api/v1/favorites")
+                or req_path.startswith("/api/v1/alerts")
+                or req_path.startswith("/api/v1/share")
+                or req_path.startswith("/admin")
+                or req_path.startswith("/share")
                 or "private" in cache_ctrl_val
                 or (req_path.startswith("/api/") and has_cookie_hdr)
             )
@@ -326,7 +474,7 @@ def create_http_server(
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header(
                     "Access-Control-Allow-Methods",
-                    "GET, POST, PUT, DELETE, OPTIONS",
+                    "GET, POST, PUT, PATCH, DELETE, OPTIONS",
                 )
                 self.send_header(
                     "Access-Control-Allow-Headers",
@@ -336,21 +484,49 @@ def create_http_server(
             self.end_headers()
             self.wfile.write(payload_bytes)
 
-        def _read_json_body(self) -> Optional[dict[str, Any]]:
+        def _read_body_bytes(self) -> bytes:
+            req_path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
+            max_bytes = (
+                MAX_BEACON_BODY_BYTES
+                if req_path == "/api/v1/analytics/events"
+                else MAX_JSON_BODY_BYTES
+            )
             length_str = self.headers.get("Content-Length", "0")
             try:
                 length = int(length_str)
             except ValueError:
                 length = 0
+            if length > max_bytes:
+                raise _PayloadTooLargeError(f"Request body exceeds limit ({max_bytes} bytes)")
             if length <= 0:
-                return {}
-            raw = self.rfile.read(length).decode("utf-8")
+                return b""
+            return self.rfile.read(length)
+
+        def _read_json_or_form_body(self) -> tuple[Optional[dict[str, Any]], Optional[dict[str, str]]]:
+            raw_bytes = self._read_body_bytes()
+            if not raw_bytes:
+                return {}, None
+            raw = raw_bytes.decode("utf-8")
             if not raw.strip():
-                return {}
-            return json.loads(raw)
+                return {}, None
+            ctype = str(self.headers.get("Content-Type", "")).lower()
+            if "application/x-www-form-urlencoded" in ctype:
+                parsed_form = dict(urllib.parse.parse_qsl(raw, keep_blank_values=True))
+                return None, parsed_form
+            return json.loads(raw), None
+
+        def _read_json_body(self) -> Optional[dict[str, Any]]:
+            json_body, _ = self._read_json_or_form_body()
+            return json_body
 
         def _normalized_headers(self) -> dict[str, str]:
             return {str(k).lower(): str(v) for k, v in self.headers.items()}
+
+        def _client_remote_addr(self) -> str:
+            try:
+                return str(self.client_address[0])
+            except Exception:
+                return "127.0.0.1"
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self._send_response(204, {}, b"")
@@ -358,15 +534,30 @@ def create_http_server(
         def do_GET(self) -> None:  # noqa: N802
             if self.path.startswith("/api/"):
                 status, headers, body = router.dispatch(
-                    "GET", self.path, request_headers=self._normalized_headers()
+                    "GET",
+                    self.path,
+                    request_headers=self._normalized_headers(),
+                    remote_addr=self._client_remote_addr(),
                 )
             else:
-                status, headers, body = serve_static_asset(self.path)
+                status, headers, body = _handle_spa_or_static_get(
+                    router,
+                    self.path,
+                    request_headers=self._normalized_headers(),
+                    remote_addr=self._client_remote_addr(),
+                )
             self._send_response(status, headers, body)
 
         def do_POST(self) -> None:  # noqa: N802
             try:
-                json_body = self._read_json_body()
+                json_body, form_body = self._read_json_or_form_body()
+            except _PayloadTooLargeError as exc:
+                self._send_response(
+                    413,
+                    {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, private"},
+                    json.dumps({"error": str(exc)}),
+                )
+                return
             except Exception as exc:
                 self._send_response(
                     400,
@@ -379,12 +570,21 @@ def create_http_server(
                 self.path,
                 json_body=json_body,
                 request_headers=self._normalized_headers(),
+                remote_addr=self._client_remote_addr(),
+                raw_form_body=form_body,
             )
             self._send_response(status, headers, body)
 
         def do_PUT(self) -> None:  # noqa: N802
             try:
                 json_body = self._read_json_body()
+            except _PayloadTooLargeError as exc:
+                self._send_response(
+                    413,
+                    {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, private"},
+                    json.dumps({"error": str(exc)}),
+                )
+                return
             except Exception as exc:
                 self._send_response(
                     400,
@@ -397,12 +597,46 @@ def create_http_server(
                 self.path,
                 json_body=json_body,
                 request_headers=self._normalized_headers(),
+                remote_addr=self._client_remote_addr(),
+            )
+            self._send_response(status, headers, body)
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            try:
+                json_body = self._read_json_body()
+            except _PayloadTooLargeError as exc:
+                self._send_response(
+                    413,
+                    {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, private"},
+                    json.dumps({"error": str(exc)}),
+                )
+                return
+            except Exception as exc:
+                self._send_response(
+                    400,
+                    {"Content-Type": "application/json; charset=utf-8"},
+                    json.dumps({"error": f"Invalid JSON body: {redact_pii(str(exc))}"}),
+                )
+                return
+            status, headers, body = router.dispatch(
+                "PATCH",
+                self.path,
+                json_body=json_body,
+                request_headers=self._normalized_headers(),
+                remote_addr=self._client_remote_addr(),
             )
             self._send_response(status, headers, body)
 
         def do_DELETE(self) -> None:  # noqa: N802
             try:
                 json_body = self._read_json_body()
+            except _PayloadTooLargeError as exc:
+                self._send_response(
+                    413,
+                    {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, private"},
+                    json.dumps({"error": str(exc)}),
+                )
+                return
             except Exception as exc:
                 self._send_response(
                     400,
@@ -415,6 +649,7 @@ def create_http_server(
                 self.path,
                 json_body=json_body,
                 request_headers=self._normalized_headers(),
+                remote_addr=self._client_remote_addr(),
             )
             self._send_response(status, headers, body)
 
@@ -422,7 +657,9 @@ def create_http_server(
             # Keep server stdout/stderr clean during automated runs
             return
 
-    return ThreadingHTTPServer((host, port), VacationPlannerRequestHandler)
+    server = ThreadingHTTPServer((host, port), VacationPlannerRequestHandler)
+    setattr(server, "router", router)
+    return server
 
 
 def run_server(
@@ -432,6 +669,9 @@ def run_server(
 ) -> None:
     """Start the HTTP server and block until interrupted."""
     server = create_http_server(host=host, port=port, db_path=db_path)
+    srv_router = getattr(server, "router", None)
+    if srv_router is not None and hasattr(srv_router, "alert_worker"):
+        srv_router.alert_worker.start()
     print(
         f"Family Vacation Planner server listening on http://{host}:{port}",
         flush=True,
@@ -441,6 +681,8 @@ def run_server(
     except KeyboardInterrupt:
         pass
     finally:
+        if srv_router is not None and hasattr(srv_router, "alert_worker"):
+            srv_router.alert_worker.stop()
         server.server_close()
 
 
