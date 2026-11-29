@@ -1,0 +1,18 @@
+<svg viewBox="0 0 40 40" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="thaiCrestBg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#062C3A" />
+      <stop offset="62%" stop-color="#0B5D69" />
+      <stop offset="100%" stop-color="#138D97" />
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#thaiCrestBg)" stroke="#F5B841" stroke-opacity="0.52" stroke-width="1.4" />
+  <circle cx="27.5" cy="12" r="6.2" fill="#F5B841" opacity="0.22" />
+  <circle cx="27.5" cy="12" r="4.4" fill="#F5B841" />
+  <path d="M6.5 26.5C9.5 17 13.8 14.5 17.5 26.5H6.5Z" fill="#083E49" />
+  <path d="M11.5 26.5C13.2 19.5 15.2 17.8 17.5 26.5H11.5Z" fill="#138D97" opacity="0.55" />
+  <path d="M5.5 26.2C13.2 29.2 24.8 28.6 32.2 23.2L34.4 17.8L33.1 17.4L30.8 22.3C23.8 26.8 13.5 27.2 6.4 24.8L5.5 26.2Z" fill="#FFF6E5" />
+  <path d="M34.2 18.2C35.8 19.4 36.8 20.8 37.4 22.1" stroke="#F27D65" stroke-width="1.7" stroke-linecap="round" />
+  <path d="M33.6 19.4C34.9 20.6 35.7 21.9 36.1 23.2" stroke="#F5B841" stroke-width="1.5" stroke-linecap="round" />
+  <path d="M6.5 32.2C13.5 30.4 26.5 30.4 33.5 32.2" stroke="#7CE3E6" stroke-opacity="0.65" stroke-width="1.5" stroke-linecap="round" />
+</svg>
