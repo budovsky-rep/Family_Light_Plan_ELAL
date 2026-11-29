@@ -48,7 +48,8 @@ _FIND_FAVORITES_NAV_JS = r"""
   if (byId && window.__fvpTest.vis(byId)) return byId;
   const dockFav = document.querySelector('#btn-mobile-dock-favorites, #btn-mobile-dock-dossier');
   if (dockFav && window.__fvpTest.vis(dockFav)) return dockFav;
-  const btns = Array.from(document.querySelectorAll('header button, nav button, header a, nav a'));
+  const btns = Array.from(document.querySelectorAll('#app-header button, #app-header a, #mobile-thumb-dock button'))
+    .filter((el) => !el.matches('#btn-header-auth, #btn-header-account, #btn-header-signout, #header-brand'));
   return btns.find((el) => window.__fvpTest.vis(el) && /(מועדפים|שמורים|Favorites|Shortlist)/i.test(el.textContent || '')) || null;
 })()
 """
@@ -59,7 +60,8 @@ _FIND_HUNTER_NAV_JS = r"""
   if (byId && window.__fvpTest.vis(byId)) return byId;
   const dockHunt = document.querySelector('#btn-mobile-dock-hunter, #btn-mobile-dock-dossier');
   if (dockHunt && window.__fvpTest.vis(dockHunt)) return dockHunt;
-  const btns = Array.from(document.querySelectorAll('header button, nav button, header a, nav a'));
+  const btns = Array.from(document.querySelectorAll('#app-header button, #app-header a, #mobile-thumb-dock button'))
+    .filter((el) => !el.matches('#btn-header-auth, #btn-header-account, #btn-header-signout, #header-brand'));
   return btns.find((el) => window.__fvpTest.vis(el) && /(צייד|התראות|Hunter|Alerts)/i.test(el.textContent || '')) || null;
 })()
 """
@@ -82,7 +84,17 @@ def _wait_spa_boot(browser: ChromeCDPSession, expected_email: str | None = None)
 
 
 def _open_hunter_view(browser: ChromeCDPSession) -> None:
-    browser.real_click_element_js(_FIND_HUNTER_NAV_JS, what="Bonus-Seat Hunter nav button", after_ms=400)
+    if browser.vis('#m6-workspace-shell [data-ws-tab="hunter"]'):
+        browser.real_click('#m6-workspace-shell [data-ws-tab="hunter"]', after_ms=400)
+    else:
+        if not browser.eval(f"Boolean(({_FIND_HUNTER_NAV_JS}))") and browser.vis("#btn-header-account"):
+            browser.real_click("#btn-header-account", after_ms=220)
+            browser.wait_until(
+                "window.__fvpTest.vis('#header-auth-popover') && window.__fvpTest.vis('#btn-open-hunter')",
+                "account dropdown Seat Hunter item visible",
+                timeout_ms=6000,
+            )
+        browser.real_click_element_js(_FIND_HUNTER_NAV_JS, what="Bonus-Seat Hunter nav button", after_ms=400)
     browser.wait_until(
         "Boolean(document.querySelector('#m6-workspace-shell[data-workspace-tab=\"hunter\"]'))",
         "Hunter workspace visible",
@@ -95,6 +107,13 @@ def _open_favorites_view(browser: ChromeCDPSession) -> None:
     if browser.vis('#m6-workspace-shell [data-ws-tab="favorites"]'):
         browser.real_click('#m6-workspace-shell [data-ws-tab="favorites"]', after_ms=400)
     else:
+        if not browser.eval(f"Boolean(({_FIND_FAVORITES_NAV_JS}))") and browser.vis("#btn-header-account"):
+            browser.real_click("#btn-header-account", after_ms=220)
+            browser.wait_until(
+                "window.__fvpTest.vis('#header-auth-popover') && window.__fvpTest.vis('#btn-open-favorites')",
+                "account dropdown Favorites item visible",
+                timeout_ms=6000,
+            )
         browser.real_click_element_js(_FIND_FAVORITES_NAV_JS, what="Favorites nav button", after_ms=400)
     browser.wait_until(
         "Boolean(document.querySelector('#m6-workspace-shell[data-workspace-tab=\"favorites\"]'))",

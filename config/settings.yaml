@@ -9,6 +9,7 @@ elal_rbd_client:
   base_url: "https://www.elal.com/rbddataclients/"
   cache_ttl_seconds: 14400
   itinerary_cache_ttl_seconds: 21600
+  inventory_stale_threshold_hours: 36.0
   rate_limit_min_interval_sec: 2.0
   rate_limit_jitter_sec: [1.5, 3.5]
   max_route_months_per_batch: 15
@@ -25,6 +26,9 @@ elal_rbd_client:
 optimization_weights:
   ctos_calendar_weight: 0.55
   ctos_flight_weight: 0.45
+  ctos_any_calendar_weight: 0.45
+  ctos_any_flight_weight: 0.40
+  ctos_any_weather_weight: 0.15
   ctos_filtered_weather_weight: 0.35
   ctos_filtered_calendar_weight: 0.35
   ctos_filtered_flight_weight: 0.30

@@ -682,39 +682,50 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _assert_run11_search_response_contract(self, search_body, is_bonus_search=True)
         proposals = search_body["proposals"]
         self.assertGreater(len(proposals), 0)
-        apr11_hybrid = [
+        apr11_cards = [
             p for p in proposals
             if p["itinerary"]["departure_date"] == "2027-04-11"
             and p["itinerary"]["return_date"] == "2027-04-18"
-            and p["itinerary"]["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
         ]
-        self.assertGreater(len(apr11_hybrid), 0)
-        flagship = apr11_hybrid[0]
+        self.assertEqual(len(apr11_cards), 1)
+        flagship = apr11_cards[0]
         it = flagship["itinerary"]
         # Seeded Rome 2027-04-11..18 for 5 seated passengers (2 adults + 3 children):
-        # Outbound LY381 has E=2+, P=2+, B=0 -> 4 bonus seats; Inbound LY384 has E=2+, P=1, B=2+ -> 5 bonus seats.
-        # Round-trip seat slots = min(2,2) econ + min(2,1+1) prem = 4 -> hybrid allocates 4 bonus + 1 commercial.
-        # Cheapest single round-trip bonus ticket = 15,000 + 15,000 = 30,000 pts.
-        # Seat-only FBVS (PROJECT.md E2): round(100 * (min(1, 4/5) + min(1, 5/5)) / 2, 1) = 90.0.
-        # Overall CTOS (PROJECT.md E2 / U2): round(0.55 * HAS + 0.45 * FBVS, 1) = round(0.55 * 68.4 + 40.5, 1) = 78.1.
+        # R1 dedup elects FULL_BONUS_SAME_CABIN as single winner card and surfaces
+        # HYBRID_BONUS_PLUS_CASH (4 bonus + 1 commercial, no 2+ check) in alternative_strategies.
+        # Overall CTOS in ANY mode: round(0.45 * HAS + 0.40 * FBVS + 0.15 * WSS, 1)
+        # = round(0.45 * 68.4 + 0.40 * 100.0 + 0.15 * 94.5, 1) = 85.0.
+        self.assertEqual(it["fulfillment_strategy"], "FULL_BONUS_SAME_CABIN")
         self.assertEqual(it["seated_passengers_count"], 5)
-        self.assertEqual(it["bonus_tickets_count"], 4)
-        self.assertEqual(it["cash_tickets_count"], 1)
+        self.assertEqual(it["bonus_tickets_count"], 5)
+        self.assertEqual(it["cash_tickets_count"], 0)
+        self.assertTrue(it["requires_two_plus_seat_verification"])
         self.assertEqual(it["bonus_direction_coverage"], "BOTH_DIRECTIONS")
         self.assertEqual(it["outbound_bonus_seats"], 4)
         self.assertEqual(it["inbound_bonus_seats"], 5)
         self.assertEqual(it["min_points_per_bonus_ticket"], 30000)
         self.assertEqual(it["min_points_basis"], "ROUND_TRIP")
+        hybrid_alts = [
+            a
+            for a in flagship.get("alternative_strategies", [])
+            if a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+        ]
+        self.assertEqual(len(hybrid_alts), 1)
+        self.assertEqual(hybrid_alts[0]["bonus_tickets_count"], 4)
+        self.assertEqual(hybrid_alts[0]["cash_tickets_count"], 1)
+        self.assertFalse(hybrid_alts[0]["requires_two_plus_seat_verification"])
+        self.assertEqual(hybrid_alts[0]["min_points_per_bonus_ticket"], 30000)
         self.assertIn("בונוס בשני הכיוונים", flagship["explanation_summary_he"])
         self.assertEqual(flagship["flight_bonus_value_score"], 100.0)
         self.assertAlmostEqual(flagship["holiday_alignment_score"], 68.4, places=1)
         expected_ctos = round(
-            0.55 * flagship["holiday_alignment_score"]
-            + 0.45 * flagship["flight_bonus_value_score"],
+            0.45 * flagship["holiday_alignment_score"]
+            + 0.40 * flagship["flight_bonus_value_score"]
+            + 0.15 * flagship["weather_suitability_score"],
             1,
         )
         self.assertAlmostEqual(flagship["combined_trip_optimization_score"], expected_ctos, places=1)
-        self.assertAlmostEqual(flagship["combined_trip_optimization_score"], 82.6, delta=0.1)
+        self.assertAlmostEqual(flagship["combined_trip_optimization_score"], 85.0, delta=0.1)
 
         maximizer = self.get_maximizer(self.get_calendar_service(repo))
         prof_obj = self.get_default_profile(db_path)
@@ -859,20 +870,34 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _assert_run11_search_response_contract(self, body, is_bonus_search=True)
         proposals = body["proposals"]
         self.assertGreater(len(proposals), 0)
-        mc_props = [
-            p for p in proposals
-            if p["itinerary"]["fulfillment_strategy"] == "MULTI_CLUB_PER_PASSENGER_SPLIT"
-        ]
-        self.assertGreater(len(mc_props), 0)
+        mc_entries = []
+        dedup_keys = []
         for p in proposals:
             it = p["itinerary"]
+            dedup_keys.append(
+                (
+                    it["destination_iata"],
+                    it.get("return_origin_iata") or it["destination_iata"],
+                    it["departure_date"],
+                    it["return_date"],
+                    tuple(l["flight_number"] for l in it["outbound_legs"]),
+                    tuple(l["flight_number"] for l in it["inbound_legs"]),
+                )
+            )
             self.assertNotIn("family_ticket_allocation", it)
             self.assertEqual(it["seated_passengers_count"], 5)
             self.assertGreaterEqual(it["bonus_tickets_count"], 1)
             self.assertNotEqual(it["bonus_direction_coverage"], "NONE")
-        for mc in mc_props:
-            self.assertEqual(mc["itinerary"]["min_points_basis"], "ROUND_TRIP")
-            self.assertGreater(mc["itinerary"]["min_points_per_bonus_ticket"], 0)
+            if it["fulfillment_strategy"] == "MULTI_CLUB_PER_PASSENGER_SPLIT":
+                mc_entries.append(it)
+            for alt in p.get("alternative_strategies", []):
+                if alt["fulfillment_strategy"] == "MULTI_CLUB_PER_PASSENGER_SPLIT":
+                    mc_entries.append(alt)
+        self.assertEqual(len(dedup_keys), len(set(dedup_keys)))
+        self.assertGreater(len(mc_entries), 0)
+        for mc in mc_entries:
+            self.assertEqual(mc["min_points_basis"], "ROUND_TRIP")
+            self.assertGreater(mc["min_points_per_bonus_ticket"], 0)
 
     def test_scenario_07_mode1_specific_dates_without_frameworks_and_age_classification(self) -> None:
         self.assertEqual(classify_passenger_type(1, infant_seat=False), "INFANT_LAP")
@@ -970,21 +995,54 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _assert_run11_search_response_contract(self, body, is_bonus_search=True)
         proposals = body["proposals"]
         self.assertGreater(len(proposals), 0)
-        strats = {p["itinerary"]["fulfillment_strategy"] for p in proposals}
-        self.assertIn("SPLIT_CABIN_BONUS", strats)
-        split_props = [p for p in proposals if p["itinerary"]["fulfillment_strategy"] == "SPLIT_CABIN_BONUS"]
-        split_it = split_props[0]["itinerary"]
-        self.assertEqual(split_it["cash_tickets_count"], 0)
-        self.assertEqual(split_it["bonus_tickets_count"], split_it["seated_passengers_count"])
-        self.assertEqual(split_it["bonus_direction_coverage"], "BOTH_DIRECTIONS")
-        self.assertEqual(split_it["min_points_basis"], "ROUND_TRIP")
-        self.assertGreater(split_it["min_points_per_bonus_ticket"], 0)
+        # Verify Open-Jaw routes are preserved separately from round-trip cards
         has_open_jaw_or_one_way = any(
             p["itinerary"]["fulfillment_strategy"] == "ONE_WAY_BONUS_ONE_WAY_CASH"
             or p["itinerary"]["return_origin_iata"] != p["itinerary"]["destination_iata"]
             for p in proposals
         )
         self.assertTrue(has_open_jaw_or_one_way)
+        # Verify SPLIT_CABIN_BONUS appears cleanly (as winner or in alternative_strategies without 2+ verification)
+        split_entries = [
+            p["itinerary"]
+            for p in proposals
+            if p["itinerary"]["fulfillment_strategy"] == "SPLIT_CABIN_BONUS"
+        ] + [
+            alt
+            for p in proposals
+            for alt in p.get("alternative_strategies", [])
+            if alt["fulfillment_strategy"] == "SPLIT_CABIN_BONUS"
+        ]
+        if not split_entries:
+            # 4-pax household on FCO/MXP has 2x Economy + 2x Premium = 4 confirmed seats -> SPLIT_CABIN_BONUS eliminates 2+ check
+            resp4 = client.post("/api/v1/vacations/search", json={
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "PESACH",
+                "direct_target_year": 2027,
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["MIL", "ROM"],
+                "preferred_cabins": ["ECONOMY", "PREMIUM", "BUSINESS"],
+                "inline_profile": {
+                    "adults_count": 2,
+                    "matmid_points_balance": 185000,
+                    "children": [
+                        {"child_age_years": 6, "framework_type": "ELEMENTARY_1_3"},
+                        {"child_age_years": 10, "framework_type": "ELEMENTARY_4_6"},
+                    ],
+                },
+            })
+            self.assertEqual(resp4.status_code, 200)
+            for p4 in resp4.json()["proposals"]:
+                for alt4 in p4.get("alternative_strategies", []):
+                    if alt4["fulfillment_strategy"] == "SPLIT_CABIN_BONUS":
+                        split_entries.append(alt4)
+        self.assertGreater(len(split_entries), 0)
+        split_it = split_entries[0]
+        self.assertEqual(split_it["cash_tickets_count"], 0)
+        self.assertGreaterEqual(split_it["bonus_tickets_count"], 4)
+        self.assertEqual(split_it["min_points_basis"], "ROUND_TRIP")
+        self.assertGreater(split_it["min_points_per_bonus_ticket"], 0)
+        self.assertFalse(split_it["requires_two_plus_seat_verification"])
 
     def test_scenario_11_high_school_bagrut_exam_blackout_and_lag_baomer_divergence(self) -> None:
         db_path, repo = self.make_isolated_env(auto_seed=True)
@@ -4034,15 +4092,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(fco_snap["jsErrors"], [])
             self.assertEqual(fco_snap["dir"], expected_dir)
             self.assertEqual(fco_snap["legacyDomCount"], 0)
-            self.assertGreaterEqual(len(fco_snap["cards"]), 3)
+            # R1 dedup collapses identical FCO 2027-04-11..18 strategies to 1 winner card
+            self.assertEqual(len(fco_snap["cards"]), 1)
 
             by_strat = {c["strategy"]: c for c in fco_snap["cards"]}
-            for req_strat in (
-                "FULL_BONUS_SAME_CABIN",
-                "HYBRID_BONUS_PLUS_CASH",
-                "CASH_AND_POINTS",
-            ):
-                self.assertIn(req_strat, by_strat)
+            self.assertEqual(set(by_strat.keys()), {"FULL_BONUS_SAME_CABIN"})
             self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", by_strat)
 
             for card in fco_snap["cards"]:
@@ -4090,10 +4144,29 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     "valText": expected_min_30k,
                 },
             )
-            self.assertIsNotNone(by_strat["HYBRID_BONUS_PLUS_CASH"]["stratTagText"])
-            self.assertEqual(by_strat["HYBRID_BONUS_PLUS_CASH"]["minPoints"]["pointsAttr"], "30000")
-            # R3 / E4: CASH_AND_POINTS carries no points row
-            self.assertIsNone(by_strat["CASH_AND_POINTS"]["minPoints"])
+
+        # Verify below-minimum (29,999 < 30,000) promotes CASH_AND_POINTS with no points row
+        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
+        _cdp_eval(
+            """(async () => {
+              const mEl = document.getElementById('prof-matmid-points');
+              mEl.value = '29999'; mEl.dispatchEvent(new Event('input', { bubbles: true })); mEl.dispatchEvent(new Event('change', { bubbles: true }));
+              const applyBtn = document.getElementById('btn-save-profile') || document.getElementById('btn-dest-popover-done');
+              if (applyBtn) applyBtn.click();
+              const searchForm = document.getElementById('search-form');
+              if (searchForm) searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+              for (let i = 0; i < 80; i++) {
+                await new Promise((r) => setTimeout(r, 30));
+                const cards = Array.from(document.querySelectorAll('.proposal-card'));
+                if (cards.length === 1 && cards[0].getAttribute('data-strategy') === 'CASH_AND_POINTS') break;
+              }
+            })()"""
+        )
+        cp_snap = _cdp_eval(card_inspector_js)
+        self.assertEqual(cp_snap["jsErrors"], [])
+        self.assertEqual(len(cp_snap["cards"]), 1)
+        self.assertEqual(cp_snap["cards"][0]["strategy"], "CASH_AND_POINTS")
+        self.assertIsNone(cp_snap["cards"][0]["minPoints"])
 
         # Switch back to Hebrew RTL before Step 2
         _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
@@ -4127,10 +4200,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
             ath_snap = _cdp_eval(card_inspector_js)
             self.assertEqual(ath_snap["jsErrors"], [])
-            self.assertGreaterEqual(len(ath_snap["cards"]), 2)
+            # R1 dedup collapses ATH 2026-12-06..12 to 1 winner card (ONE_WAY_BONUS_ONE_WAY_CASH)
+            self.assertEqual(len(ath_snap["cards"]), 1)
             ath_by_strat = {c["strategy"]: c for c in ath_snap["cards"]}
-            self.assertIn("ONE_WAY_BONUS_ONE_WAY_CASH", ath_by_strat)
-            self.assertIn("CASH_AND_POINTS", ath_by_strat)
+            self.assertEqual(set(ath_by_strat.keys()), {"ONE_WAY_BONUS_ONE_WAY_CASH"})
             ow_card = ath_by_strat["ONE_WAY_BONUS_ONE_WAY_CASH"]
             self.assertIsNone(ow_card["stratTagText"])
             self.assertIsNotNone(ow_card["minPoints"])
@@ -5195,7 +5268,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             seeded_texts = _cdp_eval(
                 "Array.from(document.querySelectorAll('.proposal-card')).map((c) => c.textContent || '')"
             )
-            self.assertGreaterEqual(len(seeded_texts), 2)
+            # R1 dedup collapses identical flight/date strategies to 1 winner card
+            self.assertEqual(len(seeded_texts), 1)
             for c_txt in seeded_texts:
                 for stmt_a, tag_b in contradictory_pairs:
                     self.assertFalse(stmt_a in c_txt and tag_b in c_txt)

@@ -166,9 +166,26 @@ h3,
 .header-brand {
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 6px;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: opacity 0.15s ease;
+}
+
+.header-brand:hover {
+  opacity: 0.96;
+}
+
+.header-brand:hover .brand-emblem svg {
+  transform: scale(1.06);
+}
+
+.header-brand:focus-visible {
+  outline: 2px solid var(--thai-marigold-sun);
+  outline-offset: 3px;
 }
 
 .brand-emblem {
@@ -181,11 +198,13 @@ h3,
 .brand-emblem svg {
   width: 24px;
   height: 24px;
+  transition: transform 0.16s ease;
 }
 
 .brand-title-group {
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -196,6 +215,7 @@ h3,
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .header-brand h1 {
@@ -204,6 +224,8 @@ h3,
   gap: 6px;
   width: auto;
   max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   margin: 0;
   font-size: 0.86rem;
   font-weight: 800;
@@ -218,6 +240,7 @@ h3,
   color: var(--thai-sand-mist);
   unicode-bidi: isolate;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-wordmark-accent {
@@ -229,6 +252,7 @@ h3,
   display: none;
   color: rgba(255, 246, 229, 0.52);
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .brand-title-local {
@@ -236,6 +260,8 @@ h3,
   color: #FFFFFF;
   font-weight: 700;
   white-space: nowrap;
+  overflow: hidden;
+  min-width: 0;
 }
 
 .brand-subtitle {
@@ -245,6 +271,14 @@ h3,
   color: #D2F1F3;
   font-weight: 500;
   line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* The English tagline is about a third longer than the Hebrew one. Beside the nav it fits only on windows wider
+   than the widest breakpoint of this sheet, so instead of showing it cut the English header goes without it. */
+html[dir="ltr"] .brand-subtitle {
+  display: none;
 }
 
 .desktop-zone-nav {
@@ -273,6 +307,14 @@ h3,
   background: rgba(255, 255, 255, 0.22);
   border-color: #93C5FD;
   color: #FFFFFF;
+}
+
+/* Inside a dedicated workspace (favourites, seat hunter, admin analytics) the brand keeps only the emblem and the
+   wordmark because the workspace carries its own title bar. This state rule holds at every width and language. */
+body.m6-dedicated-active .brand-title-sep,
+body.m6-dedicated-active .brand-title-local,
+body.m6-dedicated-active .brand-subtitle {
+  display: none;
 }
 
 .header-summary-pills {
@@ -1553,11 +1595,11 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 
 .proposal-pass-main {
   min-width: 0;
-  padding-block: 9px;
+  padding-block: 6px;
   padding-inline: 10px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%);
 }
 
@@ -1567,14 +1609,14 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 
 .proposal-pass-stub {
   min-width: 0;
-  padding-block: 9px;
+  padding-block: 6px;
   padding-inline: 11px;
   background: var(--surface-recessed);
   border-block-start: 2px dashed var(--border-strong);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 7px;
+  gap: 5px;
   position: relative;
 }
 
@@ -1647,12 +1689,12 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: "from arc to";
-  gap: 5px 8px;
+  gap: 4px 8px;
   align-items: center;
   background: #F4F7FB;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding-block: 6px;
+  padding-block: 4px;
   padding-inline: 8px;
 }
 
@@ -1915,6 +1957,8 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 
 /* Perforated Fare & Action Stub Interior */
 .stub-score-header {
+  position: relative;
+  z-index: 18;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1923,18 +1967,50 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   min-width: 0;
 }
 
+.stub-score-header:hover,
+.stub-score-header:focus-within,
+.stub-score-header.has-open-inline-kpi {
+  z-index: 38;
+}
+
 .stub-ctos-badge {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
   background: var(--ink-flightdeck);
   color: #FFFFFF;
   padding-block: 3px;
   padding-inline: 9px;
   border-radius: var(--radius-sm);
+  border: 1px solid rgba(253, 230, 138, 0.28);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  cursor: help;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.stub-ctos-badge:hover,
+.stub-ctos-badge:focus-visible,
+.stub-ctos-badge:focus-within,
+.stub-ctos-badge.is-tooltip-open {
+  z-index: 39;
+  border-color: #FDE68A;
+  box-shadow: 0 3px 10px rgba(11, 31, 58, 0.22);
+}
+
+.stub-ctos-badge:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.stub-ctos-score-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  unicode-bidi: isolate;
 }
 
 .stub-ctos-num {
@@ -1946,6 +2022,66 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 .stub-ctos-max {
   font-size: var(--fs-tag);
   color: #BFD6F6;
+}
+
+.stub-ctos-info-cue {
+  color: #FDE68A;
+  opacity: 0.92;
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  line-height: 1;
+}
+
+.ctos-formula-line {
+  font-weight: 700;
+  color: var(--azure-elal);
+  padding-block-end: 3px;
+  border-block-end: 1px dashed var(--border-subtle);
+}
+
+.ctos-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ctos-breakdown-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ctos-row-label {
+  color: var(--ink-secondary);
+  font-weight: 600;
+  min-width: 0;
+}
+
+.ctos-row-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--ink-flightdeck);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ctos-row-mismatch {
+  font-weight: 700;
+  color: #8A4F04;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ctos-breakdown-penalty .ctos-row-val {
+  color: var(--danger-ink);
+}
+
+.ctos-no-climate-note {
+  color: var(--ink-muted);
+  font-style: italic;
+  padding-block-start: 2px;
 }
 
 .stub-strategy-tag {
@@ -2334,6 +2470,20 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   background: rgba(255, 255, 255, 0.16);
 }
 
+.m6-account-nav-badge {
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding-inline: 0.28rem;
+  margin-inline-start: 0.1rem;
+  font-size: 0.68rem;
+}
+
+.m6-account-nav-badge.is-unseen {
+  background: #10B981;
+  color: #062C3A;
+  font-weight: 800;
+}
+
 .header-account-dot {
   width: 8px;
   height: 8px;
@@ -2342,9 +2492,17 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   flex-shrink: 0;
 }
 
+/* The account address is never cut. Wherever it is shown it keeps a width cap, and an address longer than the cap
+   continues on a second line inside the account pill: two tight, evenly filled lines that still fit the 56px header. */
 .header-account-email {
   display: none;
   unicode-bidi: isolate;
+  max-width: 210px;
+  white-space: normal;
+  word-break: break-all;
+  text-wrap: balance;
+  text-align: center;
+  line-height: 1.1;
 }
 
 .header-account-short {
@@ -2362,6 +2520,8 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   inset-inline-end: 0;
   z-index: 65;
   width: min(352px, calc(100vw - 20px));
+  max-height: calc(100dvh - 76px);
+  overflow-y: auto;
   color: var(--ink-flightdeck);
   background: var(--surface-boarding);
   border-radius: var(--radius-md);
@@ -2535,6 +2695,120 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   font-size: var(--fs-label);
   font-weight: 700;
   cursor: pointer;
+}
+
+.auth-account-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 6px;
+  border-block-start: 1px dashed var(--border-strong);
+  border-block-end: 1px dashed var(--border-strong);
+}
+
+.auth-account-menu-item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 7px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-boarding);
+  color: var(--ink-flightdeck);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.auth-account-menu-item:hover,
+.auth-account-menu-item:focus-visible {
+  background: #F4F8FF;
+  border-color: var(--azure-border);
+  box-shadow: 0 2px 8px rgba(11, 31, 58, 0.08);
+}
+
+.auth-account-menu-item.active {
+  background: var(--azure-tint);
+  border-color: var(--azure-elal);
+  border-inline-start: 3px solid var(--azure-elal);
+}
+
+.auth-account-item-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.auth-account-item-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 0.95rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-recessed);
+}
+
+.auth-account-item-icon-fav {
+  background: #FFF1F2;
+  border-color: #FECDD3;
+  color: #E11D48;
+}
+
+.auth-account-item-icon-hunter {
+  background: var(--pine-tint);
+  border-color: var(--pine-border);
+  color: var(--pine-bridge);
+}
+
+.auth-account-item-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+}
+
+.auth-account-item-title {
+  font-family: var(--font-display);
+  font-size: var(--fs-label);
+  font-weight: 800;
+  color: var(--ink-flightdeck);
+  line-height: 1.2;
+}
+
+.auth-account-item-sub {
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 500;
+  color: var(--ink-secondary);
+  line-height: 1.25;
+}
+
+.auth-account-item-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.auth-account-item-arrow {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  line-height: 1;
+}
+
+html[dir="ltr"] .auth-account-item-arrow {
+  transform: rotate(180deg);
 }
 
 .auth-notif-toggle-label {
@@ -2966,7 +3240,7 @@ body.is-keyboard-open .profile-sheet-footer {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .bonus-direction-header {
@@ -3156,6 +3430,67 @@ body.is-keyboard-open .profile-sheet-footer {
   white-space: nowrap;
 }
 
+/* F5 (R1): Secondary meaningful alternative strategies after 6-tuple deduplication */
+.proposal-alt-strategies {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px 5px;
+  padding-block-start: 2px;
+  margin-block: -3px -1px;
+  border-block-start: 1px dashed var(--border-subtle);
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.proposal-alt-strategies::-webkit-scrollbar {
+  display: none;
+}
+
+.proposal-alt-strategies-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+
+.alt-strategies-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.alt-strategy-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px 5px;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border-radius: 5px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  border-inline-start: 2.5px solid var(--azure-elal);
+  color: var(--ink-flightdeck);
+  font-size: 0.72rem;
+  line-height: 1.2;
+}
+
+.alt-strategy-chip-title {
+  font-weight: 700;
+  color: var(--ink-flightdeck);
+}
+
 .stub-pax-summary:last-child {
   padding-block-end: 0;
   border-block-end: none;
@@ -3263,6 +3598,28 @@ body.is-keyboard-open .profile-sheet-footer {
   background: var(--pine-tint);
   border-color: var(--pine-border);
   color: var(--pine-bridge);
+}
+
+.stub-weather-score-mismatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 2px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #C2410C 0%, #EA580C 100%);
+  border: 1px solid #9A3412;
+  color: #FFFFFF;
+  box-shadow: 0 2px 6px rgba(194, 65, 12, 0.24);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.stub-weather-score-mismatch .kpi-info-cue {
+  color: #FFF7ED;
+  opacity: 0.94;
 }
 
 .stub-weather-meta {
@@ -3461,14 +3818,41 @@ body.is-keyboard-open .profile-sheet-footer {
 .stub-weather-card:hover > .kpi-tooltip,
 .stub-weather-card:focus-visible > .kpi-tooltip,
 .stub-weather-card:focus-within > .kpi-tooltip,
-.stub-weather-card.is-tooltip-open > .kpi-tooltip {
+.stub-weather-card.is-tooltip-open > .kpi-tooltip,
+.stub-ctos-badge:hover > .kpi-tooltip,
+.stub-ctos-badge:focus-visible > .kpi-tooltip,
+.stub-ctos-badge:focus-within > .kpi-tooltip,
+.stub-ctos-badge.is-tooltip-open > .kpi-tooltip {
   display: flex;
+}
+
+/* WCAG 1.4.13: Explicit Escape dismissal overrides :hover / :focus-within immediately */
+.kpi-cell.is-tooltip-dismissed > .kpi-tooltip,
+.stub-weather-card.is-tooltip-dismissed > .kpi-tooltip,
+.stub-ctos-badge.is-tooltip-dismissed > .kpi-tooltip {
+  display: none !important;
 }
 
 .stub-weather-card > .kpi-tooltip,
 .kpi-cell.is-tooltip-down > .kpi-tooltip {
   inset-block-start: calc(100% + 7px);
   inset-block-end: auto;
+}
+
+.stub-ctos-badge > .kpi-tooltip {
+  inset-block-start: calc(100% + 7px);
+  inset-block-end: auto;
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+  width: min(290px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  transform: translateX(var(--ctos-tip-shift-x, 0px));
+  z-index: 40;
+}
+
+.stub-ctos-badge.is-tooltip-up > .kpi-tooltip {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + 7px);
 }
 
 .kpi-tooltip-pills {
@@ -3840,6 +4224,107 @@ body.is-keyboard-open .profile-sheet-footer {
 /* Admin-Only Flight-Deck Bonus Sync Telemetry (Yearly 12-Period Horizon) */
 .admin-bonus-sync-slot {
   margin-block-end: 10px;
+  min-width: 0;
+}
+
+/* F6 (R2): Public Inventory Last-Updated Telemetry Strip & Stale Alert Banner */
+.inventory-freshness-bar[hidden] {
+  display: none;
+}
+
+.inventory-freshness-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 8px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  margin-block-end: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-body);
+  font-size: 0.74rem;
+  line-height: 1.28;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.inventory-freshness-bar.is-fresh {
+  background: var(--surface-boarding);
+  border-color: var(--border-subtle);
+  border-inline-start: 3.5px solid var(--pine-bridge);
+  color: var(--ink-secondary);
+}
+
+.inventory-freshness-bar.is-stale {
+  background: linear-gradient(135deg, var(--brass-tint) 0%, var(--danger-tint) 100%);
+  border-color: var(--brass-border);
+  border-inline-start: 4px solid var(--danger-ink);
+  color: var(--ink-flightdeck);
+  padding-block: 7px;
+  box-shadow: 0 3px 10px rgba(153, 27, 27, 0.08);
+}
+
+.freshness-primary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-width: 0;
+}
+
+.freshness-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--pine-bridge);
+  flex-shrink: 0;
+}
+
+.inventory-freshness-bar.is-stale .freshness-dot {
+  background: var(--danger-ink);
+}
+
+.freshness-badge-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 1px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  background: var(--danger-tint);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-ink);
+  font-family: var(--font-display);
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.freshness-label,
+.freshness-meta {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.freshness-ts {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--ink-flightdeck);
+  unicode-bidi: isolate;
+  white-space: nowrap;
+}
+
+.freshness-age {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.freshness-stale-note {
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  color: #7F1D1D;
   min-width: 0;
 }
 
@@ -5041,7 +5526,10 @@ body.is-keyboard-open .profile-sheet-footer {
 
 .handoff-slip-coverage {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
   padding-block: 5px;
   padding-inline: 10px;
   background: var(--surface-boarding);
@@ -5294,19 +5782,19 @@ body.is-keyboard-open .profile-sheet-footer {
 
 .booking-handoff-footer {
   flex-shrink: 0;
-  padding-block: 8px max(10px, env(safe-area-inset-bottom));
+  padding-block: 7px max(8px, env(safe-area-inset-bottom));
   padding-inline: 14px;
   background: var(--surface-boarding);
   border-block-start: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .handoff-cta-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -5318,8 +5806,8 @@ body.is-keyboard-open .profile-sheet-footer {
   gap: 6px;
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  padding-block: 7px;
+  min-height: 38px;
+  padding-block: 6px;
   padding-inline: 14px;
   border-radius: var(--radius-md);
   text-decoration: none;
@@ -5346,6 +5834,9 @@ body.is-keyboard-open .profile-sheet-footer {
 }
 
 .btn-handoff-secondary {
+  min-height: 34px;
+  padding-block: 5px;
+  font-size: var(--fs-label);
   background: var(--surface-recessed);
   border: 1px solid var(--border-strong);
   color: var(--ink-flightdeck);
@@ -5368,7 +5859,7 @@ body.is-keyboard-open .profile-sheet-footer {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: var(--control-h);
+  min-height: 30px;
   font-size: var(--fs-label);
   color: var(--ink-secondary);
   cursor: pointer;
@@ -5954,12 +6445,21 @@ body.is-keyboard-open .profile-sheet-footer {
   }
 
   .booking-handoff-footer {
-    padding-block: 12px 14px;
+    padding-block: 10px 12px;
+    gap: 6px;
+  }
+
+  .handoff-cta-group {
+    gap: 6px;
   }
 
   .btn-handoff-primary,
   .btn-handoff-secondary {
-    min-height: 40px;
+    min-height: 38px;
+  }
+
+  .booking-handoff-suppress-label {
+    min-height: var(--control-h);
   }
 }
 
@@ -5973,6 +6473,30 @@ body.is-keyboard-open .profile-sheet-footer {
     border-inline-start: 2px dashed var(--border-strong);
     padding-block: 13px;
     padding-inline: 14px;
+    gap: 7px;
+  }
+
+  .proposal-alt-strategies {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .bonus-direction-block {
+    gap: 6px;
+  }
+
+  .boarding-route-bar {
+    padding-block: 6px;
+    gap: 5px 8px;
+  }
+
+  .alt-strategies-chips {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+  }
+
+  .alt-strategy-chip {
+    white-space: normal;
   }
 
   .stub-score-header {
@@ -6055,7 +6579,9 @@ body.is-keyboard-open .profile-sheet-footer {
     flex: 0 0 auto;
     min-height: 38px;
     padding-block: 6px;
+    padding-inline: 10px;
     font-size: var(--fs-tag);
+    white-space: nowrap;
   }
 
   .bonus-direction-header {
@@ -6113,10 +6639,17 @@ body.is-keyboard-open .profile-sheet-footer {
 
   .desktop-zone-nav {
     display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    margin-inline-end: 0;
+    padding-inline-end: 10px;
+    border-inline-end: 1px solid rgba(255, 255, 255, 0.22);
   }
 
   .desktop-nav-btn {
-    padding-inline: 8px;
+    padding-inline: 9px;
     font-size: var(--fs-tag);
   }
 
@@ -6155,23 +6688,75 @@ body.is-keyboard-open .profile-sheet-footer {
     inset-block-start: 72px;
     inset-block-end: auto;
     max-height: calc(100dvh - 92px);
-    inset-inline: 20px;
+    inset-inline-start: auto;
+    inset-inline-end: 20px;
+    margin-inline: 0;
+    width: min(1240px, calc(100vw - 40px));
+    max-width: calc(100vw - 40px);
   }
 
   #zone-calendar.is-calendar-open[data-calendar-mode="workplace"] {
-    max-width: 960px;
+    width: min(920px, calc(100vw - 40px));
+    max-width: calc(100vw - 40px);
   }
 
   .admin-periods-grid {
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }
+
+  /* Compact desktop header. It is in force from 1024px until the 1280 block undoes it: emblem and wordmark only,
+     the short account label, tighter nav pills and counters. This keeps the whole header on one row, with no
+     sideways scroll, also while the header back-to-search nav of a dedicated workspace is showing. */
+  .app-header {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+
+  .header-brand {
+    flex: 0 0 auto;
+    min-width: 128px;
+    gap: 8px;
+  }
+
+  .brand-title-sep,
+  .brand-title-local {
+    display: none;
+  }
+
+  .header-account-email {
+    display: none;
+  }
+
+  .header-account-short {
+    display: inline;
+  }
+
+  .desktop-zone-nav {
+    gap: 4px;
+    padding-inline-end: 6px;
+  }
+
+  .desktop-zone-nav .desktop-nav-btn {
+    padding-inline: 7px;
+    font-size: 0.72rem;
+    gap: 0.25rem;
+  }
+
+  .desktop-zone-nav .m6-nav-badge {
+    min-width: 1.15rem;
+    height: 1.15rem;
+    padding-inline: 0.25rem;
+    margin-inline-start: 0.1rem;
+    font-size: 0.68rem;
+  }
+
+  .btn-header-auth {
+    padding-inline: 8px;
+    font-size: 0.72rem;
+  }
 }
 
 @media (min-width: 1180px) {
-  .brand-subtitle {
-    display: block;
-  }
-
   #zone-profile,
   #zone-profile.is-sheet-open {
     border-radius: var(--radius-lg);
@@ -6353,8 +6938,51 @@ body.is-keyboard-open .profile-sheet-footer {
 }
 
 @media (min-width: 1280px) {
+  /* From 1280px the compact header of the 1024 block is undone. Each value here restates what the base rules, the
+     640 and 1180 blocks and m6_features.css give these elements when no compact rule is in play. The account
+     button keeps its short label until the 1440 block, and that is what leaves the room for the tagline. */
   .app-header {
     padding-inline: 32px;
+    gap: 10px;
+  }
+
+  .header-brand {
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 10px;
+  }
+
+  .brand-title-sep,
+  .brand-title-local {
+    display: inline;
+  }
+
+  .brand-subtitle {
+    display: block;
+  }
+
+  .desktop-zone-nav {
+    gap: 6px;
+    padding-inline-end: 10px;
+  }
+
+  .desktop-zone-nav .desktop-nav-btn {
+    padding-inline: 11px;
+    font-size: var(--fs-label);
+    gap: 0.35rem;
+  }
+
+  .desktop-zone-nav .m6-nav-badge {
+    min-width: 1.3rem;
+    height: 1.3rem;
+    padding-inline: 0.32rem;
+    margin-inline-start: 0.2rem;
+    font-size: 0.72rem;
+  }
+
+  .btn-header-auth {
+    padding-inline: 10px;
+    font-size: var(--fs-label);
   }
 
   .dashboard-shell {
@@ -6383,6 +7011,16 @@ body.is-keyboard-open .profile-sheet-footer {
 @media (min-width: 1440px) {
   .app-header {
     padding-inline: 36px;
+  }
+
+  /* From 1440px the header has the room to name the signed-in account by its address (width cap and two-line
+     rule: see the base rule of the address). */
+  .header-account-email {
+    display: inline;
+  }
+
+  .header-account-short {
+    display: none;
   }
 
   .dashboard-shell {

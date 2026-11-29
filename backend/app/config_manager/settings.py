@@ -30,6 +30,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "base_url": "https://www.elal.com/rbddataclients/",
         "cache_ttl_seconds": 14400,
         "itinerary_cache_ttl_seconds": 21600,
+        "inventory_stale_threshold_hours": 36.0,
         "rate_limit_min_interval_sec": 2.0,
         "rate_limit_jitter_sec": [1.5, 3.5],
         "max_route_months_per_batch": 15,
@@ -47,6 +48,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "optimization_weights": {
         "ctos_calendar_weight": 0.55,
         "ctos_flight_weight": 0.45,
+        "ctos_any_calendar_weight": 0.45,
+        "ctos_any_flight_weight": 0.40,
+        "ctos_any_weather_weight": 0.15,
         "ctos_filtered_weather_weight": 0.35,
         "ctos_filtered_calendar_weight": 0.35,
         "ctos_filtered_flight_weight": 0.30,
@@ -124,8 +128,36 @@ def get_settings(config_path: Optional[str | Path] = None) -> dict[str, Any]:
             "GOOGLE_OAUTH_ALLOWED_DOMAINS", "gmail.com,googlemail.com"
         ),
         "SESSION_TTL_SECONDS": os.environ.get("SESSION_TTL_SECONDS", "1209600"),
+        "INVENTORY_STALE_THRESHOLD_HOURS": os.environ.get(
+            "INVENTORY_STALE_THRESHOLD_HOURS", ""
+        ),
     }
     return settings
+
+
+def resolve_inventory_stale_threshold_hours(
+    settings: Optional[dict[str, Any]] = None,
+) -> float:
+    """Resolve public inventory staleness threshold in hours (env > config > 36.0)."""
+    raw_env = os.environ.get("INVENTORY_STALE_THRESHOLD_HOURS")
+    if raw_env is not None and str(raw_env).strip() != "":
+        try:
+            val = float(str(raw_env).strip())
+            if val > 0.0 and val == val and val != float("inf"):
+                return val
+        except ValueError:
+            pass
+    cfg = settings if isinstance(settings, dict) else get_settings()
+    raw_cfg = (cfg.get("elal_rbd_client") or {}).get(
+        "inventory_stale_threshold_hours", 36.0
+    )
+    try:
+        val = float(raw_cfg)
+        if val > 0.0 and val == val and val != float("inf"):
+            return val
+    except (TypeError, ValueError):
+        pass
+    return 36.0
 
 
 @dataclass
@@ -161,6 +193,10 @@ class AppSettings:
     @property
     def itinerary_cache_ttl_seconds(self) -> int:
         return int(self.raw.get("elal_rbd_client", {}).get("itinerary_cache_ttl_seconds", 21600))
+
+    @property
+    def inventory_stale_threshold_hours(self) -> float:
+        return resolve_inventory_stale_threshold_hours(self.raw)
 
     @property
     def optimization_weights(self) -> dict[str, float]:

@@ -26,7 +26,8 @@ _FIND_FAVORITES_NAV_JS = r"""
 (() => {
   const byId = document.querySelector('#btn-open-favorites, #btn-nav-favorites, #btn-open-dossier');
   if (byId && window.__fvpTest.vis(byId)) return byId;
-  const btns = Array.from(document.querySelectorAll('header button, nav button, header a, nav a'));
+  const btns = Array.from(document.querySelectorAll('#app-header button, #app-header a, #mobile-thumb-dock button'))
+    .filter((el) => !el.matches('#btn-header-auth, #btn-header-account, #btn-header-signout, #header-brand'));
   return btns.find((el) => window.__fvpTest.vis(el) && /(מועדפים|שמורים|Favorites|Shortlist)/i.test(el.textContent || '')) || null;
 })()
 """
@@ -35,7 +36,8 @@ _FIND_HUNTER_NAV_JS = r"""
 (() => {
   const byId = document.querySelector('#btn-open-hunter, #btn-nav-hunter, #btn-open-alerts, #btn-open-dossier');
   if (byId && window.__fvpTest.vis(byId)) return byId;
-  const btns = Array.from(document.querySelectorAll('header button, nav button, header a, nav a'));
+  const btns = Array.from(document.querySelectorAll('#app-header button, #app-header a, #mobile-thumb-dock button'))
+    .filter((el) => !el.matches('#btn-header-auth, #btn-header-account, #btn-header-signout, #header-brand'));
   return btns.find((el) => window.__fvpTest.vis(el) && /(צייד|התראות|Hunter|Alerts)/i.test(el.textContent || '')) || null;
 })()
 """
@@ -85,6 +87,14 @@ def _wait_spa_boot(browser: ChromeCDPSession, expected_email: str | None = None)
 
 
 def _open_favorites_view(browser: ChromeCDPSession) -> None:
+    if not browser.eval(f"Boolean(({_FIND_FAVORITES_NAV_JS}))"):
+        if browser.vis("#btn-header-account"):
+            browser.real_click("#btn-header-account", after_ms=220)
+            browser.wait_until(
+                "window.__fvpTest.vis('#header-auth-popover') && window.__fvpTest.vis('#btn-open-favorites')",
+                "account dropdown Favorites item visible",
+                timeout_ms=6000,
+            )
     browser.real_click_element_js(_FIND_FAVORITES_NAV_JS, what="Favorites nav button", after_ms=450)
     # If a tabbed container opened, ensure the Favorites tab is selected
     browser.eval(
@@ -106,6 +116,14 @@ def _open_favorites_view(browser: ChromeCDPSession) -> None:
 
 
 def _open_hunter_view(browser: ChromeCDPSession) -> None:
+    if not browser.eval(f"Boolean(({_FIND_HUNTER_NAV_JS}))"):
+        if browser.vis("#btn-header-account"):
+            browser.real_click("#btn-header-account", after_ms=220)
+            browser.wait_until(
+                "window.__fvpTest.vis('#header-auth-popover') && window.__fvpTest.vis('#btn-open-hunter')",
+                "account dropdown Seat Hunter item visible",
+                timeout_ms=6000,
+            )
     browser.real_click_element_js(_FIND_HUNTER_NAV_JS, what="Bonus-Seat Hunter nav button", after_ms=450)
     browser.eval(
         r"""
@@ -1041,8 +1059,8 @@ def test_s7_calendar_popup_visible_over_favorites_and_hunter() -> None:
             assert fav_cal["topInsideCal"] and fav_cal["w"] > 600 and fav_cal["h"] > 300, fav_cal
             browser.capture_screenshot("s7_calendar_over_favorites")
 
-            # 2. Switch directly to Seat Hunter -> calendar closes cleanly -> re-open over Seat Hunter
-            browser.real_click("#btn-open-hunter", after_ms=300)
+            # 2. Switch directly to Seat Hunter via account dropdown -> calendar closes cleanly -> re-open over Seat Hunter
+            _open_hunter_view(browser)
             assert not browser.eval(
                 "document.getElementById('zone-calendar').classList.contains('is-calendar-open')"
             )

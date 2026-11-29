@@ -767,6 +767,19 @@
       }
     }
 
+    const acctBadge = document.getElementById('m6-account-nav-badge');
+    if (acctBadge) {
+      if (unseenCnt > 0) {
+        acctBadge.textContent = String(unseenCnt);
+        acctBadge.classList.add('is-unseen');
+        acctBadge.removeAttribute('hidden');
+      } else {
+        acctBadge.textContent = '0';
+        acctBadge.classList.remove('is-unseen');
+        acctBadge.setAttribute('hidden', '');
+      }
+    }
+
     const mobBadge = document.getElementById('m6-mobile-dossier-badge');
     if (mobBadge) {
       const mobVal = unseenCnt > 0 ? unseenCnt : favCnt + activeCnt;
@@ -781,8 +794,16 @@
     const favBtn = document.getElementById('btn-open-favorites');
     const huntBtn = document.getElementById('btn-open-hunter');
     const mobBtn = document.getElementById('btn-mobile-dock-dossier');
-    if (favBtn) favBtn.classList.toggle('active', m6State.dedicatedView === 'favorites');
-    if (huntBtn) huntBtn.classList.toggle('active', m6State.dedicatedView === 'hunter');
+    if (favBtn) {
+      const isFav = m6State.dedicatedView === 'favorites';
+      favBtn.classList.toggle('active', isFav);
+      favBtn.setAttribute('aria-current', isFav ? 'page' : 'false');
+    }
+    if (huntBtn) {
+      const isHunt = m6State.dedicatedView === 'hunter';
+      huntBtn.classList.toggle('active', isHunt);
+      huntBtn.setAttribute('aria-current', isHunt ? 'page' : 'false');
+    }
     if (mobBtn) {
       const isWs = m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter';
       mobBtn.classList.toggle('active', isWs);
@@ -1271,8 +1292,10 @@
     return `
       <header class="m6-workspace-topbar">
         <div class="m6-workspace-topbar-start">
-          <button type="button" class="m6-btn-secondary" id="m6-btn-back-to-search">
-            ${he ? '→ חזרה לחיפוש' : '← Back to Search'}
+          <button type="button" class="m6-btn-back-search" id="m6-btn-back-to-search">
+            <span class="m6-back-arrow" aria-hidden="true">${he ? '→' : '←'}</span>
+            <span class="m6-back-icon" aria-hidden="true">🔍</span>
+            <span>${he ? 'חזרה לחיפוש' : 'Back to Search'}</span>
           </button>
           <div class="m6-seg-tabs" role="tablist" aria-label="${he ? 'בחירת תצוגה' : 'Workspace view'}">
             <button type="button" role="tab" aria-selected="${activeTab === 'favorites' ? 'true' : 'false'}" class="m6-seg-tab ${activeTab === 'favorites' ? 'is-active' : ''}" data-ws-tab="favorites">
@@ -2056,9 +2079,9 @@
         }
         const directUrl = m.google_flights_url || m.booking_url || '';
         const bookBtnHtml = normProposal
-          ? `<button type="button" class="m6-btn-primary m6-btn-pine m6-btn-compact m6-match-book-btn" data-match-key="${esc(matchKey)}">✈️ ${he ? 'להזמנה באל על' : 'Book on EL AL'}</button>`
+          ? `<button type="button" class="m6-btn-primary m6-btn-pine m6-btn-compact m6-match-book-btn" data-match-key="${esc(matchKey)}">✈️ ${he ? 'המשך להזמנה' : 'Continue to Booking'}</button>`
           : directUrl
-            ? `<a class="m6-btn-primary m6-btn-pine m6-btn-compact" href="${esc(directUrl)}" target="_blank" rel="noopener noreferrer">✈️ ${he ? 'להזמנה באל על ↗' : 'Book on EL AL ↗'}</a>`
+            ? `<a class="m6-btn-primary m6-btn-pine m6-btn-compact" href="${esc(directUrl)}" target="_blank" rel="noopener noreferrer">✈️ ${he ? 'המשך להזמנה ↗' : 'Continue to Booking ↗'}</a>`
             : '';
         const saveFavBtnHtml = m.proposal
           ? `<button type="button" class="m6-btn-secondary m6-btn-compact m6-match-save-fav" data-alert-id="${esc(al.id)}" data-match-idx="${idx}">♥ ${he ? 'שמירה למועדפים' : 'Save to Favorites'}</button>`
@@ -3348,10 +3371,34 @@
     navigateToUrl('/');
   }
 
+  function handleBrandReturnToSearch() {
+    closeOverlay();
+    const b = bridge();
+    if (b && typeof b.closeAllOverlaysForHome === 'function') {
+      b.closeAllOverlaysForHome();
+    } else {
+      const calEl = document.getElementById('zone-calendar');
+      const calCloseBtn = document.getElementById('btn-close-calendar');
+      if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
+        calCloseBtn.click();
+      }
+    }
+    if (m6State.dedicatedView) {
+      closeDedicatedWorkspace();
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function bindGlobalUi() {
     document.addEventListener('click', (ev) => {
       const target = ev.target;
       if (!target || typeof target.closest !== 'function') return;
+
+      if (target.closest('#header-brand')) {
+        ev.preventDefault();
+        handleBrandReturnToSearch();
+        return;
+      }
 
       if (target.closest('[data-m6-close="1"]')) {
         closeOverlay();
@@ -3382,6 +3429,10 @@
         if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
           calCloseBtn.click();
         }
+        const b = bridge();
+        if (b && typeof b.setAuthPopoverOpen === 'function') {
+          b.setAuthPopoverOpen(false, { restoreFocus: false });
+        }
         openFavoritesView();
         return;
       }
@@ -3392,6 +3443,10 @@
         const calCloseBtn = document.getElementById('btn-close-calendar');
         if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
           calCloseBtn.click();
+        }
+        const b = bridge();
+        if (b && typeof b.setAuthPopoverOpen === 'function') {
+          b.setAuthPopoverOpen(false, { restoreFocus: false });
         }
         openHunterView();
         return;
@@ -3422,6 +3477,16 @@
     });
 
     document.addEventListener('keydown', (ev) => {
+      if (
+        (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') &&
+        ev.target &&
+        typeof ev.target.closest === 'function' &&
+        ev.target.closest('#header-brand')
+      ) {
+        ev.preventDefault();
+        handleBrandReturnToSearch();
+        return;
+      }
       if (ev.key === 'Escape') {
         const ov = document.getElementById('m6-overlay-root');
         if (ov && ov.innerHTML) {

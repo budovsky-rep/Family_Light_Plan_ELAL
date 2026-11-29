@@ -478,6 +478,11 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
 
     def test_strategy_2_split_cabin_bonus_on_same_flight_f23(self) -> None:
         """7. Verify `F23` `SPLIT_CABIN_BONUS` across multiple cabins on the exact same flight."""
+        # For a 4-pax family on FCO (2x Economy + 2x Premium = 4 confirmed seats),
+        # FULL_BONUS_SAME_CABIN requires 2+ verification while SPLIT_CABIN_BONUS eliminates it,
+        # so SPLIT_CABIN_BONUS is surfaced in alternative_strategies on the single deduped card.
+        family_4 = copy.deepcopy(self.default_profile)
+        family_4.children = family_4.children[:2]
         proposals = self.planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
@@ -487,24 +492,56 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                 "specific_return_date": "2027-04-18",
                 "flex_days_plus_minus": 0,
             },
-            profile=self.default_profile,
+            profile=family_4,
         )
-        split_props = [
-            p for p in proposals if p.itinerary.fulfillment_strategy == "SPLIT_CABIN_BONUS"
+        self.assertEqual(len(proposals), 1)
+        winner = proposals[0]
+        self.assertEqual(winner.itinerary.fulfillment_strategy, "FULL_BONUS_SAME_CABIN")
+        self.assertTrue(winner.itinerary.requires_two_plus_seat_verification)
+        split_alts = [
+            a
+            for a in winner.alternative_strategies
+            if a["fulfillment_strategy"] == "SPLIT_CABIN_BONUS"
         ]
-        self.assertGreaterEqual(len(split_props), 1)
-        sp = split_props[0]
-        sp_dict = sp.itinerary.to_dict()
+        self.assertEqual(len(split_alts), 1)
+        alt = split_alts[0]
         for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
-            self.assertNotIn(removed_key, sp_dict)
-        self.assertEqual(sp.itinerary.seated_passengers_count, 5)
-        self.assertEqual(sp.itinerary.bonus_tickets_count, 5)
-        self.assertEqual(sp.itinerary.cash_tickets_count, 0)
-        self.assertEqual(sp.itinerary.primary_cabin, "ECONOMY")
-        # The cheapest ticket of a split-cabin result is an Economy round trip (15,000 each way)
-        self.assertEqual(sp.itinerary.min_points_per_bonus_ticket, 30000)
-        self.assertEqual(sp.itinerary.min_points_basis, "ROUND_TRIP")
-        self.assertEqual(sp.itinerary.bonus_direction_coverage, "BOTH_DIRECTIONS")
+            self.assertNotIn(removed_key, alt)
+        self.assertEqual(alt["bonus_tickets_count"], 4)
+        self.assertEqual(alt["cash_tickets_count"], 0)
+        self.assertEqual(alt["primary_cabin"], "ECONOMY")
+        self.assertEqual(alt["min_points_per_bonus_ticket"], 30000)
+        self.assertEqual(alt["min_points_basis"], "ROUND_TRIP")
+        self.assertFalse(alt["requires_two_plus_seat_verification"])
+
+        # Also verify the full SPLIT_CABIN_BONUS allocation directly at engine level
+        fco_out = self.elal_adapter.get_award_availability(
+            destinations=["FCO"],
+            start_date=date(2027, 4, 11),
+            end_date=date(2027, 4, 11),
+            direction="OUTBOUND",
+        )[0]
+        fco_in = self.elal_adapter.get_award_availability(
+            destinations=["FCO"],
+            start_date=date(2027, 4, 18),
+            end_date=date(2027, 4, 18),
+            direction="INBOUND",
+        )[0]
+        engine = MultiClubWalletAllocationEngine()
+        split_alloc = engine.allocate_family_tickets(
+            self.default_profile, fco_out, fco_in, 590.0, "SPLIT_CABIN_BONUS"
+        )
+        self.assertIsNotNone(split_alloc)
+        assert split_alloc is not None
+        for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
+            self.assertNotIn(removed_key, split_alloc)
+        self.assertEqual(split_alloc["seated_passengers_count"], 5)
+        self.assertEqual(split_alloc["bonus_tickets_count"], 5)
+        self.assertEqual(split_alloc["cash_tickets_count"], 0)
+        self.assertEqual(split_alloc["primary_cabin"], "ECONOMY")
+        self.assertEqual(split_alloc["min_points_per_bonus_ticket"], 30000)
+        self.assertEqual(split_alloc["min_points_basis"], "ROUND_TRIP")
+        self.assertEqual(split_alloc["bonus_direction_coverage"], "BOTH_DIRECTIONS")
 
     def test_syn_01_strategy_3_hybrid_bonus_plus_cash_rome_ly381_ly384_f24(self) -> None:
         """8. Verify `F24` & `TEST-SYN-01` canonical Rome `LY381`/`LY384` `HYBRID_BONUS_PLUS_CASH` seat composition."""
@@ -520,20 +557,10 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             },
             profile=self.default_profile,
         )
-        hybrid_props = [
-            p
-            for p in proposals
-            if p.itinerary.fulfillment_strategy == "HYBRID_BONUS_PLUS_CASH"
-        ]
-        self.assertGreaterEqual(len(hybrid_props), 1)
-        rome_hybrid = hybrid_props[0].itinerary
-        self.assertEqual(rome_hybrid.outbound_legs[0].flight_number, "LY381")
-        self.assertEqual(rome_hybrid.inbound_legs[0].flight_number, "LY384")
-        # 4 confirmed round-trip bonus seats (2x Economy + 2x Premium) for 5 seated passengers:
-        # 4 bonus tickets + 1 commercial ticket, decided by the seats and not by the balance.
-        self.assertEqual(rome_hybrid.seated_passengers_count, 5)
-        self.assertEqual(rome_hybrid.bonus_tickets_count, 4)
-        self.assertEqual(rome_hybrid.cash_tickets_count, 1)
+        self.assertEqual(len(proposals), 1)
+        winner = proposals[0]
+        self.assertEqual(winner.itinerary.outbound_legs[0].flight_number, "LY381")
+        self.assertEqual(winner.itinerary.inbound_legs[0].flight_number, "LY384")
         fco_out = self.elal_adapter.get_award_availability(
             destinations=["FCO"],
             start_date=date(2027, 4, 11),
@@ -552,23 +579,52 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         expected_in = (
             fco_in.economy_award_seats + fco_in.premium_award_seats + fco_in.business_award_seats
         )
-        self.assertEqual(rome_hybrid.outbound_bonus_seats, expected_out)
-        self.assertEqual(rome_hybrid.inbound_bonus_seats, expected_in)
-        self.assertTrue(rome_hybrid.outbound_bonus_seats_is_two_plus)
-        self.assertEqual(rome_hybrid.bonus_direction_coverage, "BOTH_DIRECTIONS")
-        self.assertEqual(
-            rome_hybrid.min_points_per_bonus_ticket,
-            fco_out.economy_points_per_pax + fco_in.economy_points_per_pax,
-        )
-        self.assertEqual(rome_hybrid.min_points_basis, "ROUND_TRIP")
+        self.assertEqual(winner.itinerary.outbound_bonus_seats, expected_out)
+        self.assertEqual(winner.itinerary.inbound_bonus_seats, expected_in)
+        self.assertTrue(winner.itinerary.outbound_bonus_seats_is_two_plus)
+        self.assertEqual(winner.itinerary.bonus_direction_coverage, "BOTH_DIRECTIONS")
         self.assertAlmostEqual(
-            hybrid_props[0].flight_bonus_value_score,
+            winner.flight_bonus_value_score,
             _seat_score(expected_out, expected_in, 5),
             places=1,
         )
-        hybrid_dict = rome_hybrid.to_dict()
+        # HYBRID_BONUS_PLUS_CASH appears in alternative_strategies (eliminates 2+ verification)
+        hybrid_alts = [
+            a
+            for a in winner.alternative_strategies
+            if a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+        ]
+        self.assertEqual(len(hybrid_alts), 1)
+        self.assertEqual(hybrid_alts[0]["bonus_tickets_count"], 4)
+        self.assertEqual(hybrid_alts[0]["cash_tickets_count"], 1)
+        self.assertFalse(hybrid_alts[0]["requires_two_plus_seat_verification"])
+        self.assertEqual(
+            hybrid_alts[0]["min_points_per_bonus_ticket"],
+            fco_out.economy_points_per_pax + fco_in.economy_points_per_pax,
+        )
+        self.assertEqual(hybrid_alts[0]["min_points_basis"], "ROUND_TRIP")
+
+        # Engine-level verification of full HYBRID_BONUS_PLUS_CASH seat composition
+        engine = MultiClubWalletAllocationEngine()
+        rome_hybrid = engine.allocate_family_tickets(
+            self.default_profile, fco_out, fco_in, 590.0, "HYBRID_BONUS_PLUS_CASH"
+        )
+        self.assertIsNotNone(rome_hybrid)
+        assert rome_hybrid is not None
+        self.assertEqual(rome_hybrid["seated_passengers_count"], 5)
+        self.assertEqual(rome_hybrid["bonus_tickets_count"], 4)
+        self.assertEqual(rome_hybrid["cash_tickets_count"], 1)
+        self.assertEqual(rome_hybrid["outbound_bonus_seats"], expected_out)
+        self.assertEqual(rome_hybrid["inbound_bonus_seats"], expected_in)
+        self.assertTrue(rome_hybrid["outbound_bonus_seats_is_two_plus"])
+        self.assertEqual(rome_hybrid["bonus_direction_coverage"], "BOTH_DIRECTIONS")
+        self.assertEqual(
+            rome_hybrid["min_points_per_bonus_ticket"],
+            fco_out.economy_points_per_pax + fco_in.economy_points_per_pax,
+        )
+        self.assertEqual(rome_hybrid["min_points_basis"], "ROUND_TRIP")
         for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
-            self.assertNotIn(removed_key, hybrid_dict)
+            self.assertNotIn(removed_key, rome_hybrid)
 
     def test_adult_child_pnr_safety_pairing_under_age_12_f24_f27(self) -> None:
         """9. Verify `F24` & `F27` adult-child PNR safety pairing so no child `<12` is isolated on a PNR."""
@@ -611,18 +667,42 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             },
             profile=young_family,
         )
-        hybrid_props = [
-            p for p in proposals if p.itinerary.fulfillment_strategy == "HYBRID_BONUS_PLUS_CASH"
+        self.assertEqual(len(proposals), 1)
+        hybrid_alts = [
+            a
+            for a in proposals[0].alternative_strategies
+            if a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
         ]
-        self.assertGreaterEqual(len(hybrid_props), 1)
-        for prop in hybrid_props:
-            self.assertEqual(prop.itinerary.seated_passengers_count, 5)
-            self.assertGreaterEqual(prop.itinerary.bonus_tickets_count, 1)
-            self.assertGreaterEqual(prop.itinerary.cash_tickets_count, 1)
-            self.assertEqual(
-                prop.itinerary.bonus_tickets_count + prop.itinerary.cash_tickets_count,
-                5,
-            )
+        self.assertEqual(len(hybrid_alts), 1)
+        self.assertGreaterEqual(hybrid_alts[0]["bonus_tickets_count"], 1)
+        self.assertGreaterEqual(hybrid_alts[0]["cash_tickets_count"], 1)
+        self.assertEqual(
+            hybrid_alts[0]["bonus_tickets_count"] + hybrid_alts[0]["cash_tickets_count"],
+            5,
+        )
+
+        fco_out = self.elal_adapter.get_award_availability(
+            destinations=["FCO"],
+            start_date=date(2027, 4, 11),
+            end_date=date(2027, 4, 11),
+            direction="OUTBOUND",
+        )[0]
+        fco_in = self.elal_adapter.get_award_availability(
+            destinations=["FCO"],
+            start_date=date(2027, 4, 18),
+            end_date=date(2027, 4, 18),
+            direction="INBOUND",
+        )[0]
+        engine = MultiClubWalletAllocationEngine()
+        yf_alloc = engine.allocate_family_tickets(
+            young_family, fco_out, fco_in, 590.0, "HYBRID_BONUS_PLUS_CASH"
+        )
+        self.assertIsNotNone(yf_alloc)
+        assert yf_alloc is not None
+        self.assertEqual(yf_alloc["seated_passengers_count"], 5)
+        self.assertEqual(
+            yf_alloc["bonus_tickets_count"] + yf_alloc["cash_tickets_count"], 5
+        )
 
         # Single adult + 3 children under 12 cannot split across separate bonus + cash PNRs
         single_parent_young = copy.deepcopy(young_family)
@@ -643,6 +723,18 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             p for p in sp_proposals if p.itinerary.fulfillment_strategy == "HYBRID_BONUS_PLUS_CASH"
         ]
         self.assertEqual(len(sp_hybrids), 0)
+        for p in sp_proposals:
+            self.assertFalse(
+                any(
+                    a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+                    for a in p.alternative_strategies
+                )
+            )
+        self.assertIsNone(
+            engine.allocate_family_tickets(
+                single_parent_young, fco_out, fco_in, 590.0, "HYBRID_BONUS_PLUS_CASH"
+            )
+        )
 
     def test_strategy_4_one_way_bonus_one_way_cash_and_open_jaw_mxp_fco_f25(self) -> None:
         """10. Verify `F25` `ONE_WAY_BONUS_ONE_WAY_CASH` (asymmetric ATH & Open-Jaw `MXP`/`FCO`)."""
@@ -691,8 +783,9 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         )
 
     def test_strategy_5_cash_and_points_fallback_carries_no_points_figure_f26(self) -> None:
-        """11. Verify `F26` `CASH_AND_POINTS`: returned for a household with points, without any points or price figure."""
-        lhr_proposals = self.planner.search_vacations(
+        """11. Verify `F26` `CASH_AND_POINTS`: suppressed when classic bonus wins, promoted below minimum."""
+        # Full balance: classic bonus wins and CASH_AND_POINTS is deduplicated away
+        lhr_full = self.planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
                 "airline_selection_mode": "EL_AL_ONLY",
@@ -703,10 +796,29 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             },
             profile=self.default_profile,
         )
+        self.assertEqual(len(lhr_full), 1)
+        self.assertEqual(lhr_full[0].itinerary.fulfillment_strategy, "FULL_BONUS_SAME_CABIN")
+        self.assertFalse(
+            any(a["fulfillment_strategy"] == "CASH_AND_POINTS" for a in lhr_full[0].alternative_strategies)
+        )
+
+        # Below 1 classic award ticket minimum: CASH_AND_POINTS is promoted as sole winner
+        lhr_proposals = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["LHR"],
+                "specific_departure_date": "2027-07-15",
+                "specific_return_date": "2027-07-22",
+                "flex_days_plus_minus": 0,
+                "matmid_points_balance": 20000,
+            },
+            profile=self.default_profile,
+        )
         cp_props = [
             p for p in lhr_proposals if p.itinerary.fulfillment_strategy == "CASH_AND_POINTS"
         ]
-        self.assertGreaterEqual(len(cp_props), 1)
+        self.assertEqual(len(cp_props), 1)
         cp = cp_props[0]
         # The points-plus-money result carries no points figure and no price wording
         self.assertIsNone(cp.itinerary.min_points_per_bonus_ticket)
@@ -771,8 +883,8 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         self.assertEqual(no_points_zero_seat_cp["fulfillment_strategy"], "CASH_AND_POINTS")
         self.assertEqual(no_points_zero_seat_cp["bonus_direction_coverage"], "NONE")
         self.assertIsNone(no_points_zero_seat_cp["min_points_per_bonus_ticket"])
-        # Search level: the same household, real seeded seats. The points-plus-money result
-        # is returned next to the other bonus results, with bonus seats in some direction.
+        # Search level: with balance 0 (not entered), FULL_BONUS_SAME_CABIN wins without duplicate
+        # CASH_AND_POINTS; with balance 1 (below 1-ticket min), CASH_AND_POINTS wins cleanly.
         no_points_lhr = self.planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
@@ -784,15 +896,24 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             },
             profile=no_points_profile,
         )
-        no_points_cp = [
-            p
-            for p in no_points_lhr
-            if p.itinerary.fulfillment_strategy == "CASH_AND_POINTS"
-        ]
-        self.assertGreaterEqual(len(no_points_cp), 1)
-        for p in no_points_cp:
-            self.assertNotEqual(p.itinerary.bonus_direction_coverage, "NONE")
-            self.assertIsNone(p.itinerary.min_points_per_bonus_ticket)
+        self.assertEqual(len(no_points_lhr), 1)
+        self.assertEqual(no_points_lhr[0].itinerary.fulfillment_strategy, "FULL_BONUS_SAME_CABIN")
+        low_points_lhr = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["LHR"],
+                "specific_departure_date": "2027-07-15",
+                "specific_return_date": "2027-07-22",
+                "flex_days_plus_minus": 0,
+                "matmid_points_balance": 1,
+            },
+            profile=no_points_profile,
+        )
+        self.assertEqual(len(low_points_lhr), 1)
+        self.assertEqual(low_points_lhr[0].itinerary.fulfillment_strategy, "CASH_AND_POINTS")
+        self.assertNotEqual(low_points_lhr[0].itinerary.bonus_direction_coverage, "NONE")
+        self.assertIsNone(low_points_lhr[0].itinerary.min_points_per_bonus_ticket)
 
     def test_strategy_6_multi_club_per_passenger_split_unpooled_vs_pooled_f27(self) -> None:
         """12. Verify `F27` `MultiClubWalletAllocationEngine` un-pooled vs pooled and all 10 `LoyaltyProgramCode`s."""
@@ -892,15 +1013,17 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             },
             profile=self.default_profile,
         )
-        mc_props = [
-            p
-            for p in multi_proposals
-            if p.itinerary.fulfillment_strategy == "MULTI_CLUB_PER_PASSENGER_SPLIT"
+        self.assertEqual(len(multi_proposals), 1)
+        mc_alts = [
+            a
+            for a in multi_proposals[0].alternative_strategies
+            if a["fulfillment_strategy"] == "MULTI_CLUB_PER_PASSENGER_SPLIT"
         ]
-        self.assertGreaterEqual(len(mc_props), 1)
-        self.assertGreaterEqual(mc_props[0].itinerary.bonus_tickets_count, 1)
-        self.assertEqual(mc_props[0].itinerary.min_points_basis, "ROUND_TRIP")
-        self.assertNotIn("points_used_by_wallet", mc_props[0].itinerary.to_dict())
+        self.assertEqual(len(mc_alts), 1)
+        self.assertGreaterEqual(mc_alts[0]["bonus_tickets_count"], 1)
+        self.assertEqual(mc_alts[0]["min_points_basis"], "ROUND_TRIP")
+        self.assertNotIn("points_used_by_wallet", mc_alts[0])
+        self.assertNotIn("points_used_by_wallet", multi_proposals[0].itinerary.to_dict())
 
     def test_search_vacations_all_6_mode_combinations_and_sqlite_persistence_f28(self) -> None:
         """13. Verify `F17`-`F28` `search_vacations` across active 2x2 mode combinations and SQLite persistence."""
@@ -966,11 +1089,19 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             self.assertEqual(ctos_values, sorted(ctos_values, reverse=True))
             for p in proposals:
                 expected_ctos = round(
-                    0.55 * p.holiday_alignment_score + 0.45 * p.flight_bonus_value_score,
+                    0.45 * p.holiday_alignment_score
+                    + 0.40 * p.flight_bonus_value_score
+                    + 0.15 * p.weather_suitability_score,
                     1,
                 )
                 self.assertAlmostEqual(
                     p.combined_trip_optimization_score, expected_ctos, places=1
+                )
+                self.assertEqual(p.ctos_breakdown["mode"], "ANY_WITH_CLIMATE")
+                self.assertAlmostEqual(
+                    p.ctos_breakdown["total_score"],
+                    p.combined_trip_optimization_score,
+                    places=1,
                 )
                 self.assertGreaterEqual(p.combined_trip_optimization_score, 0.0)
                 self.assertLessEqual(p.combined_trip_optimization_score, 100.0)
@@ -1170,12 +1301,12 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                 p.combined_trip_optimization_score, expected_typed_ctos, places=1
             )
 
-        # (b) HARD_THRESHOLD filters out non-beach destinations (VIE/LHR) when ATH/LCA have >= 3 proposals
+        # (b) HARD_THRESHOLD filters out non-beach destinations (VIE) when 3 distinct beach destinations pass
         hard_props = self.planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
                 "airline_selection_mode": "EL_AL_ONLY",
-                "destination_iatas": ["ATH", "LCA", "VIE"],
+                "destination_iatas": ["ATH", "LCA", "BCN", "VIE"],
                 "specific_departure_date": "2027-07-15",
                 "specific_return_date": "2027-07-22",
                 "flex_days_plus_minus": 0,
@@ -2285,23 +2416,40 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                     for p in proposals
                     if p["itinerary"]["fulfillment_strategy"] == "FULL_BONUS_SAME_CABIN"
                 ]
-                # Balance 0 = "not entered": bonus results are shown. Balance 30,000 covers one
-                # ticket (not all five) and still returns the all-bonus result.
+                # R1 dedup: classic bonus wins and CASH_AND_POINTS is not duplicated alongside it.
+                self.assertEqual(len(proposals), 1, f"balance={bal}")
                 self.assertEqual(len(full_bonus), 1, f"balance={bal}")
                 self.assertEqual(full_bonus[0]["bonus_tickets_count"], 5)
                 self.assertEqual(full_bonus[0]["min_points_per_bonus_ticket"], 30000)
                 self.assertEqual(full_bonus[0]["min_points_basis"], "ROUND_TRIP")
-                # Points-plus-money does not depend on the wallet either (ruling J2): it is
-                # returned for balance 0 as for any other balance, and never has a points figure.
-                cash_and_points = [
-                    p["itinerary"]
-                    for p in proposals
-                    if p["itinerary"]["fulfillment_strategy"] == "CASH_AND_POINTS"
-                ]
-                self.assertGreaterEqual(len(cash_and_points), 1, f"balance={bal}")
-                for cp_itin in cash_and_points:
-                    self.assertIsNone(cp_itin["min_points_per_bonus_ticket"])
-                    self.assertIsNone(cp_itin["min_points_basis"])
+                self.assertFalse(
+                    any(
+                        a["fulfillment_strategy"] == "CASH_AND_POINTS"
+                        for a in proposals[0].get("alternative_strategies", [])
+                    ),
+                    f"balance={bal}",
+                )
+
+            # Below 1-ticket minimum (29,999 < 30,000): CASH_AND_POINTS is promoted as sole winner
+            resp_below = client.post(
+                "/api/v1/vacations/search",
+                json={
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "specific_departure_date": "2027-04-11",
+                    "specific_return_date": "2027-04-18",
+                    "flex_days_plus_minus": 0,
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "enabled_loyalty_programs": ["ELAL_MATMID"],
+                    "destination_iatas": ["FCO"],
+                    "matmid_points_balance": 29999,
+                },
+            )
+            self.assertEqual(resp_below.status_code, 200)
+            below_props = resp_below.json()["proposals"]
+            self.assertEqual(len(below_props), 1)
+            self.assertEqual(below_props[0]["itinerary"]["fulfillment_strategy"], "CASH_AND_POINTS")
+            self.assertIsNone(below_props[0]["itinerary"]["min_points_per_bonus_ticket"])
+            self.assertIsNone(below_props[0]["itinerary"]["min_points_basis"])
 
         # Verify zero outbound HTTP traffic to elal.com even when ELAL_LIVE_FETCH_ENABLED=1
         old_live = os.environ.get("ELAL_LIVE_FETCH_ENABLED")
@@ -3159,6 +3307,24 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                     "enabled_loyalty_programs": [p.value for p in LoyaltyProgramCode],
                 },
                 {
+                    **base_query,
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "enabled_loyalty_programs": ["ELAL_MATMID"],
+                    "inline_profile": {
+                        "adults_count": 2,
+                        "matmid_points_balance": 100000,
+                        "children": [
+                            {"child_age_years": 7, "framework_type": "ELEMENTARY_1_3"},
+                            {"child_age_years": 11, "framework_type": "ELEMENTARY_4_6"},
+                        ],
+                    },
+                },
+                {
+                    **base_query,
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "matmid_points_balance": 29999,
+                },
+                {
                     "date_selection_mode": "SPECIFIC_DATES",
                     "specific_departure_date": "2026-12-06",
                     "specific_return_date": "2026-12-12",
@@ -3191,6 +3357,15 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                         self.assertIn(new_key, itin, strategy)
                     self.assertIs(itin["points_are_estimated"], True)
                     self._assert_cash_free_text(prop["explanation_summary_he"])
+                    for alt in prop.get("alternative_strategies", []):
+                        alt_strat = alt["fulfillment_strategy"]
+                        seen_strategies.add(alt_strat)
+                        for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
+                            self.assertNotIn(removed_key, alt, alt_strat)
+                        self._assert_cash_free_text(alt.get("label_he", ""))
+                        self._assert_cash_free_text(alt.get("reason_he", ""))
+                        self._assert_cash_free_text(alt.get("label_en", ""))
+                        self._assert_cash_free_text(alt.get("reason_en", ""))
                     if strategy == "COMMERCIAL_CASH_ONLY":
                         # Only reachable outside the bonus search: no bonus seats, score 0
                         self.assertEqual(itin["bonus_direction_coverage"], "NONE")
@@ -3297,27 +3472,26 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         ):
             self.assertIsNone(prop.itinerary.min_points_per_bonus_ticket)
 
-        # Balance 0 and "no balance at all" mean "not entered": bonus results are returned
+        # Balance 0 and "no balance at all" mean "not entered": classic bonus wins cleanly (deduped)
         for balance in (0, None):
             not_entered = self._search(planner, *self.ROME, family, balance=balance)
-            strategies = self._strategies(not_entered)
-            self.assertTrue(
-                {
-                    "FULL_BONUS_SAME_CABIN",
-                    "SPLIT_CABIN_BONUS",
-                    "HYBRID_BONUS_PLUS_CASH",
-                    "CASH_AND_POINTS",
-                }.issubset(strategies),
-                f"balance={balance}: {strategies}",
+            self.assertEqual(len(not_entered), 1, f"balance={balance}")
+            winner = not_entered[0]
+            self.assertEqual(
+                winner.itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
             )
-            self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", strategies)
-            self.assertNotIn("COMMERCIAL_CASH_ONLY", strategies)
-            for prop in not_entered:
-                if prop.itinerary.fulfillment_strategy.value == "CASH_AND_POINTS":
-                    # Points-plus-money never carries a points figure
-                    self.assertIsNone(prop.itinerary.min_points_per_bonus_ticket)
-                else:
-                    self.assertGreater(prop.itinerary.min_points_per_bonus_ticket, 0)
+            self.assertEqual(winner.itinerary.min_points_per_bonus_ticket, 30000)
+            alt_strats = {
+                a["fulfillment_strategy"] for a in winner.alternative_strategies
+            }
+            self.assertEqual(
+                alt_strats,
+                {"SPLIT_CABIN_BONUS", "HYBRID_BONUS_PLUS_CASH"},
+                f"balance={balance}: {alt_strats}",
+            )
+            self.assertNotIn("CASH_AND_POINTS", alt_strats)
+            self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", alt_strats)
+            self.assertNotIn("COMMERCIAL_CASH_ONLY", alt_strats)
 
     # ------------------------------------------------------------------ R3
     def test_r3_bonus_score_follows_available_bonus_seats(self) -> None:
@@ -3334,10 +3508,15 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                 self.assertEqual(prop.itinerary.outbound_bonus_seats, out_seats)
                 self.assertEqual(prop.itinerary.inbound_bonus_seats, in_seats)
                 self.assertAlmostEqual(prop.flight_bonus_value_score, expected, places=1)
-                # Overall badge: same formula as before, fed with the seat-only bonus score
+                # Overall badge: ANY_WITH_CLIMATE formula (0.45*HAS + 0.40*FBVS + 0.15*WSS)
                 self.assertAlmostEqual(
                     prop.combined_trip_optimization_score,
-                    round(0.55 * prop.holiday_alignment_score + 0.45 * expected, 1),
+                    round(
+                        0.45 * prop.holiday_alignment_score
+                        + 0.40 * expected
+                        + 0.15 * prop.weather_suitability_score,
+                        1,
+                    ),
                     places=1,
                 )
             scores_by_seats[(out_seats, in_seats)] = proposals[0].flight_bonus_value_score
@@ -3378,13 +3557,17 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                             itin.min_points_per_bonus_ticket,
                             prop.flight_bonus_value_score,
                             prop.combined_trip_optimization_score,
+                            tuple(
+                                a["fulfillment_strategy"]
+                                for a in prop.alternative_strategies
+                            ),
                         )
                     )
             return rows
 
         repo = SQLiteRepository(":memory:", auto_seed=True)
         baseline = _snapshot(self._planner_for(repo))
-        self.assertGreaterEqual(len(baseline), 4)
+        self.assertEqual(len(baseline), 2)
 
         # Multiply every cash reference value the planner used to read: catalog fares and
         # taxes, and the per-row award taxes.
@@ -3413,25 +3596,45 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         self.assertEqual(after_change, baseline)
 
     def test_r3_mixed_strategy_kinds_are_still_returned_without_cash_figures(self) -> None:
-        """Inputs that returned the three mixed kinds at `57ab331` still return each of them."""
+        """Mixed strategies remain reachable cleanly (as alternatives or below-minimum winner) without cash figures."""
         planner = self._seeded_planner()
         family = self._family_of_four()
         proposals = self._search(planner, *self.ROME, family, balance=30000)
-        by_strategy = {p.itinerary.fulfillment_strategy.value: p for p in proposals}
-        self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", by_strategy)
-        for kind in ("HYBRID_BONUS_PLUS_CASH", "CASH_AND_POINTS"):
-            self.assertIn(kind, by_strategy)
-            prop = by_strategy[kind]
-            itin_dict = prop.to_dict()["itinerary"]
-            for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
-                self.assertNotIn(removed_key, itin_dict, kind)
-            self.assertEqual(itin_dict["bonus_direction_coverage"], "BOTH_DIRECTIONS")
-            self.assertEqual(prop.flight_bonus_value_score, 100.0)
-            self._assert_cash_free_text(prop.explanation_summary_he)
-        hybrid = by_strategy["HYBRID_BONUS_PLUS_CASH"].itinerary
+        self.assertEqual(len(proposals), 1)
+        winner = proposals[0]
+        self.assertEqual(winner.itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN")
+        self.assertNotEqual(winner.itinerary.fulfillment_strategy.value, "ONE_WAY_BONUS_ONE_WAY_CASH")
+        self.assertEqual(winner.itinerary.bonus_direction_coverage, "BOTH_DIRECTIONS")
+        self.assertEqual(winner.flight_bonus_value_score, 100.0)
+        self._assert_cash_free_text(winner.explanation_summary_he)
+        hybrid_alts = [
+            a
+            for a in winner.alternative_strategies
+            if a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+        ]
+        self.assertEqual(len(hybrid_alts), 1)
+        for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
+            self.assertNotIn(removed_key, hybrid_alts[0])
+        self._assert_cash_free_text(hybrid_alts[0]["label_he"])
+        self._assert_cash_free_text(hybrid_alts[0]["reason_he"])
         # 4 confirmed round-trip seats for 4 passengers: the hybrid keeps one commercial ticket
-        self.assertEqual((hybrid.bonus_tickets_count, hybrid.cash_tickets_count), (3, 1))
-        self.assertIsNone(by_strategy["CASH_AND_POINTS"].itinerary.min_points_per_bonus_ticket)
+        self.assertEqual(
+            (hybrid_alts[0]["bonus_tickets_count"], hybrid_alts[0]["cash_tickets_count"]),
+            (3, 1),
+        )
+
+        # Below 1-ticket classic minimum (29,999): CASH_AND_POINTS is returned as sole winner
+        cp_proposals = self._search(planner, *self.ROME, family, balance=29999)
+        self.assertEqual(len(cp_proposals), 1)
+        cp_prop = cp_proposals[0]
+        self.assertEqual(cp_prop.itinerary.fulfillment_strategy.value, "CASH_AND_POINTS")
+        cp_itin_dict = cp_prop.to_dict()["itinerary"]
+        for removed_key in RUN11_REMOVED_ITINERARY_KEYS:
+            self.assertNotIn(removed_key, cp_itin_dict)
+        self.assertEqual(cp_itin_dict["bonus_direction_coverage"], "BOTH_DIRECTIONS")
+        self.assertEqual(cp_prop.flight_bonus_value_score, 100.0)
+        self.assertIsNone(cp_prop.itinerary.min_points_per_bonus_ticket)
+        self._assert_cash_free_text(cp_prop.explanation_summary_he)
 
         # Open-Jaw Italy (`FCO` + `MXP`) returns round-trip Open-Jaw `ONE_WAY_BONUS_ONE_WAY_CASH`
         oj_props = planner.search_vacations(
@@ -3514,8 +3717,13 @@ class TestRun11SeatBasedResults(unittest.TestCase):
             self.assertIn("בונוס בכיוון אחד בלבד — הלוך", prop.explanation_summary_he)
         self.assertEqual(
             self._strategies(outbound_only),
-            {"ONE_WAY_BONUS_ONE_WAY_CASH", "CASH_AND_POINTS"},
+            {"ONE_WAY_BONUS_ONE_WAY_CASH"},
         )
+        # Below 1-ticket minimum: CASH_AND_POINTS still states OUTBOUND_ONLY with no points basis
+        outbound_low = self._search(seeded, "ATH", "2026-12-06", "2026-12-12", family, balance=1)
+        self.assertEqual(self._strategies(outbound_low), {"CASH_AND_POINTS"})
+        self.assertEqual(outbound_low[0].itinerary.bonus_direction_coverage, "OUTBOUND_ONLY")
+        self.assertIsNone(outbound_low[0].itinerary.min_points_basis)
 
         # Live-only inventory with no return row at all: commercial `LY_CASH` leg back
         live_out = self._search(
@@ -3981,10 +4189,19 @@ class TestRun12ConsistentBonusBadges(unittest.TestCase):
             profile=family,
             persist_results=False,
         )
-        self.assertGreaterEqual(len(fco_props), 3)
+        self.assertEqual(len(fco_props), 1)
+        self.assertEqual(
+            fco_props[0].itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
+        )
         for p in fco_props:
             self.assertEqual(p.itinerary.bonus_direction_coverage, "BOTH_DIRECTIONS")
             self.assertNotEqual(p.itinerary.fulfillment_strategy.value, "ONE_WAY_BONUS_ONE_WAY_CASH")
+            self.assertFalse(
+                any(
+                    a["fulfillment_strategy"] == "ONE_WAY_BONUS_ONE_WAY_CASH"
+                    for a in p.alternative_strategies
+                )
+            )
 
         # Single-cabin 2+/2+ same-city Larnaca for 4 pax
         repo_lca = SQLiteRepository(":memory:", auto_seed=False)
@@ -4005,9 +4222,12 @@ class TestRun12ConsistentBonusBadges(unittest.TestCase):
             persist_results=False,
         )
         lca_strats = {p.itinerary.fulfillment_strategy.value for p in lca_both}
-        self.assertIn("FULL_BONUS_SAME_CABIN", lca_strats)
-        self.assertIn("HYBRID_BONUS_PLUS_CASH", lca_strats)
-        self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", lca_strats)
+        self.assertEqual(lca_strats, {"FULL_BONUS_SAME_CABIN"})
+        lca_alt_strats = {
+            a["fulfillment_strategy"] for a in lca_both[0].alternative_strategies
+        }
+        self.assertIn("HYBRID_BONUS_PLUS_CASH", lca_alt_strats)
+        self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", lca_strats | lca_alt_strats)
 
         # Single-direction Athens (`2026-12-06..12`) emits `ONE_WAY_BONUS_ONE_WAY_CASH` with `OUTBOUND_ONLY`
         ath_props = seeded.search_vacations(
@@ -4149,10 +4369,11 @@ class TestRun14WorkplaceHolidayCalendarAndCost(unittest.TestCase):
                     self.assertEqual(p["chol_hamoed_workdays_count"], 0)
                     self.assertEqual(p["weekend_days_count"], 2)
                     self.assertEqual(p["holiday_or_weekend_days_count"], 2)
-                    # CTOS formula (SOFT_PRIORITIZE default -> 0.55 * HAS + 0.45 * FBVS) has zero workplace weight
+                    # CTOS formula (ANY_WITH_CLIMATE -> 0.45 * HAS + 0.40 * FBVS + 0.15 * WSS) has zero workplace weight
                     expected_ctos = round(
-                        0.55 * float(p["holiday_alignment_score"])
-                        + 0.45 * float(p["flight_bonus_value_score"]),
+                        0.45 * float(p["holiday_alignment_score"])
+                        + 0.40 * float(p["flight_bonus_value_score"])
+                        + 0.15 * float(p["weather_suitability_score"]),
                         1,
                     )
                     self.assertAlmostEqual(
@@ -4441,7 +4662,12 @@ class TestRun18WorkplacePlannerAndApi(unittest.TestCase):
                 self.assertEqual(p["calendar_mode"], "WORKPLACE")
                 self.assertEqual(
                     p["combined_trip_optimization_score"],
-                    round(0.55 * p["holiday_alignment_score"] + 0.45 * p["flight_bonus_value_score"], 1),
+                    round(
+                        0.45 * p["holiday_alignment_score"]
+                        + 0.40 * p["flight_bonus_value_score"]
+                        + 0.15 * p["weather_suitability_score"],
+                        1,
+                    ),
                 )
                 self.assertEqual(p["holiday_alignment_score"], p["workday_efficiency_score"])
                 for bad in self._FORBIDDEN_SCHOOL_AND_PRICE_TEXT:
@@ -4450,70 +4676,71 @@ class TestRun18WorkplacePlannerAndApi(unittest.TestCase):
                     self.assertNotIn(bad_k, p)
 
             # B. Non-cash points tie-breaker for EL_AL_ONLY + Run 11 cash-reference invariance
+            #    Compare CDG (40k RT) and BOS (80k RT) on 2027-04-22..28 (identical HAS=82.5, FBVS=100.0, and WSS=87.7 -> identical CTOS=90.3)
             repo_pts = SQLiteRepository(":memory:", auto_seed=False)
             try:
                 repo_pts.upsert_elal_bonus(
                     [
                         ElAlBonusAvailability(
-                            id="LY_ATH_OUT",
-                            flight_number="LY541",
+                            id="LY_CDG_OUT",
+                            flight_number="LY323",
                             origin_iata="TLV",
-                            destination_iata="ATH",
+                            destination_iata="CDG",
                             direction="OUTBOUND",
                             flight_date=date(2027, 4, 22),
                             departure_time_local="08:00",
-                            arrival_time_local="10:15",
+                            arrival_time_local="12:15",
                             economy_award_seats=4,
                             economy_seats_is_two_plus=True,
-                            economy_points_per_pax=8000,
+                            economy_points_per_pax=20000,
                             taxes_usd_per_pax=40.0,
                             source_url="https://www.elal.com/rbddataclients/#live",
                             expires_at="2099-12-31T23:59:59Z",
                         ),
                         ElAlBonusAvailability(
-                            id="LY_ATH_IN",
-                            flight_number="LY542",
-                            origin_iata="ATH",
+                            id="LY_CDG_IN",
+                            flight_number="LY324",
+                            origin_iata="CDG",
                             destination_iata="TLV",
                             direction="INBOUND",
                             flight_date=date(2027, 4, 28),
                             departure_time_local="18:00",
-                            arrival_time_local="20:10",
+                            arrival_time_local="23:30",
                             economy_award_seats=4,
                             economy_seats_is_two_plus=True,
-                            economy_points_per_pax=8000,
+                            economy_points_per_pax=20000,
                             taxes_usd_per_pax=40.0,
                             source_url="https://www.elal.com/rbddataclients/#live",
                             expires_at="2099-12-31T23:59:59Z",
                         ),
                         ElAlBonusAvailability(
-                            id="LY_FCO_OUT",
-                            flight_number="LY381",
+                            id="LY_BOS_OUT",
+                            flight_number="LY015",
                             origin_iata="TLV",
-                            destination_iata="FCO",
+                            destination_iata="BOS",
                             direction="OUTBOUND",
                             flight_date=date(2027, 4, 22),
                             departure_time_local="08:00",
-                            arrival_time_local="10:40",
+                            arrival_time_local="13:30",
                             economy_award_seats=4,
                             economy_seats_is_two_plus=True,
-                            economy_points_per_pax=16000,
+                            economy_points_per_pax=40000,
                             taxes_usd_per_pax=45.0,
                             source_url="https://www.elal.com/rbddataclients/#live",
                             expires_at="2099-12-31T23:59:59Z",
                         ),
                         ElAlBonusAvailability(
-                            id="LY_FCO_IN",
-                            flight_number="LY382",
-                            origin_iata="FCO",
+                            id="LY_BOS_IN",
+                            flight_number="LY016",
+                            origin_iata="BOS",
                             destination_iata="TLV",
                             direction="INBOUND",
                             flight_date=date(2027, 4, 28),
                             departure_time_local="18:00",
-                            arrival_time_local="22:20",
+                            arrival_time_local="11:50",
                             economy_award_seats=4,
                             economy_seats_is_two_plus=True,
-                            economy_points_per_pax=16000,
+                            economy_points_per_pax=40000,
                             taxes_usd_per_pax=45.0,
                             source_url="https://www.elal.com/rbddataclients/#live",
                             expires_at="2099-12-31T23:59:59Z",
@@ -4528,34 +4755,47 @@ class TestRun18WorkplacePlannerAndApi(unittest.TestCase):
                     "specific_return_date": "2027-04-28",
                     "flex_days_plus_minus": 0,
                     "airline_selection_mode": "EL_AL_ONLY",
-                    "destination_iatas": ["FCO", "ATH"],
+                    "destination_iatas": ["BOS", "CDG"],
                 }
                 res_before = planner_pts.search_vacations(q_pts, profile=p0)
                 self.assertGreaterEqual(len(res_before), 2)
-                # Equal HAS (82.5) and FBVS (100.0): lower-points ATH (16,000 RT) ranks ahead of FCO (32,000 RT)
-                self.assertEqual(res_before[0].itinerary.destination_iata, "ATH")
+                # Equal HAS (82.5), FBVS (100.0), and WSS (87.7): lower-points CDG ranks strictly ahead of BOS
+                self.assertEqual(res_before[0].itinerary.destination_iata, "CDG")
+                self.assertEqual(res_before[1].itinerary.destination_iata, "BOS")
+                self.assertLess(
+                    res_before[0].itinerary.min_points_per_bonus_ticket,
+                    res_before[1].itinerary.min_points_per_bonus_ticket,
+                )
                 order_before = [
-                    (p.itinerary.destination_iata, p.combined_trip_optimization_score, p.workday_efficiency_score)
+                    (
+                        p.itinerary.destination_iata,
+                        p.combined_trip_optimization_score,
+                        p.workday_efficiency_score,
+                    )
                     for p in res_before
                 ]
 
                 # Mutate cash benchmarks & taxes -> EL_AL_ONLY order & scores MUST be 100% invariant
-                orig_ath_cash = DESTINATION_CATALOG["ATH"].get("cash_benchmark_usd")
-                orig_fco_cash = DESTINATION_CATALOG["FCO"].get("cash_benchmark_usd")
+                orig_cdg_cash = DESTINATION_CATALOG["CDG"].get("cash_benchmark_usd")
+                orig_bos_cash = DESTINATION_CATALOG["BOS"].get("cash_benchmark_usd")
                 try:
-                    DESTINATION_CATALOG["ATH"]["cash_benchmark_usd"] = 9999.0
-                    DESTINATION_CATALOG["FCO"]["cash_benchmark_usd"] = 50.0
+                    DESTINATION_CATALOG["CDG"]["cash_benchmark_usd"] = 9999.0
+                    DESTINATION_CATALOG["BOS"]["cash_benchmark_usd"] = 50.0
                     res_after = planner_pts.search_vacations(q_pts, profile=p0)
                     order_after = [
-                        (p.itinerary.destination_iata, p.combined_trip_optimization_score, p.workday_efficiency_score)
+                        (
+                            p.itinerary.destination_iata,
+                            p.combined_trip_optimization_score,
+                            p.workday_efficiency_score,
+                        )
                         for p in res_after
                     ]
                     self.assertEqual(order_before, order_after)
                 finally:
-                    if orig_ath_cash is not None:
-                        DESTINATION_CATALOG["ATH"]["cash_benchmark_usd"] = orig_ath_cash
-                    if orig_fco_cash is not None:
-                        DESTINATION_CATALOG["FCO"]["cash_benchmark_usd"] = orig_fco_cash
+                    if orig_cdg_cash is not None:
+                        DESTINATION_CATALOG["CDG"]["cash_benchmark_usd"] = orig_cdg_cash
+                    if orig_bos_cash is not None:
+                        DESTINATION_CATALOG["BOS"]["cash_benchmark_usd"] = orig_bos_cash
 
                 # Zero-DDL SQLite reload roundtrip
                 reloaded = repo_pts.get_proposal_by_id(res_before[0].id)
@@ -5059,6 +5299,921 @@ class TestRun19WorkplaceTwoGroupSearchAndApi(unittest.TestCase):
             self.assertEqual(multi[0].economy_award_seats, 2)
             self.assertTrue(multi[0].economy_seats_is_two_plus)
             self.assertEqual(multi[0].premium_award_seats, 2)
+
+
+class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
+    """M1 Production Upgrades: R1 6-tuple dedup & alternative_strategies + R3 CTOS/WSS & climate semantics."""
+
+    def setUp(self) -> None:
+        self.repo = SQLiteRepository(":memory:", auto_seed=True)
+        self.repo.save_profile(build_default_family_profile())
+        self.planner = BonusVacationPlannerService(repository=self.repo)
+        self.default_profile = self.repo.get_profile("default-family-profile")
+        assert self.default_profile is not None
+
+    def tearDown(self) -> None:
+        self.repo.close()
+
+    @staticmethod
+    def _dedup_key(p) -> tuple:
+        it = p.itinerary
+        return (
+            it.destination_iata.upper(),
+            (it.return_origin_iata or it.destination_iata).upper(),
+            it.departure_date.isoformat(),
+            it.return_date.isoformat(),
+            tuple(l.flight_number.upper() for l in it.outbound_legs),
+            tuple(l.flight_number.upper() for l in it.inbound_legs),
+        )
+
+    def test_r1_dedup_6tuple_collapses_duplicate_strategies_and_preserves_open_jaw(self) -> None:
+        proposals = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO", "MXP"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+            },
+            profile=self.default_profile,
+        )
+        keys = [self._dedup_key(p) for p in proposals]
+        self.assertEqual(len(keys), len(set(keys)), f"Duplicate 6-tuple keys found: {keys}")
+
+        fco_rt = [
+            p
+            for p in proposals
+            if p.itinerary.destination_iata == "FCO"
+            and p.itinerary.return_origin_iata == "FCO"
+        ]
+        self.assertEqual(len(fco_rt), 1)
+        self.assertEqual(
+            fco_rt[0].itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
+        )
+
+        # Open-Jaw routes remain separate cards and are not collapsed into round-trip FCO
+        open_jaw = [
+            p
+            for p in proposals
+            if p.itinerary.destination_iata != p.itinerary.return_origin_iata
+        ]
+        self.assertGreaterEqual(len(open_jaw), 1)
+
+        # ALL_AIRLINES distinct flight numbers on the same dates stay separate cards
+        all_air = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "ALL_AIRLINES",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+            },
+            profile=self.default_profile,
+        )
+        self.assertGreaterEqual(len(all_air), 2)
+        all_keys = [self._dedup_key(p) for p in all_air]
+        self.assertEqual(len(all_keys), len(set(all_keys)))
+
+    def test_r1_cash_and_points_suppressed_when_classic_wins_and_promoted_below_minimum(
+        self,
+    ) -> None:
+        family_4 = copy.deepcopy(self.default_profile)
+        family_4.children = family_4.children[:2]
+        family_4.passenger_loyalty_wallets = []
+
+        for bal in (0, 30000):
+            family_4.matmid_points_balance = bal
+            props = self.planner.search_vacations(
+                {
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "destination_iatas": ["FCO"],
+                    "specific_departure_date": "2027-04-11",
+                    "specific_return_date": "2027-04-18",
+                    "flex_days_plus_minus": 0,
+                    "matmid_points_balance": bal,
+                },
+                profile=family_4,
+            )
+            self.assertEqual(len(props), 1, f"balance={bal}")
+            self.assertEqual(
+                props[0].itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
+            )
+            self.assertNotIn(
+                "CASH_AND_POINTS",
+                {a["fulfillment_strategy"] for a in props[0].alternative_strategies},
+            )
+
+        # Below 1-ticket classic minimum (29,999 < 30,000): CASH_AND_POINTS wins cleanly
+        props_low = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "matmid_points_balance": 29999,
+            },
+            profile=family_4,
+        )
+        self.assertEqual(len(props_low), 1)
+        self.assertEqual(
+            props_low[0].itinerary.fulfillment_strategy.value, "CASH_AND_POINTS"
+        )
+        self.assertIsNone(props_low[0].itinerary.min_points_per_bonus_ticket)
+        self.assertEqual(props_low[0].alternative_strategies, [])
+
+    def test_r1_alternative_strategies_empty_for_couple_and_populated_for_5pax_family(
+        self,
+    ) -> None:
+        from backend.app.schemas.domain import FamilyProfile
+
+        couple = FamilyProfile(adults_count=2, children=[], matmid_points_balance=100000)
+        couple_props = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "enabled_loyalty_programs": ["ELAL_MATMID"],
+            },
+            profile=couple,
+        )
+        self.assertEqual(len(couple_props), 1)
+        self.assertEqual(
+            couple_props[0].itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
+        )
+        self.assertFalse(couple_props[0].itinerary.requires_two_plus_seat_verification)
+        self.assertEqual(couple_props[0].alternative_strategies, [])
+
+        # Family of 4 with ELAL_MATMID only -> winner needs 2+ verification;
+        # FCO has 2x Economy + 2x Premium = 4 confirmed seats so BOTH SPLIT_CABIN_BONUS
+        # and HYBRID_BONUS_PLUS_CASH eliminate 2+ verification (max 2 alts).
+        family_4 = copy.deepcopy(self.default_profile)
+        family_4.children = family_4.children[:2]
+        fam_props = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "enabled_loyalty_programs": ["ELAL_MATMID"],
+            },
+            profile=family_4,
+        )
+        self.assertEqual(len(fam_props), 1)
+        self.assertEqual(
+            fam_props[0].itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
+        )
+        self.assertTrue(fam_props[0].itinerary.requires_two_plus_seat_verification)
+        alts = fam_props[0].alternative_strategies
+        self.assertEqual(
+            [a["fulfillment_strategy"] for a in alts],
+            ["SPLIT_CABIN_BONUS", "HYBRID_BONUS_PLUS_CASH"],
+        )
+        extra_forbidden = tuple(RUN11_FORBIDDEN_PRICE_TEXT) + ("מזומן", "נקודות:", "מחיר", "תעריפי ייחוס")
+        for alt in alts:
+            self.assertFalse(alt["requires_two_plus_seat_verification"])
+            for req_k in (
+                "fulfillment_strategy",
+                "label_he",
+                "label_en",
+                "reason_he",
+                "reason_en",
+                "bonus_tickets_count",
+                "cash_tickets_count",
+                "primary_cabin",
+                "min_points_per_bonus_ticket",
+                "min_points_basis",
+                "requires_two_plus_seat_verification",
+            ):
+                self.assertIn(req_k, alt)
+            for bad_k in RUN11_REMOVED_ITINERARY_KEYS:
+                self.assertNotIn(bad_k, alt)
+            for txt in (alt["label_he"], alt["reason_he"], alt["label_en"], alt["reason_en"]):
+                for bad_s in extra_forbidden:
+                    self.assertNotIn(bad_s, txt)
+
+    def test_r1_multi_club_alternative_rule_and_max_two_alternatives_cap(self) -> None:
+        # Multi-club / unpooled wallets for 4-pax family on FCO (3 eligible alts: SPLIT_CABIN,
+        # MULTI_CLUB, HYBRID) -> capped at 2 alts sorted strictly by strategy_rank
+        family_4 = copy.deepcopy(self.default_profile)
+        family_4.children = family_4.children[:2]
+        multi_props = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "enabled_loyalty_programs": [p.value for p in LoyaltyProgramCode],
+            },
+            profile=family_4,
+        )
+        self.assertEqual(len(multi_props), 1)
+        self.assertLessEqual(len(multi_props[0].alternative_strategies), 2)
+        self.assertEqual(
+            [a["fulfillment_strategy"] for a in multi_props[0].alternative_strategies],
+            ["SPLIT_CABIN_BONUS", "MULTI_CLUB_PER_PASSENGER_SPLIT"],
+        )
+
+        # Single wallet profile never produces MULTI_CLUB_PER_PASSENGER_SPLIT
+        single_w_prof = copy.deepcopy(family_4)
+        single_w_prof.passenger_loyalty_wallets = [
+            PassengerLoyaltyWallet(
+                id="w-single",
+                family_profile_id=single_w_prof.id,
+                passenger_id="ADULT_1",
+                passenger_name="הורה 1",
+                program_code="ELAL_MATMID",
+                available_points=100000,
+                can_pool_with_family=True,
+            )
+        ]
+        single_props = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "enabled_loyalty_programs": [p.value for p in LoyaltyProgramCode],
+            },
+            profile=single_w_prof,
+        )
+        self.assertEqual(len(single_props), 1)
+        self.assertNotIn(
+            "MULTI_CLUB_PER_PASSENGER_SPLIT",
+            {a["fulfillment_strategy"] for a in single_props[0].alternative_strategies},
+        )
+
+    def test_r1_sqlite_alternative_strategies_roundtrip_and_idempotent_alter_migration(
+        self,
+    ) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r1_roundtrip.db"
+            repo = SQLiteRepository(db_path, auto_seed=True)
+            try:
+                repo.save_profile(build_default_family_profile())
+                planner = BonusVacationPlannerService(repository=repo)
+                prof = repo.get_profile("default-family-profile")
+                assert prof is not None
+                props = planner.search_vacations(
+                    {
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "airline_selection_mode": "EL_AL_ONLY",
+                        "destination_iatas": ["FCO"],
+                        "specific_departure_date": "2027-04-11",
+                        "specific_return_date": "2027-04-18",
+                        "flex_days_plus_minus": 0,
+                        "enabled_loyalty_programs": ["ELAL_MATMID"],
+                    },
+                    profile=prof,
+                    persist_results=True,
+                )
+                self.assertEqual(len(props), 1)
+                self.assertGreaterEqual(len(props[0].alternative_strategies), 1)
+
+                by_id = repo.get_proposal_by_id(props[0].id)
+                self.assertIsNotNone(by_id)
+                assert by_id is not None
+                self.assertEqual(
+                    by_id.alternative_strategies, props[0].alternative_strategies
+                )
+                self.assertEqual(by_id.ctos_breakdown, props[0].ctos_breakdown)
+
+                cached = repo.get_cached_proposals_for_query(props[0].search_query_id)
+                self.assertEqual(len(cached), 1)
+                self.assertEqual(
+                    cached[0].alternative_strategies, props[0].alternative_strategies
+                )
+                self.assertEqual(cached[0].ctos_breakdown, props[0].ctos_breakdown)
+            finally:
+                repo.close()
+
+            # Simulate legacy SQLite DB missing alternative_strategies_json & ctos_breakdown_json
+            legacy_db = Path(tmpdir) / "legacy_pre_m1.db"
+            repo_init = SQLiteRepository(legacy_db, auto_seed=True)
+            repo_init.close()
+            raw_conn = sqlite3.connect(str(legacy_db))
+            raw_conn.execute(
+                "ALTER TABLE vacation_option_proposals DROP COLUMN alternative_strategies_json"
+            )
+            raw_conn.execute(
+                "ALTER TABLE vacation_option_proposals DROP COLUMN ctos_breakdown_json"
+            )
+            raw_conn.commit()
+            raw_conn.close()
+
+            # Re-open twice consecutively -> idempotent ALTER TABLE migration, exact 16 tables
+            for _ in range(2):
+                migrated = SQLiteRepository(legacy_db, auto_seed=False)
+                try:
+                    with migrated.connection() as conn:
+                        cols = {
+                            r["name"]
+                            for r in conn.execute(
+                                "PRAGMA table_info(vacation_option_proposals)"
+                            ).fetchall()
+                        }
+                        self.assertIn("alternative_strategies_json", cols)
+                        self.assertIn("ctos_breakdown_json", cols)
+                        tbls = conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                        ).fetchall()
+                        self.assertEqual(len(tbls), 16)
+                finally:
+                    migrated.close()
+
+    def test_r3_any_mode_ctos_differentiates_destinations_by_wss_and_matches_breakdown_and_explanation(
+        self,
+    ) -> None:
+        from backend.app.schemas.domain import ElAlBonusAvailability, FamilyProfile
+
+        repo = SQLiteRepository(":memory:", auto_seed=False)
+        try:
+            rows = []
+            for idx, (dest, out_flt, in_flt) in enumerate(
+                (("DXB", "LY971", "LY972"), ("FCO", "LY381", "LY382"), ("SEZ", "LY075", "LY076"))
+            ):
+                rows.append(
+                    ElAlBonusAvailability(
+                        id=f"r3-out-{idx}",
+                        flight_number=out_flt,
+                        origin_iata="TLV",
+                        destination_iata=dest,
+                        direction="OUTBOUND",
+                        flight_date=date(2026, 12, 6),
+                        departure_time_local="08:00",
+                        arrival_time_local="12:00",
+                        economy_award_seats=4,
+                        economy_seats_is_two_plus=True,
+                        economy_points_per_pax=15000,
+                        taxes_usd_per_pax=50.0,
+                        source_url="https://www.elal.com/rbddataclients/#live",
+                        expires_at="2099-12-31T23:59:59Z",
+                    )
+                )
+                rows.append(
+                    ElAlBonusAvailability(
+                        id=f"r3-in-{idx}",
+                        flight_number=in_flt,
+                        origin_iata=dest,
+                        destination_iata="TLV",
+                        direction="INBOUND",
+                        flight_date=date(2026, 12, 13),
+                        departure_time_local="18:00",
+                        arrival_time_local="22:00",
+                        economy_award_seats=4,
+                        economy_seats_is_two_plus=True,
+                        economy_points_per_pax=15000,
+                        taxes_usd_per_pax=50.0,
+                        source_url="https://www.elal.com/rbddataclients/#live",
+                        expires_at="2099-12-31T23:59:59Z",
+                    )
+                )
+            repo.upsert_elal_bonus(rows)
+            planner = BonusVacationPlannerService(repository=repo)
+            prof = FamilyProfile(adults_count=2, children=[], matmid_points_balance=100000)
+            props = planner.search_vacations(
+                {
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "destination_iatas": ["DXB", "FCO", "SEZ"],
+                    "specific_departure_date": "2026-12-06",
+                    "specific_return_date": "2026-12-13",
+                    "flex_days_plus_minus": 0,
+                    "preferred_vacation_types": [],
+                },
+                profile=prof,
+            )
+            by_dest = {p.itinerary.destination_iata: p for p in props}
+            self.assertEqual(set(by_dest.keys()), {"DXB", "FCO", "SEZ"})
+            # Same dates (same HAS) and same seats (FBVS=100.0), differentiated strictly by WSS
+            self.assertGreater(
+                by_dest["DXB"].combined_trip_optimization_score,
+                by_dest["FCO"].combined_trip_optimization_score,
+            )
+            self.assertGreater(
+                by_dest["FCO"].combined_trip_optimization_score,
+                by_dest["SEZ"].combined_trip_optimization_score,
+            )
+            extra_forbidden = tuple(RUN11_FORBIDDEN_PRICE_TEXT) + ("מזומן", "נקודות:", "מחיר")
+            for p in props:
+                expected_ctos = round(
+                    0.45 * p.holiday_alignment_score
+                    + 0.40 * p.flight_bonus_value_score
+                    + 0.15 * p.weather_suitability_score,
+                    1,
+                )
+                self.assertAlmostEqual(
+                    p.combined_trip_optimization_score, expected_ctos, places=1
+                )
+                bd = p.ctos_breakdown
+                self.assertEqual(bd["mode"], "ANY_WITH_CLIMATE")
+                self.assertAlmostEqual(bd["calendar_weight"], 0.45, places=3)
+                self.assertAlmostEqual(bd["flight_weight"], 0.40, places=3)
+                self.assertAlmostEqual(bd["weather_weight"], 0.15, places=3)
+                self.assertAlmostEqual(bd["weather_penalty"], 0.0, places=3)
+                self.assertAlmostEqual(
+                    bd["total_score"], p.combined_trip_optimization_score, places=1
+                )
+                self.assertAlmostEqual(
+                    bd["calendar_contribution"]
+                    + bd["flight_contribution"]
+                    + bd["weather_contribution"],
+                    bd["total_score"],
+                    delta=0.2,
+                )
+                self.assertTrue(bd["formula_he"].strip())
+                self.assertTrue(bd["formula_en"].strip())
+                for bad_s in extra_forbidden:
+                    self.assertNotIn(bad_s, bd["formula_he"])
+                    self.assertNotIn(bad_s, p.explanation_summary_he)
+                self.assertIn(
+                    f"WSS={p.weather_suitability_score:.1f}", p.explanation_summary_he
+                )
+                self.assertIn(
+                    f"CTOS={p.combined_trip_optimization_score}",
+                    p.explanation_summary_he,
+                )
+        finally:
+            repo.close()
+
+    def test_r3_unknown_destination_missing_climate_data_never_falls_back_to_fco_and_uses_55_45(
+        self,
+    ) -> None:
+        from backend.app.planner_synthesizer.weather_suitability_engine import (
+            DestinationWeatherSuitabilityEngine,
+        )
+        from backend.app.schemas.domain import ElAlBonusAvailability, FamilyProfile
+
+        engine = DestinationWeatherSuitabilityEngine()
+        metrics = engine.evaluate_destination(
+            "ZZZ", date(2026, 12, 6), date(2026, 12, 12), []
+        )
+        self.assertFalse(metrics.climate_data_available)
+        self.assertEqual(metrics.climate_display_status, "MISSING_DATA")
+        self.assertIsNone(metrics.climate_status_label_he)
+        self.assertIsNone(metrics.climate_status_label_en)
+        self.assertEqual(metrics.overall_weather_suitability_score, 0.0)
+        self.assertEqual(metrics.scores_by_vacation_type, {})
+        self.assertNotEqual(metrics.destination_iata, "FCO")
+
+        # Open-Jaw with one unknown destination also yields MISSING_DATA
+        oj_metrics = engine.evaluate_destination(
+            "FCO",
+            date(2026, 12, 6),
+            date(2026, 12, 12),
+            [],
+            return_origin_iata="ZZZ",
+        )
+        self.assertFalse(oj_metrics.climate_data_available)
+        self.assertEqual(oj_metrics.climate_display_status, "MISSING_DATA")
+
+        # Planner search for unknown destination uses NO_CLIMATE_DATA (0.55 / 0.45)
+        repo = SQLiteRepository(":memory:", auto_seed=False)
+        try:
+            repo.upsert_elal_bonus(
+                [
+                    ElAlBonusAvailability(
+                        id="zzz-out",
+                        flight_number="LY991",
+                        origin_iata="TLV",
+                        destination_iata="ZZZ",
+                        direction="OUTBOUND",
+                        flight_date=date(2026, 12, 6),
+                        departure_time_local="08:00",
+                        arrival_time_local="12:00",
+                        economy_award_seats=4,
+                        economy_seats_is_two_plus=True,
+                        economy_points_per_pax=15000,
+                        taxes_usd_per_pax=50.0,
+                        source_url="https://www.elal.com/rbddataclients/#live",
+                        expires_at="2099-12-31T23:59:59Z",
+                    ),
+                    ElAlBonusAvailability(
+                        id="zzz-in",
+                        flight_number="LY992",
+                        origin_iata="ZZZ",
+                        destination_iata="TLV",
+                        direction="INBOUND",
+                        flight_date=date(2026, 12, 13),
+                        departure_time_local="18:00",
+                        arrival_time_local="22:00",
+                        economy_award_seats=4,
+                        economy_seats_is_two_plus=True,
+                        economy_points_per_pax=15000,
+                        taxes_usd_per_pax=50.0,
+                        source_url="https://www.elal.com/rbddataclients/#live",
+                        expires_at="2099-12-31T23:59:59Z",
+                    ),
+                ]
+            )
+            planner = BonusVacationPlannerService(repository=repo)
+            prof = FamilyProfile(adults_count=2, children=[], matmid_points_balance=100000)
+            props = planner.search_vacations(
+                {
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "destination_iatas": ["ZZZ"],
+                    "specific_departure_date": "2026-12-06",
+                    "specific_return_date": "2026-12-13",
+                    "flex_days_plus_minus": 0,
+                    "preferred_vacation_types": [],
+                },
+                profile=prof,
+            )
+            self.assertEqual(len(props), 1)
+            p = props[0]
+            self.assertFalse(p.climate_data_available)
+            self.assertEqual(p.climate_display_status, "MISSING_DATA")
+            self.assertEqual(p.ctos_breakdown["mode"], "NO_CLIMATE_DATA")
+            self.assertAlmostEqual(p.ctos_breakdown["calendar_weight"], 0.55, places=3)
+            self.assertAlmostEqual(p.ctos_breakdown["flight_weight"], 0.45, places=3)
+            self.assertAlmostEqual(p.ctos_breakdown["weather_weight"], 0.0, places=3)
+            self.assertIsNone(p.ctos_breakdown["weather_score"])
+            expected_ctos = round(
+                0.55 * p.holiday_alignment_score + 0.45 * p.flight_bonus_value_score, 1
+            )
+            self.assertAlmostEqual(
+                p.combined_trip_optimization_score, expected_ctos, places=1
+            )
+            self.assertNotIn("WSS=80.9", p.explanation_summary_he)
+            self.assertNotIn("WSS=", p.explanation_summary_he)
+        finally:
+            repo.close()
+
+    def test_r3_style_filtered_formula_unchanged_and_style_mismatch_labels_he_en(
+        self,
+    ) -> None:
+        # 1. STYLE_FILTERED formula preserved on July BEACH_AND_POOL (LCA vs VIE)
+        props = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["LCA", "VIE"],
+                "specific_departure_date": "2027-07-15",
+                "specific_return_date": "2027-07-22",
+                "flex_days_plus_minus": 0,
+                "preferred_vacation_types": ["BEACH_AND_POOL"],
+                "weather_filter_mode": "SOFT_PRIORITIZE",
+            },
+            profile=self.default_profile,
+        )
+        by_dest = {p.itinerary.destination_iata: p for p in props}
+        self.assertIn("LCA", by_dest)
+        self.assertIn("VIE", by_dest)
+        for p in by_dest.values():
+            expected = round(
+                max(
+                    0.0,
+                    min(
+                        100.0,
+                        0.35 * p.weather_suitability_score
+                        + 0.35 * p.holiday_alignment_score
+                        + 0.30 * p.flight_bonus_value_score
+                        - 0.50 * max(0.0, 60.0 - p.weather_suitability_score),
+                    ),
+                ),
+                1,
+            )
+            self.assertAlmostEqual(p.combined_trip_optimization_score, expected, places=1)
+            self.assertEqual(p.ctos_breakdown["mode"], "STYLE_FILTERED")
+        self.assertGreater(by_dest["VIE"].ctos_breakdown["weather_penalty"], 0.0)
+
+        # 2. All 5 STYLE_MISMATCH labels (both Hebrew & English) and zero "0/100" / "0.0/100"
+        from backend.app.planner_synthesizer.weather_suitability_engine import (
+            DestinationWeatherSuitabilityEngine,
+        )
+
+        engine = DestinationWeatherSuitabilityEngine()
+        mismatch_cases = [
+            ("BKK", date(2026, 12, 6), date(2026, 12, 12), ["SNOW_AND_SKI"], "לא מתאים לסקי", "Not a ski destination"),
+            ("GVA", date(2027, 7, 15), date(2027, 7, 22), ["SNOW_AND_SKI"], "לא בעונת הסקי", "Off ski season"),
+            ("DXB", date(2026, 12, 6), date(2026, 12, 12), ["WINTER_FESTIVE"], "ללא שווקי חורף", "No winter markets"),
+            ("VIE", date(2027, 7, 15), date(2027, 7, 22), ["WINTER_FESTIVE"], "לא בעונת השווקים", "Off winter-market season"),
+            ("BKK", date(2027, 7, 15), date(2027, 7, 22), ["SNOW_AND_SKI", "WINTER_FESTIVE"], "לא בעונה / לא מתאים לסגנון", "Off-season / style mismatch"),
+        ]
+        for iata, d1, d2, prefs, exp_he, exp_en in mismatch_cases:
+            m = engine.evaluate_destination(iata, d1, d2, prefs)
+            self.assertTrue(m.climate_data_available, iata)
+            self.assertEqual(m.climate_display_status, "STYLE_MISMATCH", iata)
+            self.assertEqual(m.climate_status_label_he, exp_he, iata)
+            self.assertEqual(m.climate_status_label_en, exp_en, iata)
+            self.assertTrue(m.below_threshold_warning, iata)
+            self.assertIn(exp_he, m.weather_summary_he, iata)
+            self.assertIn(exp_en, m.weather_summary_en, iata)
+            self.assertNotIn("0.0/100", m.weather_summary_he, iata)
+            self.assertNotIn("0/100", m.weather_summary_he, iata)
+            self.assertNotIn("0.0/100", m.weather_summary_en, iata)
+            self.assertNotIn("0/100", m.weather_summary_en, iata)
+
+        # Also verify proposal-level propagation on BKK SNOW_AND_SKI search
+        ski_props = self.planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["FCO"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "preferred_vacation_types": ["SNOW_AND_SKI"],
+                "weather_filter_mode": "SOFT_PRIORITIZE",
+            },
+            profile=self.default_profile,
+        )
+        self.assertEqual(len(ski_props), 1)
+        sp = ski_props[0]
+        self.assertTrue(sp.climate_data_available)
+        self.assertEqual(sp.climate_display_status, "STYLE_MISMATCH")
+        self.assertEqual(sp.climate_status_label_he, "לא מתאים לסקי")
+        self.assertEqual(sp.climate_status_label_en, "Not a ski destination")
+        self.assertIn("אקלים: לא מתאים לסקי", sp.explanation_summary_he)
+        self.assertNotIn("0.0/100", sp.explanation_summary_he)
+
+    def test_r3_shortlist_live_favorites_propagates_ctos_breakdown_and_climate_status_with_key_parity(
+        self,
+    ) -> None:
+        from backend.app.main import VacationPlannerTestClient
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = VacationPlannerTestClient(db_path=Path(tmpdir) / "r3_fav_parity.db")
+            TestM2ProvidersAndSynthesizer._authenticate_client(
+                self, client, email="r3.fav@gmail.com", seed_default_household=True
+            )
+            s_resp = client.post(
+                "/api/v1/vacations/search",
+                json={
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "specific_departure_date": "2027-04-11",
+                    "specific_return_date": "2027-04-18",
+                    "flex_days_plus_minus": 0,
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "destination_iatas": ["FCO"],
+                },
+            )
+            self.assertEqual(s_resp.status_code, 200)
+            search_card = s_resp.json()["proposals"][0]
+            self.assertEqual(search_card["ctos_breakdown"]["mode"], "ANY_WITH_CLIMATE")
+
+            csrf = client.get("/api/v1/auth/session").json()["csrf_token"]
+            save_resp = client.post(
+                "/api/v1/favorites",
+                json={"proposal_id": search_card["id"], "proposal": search_card},
+                headers={"X-CSRF-Token": csrf},
+            )
+            self.assertIn(save_resp.status_code, (200, 201), save_resp.text)
+
+            fav_resp = client.get("/api/v1/favorites")
+            self.assertEqual(fav_resp.status_code, 200)
+            fav_body = fav_resp.json()
+            self.assertIn("inventory_last_synced_at", fav_body)
+            self.assertIn("is_inventory_stale", fav_body)
+            self.assertIn("last_bonus_sync_at", fav_body)
+            live_card = fav_body["items"][0]["live_proposal"]
+            self.assertEqual(set(live_card.keys()), set(search_card.keys()))
+            self.assertEqual(live_card["ctos_breakdown"]["mode"], "ANY_WITH_CLIMATE")
+            self.assertTrue(live_card["climate_data_available"])
+            self.assertEqual(live_card["climate_display_status"], "SCORE")
+            expected_ctos = round(
+                0.45 * live_card["holiday_alignment_score"]
+                + 0.40 * live_card["flight_bonus_value_score"]
+                + 0.15 * live_card["weather_suitability_score"],
+                1,
+            )
+            self.assertAlmostEqual(
+                live_card["combined_trip_optimization_score"], expected_ctos, places=1
+            )
+
+    def test_r1_hard_threshold_runs_after_dedup_preserving_three_option_fallback_and_strict_filtering(
+        self,
+    ) -> None:
+        from datetime import datetime, timedelta, UTC
+
+        from backend.app.schemas.domain import (
+            AirlineSelectionMode,
+            ChildFramework,
+            DateSelectionMode,
+            ElAlBonusAvailability,
+            FamilyProfile,
+            FlightSearchQuery,
+            PassengerLoyaltyWallet,
+        )
+
+        now_iso = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        exp_iso = (
+            (datetime.now(UTC) + timedelta(hours=24))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        dep, ret = date(2027, 1, 10), date(2027, 1, 17)
+
+        def _seed_destinations(dests: list[str]) -> SQLiteRepository:
+            repo = SQLiteRepository(":memory:", auto_seed=False)
+            rows: list[ElAlBonusAvailability] = []
+            for idx, d_code in enumerate(dests):
+                rows.append(
+                    ElAlBonusAvailability(
+                        id=f"ht-out-{idx}-{d_code}",
+                        origin_iata="TLV",
+                        destination_iata=d_code,
+                        direction="OUTBOUND",
+                        flight_number=f"LY{101 + idx * 2}",
+                        operating_carrier="LY",
+                        flight_date=dep,
+                        departure_time_local="08:00",
+                        arrival_time_local="11:00",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        economy_points_per_pax=15000,
+                        premium_award_seats=2,
+                        premium_seats_is_two_plus=True,
+                        premium_points_per_pax=25000,
+                        source_url="https://www.elal.com/rbddataclients/#live",
+                        fetched_at=now_iso,
+                        expires_at=exp_iso,
+                    )
+                )
+                rows.append(
+                    ElAlBonusAvailability(
+                        id=f"ht-in-{idx}-{d_code}",
+                        origin_iata=d_code,
+                        destination_iata="TLV",
+                        direction="INBOUND",
+                        flight_number=f"LY{102 + idx * 2}",
+                        operating_carrier="LY",
+                        flight_date=ret,
+                        departure_time_local="14:00",
+                        arrival_time_local="19:00",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        economy_points_per_pax=15000,
+                        premium_award_seats=2,
+                        premium_seats_is_two_plus=True,
+                        premium_points_per_pax=25000,
+                        source_url="https://www.elal.com/rbddataclients/#live",
+                        fetched_at=now_iso,
+                        expires_at=exp_iso,
+                    )
+                )
+            repo.upsert_elal_bonus(rows)
+            return repo
+
+        prof = FamilyProfile(
+            id="f-ht",
+            adults_count=2,
+            matmid_points_balance=200000,
+            children=[
+                ChildFramework(
+                    child_name="C1",
+                    child_age_years=8,
+                    framework_type="ELEMENTARY_1_3",
+                ),
+                ChildFramework(
+                    child_name="C2",
+                    child_age_years=10,
+                    framework_type="ELEMENTARY_4_6",
+                ),
+            ],
+            passenger_loyalty_wallets=[
+                PassengerLoyaltyWallet(
+                    program_code="ELAL_MATMID",
+                    passenger_name="P1",
+                    available_points=200000,
+                )
+            ],
+        )
+
+        # Case A: 1 passing destination (DXB) + 4 failing (FCO, PRG, VIE, BUD) in Jan BEACH_AND_POOL >= 65
+        # Dedup runs BEFORE HARD_THRESHOLD so pre-dedup strategy duplicates of DXB cannot suppress the 3-option fallback.
+        dests_one_pass = ["DXB", "FCO", "PRG", "VIE", "BUD"]
+        repo_a = _seed_destinations(dests_one_pass)
+        try:
+            svc_a = BonusVacationPlannerService(repository=repo_a)
+            q_a = FlightSearchQuery(
+                family_profile_id="f-ht",
+                date_selection_mode=DateSelectionMode.SPECIFIC_DATES,
+                airline_selection_mode=AirlineSelectionMode.EL_AL_ONLY,
+                origin_iata="TLV",
+                destination_iatas=dests_one_pass,
+                specific_departure_date=dep,
+                specific_return_date=ret,
+                min_trip_nights=7,
+                max_trip_nights=7,
+                preferred_vacation_types=["BEACH_AND_POOL"],
+                weather_filter_mode="HARD_THRESHOLD",
+                min_weather_suitability_score=65.0,
+            )
+            res_a = svc_a.search_vacations(query_data=q_a, profile=prof, persist_results=False)
+            self.assertGreaterEqual(len(res_a), 3)
+            self.assertIsNotNone(svc_a.last_weather_fallback_message_he)
+            self.assertIsNotNone(svc_a.last_weather_fallback_message_en)
+            self.assertEqual(res_a[0].itinerary.destination_iata, "DXB")
+            dedup_keys_a = [
+                (
+                    p.itinerary.destination_iata,
+                    p.itinerary.return_origin_iata,
+                    p.itinerary.departure_date,
+                    p.itinerary.return_date,
+                    tuple(l.flight_number for l in p.itinerary.outbound_legs),
+                    tuple(l.flight_number for l in p.itinerary.inbound_legs),
+                )
+                for p in res_a
+            ]
+            self.assertEqual(len(dedup_keys_a), len(set(dedup_keys_a)))
+        finally:
+            repo_a.close()
+
+        # Case B: 3 passing destinations (DXB, BKK, HKT) + 2 failing (FCO, PRG) in Jan BEACH_AND_POOL >= 65
+        # Strictly filters out non-passing destinations with no fallback warning.
+        dests_three_pass = ["DXB", "BKK", "HKT", "FCO", "PRG"]
+        repo_b = _seed_destinations(dests_three_pass)
+        try:
+            svc_b = BonusVacationPlannerService(repository=repo_b)
+            q_b = FlightSearchQuery(
+                family_profile_id="f-ht",
+                date_selection_mode=DateSelectionMode.SPECIFIC_DATES,
+                airline_selection_mode=AirlineSelectionMode.EL_AL_ONLY,
+                origin_iata="TLV",
+                destination_iatas=dests_three_pass,
+                specific_departure_date=dep,
+                specific_return_date=ret,
+                min_trip_nights=7,
+                max_trip_nights=7,
+                preferred_vacation_types=["BEACH_AND_POOL"],
+                weather_filter_mode="HARD_THRESHOLD",
+                min_weather_suitability_score=65.0,
+            )
+            res_b = svc_b.search_vacations(query_data=q_b, profile=prof, persist_results=False)
+            self.assertEqual(len(res_b), 3)
+            self.assertEqual(
+                {p.itinerary.destination_iata for p in res_b}, {"DXB", "BKK", "HKT"}
+            )
+            self.assertIsNone(svc_b.last_weather_fallback_message_he)
+            self.assertIsNone(svc_b.last_weather_fallback_message_en)
+        finally:
+            repo_b.close()
+
+    def test_r3_whitespace_return_origin_duplicate_styles_and_metrics_default_unk(
+        self,
+    ) -> None:
+        from backend.app.planner_synthesizer.weather_suitability_engine import (
+            DestinationWeatherSuitabilityEngine,
+        )
+        from backend.app.schemas.domain import DestinationWeatherMetrics
+
+        engine = DestinationWeatherSuitabilityEngine()
+
+        # 1. Whitespace-only return_origin_iata falls back to round-trip out_iata ("FCO")
+        wss_rt, scores_rt, rec_rt, wm_rt = engine.evaluate_window_weather(
+            "FCO", date(2027, 4, 11), date(2027, 4, 18)
+        )
+        wss_ws, scores_ws, rec_ws, wm_ws = engine.evaluate_window_weather(
+            "FCO", date(2027, 4, 11), date(2027, 4, 18), return_origin_iata="   "
+        )
+        self.assertTrue(wm_ws.climate_data_available)
+        self.assertEqual(wm_ws.climate_display_status, "SCORE")
+        self.assertEqual(wss_ws, wss_rt)
+        self.assertEqual(scores_ws, scores_rt)
+        self.assertEqual(rec_ws, rec_rt)
+
+        # Non-empty unknown return_origin_iata still yields MISSING_DATA
+        _, _, _, wm_oj_unk = engine.evaluate_window_weather(
+            "FCO", date(2027, 4, 11), date(2027, 4, 18), return_origin_iata="  ZZZ  "
+        )
+        self.assertFalse(wm_oj_unk.climate_data_available)
+        self.assertEqual(wm_oj_unk.climate_display_status, "MISSING_DATA")
+
+        # 2. Duplicate style input deduplicates cleanly: specific ski label & no repeated summary text
+        _, _, _, wm_dup = engine.evaluate_window_weather(
+            "DXB",
+            date(2027, 7, 10),
+            date(2027, 7, 16),
+            ["SNOW_AND_SKI", "SNOW_AND_SKI"],
+        )
+        self.assertTrue(wm_dup.climate_data_available)
+        self.assertEqual(wm_dup.climate_display_status, "STYLE_MISMATCH")
+        self.assertEqual(wm_dup.climate_status_label_he, "לא מתאים לסקי")
+        self.assertEqual(wm_dup.climate_status_label_en, "Not a ski destination")
+        self.assertNotIn("שלג וסקי / שלג וסקי", wm_dup.weather_summary_he)
+        self.assertNotIn("Snow & Ski / Snow & Ski", wm_dup.weather_summary_en)
+        self.assertIn("לא מתאים לסקי", wm_dup.weather_summary_he)
+
+        # 3. Bare DestinationWeatherMetrics() defaults to "UNK", never "FCO"
+        self.assertEqual(DestinationWeatherMetrics().destination_iata, "UNK")
 
 
 if __name__ == "__main__":

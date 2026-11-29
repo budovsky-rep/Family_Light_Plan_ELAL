@@ -1526,6 +1526,7 @@ class VacationPlannerAPIRouter:
             # 1. GET /api/v1/health
             if method_u == "GET" and path == "/api/v1/health":
                 health = self.repository.get_health_status()
+                freshness = self.repository.get_public_inventory_freshness()
                 payload = {
                     "status": "ok",
                     "service": "family_vacation_planner",
@@ -1534,6 +1535,7 @@ class VacationPlannerAPIRouter:
                     "wal_mode": bool(health.get("wal_mode", True)),
                     "tables_count": int(health.get("tables_count", 16)),
                     "db_path": str(self.repository.db_path),
+                    **freshness,
                 }
                 return 200, json_headers, json.dumps(payload, ensure_ascii=False)
 
@@ -1543,6 +1545,7 @@ class VacationPlannerAPIRouter:
                 oauth_cfg = self.auth_service.is_oauth_configured()
                 test_mode = self.auth_service.is_test_mode_allowed(request_headers)
                 email_share_cfg = self.share_email_service.is_configured(request_headers)
+                freshness = self.repository.get_public_inventory_freshness()
                 if session is None:
                     sess_payload: dict[str, Any] = {
                         "authenticated": False,
@@ -1552,6 +1555,7 @@ class VacationPlannerAPIRouter:
                         "test_mode": test_mode,
                         "csrf_token": None,
                         "user": None,
+                        **freshness,
                     }
                 else:
                     is_admin = self.auth_service.is_admin_session(session)
@@ -1563,6 +1567,7 @@ class VacationPlannerAPIRouter:
                         "test_mode": test_mode,
                         "csrf_token": session["csrf_token"],
                         "user": session["user"],
+                        **freshness,
                     }
                     if is_admin:
                         sess_payload["admin_bonus_sync"] = (
@@ -2389,6 +2394,7 @@ class VacationPlannerAPIRouter:
                     end_date=end_d,
                     origin=origin,
                 )
+                freshness = self.repository.get_public_inventory_freshness()
                 resp_payload = {
                     "origin": origin,
                     "requested_destination": dest_raw.strip(),
@@ -2398,6 +2404,7 @@ class VacationPlannerAPIRouter:
                     "end_date": end_d.isoformat(),
                     "count": len(rows),
                     "availability": [r.to_dict() for r in rows],
+                    **freshness,
                 }
                 return 200, json_headers, json.dumps(resp_payload, ensure_ascii=False)
 
@@ -2580,6 +2587,7 @@ class VacationPlannerAPIRouter:
                     is_zero_result=(len(proposals) == 0),
                     is_zero_bonus_seats=(bonus_results_count == 0),
                 )
+                freshness = self.repository.get_public_inventory_freshness()
                 resp_payload = {
                     "query": query_dict,
                     "calendar_mode": calendar_mode,
@@ -2590,6 +2598,7 @@ class VacationPlannerAPIRouter:
                     "status_message_he": status_msg_he,
                     "status_message_en": status_msg_en,
                     "weather_fallback_message_he": weather_fallback_he,
+                    **freshness,
                     "proposals": [p.to_dict() for p in proposals],
                 }
                 if zero_bonus_suggestion is not None:

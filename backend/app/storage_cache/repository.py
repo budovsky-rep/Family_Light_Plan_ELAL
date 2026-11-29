@@ -20,7 +20,10 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from backend.app.config_manager.settings import resolve_db_path
+from backend.app.config_manager.settings import (
+    resolve_db_path,
+    resolve_inventory_stale_threshold_hours,
+)
 from backend.app.schemas.domain import (
     ChildFramework,
     ElAlBonusAvailability,
@@ -463,6 +466,14 @@ class SQLiteRepository:
             if "weather_metrics_json" not in p_cols:
                 conn.execute(
                     "ALTER TABLE vacation_option_proposals ADD COLUMN weather_metrics_json TEXT"
+                )
+            if "alternative_strategies_json" not in p_cols:
+                conn.execute(
+                    "ALTER TABLE vacation_option_proposals ADD COLUMN alternative_strategies_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "ctos_breakdown_json" not in p_cols:
+                conn.execute(
+                    "ALTER TABLE vacation_option_proposals ADD COLUMN ctos_breakdown_json TEXT"
                 )
             if "holiday_alignment_score" not in p_cols:
                 conn.execute(
@@ -1556,9 +1567,10 @@ class SQLiteRepository:
                 max_single_child_school_days_missed, holiday_alignment_score,
                 flight_bonus_value_score, weather_suitability_score,
                 vacation_type_scores_json, weather_metrics_json,
+                alternative_strategies_json, ctos_breakdown_json,
                 combined_trip_optimization_score,
                 explanation_summary_he, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 pd["id"],
@@ -1576,6 +1588,8 @@ class SQLiteRepository:
                 prop.weather_suitability_score,
                 pd["vacation_type_scores_json"],
                 pd["weather_metrics_json"],
+                pd["alternative_strategies_json"],
+                pd["ctos_breakdown_json"],
                 prop.combined_trip_optimization_score,
                 pd["explanation_summary_he"],
                 pd["created_at"],
@@ -2361,3 +2375,89 @@ class SQLiteRepository:
             "empty_periods_count": empty_cnt,
             "periods": periods,
         }
+
+    def get_public_inventory_freshness(
+        self,
+        stale_threshold_hours: Optional[float] = None,
+        now_dt: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Return minimal public inventory freshness metadata with zero admin diagnostics.
+
+        Returns ONLY `{"inventory_last_synced_at": str | None, "is_inventory_stale": bool}`.
+        """
+        threshold_hours = (
+            float(stale_threshold_hours)
+            if stale_threshold_hours is not None
+            else resolve_inventory_stale_threshold_hours()
+        )
+        ref_now = (now_dt or datetime.now(UTC)).astimezone(UTC)
+        now_iso = ref_now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        anchor_iso = ref_now.date().isoformat()
+        live_mode = self.is_live_fetch_mode()
+
+        with self.connection() as conn:
+            active_rows = conn.execute(
+                """
+                SELECT DISTINCT fetched_at
+                FROM elal_bonus_availability
+                WHERE source_url LIKE '%#live%'
+                  AND expires_at > ?
+                  AND flight_date >= ?
+                """,
+                (now_iso, anchor_iso),
+            ).fetchall()
+            if not active_rows and not live_mode:
+                active_rows = conn.execute(
+                    """
+                    SELECT DISTINCT fetched_at
+                    FROM elal_bonus_availability
+                    WHERE expires_at > ?
+                      AND flight_date >= ?
+                    """,
+                    (now_iso, anchor_iso),
+                ).fetchall()
+
+            parsed_active = [
+                dt
+                for dt in (_parse_iso_utc(r["fetched_at"]) for r in active_rows)
+                if dt is not None
+            ]
+            if parsed_active:
+                max_dt = max(parsed_active)
+                last_synced_iso = (
+                    max_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                )
+                age_hours_raw = max(
+                    0.0, (ref_now - max_dt).total_seconds() / 3600.0
+                )
+                return {
+                    "inventory_last_synced_at": last_synced_iso,
+                    "is_inventory_stale": bool(age_hours_raw > threshold_hours),
+                }
+
+            if live_mode:
+                hist_rows = conn.execute(
+                    """
+                    SELECT DISTINCT fetched_at
+                    FROM elal_bonus_availability
+                    WHERE source_url LIKE '%#live%'
+                    """
+                ).fetchall()
+            else:
+                hist_rows = conn.execute(
+                    "SELECT DISTINCT fetched_at FROM elal_bonus_availability"
+                ).fetchall()
+            parsed_hist = [
+                dt
+                for dt in (_parse_iso_utc(r["fetched_at"]) for r in hist_rows)
+                if dt is not None
+            ]
+            last_synced_iso = (
+                max(parsed_hist).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                if parsed_hist
+                else None
+            )
+            return {
+                "inventory_last_synced_at": last_synced_iso,
+                "is_inventory_stale": True,
+            }

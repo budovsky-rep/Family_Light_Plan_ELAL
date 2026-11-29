@@ -1710,6 +1710,144 @@ class BonusVacationPlannerService:
         )
         return round(min(100.0, max(0.0, raw_score)), 1)
 
+    def _build_ctos_breakdown(
+        self,
+        has_score: float,
+        fbvs: float,
+        wss: Optional[float] = None,
+        has_weather_filter: bool = False,
+        min_weather_threshold: float = 0.0,
+        climate_data_available: bool = True,
+        calendar_mode: str = "MOE",
+    ) -> dict[str, Any]:
+        """Build single-source-of-truth `ctos_breakdown` and `total_score`.
+
+        Modes:
+        - `NO_CLIMATE_DATA` (`wss is None or not climate_data_available`):
+          `round(clamp(0.55 * HAS + 0.45 * FBVS, 0, 100), 1)`.
+        - `ANY_WITH_CLIMATE` (`not has_weather_filter` and `climate_data_available`):
+          `round(clamp(0.45 * HAS + 0.40 * FBVS + 0.15 * WSS, 0, 100), 1)`.
+        - `STYLE_FILTERED` (`has_weather_filter` and `climate_data_available`):
+          `round(clamp(0.35 * WSS + 0.35 * HAS + 0.30 * FBVS - 0.50 * max(0, tau_t - WSS), 0, 100), 1)`.
+        """
+        has_f = float(has_score or 0.0)
+        fbvs_f = float(fbvs or 0.0)
+        is_wp = str(calendar_mode or "MOE").strip().upper() == "WORKPLACE"
+        cal_label_he = (
+            "יעילות ימי חופש מהעבודה" if is_wp else "התאמת חופשות בי״ס"
+        )
+        cal_label_en = (
+            "Workday Leverage" if is_wp else "School Holiday Alignment"
+        )
+        cal_short_he = "ימי חופש" if is_wp else "חופשות בי״ס"
+
+        has_climate = bool(climate_data_available) and wss is not None
+        if not has_climate:
+            w_cal = float(self._weights.get("ctos_calendar_weight", 0.55))
+            w_flt = float(self._weights.get("ctos_flight_weight", 0.45))
+            w_wea = 0.0
+            total_score = round(
+                min(100.0, max(0.0, w_cal * has_f + w_flt * fbvs_f)), 1
+            )
+            return {
+                "mode": "NO_CLIMATE_DATA",
+                "calendar_label_he": cal_label_he,
+                "calendar_label_en": cal_label_en,
+                "calendar_score": round(has_f, 1),
+                "calendar_weight": w_cal,
+                "calendar_contribution": round(w_cal * has_f, 1),
+                "flight_score": round(fbvs_f, 1),
+                "flight_weight": w_flt,
+                "flight_contribution": round(w_flt * fbvs_f, 1),
+                "weather_score": None,
+                "weather_weight": w_wea,
+                "weather_contribution": 0.0,
+                "weather_threshold": 0.0,
+                "weather_penalty": 0.0,
+                "total_score": total_score,
+                "formula_he": (
+                    f"{int(round(w_cal * 100))}% {cal_short_he} + "
+                    f"{int(round(w_flt * 100))}% מושבי בונוס"
+                ),
+                "formula_en": (
+                    f"{int(round(w_cal * 100))}% Calendar + "
+                    f"{int(round(w_flt * 100))}% Bonus Seats"
+                ),
+            }
+
+        wss_f = float(wss)
+        if not has_weather_filter:
+            w_cal = float(self._weights.get("ctos_any_calendar_weight", 0.45))
+            w_flt = float(self._weights.get("ctos_any_flight_weight", 0.40))
+            w_wea = float(self._weights.get("ctos_any_weather_weight", 0.15))
+            total_score = round(
+                min(100.0, max(0.0, w_cal * has_f + w_flt * fbvs_f + w_wea * wss_f)),
+                1,
+            )
+            return {
+                "mode": "ANY_WITH_CLIMATE",
+                "calendar_label_he": cal_label_he,
+                "calendar_label_en": cal_label_en,
+                "calendar_score": round(has_f, 1),
+                "calendar_weight": w_cal,
+                "calendar_contribution": round(w_cal * has_f, 1),
+                "flight_score": round(fbvs_f, 1),
+                "flight_weight": w_flt,
+                "flight_contribution": round(w_flt * fbvs_f, 1),
+                "weather_score": round(wss_f, 1),
+                "weather_weight": w_wea,
+                "weather_contribution": round(w_wea * wss_f, 1),
+                "weather_threshold": 0.0,
+                "weather_penalty": 0.0,
+                "total_score": total_score,
+                "formula_he": (
+                    f"{int(round(w_cal * 100))}% {cal_short_he} + "
+                    f"{int(round(w_flt * 100))}% מושבי בונוס + "
+                    f"{int(round(w_wea * 100))}% אקלים"
+                ),
+                "formula_en": (
+                    f"{int(round(w_cal * 100))}% Calendar + "
+                    f"{int(round(w_flt * 100))}% Bonus Seats + "
+                    f"{int(round(w_wea * 100))}% Climate"
+                ),
+            }
+
+        w_wea = float(self._weights.get("ctos_filtered_weather_weight", 0.35))
+        w_cal_f = float(self._weights.get("ctos_filtered_calendar_weight", 0.35))
+        w_flt_f = float(self._weights.get("ctos_filtered_flight_weight", 0.30))
+        pen_factor = float(self._weights.get("ctos_sub_threshold_penalty_factor", 0.50))
+        tau_f = float(min_weather_threshold or 0.0)
+        base_ctos = w_wea * wss_f + w_cal_f * has_f + w_flt_f * fbvs_f
+        raw_penalty = pen_factor * max(0.0, tau_f - wss_f)
+        total_score = round(min(100.0, max(0.0, base_ctos - raw_penalty)), 1)
+        return {
+            "mode": "STYLE_FILTERED",
+            "calendar_label_he": cal_label_he,
+            "calendar_label_en": cal_label_en,
+            "calendar_score": round(has_f, 1),
+            "calendar_weight": w_cal_f,
+            "calendar_contribution": round(w_cal_f * has_f, 1),
+            "flight_score": round(fbvs_f, 1),
+            "flight_weight": w_flt_f,
+            "flight_contribution": round(w_flt_f * fbvs_f, 1),
+            "weather_score": round(wss_f, 1),
+            "weather_weight": w_wea,
+            "weather_contribution": round(w_wea * wss_f, 1),
+            "weather_threshold": round(tau_f, 1),
+            "weather_penalty": round(raw_penalty, 1),
+            "total_score": total_score,
+            "formula_he": (
+                f"{int(round(w_cal_f * 100))}% {cal_short_he} + "
+                f"{int(round(w_flt_f * 100))}% מושבי בונוס + "
+                f"{int(round(w_wea * 100))}% אקלים"
+            ),
+            "formula_en": (
+                f"{int(round(w_cal_f * 100))}% Calendar + "
+                f"{int(round(w_flt_f * 100))}% Bonus Seats + "
+                f"{int(round(w_wea * 100))}% Climate"
+            ),
+        }
+
     def _compute_ctos(
         self,
         has_score: float,
@@ -1717,25 +1855,19 @@ class BonusVacationPlannerService:
         wss: Optional[float] = None,
         has_weather_filter: bool = False,
         min_weather_threshold: float = 0.0,
+        climate_data_available: bool = True,
     ) -> float:
-        """Compute Combined Trip Optimization Score (`CTOS`).
-
-        - Unfiltered (`has_weather_filter=False`): `CTOS = round(0.55 * HAS + 0.45 * FBVS, 1)`.
-        - Filtered by vacation type (`has_weather_filter=True`):
-          `CTOS = round(clamp(0.35 * WSS + 0.35 * HAS + 0.30 * FBVS - 0.50 * max(0, tau_t - WSS), 0, 100), 1)`.
-        """
-        if not has_weather_filter or wss is None:
-            w_cal = float(self._weights.get("ctos_calendar_weight", 0.55))
-            w_flt = float(self._weights.get("ctos_flight_weight", 0.45))
-            return round(min(100.0, max(0.0, w_cal * float(has_score) + w_flt * float(fbvs))), 1)
-
-        w_wea = float(self._weights.get("ctos_filtered_weather_weight", 0.35))
-        w_cal_f = float(self._weights.get("ctos_filtered_calendar_weight", 0.35))
-        w_flt_f = float(self._weights.get("ctos_filtered_flight_weight", 0.30))
-        pen_factor = float(self._weights.get("ctos_sub_threshold_penalty_factor", 0.50))
-        base_ctos = w_wea * float(wss) + w_cal_f * float(has_score) + w_flt_f * float(fbvs)
-        penalty = pen_factor * max(0.0, float(min_weather_threshold) - float(wss))
-        return round(min(100.0, max(0.0, base_ctos - penalty)), 1)
+        """Compute Combined Trip Optimization Score (`CTOS`) via `_build_ctos_breakdown`."""
+        return float(
+            self._build_ctos_breakdown(
+                has_score=has_score,
+                fbvs=fbvs,
+                wss=wss,
+                has_weather_filter=has_weather_filter,
+                min_weather_threshold=min_weather_threshold,
+                climate_data_available=climate_data_available,
+            )["total_score"]
+        )
 
     def _build_explanation_he(
         self,
@@ -1745,6 +1877,8 @@ class BonusVacationPlannerService:
         ctos: float,
         wss: Optional[float] = None,
         weather_summary_he: str = "",
+        climate_display_status: str = "SCORE",
+        climate_status_label_he: Optional[str] = None,
     ) -> str:
         strat = (
             itinerary.fulfillment_strategy.value
@@ -1776,7 +1910,9 @@ class BonusVacationPlannerService:
             )
 
         weather_note = ""
-        if wss is not None and wss > 0.0:
+        if climate_display_status == "STYLE_MISMATCH" and climate_status_label_he:
+            weather_note = f", אקלים: {climate_status_label_he}"
+        elif wss is not None:
             weather_note = f", WSS={wss:.1f}"
         weather_tail = f" | {weather_summary_he}" if weather_summary_he else ""
 
@@ -2551,6 +2687,13 @@ class BonusVacationPlannerService:
         effective_points_balance = self.wallet_engine.effective_elal_points_balance(
             active_profile, query.enabled_loyalty_programs
         )
+        working_wallets = self.wallet_engine._prepare_working_wallets(
+            active_profile, query.enabled_loyalty_programs
+        )
+        has_distinct_or_unpooled_multi_wallets = len(working_wallets) >= 2 and (
+            len({w.program_code for w in working_wallets}) >= 2
+            or any(not w.can_pool_with_family for w in working_wallets)
+        )
 
         # Batch pre-fetch normalized live award rows once across `[min_w_start, max_w_end]`
         # to eliminate 500+ repetitive SQLite SELECT queries on `ANYWHERE` searches.
@@ -2894,33 +3037,6 @@ class BonusVacationPlannerService:
                 self.repository.save_search_query(query)
             return []
 
-        # Apply HARD_THRESHOLD filtering with graceful 3-option fallback when requested
-        if has_weather_filter and query.weather_filter_mode == "HARD_THRESHOLD":
-            passing = [
-                p
-                for p in raw_proposals
-                if p.weather_suitability_score >= effective_tau
-            ]
-            if len(passing) >= 3:
-                raw_proposals = passing
-            else:
-                relaxed_tau = max(35.0, effective_tau - 20.0)
-                relaxed_passing = [
-                    p
-                    for p in raw_proposals
-                    if p.weather_suitability_score >= relaxed_tau
-                ]
-                self.last_weather_fallback_message_he = (
-                    f"⚠️ שים לב: במועד זה נמצאו פחות מ-3 חלופות מעל סף מזג האוויר המבוקש ({effective_tau:.0f}/100). "
-                    f"מוצגות החלופות הקרובות ביותר לפי התאמת מזג האוויר."
-                )
-                self.last_weather_fallback_message_en = (
-                    f"⚠️ Note: Fewer than 3 options met the weather threshold ({effective_tau:.0f}/100) for this period; "
-                    f"showing the closest weather-ranked alternatives."
-                )
-                if len(relaxed_passing) >= 3:
-                    raw_proposals = relaxed_passing
-
         # Fixed strategy order used only to break ties between equally scored results.
         strategy_rank: dict[str, int] = {
             name: idx
@@ -2937,6 +3053,16 @@ class BonusVacationPlannerService:
             )
         }
 
+        def _strategy_code(p: VacationOptionProposal) -> str:
+            itin = p.itinerary
+            if itin is None:
+                return ""
+            return (
+                itin.fulfillment_strategy.value
+                if isinstance(itin.fulfillment_strategy, Enum)
+                else str(itin.fulfillment_strategy)
+            )
+
         def _proposal_sort_key(p: VacationOptionProposal) -> tuple[Any, ...]:
             """Ascending key: scores first (higher is better), then non-cash tie-breakers.
 
@@ -2946,11 +3072,7 @@ class BonusVacationPlannerService:
             """
             itin = p.itinerary
             if itin is not None:
-                strat_code = (
-                    itin.fulfillment_strategy.value
-                    if isinstance(itin.fulfillment_strategy, Enum)
-                    else str(itin.fulfillment_strategy)
-                )
+                strat_code = _strategy_code(p)
                 all_legs = list(itin.outbound_legs) + list(itin.inbound_legs)
                 tie_breakers: tuple[Any, ...] = (
                     strategy_rank.get(strat_code, len(strategy_rank)),
@@ -2983,9 +3105,14 @@ class BonusVacationPlannerService:
                 )
                 if has_weather_filter:
                     return (
-                        0 if p.weather_suitability_score >= effective_tau else 1,
+                        0
+                        if (
+                            p.climate_data_available
+                            and p.weather_suitability_score >= effective_tau
+                        )
+                        else 1,
                         -p.combined_trip_optimization_score,
-                        -p.weather_suitability_score,
+                        -(p.weather_suitability_score if p.climate_data_available else -1.0),
                         -eff_score,
                         -p.flight_bonus_value_score,
                         -float(p.workday_efficiency_ratio),
@@ -3004,9 +3131,14 @@ class BonusVacationPlannerService:
                 )
             if has_weather_filter:
                 return (
-                    0 if p.weather_suitability_score >= effective_tau else 1,
+                    0
+                    if (
+                        p.climate_data_available
+                        and p.weather_suitability_score >= effective_tau
+                    )
+                    else 1,
                     -p.combined_trip_optimization_score,
-                    -p.weather_suitability_score,
+                    -(p.weather_suitability_score if p.climate_data_available else -1.0),
                     -p.flight_bonus_value_score,
                     -p.holiday_alignment_score,
                     *tie_breakers,
@@ -3017,6 +3149,184 @@ class BonusVacationPlannerService:
                 -p.holiday_alignment_score,
                 *tie_breakers,
             )
+
+        # R1 Deduplication by exact 6-tuple (destination, return_origin, dep_date, ret_date,
+        # outbound_flight_numbers, inbound_flight_numbers). Runs after min-points, Yom Kippur,
+        # and workdays-budget post-filters and BEFORE HARD_THRESHOLD and Pass 1 / Pass 2 so
+        # HARD_THRESHOLD's 3-option fallback counts genuinely distinct flight/date cards rather
+        # than pre-dedup strategy duplicates, while every flight/date pair appears once with its
+        # best strategy and up to 2 genuinely valuable alternative_strategies.
+        def _proposal_dedup_key(p: VacationOptionProposal) -> tuple[Any, ...]:
+            itin = p.itinerary
+            if itin is None:
+                return (p.id,)
+            out_nums = tuple(
+                str(leg.flight_number or "").strip().upper()
+                for leg in (itin.outbound_legs or [])
+            )
+            in_nums = tuple(
+                str(leg.flight_number or "").strip().upper()
+                for leg in (itin.inbound_legs or [])
+            )
+            dest_u = str(itin.destination_iata or "").strip().upper()
+            ret_orig_u = str(
+                itin.return_origin_iata or itin.destination_iata or ""
+            ).strip().upper()
+            return (
+                dest_u,
+                ret_orig_u,
+                itin.departure_date.isoformat(),
+                itin.return_date.isoformat(),
+                out_nums,
+                in_nums,
+            )
+
+        def _dedup_winner_sort_key(p: VacationOptionProposal) -> tuple[Any, ...]:
+            itin = p.itinerary
+            st_code = _strategy_code(p)
+            pts = itin.min_points_per_bonus_ticket if itin is not None else None
+            pts_key = (0, int(pts)) if (pts is not None and pts > 0) else (1, 0)
+            bonus_cnt = int(itin.bonus_tickets_count) if itin is not None else 0
+            return (
+                -float(p.combined_trip_optimization_score),
+                strategy_rank.get(st_code, len(strategy_rank)),
+                -bonus_cnt,
+                pts_key,
+                _proposal_sort_key(p),
+            )
+
+        _alt_copy_map: dict[str, tuple[str, str, str, str]] = {
+            "SPLIT_CABIN_BONUS": (
+                "חלוקה בין מחלקות (בונוס מלא)",
+                "Split-Cabin Full Bonus",
+                "מושבי בונוס מאומתים בשילוב מחלקות ללא תלות באימות 2+",
+                "Confirmed award seats across cabins without 2+ checkout verification",
+            ),
+            "HYBRID_BONUS_PLUS_CASH": (
+                "בונוס + כרטיס רגיל (ללא אימות 2+)",
+                "Bonus + Standard Ticket (No 2+ Check)",
+                "מושבי בונוס מאומתים + כרטיס מסחרי ללא תלות באימות 2+",
+                "Confirmed award seats + standard commercial ticket without 2+ checkout verification",
+            ),
+            "MULTI_CLUB_PER_PASSENGER_SPLIT": (
+                "פיצול ארנקי מועדון לפי נוסע",
+                "Multi-Club Per-Passenger Split",
+                "חלוקה בין מספר מועדונים/ארנקים לא מאוחדים לניצול מושבי בונוס מאומתים",
+                "Split across multiple clubs/unpooled wallets for confirmed award seats",
+            ),
+        }
+
+        dedup_groups: dict[tuple[Any, ...], list[VacationOptionProposal]] = {}
+        for p in raw_proposals:
+            dedup_groups.setdefault(_proposal_dedup_key(p), []).append(p)
+
+        deduped_proposals: list[VacationOptionProposal] = []
+        for group in dedup_groups.values():
+            group.sort(key=_dedup_winner_sort_key)
+            winner = group[0]
+            winner_itin = winner.itinerary
+            winner_strat = _strategy_code(winner)
+            winner_req_verify = bool(
+                winner_itin.requires_two_plus_seat_verification
+                if winner_itin is not None
+                else False
+            )
+            alts: list[dict[str, Any]] = []
+            seen_alt_strats: set[str] = {winner_strat}
+            if winner_itin is not None and len(group) > 1:
+                for cand in group[1:]:
+                    cand_itin = cand.itinerary
+                    if cand_itin is None:
+                        continue
+                    cand_strat = _strategy_code(cand)
+                    if cand_strat in seen_alt_strats:
+                        continue
+                    if cand_strat in (
+                        "CASH_AND_POINTS",
+                        "COMMERCIAL_CASH_ONLY",
+                        "ONE_WAY_BONUS_ONE_WAY_CASH",
+                    ):
+                        continue
+                    cand_req_verify = bool(cand_itin.requires_two_plus_seat_verification)
+                    is_valuable = False
+                    if cand_strat == "SPLIT_CABIN_BONUS":
+                        is_valuable = (
+                            winner_strat == "FULL_BONUS_SAME_CABIN"
+                            and winner_req_verify
+                            and not cand_req_verify
+                        )
+                    elif cand_strat == "HYBRID_BONUS_PLUS_CASH":
+                        is_valuable = (
+                            winner_req_verify
+                            and not cand_req_verify
+                            and int(cand_itin.bonus_tickets_count) >= 2
+                        )
+                    elif cand_strat == "MULTI_CLUB_PER_PASSENGER_SPLIT":
+                        is_valuable = has_distinct_or_unpooled_multi_wallets and (
+                            (winner_req_verify and not cand_req_verify)
+                            or int(cand_itin.bonus_tickets_count)
+                            > int(winner_itin.bonus_tickets_count)
+                        )
+                    if not is_valuable:
+                        continue
+                    lbl_he, lbl_en, rsn_he, rsn_en = _alt_copy_map[cand_strat]
+                    primary_cab = (
+                        cand_itin.primary_cabin.value
+                        if isinstance(cand_itin.primary_cabin, Enum)
+                        else str(cand_itin.primary_cabin)
+                    )
+                    alts.append(
+                        {
+                            "fulfillment_strategy": cand_strat,
+                            "label_he": lbl_he,
+                            "label_en": lbl_en,
+                            "reason_he": rsn_he,
+                            "reason_en": rsn_en,
+                            "bonus_tickets_count": int(cand_itin.bonus_tickets_count),
+                            "cash_tickets_count": int(cand_itin.cash_tickets_count),
+                            "primary_cabin": primary_cab,
+                            "min_points_per_bonus_ticket": cand_itin.min_points_per_bonus_ticket,
+                            "min_points_basis": cand_itin.min_points_basis,
+                            "requires_two_plus_seat_verification": cand_req_verify,
+                        }
+                    )
+                    seen_alt_strats.add(cand_strat)
+            alts.sort(
+                key=lambda a: strategy_rank.get(
+                    str(a.get("fulfillment_strategy") or ""), len(strategy_rank)
+                )
+            )
+            winner.alternative_strategies = alts[:2]
+            deduped_proposals.append(winner)
+
+        raw_proposals = deduped_proposals
+
+        # Apply HARD_THRESHOLD filtering with graceful 3-option fallback on deduplicated cards
+        if has_weather_filter and query.weather_filter_mode == "HARD_THRESHOLD":
+            passing = [
+                p
+                for p in raw_proposals
+                if p.climate_data_available and p.weather_suitability_score >= effective_tau
+            ]
+            if len(passing) >= 3:
+                raw_proposals = passing
+            else:
+                relaxed_tau = max(35.0, effective_tau - 20.0)
+                relaxed_passing = [
+                    p
+                    for p in raw_proposals
+                    if p.climate_data_available and p.weather_suitability_score >= relaxed_tau
+                ]
+                self.last_weather_fallback_message_he = (
+                    f"⚠️ שים לב: במועד זה נמצאו פחות מ-3 חלופות מעל סף מזג האוויר המבוקש ({effective_tau:.0f}/100). "
+                    f"מוצגות החלופות הקרובות ביותר לפי התאמת מזג האוויר."
+                )
+                self.last_weather_fallback_message_en = (
+                    f"⚠️ Note: Fewer than 3 options met the weather threshold ({effective_tau:.0f}/100) for this period; "
+                    f"showing the closest weather-ranked alternatives."
+                )
+                if len(relaxed_passing) >= 3:
+                    raw_proposals = relaxed_passing
 
         # Best first
         raw_proposals.sort(key=_proposal_sort_key)
@@ -3126,20 +3436,44 @@ class BonusVacationPlannerService:
             )
         )
 
-        ctos = self._compute_ctos(
+        climate_data_available = (
+            bool(w_metrics.climate_data_available) if w_metrics is not None else False
+        )
+        climate_display_status = (
+            str(w_metrics.climate_display_status)
+            if w_metrics is not None
+            else "MISSING_DATA"
+        )
+        climate_status_label_he = (
+            w_metrics.climate_status_label_he if w_metrics is not None else None
+        )
+        climate_status_label_en = (
+            w_metrics.climate_status_label_en if w_metrics is not None else None
+        )
+
+        ctos_breakdown = self._build_ctos_breakdown(
             window.holiday_alignment_score,
             fbvs,
-            wss=wss,
+            wss=wss if climate_data_available else None,
             has_weather_filter=has_weather_filter,
             min_weather_threshold=effective_tau,
+            climate_data_available=climate_data_available,
+            calendar_mode=getattr(window, "calendar_mode", "MOE"),
         )
+        ctos = float(ctos_breakdown["total_score"])
         explanation = self._build_explanation_he(
             window,
             itinerary,
             fbvs,
             ctos,
-            wss=wss if has_weather_filter else None,
-            weather_summary_he=w_metrics.weather_summary_he if w_metrics else "",
+            wss=wss if climate_data_available else None,
+            weather_summary_he=(
+                w_metrics.weather_summary_he
+                if (w_metrics and climate_data_available)
+                else ""
+            ),
+            climate_display_status=climate_display_status,
+            climate_status_label_he=climate_status_label_he,
         )
 
         return VacationOptionProposal(
@@ -3174,5 +3508,11 @@ class BonusVacationPlannerService:
             is_zero_workday_trip=bool(window.is_zero_workday_trip),
             merged_holidays=list(window.merged_holidays),
             is_merged_multi_holiday=bool(window.is_merged_multi_holiday),
+            alternative_strategies=[],
+            ctos_breakdown=ctos_breakdown,
+            climate_data_available=climate_data_available,
+            climate_display_status=climate_display_status,
+            climate_status_label_he=climate_status_label_he,
+            climate_status_label_en=climate_status_label_en,
             created_at=_now_iso(),
         )

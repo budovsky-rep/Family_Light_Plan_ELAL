@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS vacation_option_proposals (
     weather_suitability_score REAL NOT NULL DEFAULT 0.0 CHECK (weather_suitability_score BETWEEN 0.0 AND 100.0), -- WSS
     vacation_type_scores_json TEXT NOT NULL DEFAULT '{}',
     weather_metrics_json TEXT,
+    alternative_strategies_json TEXT NOT NULL DEFAULT '[]',
+    ctos_breakdown_json TEXT,
     combined_trip_optimization_score REAL NOT NULL CHECK (combined_trip_optimization_score BETWEEN 0.0 AND 100.0), -- CTOS
     explanation_summary_he TEXT NOT NULL,         -- Hebrew explanation of school break alignment + bonus value
     created_at TEXT NOT NULL DEFAULT (datetime('now'))

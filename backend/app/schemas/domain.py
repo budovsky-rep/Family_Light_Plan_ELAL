@@ -1750,7 +1750,7 @@ class ChildTripImpact(_DomainModelBase):
 
 @dataclass
 class DestinationWeatherMetrics(_DomainModelBase):
-    destination_iata: str = "FCO"
+    destination_iata: str = "UNK"
     avg_max_temp_c: float = 22.0
     avg_min_temp_c: float = 12.0
     sea_water_temp_c: Optional[float] = None
@@ -1770,9 +1770,13 @@ class DestinationWeatherMetrics(_DomainModelBase):
     scores_by_vacation_type: dict[str, float] = field(default_factory=dict)
     recommended_vacation_types: list[str] = field(default_factory=list)
     best_matching_vacation_type: str = "URBAN_CULTURE"
+    climate_data_available: bool = True
+    climate_display_status: str = "SCORE"  # "SCORE" | "STYLE_MISMATCH" | "MISSING_DATA"
+    climate_status_label_he: Optional[str] = None
+    climate_status_label_en: Optional[str] = None
 
     def __post_init__(self) -> None:
-        self.destination_iata = str(self.destination_iata or "FCO").upper()
+        self.destination_iata = str(self.destination_iata or "UNK").strip().upper()
         self.avg_max_temp_c = round(float(self.avg_max_temp_c), 1)
         self.avg_min_temp_c = round(float(self.avg_min_temp_c), 1)
         if self.sea_water_temp_c is not None and self.sea_water_temp_c != "":
@@ -1804,9 +1808,34 @@ class DestinationWeatherMetrics(_DomainModelBase):
             str(x).upper()
             for x in _parse_json_list(self.recommended_vacation_types, [])
         ]
-        self.best_matching_vacation_type = str(
-            self.best_matching_vacation_type or "URBAN_CULTURE"
-        ).upper()
+        self.climate_data_available = _parse_bool(self.climate_data_available, True)
+        if not self.climate_data_available:
+            self.climate_display_status = "MISSING_DATA"
+            self.climate_status_label_he = None
+            self.climate_status_label_en = None
+            self.best_matching_vacation_type = str(
+                self.best_matching_vacation_type or ""
+            ).strip().upper()
+        else:
+            raw_status = str(self.climate_display_status or "SCORE").strip().upper()
+            self.climate_display_status = (
+                raw_status
+                if raw_status in ("SCORE", "STYLE_MISMATCH", "MISSING_DATA")
+                else "SCORE"
+            )
+            self.climate_status_label_he = (
+                str(self.climate_status_label_he).strip() or None
+                if self.climate_status_label_he is not None
+                else None
+            )
+            self.climate_status_label_en = (
+                str(self.climate_status_label_en).strip() or None
+                if self.climate_status_label_en is not None
+                else None
+            )
+            self.best_matching_vacation_type = str(
+                self.best_matching_vacation_type or "URBAN_CULTURE"
+            ).strip().upper()
 
     @property
     def avg_day_high_c(self) -> float:
@@ -1845,14 +1874,21 @@ class DestinationWeatherMetrics(_DomainModelBase):
             "scores_by_vacation_type": dict(self.scores_by_vacation_type),
             "recommended_vacation_types": list(self.recommended_vacation_types),
             "best_matching_vacation_type": self.best_matching_vacation_type,
+            "climate_data_available": self.climate_data_available,
+            "climate_display_status": self.climate_display_status,
+            "climate_status_label_he": self.climate_status_label_he,
+            "climate_status_label_en": self.climate_status_label_en,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | Self) -> Self:
         if isinstance(data, cls):
             return data
+        cda = _parse_bool(data.get("climate_data_available", True), True)
+        default_status = "SCORE" if cda else "MISSING_DATA"
+        default_best = "URBAN_CULTURE" if cda else ""
         return cls(
-            destination_iata=str(data.get("destination_iata") or "FCO"),
+            destination_iata=str(data.get("destination_iata") or "UNK"),
             avg_max_temp_c=float(
                 data.get("avg_max_temp_c", data.get("avg_day_high_c", 22.0))
             ),
@@ -1893,8 +1929,14 @@ class DestinationWeatherMetrics(_DomainModelBase):
                 data.get("recommended_vacation_types"), []
             ),
             best_matching_vacation_type=str(
-                data.get("best_matching_vacation_type") or "URBAN_CULTURE"
+                data.get("best_matching_vacation_type") or default_best
             ),
+            climate_data_available=cda,
+            climate_display_status=str(
+                data.get("climate_display_status") or default_status
+            ),
+            climate_status_label_he=data.get("climate_status_label_he"),
+            climate_status_label_en=data.get("climate_status_label_en"),
         )
 
 
@@ -1933,6 +1975,12 @@ class VacationOptionProposal(_DomainModelBase):
     is_zero_workday_trip: bool = False
     merged_holidays: list[dict[str, Any]] = field(default_factory=list)
     is_merged_multi_holiday: bool = False
+    alternative_strategies: list[dict[str, Any]] = field(default_factory=list)
+    ctos_breakdown: dict[str, Any] = field(default_factory=dict)
+    climate_data_available: bool = True
+    climate_display_status: str = "SCORE"
+    climate_status_label_he: Optional[str] = None
+    climate_status_label_en: Optional[str] = None
     created_at: Optional[str] = field(default_factory=_now_iso)
 
     def __post_init__(self) -> None:
@@ -2135,12 +2183,42 @@ class VacationOptionProposal(_DomainModelBase):
                 if isinstance(m, dict)
             ]
             self.is_merged_multi_holiday = len(self.merged_holidays) >= 2
+        self.alternative_strategies = [
+            dict(x)
+            for x in _parse_json_list(self.alternative_strategies, [])
+            if isinstance(x, dict)
+        ]
+        self.ctos_breakdown = _parse_json_dict(self.ctos_breakdown, {})
+        self.climate_data_available = _parse_bool(self.climate_data_available, True)
+        if not self.climate_data_available:
+            self.climate_display_status = "MISSING_DATA"
+            self.climate_status_label_he = None
+            self.climate_status_label_en = None
+        else:
+            raw_c_status = str(self.climate_display_status or "SCORE").strip().upper()
+            self.climate_display_status = (
+                raw_c_status
+                if raw_c_status in ("SCORE", "STYLE_MISMATCH", "MISSING_DATA")
+                else "SCORE"
+            )
+            self.climate_status_label_he = (
+                str(self.climate_status_label_he).strip() or None
+                if self.climate_status_label_he is not None
+                else None
+            )
+            self.climate_status_label_en = (
+                str(self.climate_status_label_en).strip() or None
+                if self.climate_status_label_en is not None
+                else None
+            )
         if not self.created_at:
             self.created_at = _now_iso()
 
     def to_dict(self) -> dict[str, Any]:
         impacts = [c.to_dict() for c in self.per_child_impact]
         wm_dict = self.weather_metrics.to_dict() if self.weather_metrics else None
+        alt_list = [dict(a) for a in self.alternative_strategies]
+        bd_dict = dict(self.ctos_breakdown)
         return {
             "id": self.id,
             "search_query_id": self.search_query_id,
@@ -2179,6 +2257,16 @@ class VacationOptionProposal(_DomainModelBase):
             "is_zero_workday_trip": self.is_zero_workday_trip,
             "merged_holidays": [dict(m) for m in self.merged_holidays],
             "is_merged_multi_holiday": self.is_merged_multi_holiday,
+            "alternative_strategies": alt_list,
+            "alternative_strategies_json": json.dumps(alt_list, ensure_ascii=False),
+            "ctos_breakdown": bd_dict,
+            "ctos_breakdown_json": (
+                json.dumps(bd_dict, ensure_ascii=False) if bd_dict else None
+            ),
+            "climate_data_available": self.climate_data_available,
+            "climate_display_status": self.climate_display_status,
+            "climate_status_label_he": self.climate_status_label_he,
+            "climate_status_label_en": self.climate_status_label_en,
             "created_at": self.created_at,
         }
 
@@ -2198,6 +2286,40 @@ class VacationOptionProposal(_DomainModelBase):
         wm = data.get("weather_metrics")
         if wm is None and data.get("weather_metrics_json"):
             wm = _parse_json_dict(data.get("weather_metrics_json"), {})
+        wm_obj = DestinationWeatherMetrics.from_dict(wm) if wm else None
+        alts = data.get("alternative_strategies")
+        if alts is None:
+            alts = data.get("alternative_strategies_json", [])
+        bd = data.get("ctos_breakdown")
+        if bd is None:
+            bd = data.get("ctos_breakdown_json", {})
+        if (
+            "climate_data_available" in data
+            and data.get("climate_data_available") is not None
+        ):
+            cda = _parse_bool(data.get("climate_data_available"), True)
+        elif wm_obj is not None:
+            cda = wm_obj.climate_data_available
+        else:
+            cda = True
+        if data.get("climate_display_status") is not None:
+            cds = str(data.get("climate_display_status"))
+        elif wm_obj is not None:
+            cds = wm_obj.climate_display_status
+        else:
+            cds = "SCORE" if cda else "MISSING_DATA"
+        if "climate_status_label_he" in data:
+            csl_he = data.get("climate_status_label_he")
+        elif wm_obj is not None:
+            csl_he = wm_obj.climate_status_label_he
+        else:
+            csl_he = None
+        if "climate_status_label_en" in data:
+            csl_en = data.get("climate_status_label_en")
+        elif wm_obj is not None:
+            csl_en = wm_obj.climate_status_label_en
+        else:
+            csl_en = None
         itin_data = data.get("itinerary")
         itin = FlightItinerary.from_dict(itin_data) if itin_data else None
         raw_has = data.get("holiday_alignment_score")
@@ -2231,9 +2353,7 @@ class VacationOptionProposal(_DomainModelBase):
             recommended_vacation_types=_parse_json_list(
                 data.get("recommended_vacation_types"), []
             ),
-            weather_metrics=(
-                DestinationWeatherMetrics.from_dict(wm) if wm else None
-            ),
+            weather_metrics=wm_obj,
             combined_trip_optimization_score=float(
                 data.get("combined_trip_optimization_score", 0.0)
             ),
@@ -2271,6 +2391,12 @@ class VacationOptionProposal(_DomainModelBase):
             is_merged_multi_holiday=_parse_bool(
                 data.get("is_merged_multi_holiday", False), False
             ),
+            alternative_strategies=_parse_json_list(alts, []),
+            ctos_breakdown=_parse_json_dict(bd, {}),
+            climate_data_available=cda,
+            climate_display_status=cds,
+            climate_status_label_he=csl_he,
+            climate_status_label_en=csl_en,
             created_at=data.get("created_at") or _now_iso(),
         )
 

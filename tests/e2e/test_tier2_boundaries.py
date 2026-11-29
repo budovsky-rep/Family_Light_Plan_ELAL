@@ -2234,19 +2234,44 @@ class TestTier2F23SplitCabinBonusBoundaries(Tier2BoundaryTestBase):
 
     def test_f23_03_rejected_when_cabins_are_on_different_flight_numbers(self) -> None:
         planner = self.get_planner()
+        prof = self.shared_repo.get_profile()
+        prof.children = prof.children[:2]
         proposals = planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
                 "airline_selection_mode": "EL_AL_ONLY",
                 "specific_departure_date": "2027-04-11",
                 "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
                 "destination_iatas": ["FCO", "ATH"],
-            }
+            },
+            profile=prof,
         )
+        checked_split = 0
         for p in proposals:
-            if p.itinerary and _get_field(p.itinerary, "fulfillment_strategy") == "SPLIT_CABIN_BONUS":
+            if not p.itinerary:
+                continue
+            has_split = (
+                _get_field(p.itinerary, "fulfillment_strategy") == "SPLIT_CABIN_BONUS"
+                or any(
+                    a["fulfillment_strategy"] == "SPLIT_CABIN_BONUS"
+                    for a in p.alternative_strategies
+                )
+            )
+            if has_split:
+                checked_split += 1
                 self.assertEqual(len({l.flight_number for l in p.itinerary.outbound_legs}), 1)
                 self.assertEqual(len({l.flight_number for l in p.itinerary.inbound_legs}), 1)
+        self.assertGreaterEqual(checked_split, 1)
+        eng = self.get_wallet_engine()
+        out_a, in_a = self._make_split_pair(econ=2, prem=2, biz=0)
+        split_res = eng.allocate_family_tickets(
+            prof, out_a, in_a, 590.0, "SPLIT_CABIN_BONUS", ["ECONOMY", "PREMIUM"], ["ELAL_MATMID"]
+        )
+        self.assertIsNotNone(split_res)
+        assert split_res is not None
+        self.assertEqual(len({l["flight_number"] for l in split_res["outbound_legs"]}), 1)
+        self.assertEqual(len({l["flight_number"] for l in split_res["inbound_legs"]}), 1)
 
     def test_f23_04_rejected_when_only_one_cabin_is_in_preferred_cabins_filter(self) -> None:
         eng = self.get_wallet_engine()
@@ -2413,13 +2438,24 @@ class TestTier2F24HybridBonusPlusCashBoundaries(Tier2BoundaryTestBase):
             profile=prof,
             persist_results=False,
         )
-        hybrids = [
-            p for p in proposals if _get_field(p.itinerary, "fulfillment_strategy") == "HYBRID_BONUS_PLUS_CASH"
-        ]
-        self.assertGreaterEqual(len(hybrids), 1)
-        h_itin = _assert_run11_proposal_contract(self, hybrids[0])
+        self.assertEqual(len(proposals), 1)
+        winner = proposals[0]
+        self.assertEqual(
+            _get_field(winner.itinerary, "fulfillment_strategy"),
+            "FULL_BONUS_SAME_CABIN",
+        )
+        h_itin = _assert_run11_proposal_contract(self, winner)
         self.assertEqual((h_itin["outbound_bonus_seats"], h_itin["inbound_bonus_seats"]), (4, 5))
-        self.assertEqual(hybrids[0].flight_bonus_value_score, 100.0)
+        self.assertEqual(winner.flight_bonus_value_score, 100.0)
+        hybrid_alts = [
+            a
+            for a in winner.alternative_strategies
+            if a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+        ]
+        self.assertEqual(len(hybrid_alts), 1)
+        self.assertEqual(hybrid_alts[0]["bonus_tickets_count"], 4)
+        self.assertEqual(hybrid_alts[0]["cash_tickets_count"], 1)
+        self.assertFalse(hybrid_alts[0]["requires_two_plus_seat_verification"])
 
 
 class TestTier2F25OneWayAndOpenJawBonusBoundaries(Tier2BoundaryTestBase):
@@ -2680,6 +2716,7 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
     def test_f26_03_equal_seat_scores_across_strategies_and_deterministic_tie_break_order_j5(self) -> None:
         planner = self.get_planner()
         prof = self.shared_repo.get_profile()
+        prof.children = prof.children[:2]
         proposals = planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
@@ -2698,19 +2735,21 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
             profile=prof,
             persist_results=False,
         )
-        ordered_strategies = [_get_field(p.itinerary, "fulfillment_strategy") for p in proposals]
+        # R1 dedup collapses equal-score strategies on the same 6-tuple to a single deterministic winner
+        # (FULL_BONUS_SAME_CABIN, rank 0) with up to 2 valuable alternatives sorted by strategy_rank.
+        self.assertEqual(len(proposals), 1)
         self.assertEqual(
-            ordered_strategies,
-            [
-                "FULL_BONUS_SAME_CABIN",
-                "SPLIT_CABIN_BONUS",
-                "MULTI_CLUB_PER_PASSENGER_SPLIT",
-                "HYBRID_BONUS_PLUS_CASH",
-                "CASH_AND_POINTS",
-            ],
+            _get_field(proposals[0].itinerary, "fulfillment_strategy"),
+            "FULL_BONUS_SAME_CABIN",
         )
-        scores = {(p.flight_bonus_value_score, p.combined_trip_optimization_score) for p in proposals}
-        self.assertEqual(len(scores), 1, "All strategies on the same award pair share identical seat-only scores")
+        alt_order = [
+            a["fulfillment_strategy"] for a in proposals[0].alternative_strategies
+        ]
+        self.assertEqual(
+            alt_order,
+            ["SPLIT_CABIN_BONUS", "MULTI_CLUB_PER_PASSENGER_SPLIT"],
+        )
+        self.assertNotIn("CASH_AND_POINTS", alt_order)
 
     def test_f26_04_generated_when_household_has_zero_or_empty_matmid_points_j2(self) -> None:
         eng = self.get_wallet_engine()
@@ -2731,6 +2770,7 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
         self.assertIsNone(itin["min_points_basis"])
 
         planner = self.get_planner()
+        # With balance 0 (not entered), classic ONE_WAY_BONUS_ONE_WAY_CASH wins cleanly without duplicate CASH_AND_POINTS
         props = planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
@@ -2744,9 +2784,27 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
             profile=prof_zero,
             persist_results=False,
         )
-        self.assertIn(
-            "CASH_AND_POINTS",
+        self.assertEqual(
             {_get_field(p.itinerary, "fulfillment_strategy") for p in props},
+            {"ONE_WAY_BONUS_ONE_WAY_CASH"},
+        )
+        # With balance 1 (below 1-ticket classic minimum), CASH_AND_POINTS is returned as winner
+        props_low = planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "specific_departure_date": "2026-12-06",
+                "specific_return_date": "2026-12-12",
+                "flex_days_plus_minus": 0,
+                "destination_iatas": ["ATH"],
+                "matmid_points_balance": 1,
+            },
+            profile=prof_zero,
+            persist_results=False,
+        )
+        self.assertEqual(
+            {_get_field(p.itinerary, "fulfillment_strategy") for p in props_low},
+            {"CASH_AND_POINTS"},
         )
 
     def test_f26_05_points_deducted_never_exceed_available_matmid_balance(self) -> None:
@@ -3015,8 +3073,12 @@ class TestTier2F28ScoringComparisonAndIcsExportBoundaries(Tier2BoundaryTestBase)
         )
         self.assertGreater(len(proposals), 0)
         for p in proposals:
-            expected_ctos = 0.55 * p.holiday_alignment_score + 0.45 * p.flight_bonus_value_score
-            self.assertAlmostEqual(p.combined_trip_optimization_score, expected_ctos, delta=0.3)
+            expected_ctos = (
+                0.45 * p.holiday_alignment_score
+                + 0.40 * p.flight_bonus_value_score
+                + 0.15 * p.weather_suitability_score
+            )
+            self.assertAlmostEqual(p.combined_trip_optimization_score, expected_ctos, delta=0.2)
             self.assertGreaterEqual(p.combined_trip_optimization_score, 0.0)
             self.assertLessEqual(p.combined_trip_optimization_score, 100.0)
 
@@ -3102,6 +3164,40 @@ class TestTier2F28ScoringComparisonAndIcsExportBoundaries(Tier2BoundaryTestBase)
                 True,
             ),
             (
+                auth_client,
+                {
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "specific_departure_date": "2027-04-11",
+                    "specific_return_date": "2027-04-18",
+                    "flex_days_plus_minus": 0,
+                    "destination_iatas": ["FCO"],
+                    "enabled_loyalty_programs": ["ELAL_MATMID"],
+                    "inline_profile": {
+                        "adults_count": 2,
+                        "matmid_points_balance": 100000,
+                        "children": [
+                            {"child_age_years": 7, "framework_type": "ELEMENTARY_1_3"},
+                            {"child_age_years": 11, "framework_type": "ELEMENTARY_4_6"},
+                        ],
+                    },
+                },
+                True,
+            ),
+            (
+                auth_client,
+                {
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "specific_departure_date": "2027-04-11",
+                    "specific_return_date": "2027-04-18",
+                    "flex_days_plus_minus": 0,
+                    "destination_iatas": ["FCO"],
+                    "matmid_points_balance": 29999,
+                },
+                True,
+            ),
+            (
                 guest_client,
                 {
                     "date_selection_mode": "SPECIFIC_DATES",
@@ -3120,6 +3216,9 @@ class TestTier2F28ScoringComparisonAndIcsExportBoundaries(Tier2BoundaryTestBase)
             self.assertEqual(collect_keys(body) & forbidden_keys, set())
             itins = _assert_run11_search_response_contract(self, body, is_bonus_search=is_bonus)
             seen_strategies.update(it["fulfillment_strategy"] for it in itins)
+            for prop in body["proposals"]:
+                for alt in prop.get("alternative_strategies", []):
+                    seen_strategies.add(alt["fulfillment_strategy"])
 
         self.assertEqual(
             seen_strategies,

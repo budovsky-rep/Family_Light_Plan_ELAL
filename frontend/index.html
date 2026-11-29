@@ -21,7 +21,7 @@
 <body>
   <!-- Top App Header -->
   <header class="app-header" id="app-header">
-    <div class="header-brand" id="header-brand">
+    <div class="header-brand" id="header-brand" role="button" tabindex="0" title="breezyflights — חזרה לדף הבית" aria-label="breezyflights — חזרה למסך החיפוש" data-aria-he="breezyflights — חזרה למסך החיפוש" data-aria-en="breezyflights — Return to search">
       <div class="brand-emblem" aria-hidden="true">
         <svg viewBox="0 0 40 40" width="32" height="32" fill="none" xmlns="http://www.w3.org/2000/svg">
           <defs>
@@ -55,14 +55,6 @@
     </div>
     <nav class="desktop-zone-nav" aria-label="ניווט אזורי שולחן עבודה" data-aria-he="ניווט אזורי שולחן עבודה" data-aria-en="Workspace zone navigation">
       <button type="button" class="desktop-nav-btn" id="btn-toggle-calendar" data-desktop-zone="zone-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">📅 לוח חופשות</button>
-      <button type="button" class="desktop-nav-btn" id="btn-open-favorites">
-        <span class="desktop-nav-label" data-he="♥ מועדפים" data-en="♥ Favorites">♥ מועדפים</span>
-        <span class="m6-nav-badge" id="m6-nav-favorites-badge" hidden>0</span>
-      </button>
-      <button type="button" class="desktop-nav-btn" id="btn-open-hunter">
-        <span class="desktop-nav-label" data-he="🎯 צייד בונוסים" data-en="🎯 Seat Hunter">🎯 צייד בונוסים</span>
-        <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-nav-hunter-badge" hidden>0</span>
-      </button>
     </nav>
     <div class="header-summary-pills">
       <div class="header-auth-wrap" id="header-auth-wrap">
@@ -80,6 +72,7 @@
           <span class="header-account-dot" aria-hidden="true"></span>
           <span class="header-account-email" id="header-account-email" dir="ltr"></span>
           <span class="header-account-short" id="header-account-short" data-he="חשבון" data-en="Account">חשבון</span>
+          <span class="m6-nav-badge m6-account-nav-badge" id="m6-account-nav-badge" hidden>0</span>
           <span class="hh-caret" aria-hidden="true">▾</span>
         </button>
         <button type="button" class="btn-header-auth btn-header-signout" id="btn-header-signout" hidden style="display: none;" data-he="התנתקות" data-en="Sign out">התנתקות</button>
@@ -117,6 +110,34 @@
                   <button type="button" class="btn-danger-confirm" id="btn-confirm-delete-profile" data-he="כן, מחק" data-en="Yes, delete">כן, מחק</button>
                   <button type="button" class="btn-secondary btn-compact-action" id="btn-cancel-delete-profile" data-he="ביטול" data-en="Cancel">ביטול</button>
                 </div>
+              </div>
+              <div class="auth-account-menu" id="auth-account-menu" role="navigation" aria-label="אזור אישי" data-aria-he="אזור אישי" data-aria-en="Account Menu">
+                <button type="button" class="auth-account-menu-item" id="btn-open-favorites">
+                  <span class="auth-account-item-main">
+                    <span class="auth-account-item-icon auth-account-item-icon-fav" aria-hidden="true">♥</span>
+                    <span class="auth-account-item-text">
+                      <span class="desktop-nav-label auth-account-item-title" data-he="מועדפים" data-en="Favorites">מועדפים</span>
+                      <span class="auth-account-item-sub" data-he="חופשות שמורות למעקב" data-en="Saved vacation shortlist">חופשות שמורות למעקב</span>
+                    </span>
+                  </span>
+                  <span class="auth-account-item-end">
+                    <span class="m6-nav-badge" id="m6-nav-favorites-badge" hidden>0</span>
+                    <span class="auth-account-item-arrow" aria-hidden="true">‹</span>
+                  </span>
+                </button>
+                <button type="button" class="auth-account-menu-item" id="btn-open-hunter">
+                  <span class="auth-account-item-main">
+                    <span class="auth-account-item-icon auth-account-item-icon-hunter" aria-hidden="true">🎯</span>
+                    <span class="auth-account-item-text">
+                      <span class="desktop-nav-label auth-account-item-title" data-he="צייד בונוסים" data-en="Seat Hunter">צייד בונוסים</span>
+                      <span class="auth-account-item-sub" data-he="התראות חיות על מושבי בונוס" data-en="Live bonus-seat alerts">התראות חיות על מושבי בונוס</span>
+                    </span>
+                  </span>
+                  <span class="auth-account-item-end">
+                    <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-nav-hunter-badge" hidden>0</span>
+                    <span class="auth-account-item-arrow" aria-hidden="true">‹</span>
+                  </span>
+                </button>
               </div>
               <label class="auth-notif-toggle-label" for="input-notifications-opt-in">
                 <input type="checkbox" id="input-notifications-opt-in" />
@@ -636,6 +657,14 @@
           </div>
         </div>
         <div id="admin-bonus-sync-slot" class="admin-bonus-sync-slot" hidden style="display: none;"></div>
+        <div
+          id="inventory-freshness-banner"
+          class="inventory-freshness-bar"
+          data-inventory-stale="false"
+          data-inventory-synced-at=""
+          hidden
+          style="display: none;"
+        ></div>
         <div class="proposals-grid" id="proposals-container">
           <p data-he="מחשב חלופות חופשה וכרטיסי בונוס..." data-en="Computing vacation &amp; award seat proposals...">מחשב חלופות חופשה וכרטיסי בונוס...</p>
         </div>

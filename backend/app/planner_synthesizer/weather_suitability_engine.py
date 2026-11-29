@@ -124,6 +124,17 @@ class DestinationWeatherSuitabilityEngine:
             catalog if catalog is not None else DESTINATION_CATALOG
         )
 
+    def has_climate_data(self, dest_iata: str) -> bool:
+        """Return True iff `dest_iata` has real monthly weather norms in the catalog."""
+        iata = str(dest_iata or "").strip().upper()
+        if not iata:
+            return False
+        meta = self.catalog.get(iata)
+        if not isinstance(meta, dict):
+            return False
+        m_map = meta.get("monthly_weather")
+        return isinstance(m_map, dict) and len(m_map) > 0
+
     def score_single_month(
         self,
         dest_iata: str,
@@ -131,11 +142,13 @@ class DestinationWeatherSuitabilityEngine:
         festive_overlap_ratio: Optional[float] = None,
     ) -> dict[str, float]:
         """Compute all 6 vacation-type weather scores (`0.0–100.0`) for `(dest_iata, month)`."""
-        iata = str(dest_iata or "FCO").strip().upper()
-        meta = self.catalog.get(iata) or self.catalog.get("FCO", {})
+        iata = str(dest_iata or "").strip().upper()
+        if not self.has_climate_data(iata):
+            return {vt: 0.0 for vt in SPECIALIZED_VACATION_TYPES}
+        meta = self.catalog[iata]
         c_prof = meta.get("climate_profile") or {}
         m_map = meta.get("monthly_weather") or {}
-        m_norm = m_map.get(int(month)) or m_map.get(4) or {}
+        m_norm = m_map.get(int(month)) or next(iter(m_map.values()), {})
 
         t_max = float(m_norm.get("avg_max_temp_c", 20.0))
         t_min = float(m_norm.get("avg_min_temp_c", 10.0))
@@ -329,14 +342,41 @@ class DestinationWeatherSuitabilityEngine:
 
         Returns `(weather_suitability_score, vacation_type_scores, recommended_types, weather_metrics)`.
         """
-        out_iata = str(dest_iata or "FCO").strip().upper()
-        in_iata = (
-            str(return_origin_iata).strip().upper()
-            if return_origin_iata
-            else out_iata
-        )
+        out_iata = str(dest_iata or "").strip().upper()
+        in_iata = str(return_origin_iata or "").strip().upper() or out_iata
         if end_date < start_date:
             end_date = start_date
+
+        has_out = self.has_climate_data(out_iata)
+        has_in = self.has_climate_data(in_iata)
+        if not (has_out and has_in):
+            missing_metrics = DestinationWeatherMetrics(
+                destination_iata=out_iata or "UNK",
+                avg_max_temp_c=0.0,
+                avg_min_temp_c=0.0,
+                sea_water_temp_c=None,
+                expected_rain_days_in_trip=0.0,
+                precipitation_mm=0.0,
+                sunshine_hours_per_day=0.0,
+                avg_humidity_pct=0,
+                uv_index_max=0.0,
+                snow_reliability_index=0.0,
+                climate_zone_label_he="",
+                weather_summary_he="",
+                weather_summary_en="",
+                activity_recommendations_he="",
+                activity_recommendations_en="",
+                below_threshold_warning=False,
+                overall_weather_suitability_score=0.0,
+                scores_by_vacation_type={},
+                recommended_vacation_types=[],
+                best_matching_vacation_type="",
+                climate_data_available=False,
+                climate_display_status="MISSING_DATA",
+                climate_status_label_he=None,
+                climate_status_label_en=None,
+            )
+            return 0.0, {}, [], missing_metrics
 
         total_days = max(1, (end_date - start_date).days + 1)
         mid_split = total_days // 2
@@ -360,9 +400,9 @@ class DestinationWeatherSuitabilityEngine:
                 if (out_iata == in_iata or idx < max(1, mid_split))
                 else in_iata
             )
-            meta = self.catalog.get(active_iata) or self.catalog.get("FCO", {})
+            meta = self.catalog[active_iata]
             m_map = meta.get("monthly_weather") or {}
-            m_norm = m_map.get(cur_d.month) or m_map.get(4) or {}
+            m_norm = m_map.get(cur_d.month) or next(iter(m_map.values()), {})
 
             fest_factor = _is_festive_market_date(cur_d)
             day_scores = self.score_single_month(
@@ -388,11 +428,13 @@ class DestinationWeatherSuitabilityEngine:
             for vt in SPECIALIZED_VACATION_TYPES
         }
 
-        clean_prefs = [
-            str(vt).strip().upper()
-            for vt in (preferred_vacation_types or [])
-            if str(vt).strip().upper() in SPECIALIZED_VACATION_TYPES
-        ]
+        clean_prefs = list(
+            dict.fromkeys(
+                str(vt).strip().upper()
+                for vt in (preferred_vacation_types or [])
+                if str(vt).strip().upper() in SPECIALIZED_VACATION_TYPES
+            )
+        )
 
         if not clean_prefs:
             # When unfiltered ("ANY"), report the best natural vacation style suitability of this destination/season
@@ -447,6 +489,38 @@ class DestinationWeatherSuitabilityEngine:
         highlights_map = c_prof.get("highlights_by_type_he") or {}
         in_highlights_map = in_c_prof.get("highlights_by_type_he") or {}
 
+        climate_display_status = "SCORE"
+        climate_status_label_he: Optional[str] = None
+        climate_status_label_en: Optional[str] = None
+        if clean_prefs and round(wss, 1) <= 0.0:
+            climate_display_status = "STYLE_MISMATCH"
+            any_is_ski = bool(c_prof.get("is_ski_accessible", False)) or (
+                in_iata != out_iata and bool(in_c_prof.get("is_ski_accessible", False))
+            )
+            any_has_festive = bool(
+                c_prof.get("has_winter_festive_markets", False)
+            ) or (
+                in_iata != out_iata
+                and bool(in_c_prof.get("has_winter_festive_markets", False))
+            )
+            if clean_prefs == ["SNOW_AND_SKI"]:
+                if not any_is_ski:
+                    climate_status_label_he = "לא מתאים לסקי"
+                    climate_status_label_en = "Not a ski destination"
+                else:
+                    climate_status_label_he = "לא בעונת הסקי"
+                    climate_status_label_en = "Off ski season"
+            elif clean_prefs == ["WINTER_FESTIVE"]:
+                if not any_has_festive:
+                    climate_status_label_he = "ללא שווקי חורף"
+                    climate_status_label_en = "No winter markets"
+                else:
+                    climate_status_label_he = "לא בעונת השווקים"
+                    climate_status_label_en = "Off winter-market season"
+            else:
+                climate_status_label_he = "לא בעונה / לא מתאים לסגנון"
+                climate_status_label_en = "Off-season / style mismatch"
+
         top_style = (
             clean_prefs[0]
             if clean_prefs
@@ -460,27 +534,48 @@ class DestinationWeatherSuitabilityEngine:
         sea_note_en = f", sea {sea_c}°C" if sea_c is not None else ""
         hl_note = f" ({highlight_he})" if highlight_he else ""
         below_thresh = bool(clean_prefs and wss < effective_tau)
-        warn_note = (
-            f" ⚠️ שים לב: מזג האוויר במועד זה פחות אידיאלי עבור {style_label_he} (ציון {wss}/100 מתחת לסף {effective_tau})."
-            if below_thresh
-            else ""
-        )
-        warn_note_en = (
-            f" ⚠️ Note: seasonal weather is below ideal comfort for {style_label_en} ({wss}/100 vs {effective_tau} threshold)."
-            if below_thresh
-            else ""
-        )
-
-        summary_he = (
-            f"מזג אוויר צפוי: {avg_max_c}°C ביום / {avg_min_c}°C בלילה{sea_note}, "
-            f"כ-{avg_sun_h} שעות שמש ביום וכ-{exp_rain_days} ימי גשם משוערים בטיול. "
-            f"התאמה ל{style_label_he}: {wss}/100{hl_note}.{warn_note}"
-        )
-        summary_en = (
-            f"Expected weather: {avg_max_c}°C day / {avg_min_c}°C night{sea_note_en}, "
-            f"~{avg_sun_h}h daily sunshine and ~{exp_rain_days} expected rain days in trip. "
-            f"{style_label_en} suitability: {wss}/100.{warn_note_en}"
-        )
+        if climate_display_status == "STYLE_MISMATCH":
+            mismatch_styles_he = (
+                " / ".join(VACATION_TYPE_LABELS_HE.get(vt, vt) for vt in clean_prefs)
+                if len(clean_prefs) > 1
+                else style_label_he
+            )
+            mismatch_styles_en = (
+                " / ".join(VACATION_TYPE_LABELS_EN.get(vt, vt) for vt in clean_prefs)
+                if len(clean_prefs) > 1
+                else style_label_en
+            )
+            summary_he = (
+                f"מזג אוויר צפוי: {avg_max_c}°C ביום / {avg_min_c}°C בלילה{sea_note}, "
+                f"כ-{avg_sun_h} שעות שמש ביום וכ-{exp_rain_days} ימי גשם משוערים בטיול. "
+                f"{climate_status_label_he} ({mismatch_styles_he})."
+            )
+            summary_en = (
+                f"Expected weather: {avg_max_c}°C day / {avg_min_c}°C night{sea_note_en}, "
+                f"~{avg_sun_h}h daily sunshine and ~{exp_rain_days} expected rain days in trip. "
+                f"{climate_status_label_en} ({mismatch_styles_en})."
+            )
+        else:
+            warn_note = (
+                f" ⚠️ שים לב: מזג האוויר במועד זה פחות אידיאלי עבור {style_label_he} (ציון {wss}/100 מתחת לסף {effective_tau})."
+                if below_thresh
+                else ""
+            )
+            warn_note_en = (
+                f" ⚠️ Note: seasonal weather is below ideal comfort for {style_label_en} ({wss}/100 vs {effective_tau} threshold)."
+                if below_thresh
+                else ""
+            )
+            summary_he = (
+                f"מזג אוויר צפוי: {avg_max_c}°C ביום / {avg_min_c}°C בלילה{sea_note}, "
+                f"כ-{avg_sun_h} שעות שמש ביום וכ-{exp_rain_days} ימי גשם משוערים בטיול. "
+                f"התאמה ל{style_label_he}: {wss}/100{hl_note}.{warn_note}"
+            )
+            summary_en = (
+                f"Expected weather: {avg_max_c}°C day / {avg_min_c}°C night{sea_note_en}, "
+                f"~{avg_sun_h}h daily sunshine and ~{exp_rain_days} expected rain days in trip. "
+                f"{style_label_en} suitability: {wss}/100.{warn_note_en}"
+            )
 
         candidate_styles: list[str] = []
         for vt in [*(clean_prefs or []), *recommended, top_style]:
@@ -547,6 +642,10 @@ class DestinationWeatherSuitabilityEngine:
             scores_by_vacation_type=dict(type_scores),
             recommended_vacation_types=list(recommended),
             best_matching_vacation_type=top_style,
+            climate_data_available=True,
+            climate_display_status=climate_display_status,
+            climate_status_label_he=climate_status_label_he,
+            climate_status_label_en=climate_status_label_en,
         )
         return round(wss, 1), type_scores, recommended, metrics
 
@@ -576,11 +675,13 @@ class DestinationWeatherSuitabilityEngine:
         override_score: Optional[float] = None,
     ) -> float:
         """Return effective minimum weather suitability threshold `tau_t`."""
-        clean_prefs = [
-            str(vt).strip().upper()
-            for vt in (preferred_vacation_types or [])
-            if str(vt).strip().upper() in SPECIALIZED_VACATION_TYPES
-        ]
+        clean_prefs = list(
+            dict.fromkeys(
+                str(vt).strip().upper()
+                for vt in (preferred_vacation_types or [])
+                if str(vt).strip().upper() in SPECIALIZED_VACATION_TYPES
+            )
+        )
         if not clean_prefs:
             return 0.0
         if override_score is not None:

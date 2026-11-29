@@ -205,16 +205,27 @@ class TestTier3PairwiseCombinatorialMatrix(Tier3PairwiseTestBase):
             "destination_iatas": ["ROM"], "allow_hybrid_bonus_cash": True,
         })
         self.assertTrue(all(p.itinerary.destination_iata == "FCO" for p in proposals))
-        hybrid = [p for p in proposals if _get_field(p.itinerary, "fulfillment_strategy") == "HYBRID_BONUS_PLUS_CASH"]
-        self.assertGreater(len(hybrid), 0)
-        hyb_it = hybrid[0].itinerary.to_dict()
-        self.assertEqual(hyb_it["seated_passengers_count"], 5)
-        self.assertGreaterEqual(hyb_it["bonus_tickets_count"], 1)
-        self.assertGreaterEqual(hyb_it["cash_tickets_count"], 1)
-        self.assertEqual(hyb_it["bonus_tickets_count"] + hyb_it["cash_tickets_count"], 5)
-        self.assertEqual(hyb_it["bonus_direction_coverage"], "BOTH_DIRECTIONS")
-        self.assertEqual(hyb_it["min_points_per_bonus_ticket"], 30000)
-        self.assertEqual(hyb_it["min_points_basis"], "ROUND_TRIP")
+        self.assertEqual(len(proposals), 1)
+        winner = proposals[0]
+        self.assertEqual(
+            _get_field(winner.itinerary, "fulfillment_strategy"),
+            "FULL_BONUS_SAME_CABIN",
+        )
+        self.assertEqual(winner.itinerary.seated_passengers_count, 5)
+        self.assertEqual(winner.itinerary.bonus_direction_coverage, "BOTH_DIRECTIONS")
+        hybrid_alts = [
+            a
+            for a in winner.alternative_strategies
+            if a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+        ]
+        self.assertEqual(len(hybrid_alts), 1)
+        hyb_alt = hybrid_alts[0]
+        self.assertGreaterEqual(hyb_alt["bonus_tickets_count"], 1)
+        self.assertGreaterEqual(hyb_alt["cash_tickets_count"], 1)
+        self.assertEqual(hyb_alt["bonus_tickets_count"] + hyb_alt["cash_tickets_count"], 5)
+        self.assertEqual(hyb_alt["min_points_per_bonus_ticket"], 30000)
+        self.assertEqual(hyb_alt["min_points_basis"], "ROUND_TRIP")
+        self.assertFalse(hyb_alt["requires_two_plus_seat_verification"])
 
     def test_pw06_specific_all_airlines_elem46_miles_and_more_cash_only(self) -> None:
         children = [ChildFramework(child_age_years=10, framework_type="ELEMENTARY_4_6", school_week_days=5)]
@@ -269,13 +280,21 @@ class TestTier3PairwiseCombinatorialMatrix(Tier3PairwiseTestBase):
             "specific_departure_date": "2027-08-17", "specific_return_date": "2027-08-24", "flex_days_plus_minus": 0, "destination_iatas": ["ATH"],
         })
         self.assertEqual(proposals[0].per_child_impact[0].bridge_school_days_missed, 0)
-        cp = [p for p in proposals if _get_field(p.itinerary, "fulfillment_strategy") == "CASH_AND_POINTS"]
-        self.assertGreater(len(cp), 0)
+        # With balance 45,000 (>= 1-ticket classic award min), classic bonus wins cleanly without duplicate CASH_AND_POINTS
+        self.assertEqual(len(proposals), 1)
+        self.assertIn(proposals[0].itinerary.fulfillment_strategy, ("FULL_BONUS_SAME_CABIN", "SPLIT_CABIN_BONUS", "HYBRID_BONUS_PLUS_CASH"))
+        # Below 1-ticket classic award minimum (1,000 pts), CASH_AND_POINTS wins cleanly
+        low_proposals = self.execute_search(repo, prof, {
+            "date_selection_mode": "SPECIFIC_DATES", "airline_selection_mode": "EL_AL_ONLY",
+            "specific_departure_date": "2027-08-17", "specific_return_date": "2027-08-24", "flex_days_plus_minus": 0, "destination_iatas": ["ATH"],
+            "matmid_points_balance": 1000,
+        })
+        cp = [p for p in low_proposals if _get_field(p.itinerary, "fulfillment_strategy") == "CASH_AND_POINTS"]
+        self.assertEqual(len(cp), 1)
         cp_it = cp[0].itinerary.to_dict()
         self.assertIsNone(cp_it["min_points_per_bonus_ticket"])
         self.assertIsNone(cp_it["min_points_basis"])
         self.assertNotEqual(cp_it["bonus_direction_coverage"], "NONE")
-        self.assertIn(proposals[0].itinerary.fulfillment_strategy, ("CASH_AND_POINTS", "FULL_BONUS_SAME_CABIN", "HYBRID_BONUS_PLUS_CASH", "SPLIT_CABIN_BONUS", "COMMERCIAL_CASH_ONLY"))
 
     def test_pw10_specific_all_airlines_haredi_israeli_cc_cash_only(self) -> None:
         children = [ChildFramework(child_age_years=9, framework_type="RELIGIOUS_HAREDI", education_stream="CHAREDI", school_week_days=6)]
@@ -353,7 +372,28 @@ class TestTier3PairwiseCombinatorialMatrix(Tier3PairwiseTestBase):
             "date_selection_mode": "HOLIDAY_DIRECT_INTENT", "airline_selection_mode": "EL_AL_ONLY",
             "direct_holiday_code": "PESACH", "direct_target_year": 2027, "destination_iatas": ["FCO"], "max_bridge_days_shift": 2,
         })
-        self.assertTrue(any(_get_field(p.itinerary, "fulfillment_strategy") == "HYBRID_BONUS_PLUS_CASH" for p in proposals))
+        self.assertTrue(
+            any(
+                _get_field(p.itinerary, "fulfillment_strategy") == "HYBRID_BONUS_PLUS_CASH"
+                or any(
+                    a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+                    for a in p.alternative_strategies
+                )
+                for p in proposals
+            )
+        )
+        dedup_keys = [
+            (
+                p.itinerary.destination_iata,
+                p.itinerary.return_origin_iata or p.itinerary.destination_iata,
+                p.itinerary.departure_date.isoformat(),
+                p.itinerary.return_date.isoformat(),
+                tuple(l.flight_number for l in p.itinerary.outbound_legs),
+                tuple(l.flight_number for l in p.itinerary.inbound_legs),
+            )
+            for p in proposals
+        ]
+        self.assertEqual(len(dedup_keys), len(set(dedup_keys)))
 
     def test_pw16_moe_max_all_airlines_elem13_delta_multi_club(self) -> None:
         children = [ChildFramework(child_age_years=8, framework_type="ELEMENTARY_1_3", school_week_days=6, holiday_extension_mode="NITZANIM_FULL_WITH_JULY")]
@@ -493,7 +533,28 @@ class TestTier3PairwiseCombinatorialMatrix(Tier3PairwiseTestBase):
             "direct_holiday_code": "PESACH", "direct_target_year": 2027, "destination_iatas": ["FCO"],
             "min_trip_nights": 7, "max_trip_nights": 8, "max_bridge_days_shift": 2,
         })
-        self.assertTrue(any(_get_field(p.itinerary, "fulfillment_strategy") == "HYBRID_BONUS_PLUS_CASH" for p in proposals))
+        self.assertTrue(
+            any(
+                _get_field(p.itinerary, "fulfillment_strategy") == "HYBRID_BONUS_PLUS_CASH"
+                or any(
+                    a["fulfillment_strategy"] == "HYBRID_BONUS_PLUS_CASH"
+                    for a in p.alternative_strategies
+                )
+                for p in proposals
+            )
+        )
+        dedup_keys = [
+            (
+                p.itinerary.destination_iata,
+                p.itinerary.return_origin_iata or p.itinerary.destination_iata,
+                p.itinerary.departure_date.isoformat(),
+                p.itinerary.return_date.isoformat(),
+                tuple(l.flight_number for l in p.itinerary.outbound_legs),
+                tuple(l.flight_number for l in p.itinerary.inbound_legs),
+            )
+            for p in proposals
+        ]
+        self.assertEqual(len(dedup_keys), len(set(dedup_keys)))
 
     def test_pw26_holiday_direct_all_airlines_sukkot_2026_elem13_cash_only(self) -> None:
         children = [ChildFramework(child_age_years=7, framework_type="ELEMENTARY_1_3", school_week_days=5)]

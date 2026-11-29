@@ -3058,5 +3058,300 @@ class TestShareVacationPlanEmailAPI(unittest.TestCase):
                         os.environ[k] = v
 
 
+class TestM1ProductionR2PublicInventoryFreshness(unittest.TestCase):
+    """M1 Production Upgrade R2: Public inventory freshness boundaries, env override, and zero admin leakage."""
+
+    _FORBIDDEN_ADMIN_KEYS: tuple[str, ...] = (
+        "admin_bonus_sync",
+        "sync_source",
+        "sync_mode",
+        "inventory_source",
+        "total_rows",
+        "total_active_rows",
+        "destinations_count",
+        "active_destinations_count",
+        "oldest_synced_at_utc",
+        "age_hours",
+        "last_sync_age_hours",
+        "horizon_days",
+        "overall_status",
+        "health_state",
+        "period_count",
+        "covered_periods_count",
+        "partial_periods_count",
+        "empty_periods_count",
+        "periods",
+    )
+
+    @staticmethod
+    def _collect_all_keys(obj: Any) -> set[str]:
+        keys: set[str] = set()
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                keys.add(str(k))
+                keys.update(TestM1ProductionR2PublicInventoryFreshness._collect_all_keys(v))
+        elif isinstance(obj, list):
+            for item in obj:
+                keys.update(TestM1ProductionR2PublicInventoryFreshness._collect_all_keys(item))
+        return keys
+
+    def test_r2_repository_public_inventory_freshness_boundaries_clock_skew_expired_empty_and_env(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r2_freshness_bounds.db"
+            with _EnvContext(
+                {
+                    "ELAL_LIVE_FETCH_ENABLED": "1",
+                    "INVENTORY_STALE_THRESHOLD_HOURS": None,
+                }
+            ):
+                repo = SQLiteRepository(db_path, auto_seed=False)
+                try:
+                    t_fetch = datetime(2026, 12, 1, 8, 0, 0, tzinfo=UTC)
+                    t_fetch_iso = t_fetch.isoformat().replace("+00:00", "Z")
+
+                    # 1. Completely empty DB -> (None, True) and ONLY those 2 keys
+                    empty_res = repo.get_public_inventory_freshness(now_dt=t_fetch)
+                    self.assertEqual(
+                        set(empty_res.keys()),
+                        {"inventory_last_synced_at", "is_inventory_stale"},
+                    )
+                    self.assertIsNone(empty_res["inventory_last_synced_at"])
+                    self.assertIs(empty_res["is_inventory_stale"], True)
+
+                    # Insert active live row
+                    with repo.connection() as conn:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO elal_bonus_availability (
+                                id, origin_iata, destination_iata, direction, flight_number,
+                                operating_carrier, flight_date, departure_time_local, arrival_time_local,
+                                economy_award_seats, award_zone, taxes_usd_per_pax,
+                                source_url, fetched_at, expires_at
+                            ) VALUES (
+                                'r2-live-1', 'TLV', 'FCO', 'OUTBOUND', 'LY381', 'LY',
+                                '2027-04-11', '08:00', '10:40', 2, 'ZONE_B', 50.0,
+                                'https://www.elal.com/rbddataclients/#live', ?, '2027-05-01T00:00:00Z'
+                            )
+                            """,
+                            (t_fetch_iso,),
+                        )
+
+                    # 2. Age = 12.0h -> fresh (False)
+                    r12 = repo.get_public_inventory_freshness(
+                        now_dt=t_fetch + timedelta(hours=12)
+                    )
+                    self.assertEqual(r12["inventory_last_synced_at"], "2026-12-01T08:00:00Z")
+                    self.assertIs(r12["is_inventory_stale"], False)
+
+                    # 3. Exact boundary age = 36.0h (<= 36.0) -> fresh (False)
+                    r36 = repo.get_public_inventory_freshness(
+                        now_dt=t_fetch + timedelta(hours=36)
+                    )
+                    self.assertIs(r36["is_inventory_stale"], False)
+
+                    # 4. Just past threshold: 36h + 4s (36.001h), 36.1h, 48.0h, 100.0h -> stale (True)
+                    for delta in (
+                        timedelta(hours=36, seconds=4),
+                        timedelta(hours=36, minutes=6),
+                        timedelta(hours=48),
+                        timedelta(hours=100),
+                    ):
+                        r_st = repo.get_public_inventory_freshness(now_dt=t_fetch + delta)
+                        self.assertIs(r_st["is_inventory_stale"], True, f"delta={delta}")
+
+                    # 5. Future clock skew (fetched_at > now_dt by +2h) -> clamped to 0.0 -> fresh (False)
+                    r_skew = repo.get_public_inventory_freshness(
+                        now_dt=t_fetch - timedelta(hours=2)
+                    )
+                    self.assertEqual(r_skew["inventory_last_synced_at"], "2026-12-01T08:00:00Z")
+                    self.assertIs(r_skew["is_inventory_stale"], False)
+
+                    # 6. Env var override INVENTORY_STALE_THRESHOLD_HOURS=48
+                    with _EnvContext({"INVENTORY_STALE_THRESHOLD_HOURS": "48"}):
+                        r40 = repo.get_public_inventory_freshness(
+                            now_dt=t_fetch + timedelta(hours=40)
+                        )
+                        self.assertIs(r40["is_inventory_stale"], False)
+                        r48_5 = repo.get_public_inventory_freshness(
+                            now_dt=t_fetch + timedelta(hours=48, minutes=30)
+                        )
+                        self.assertIs(r48_5["is_inventory_stale"], True)
+
+                    # 7. Admin diagnostics unchanged (<=72h not delayed/stale -> PARTIAL for 1 row, DELAYED <=168h, STALE >168h)
+                    diag_50 = repo.get_bonus_sync_diagnostics(
+                        now_dt=t_fetch + timedelta(hours=50)
+                    )
+                    self.assertEqual(diag_50["health_state"], "PARTIAL")
+                    self.assertNotIn(diag_50["health_state"], ("DELAYED", "STALE"))
+                    diag_100 = repo.get_bonus_sync_diagnostics(
+                        now_dt=t_fetch + timedelta(hours=100)
+                    )
+                    self.assertEqual(diag_100["health_state"], "DELAYED")
+                    diag_200 = repo.get_bonus_sync_diagnostics(
+                        now_dt=t_fetch + timedelta(hours=200)
+                    )
+                    self.assertEqual(diag_200["health_state"], "STALE")
+
+                    # 8. Expired-only rows -> always stale (True), preserves last_synced_at timestamp
+                    with repo.connection() as conn:
+                        conn.execute(
+                            "UPDATE elal_bonus_availability SET expires_at = '2026-12-01T09:00:00Z'"
+                        )
+                    r_exp = repo.get_public_inventory_freshness(
+                        now_dt=t_fetch + timedelta(hours=2)
+                    )
+                    self.assertEqual(r_exp["inventory_last_synced_at"], "2026-12-01T08:00:00Z")
+                    self.assertIs(r_exp["is_inventory_stale"], True)
+                finally:
+                    repo.close()
+
+    def test_r2_public_freshness_exposed_on_all_5_endpoints_with_zero_admin_leakage(
+        self,
+    ) -> None:
+        iso_utc_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r2_5_endpoints.db"
+            with _EnvContext(
+                {
+                    "VACATION_PLANNER_AUTH_TEST_MODE": "1",
+                    "ELAL_LIVE_FETCH_ENABLED": "0",
+                    "VACATION_PLANNER_ADMIN_EMAILS": "admin.owner@gmail.com",
+                    "INVENTORY_STALE_THRESHOLD_HOURS": "36",
+                }
+            ):
+                guest_client = VacationPlannerTestClient(db_path=str(db_path))
+                regular_client = VacationPlannerTestClient(db_path=str(db_path))
+                admin_client = VacationPlannerTestClient(db_path=str(db_path))
+
+                self.assertEqual(
+                    regular_client.post(
+                        "/api/v1/auth/test-login",
+                        json={"email": "regular.r2@gmail.com"},
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    admin_client.post(
+                        "/api/v1/auth/test-login",
+                        json={"email": "admin.owner@gmail.com"},
+                    ).status_code,
+                    200,
+                )
+
+                now_utc = datetime.now(UTC).replace(microsecond=0)
+                fresh_iso = (now_utc - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+                stale_iso = (now_utc - timedelta(hours=50)).isoformat().replace("+00:00", "Z")
+
+                for expected_stale, ts_iso in ((False, fresh_iso), (True, stale_iso)):
+                    with guest_client.router.repository.connection() as conn:
+                        conn.execute(
+                            "UPDATE elal_bonus_availability SET fetched_at = ?",
+                            (ts_iso,),
+                        )
+
+                    # 1. POST /api/v1/vacations/search (guest + regular)
+                    for cli in (guest_client, regular_client):
+                        r_search = cli.post(
+                            "/api/v1/vacations/search",
+                            json={
+                                "date_selection_mode": "SPECIFIC_DATES",
+                                "specific_departure_date": "2027-04-11",
+                                "specific_return_date": "2027-04-18",
+                                "flex_days_plus_minus": 0,
+                                "airline_selection_mode": "EL_AL_ONLY",
+                                "destination_iatas": ["FCO"],
+                            },
+                        )
+                        self.assertEqual(r_search.status_code, 200)
+                        b_search = r_search.json()
+                        self.assertRegex(
+                            str(b_search.get("inventory_last_synced_at") or ""), iso_utc_re
+                        )
+                        self.assertIs(b_search["is_inventory_stale"], expected_stale)
+                        self.assertEqual(
+                            self._collect_all_keys(b_search) & set(self._FORBIDDEN_ADMIN_KEYS),
+                            set(),
+                        )
+
+                    # 2. GET /api/v1/auth/session (guest + regular: zero admin; admin: keeps admin_bonus_sync)
+                    for cli in (guest_client, regular_client):
+                        r_sess = cli.get("/api/v1/auth/session")
+                        self.assertEqual(r_sess.status_code, 200)
+                        b_sess = r_sess.json()
+                        self.assertRegex(
+                            str(b_sess.get("inventory_last_synced_at") or ""), iso_utc_re
+                        )
+                        self.assertIs(b_sess["is_inventory_stale"], expected_stale)
+                        self.assertEqual(
+                            self._collect_all_keys(b_sess) & set(self._FORBIDDEN_ADMIN_KEYS),
+                            set(),
+                        )
+                    r_admin_sess = admin_client.get("/api/v1/auth/session")
+                    self.assertEqual(r_admin_sess.status_code, 200)
+                    b_admin_sess = r_admin_sess.json()
+                    self.assertIn("admin_bonus_sync", b_admin_sess)
+                    self.assertRegex(
+                        str(b_admin_sess.get("inventory_last_synced_at") or ""), iso_utc_re
+                    )
+                    self.assertIs(b_admin_sess["is_inventory_stale"], expected_stale)
+
+                    # 3. GET /api/v1/elal-bonus/availability (guest)
+                    r_avail = guest_client.get(
+                        "/api/v1/elal-bonus/availability?destination=FCO&start_date=2027-04-10&end_date=2027-04-20"
+                    )
+                    self.assertEqual(r_avail.status_code, 200)
+                    b_avail = r_avail.json()
+                    self.assertRegex(
+                        str(b_avail.get("inventory_last_synced_at") or ""), iso_utc_re
+                    )
+                    self.assertIs(b_avail["is_inventory_stale"], expected_stale)
+                    self.assertEqual(
+                        self._collect_all_keys(b_avail) & set(self._FORBIDDEN_ADMIN_KEYS),
+                        set(),
+                    )
+
+                    # 4. GET /api/v1/health (guest)
+                    r_health = guest_client.get("/api/v1/health")
+                    self.assertEqual(r_health.status_code, 200)
+                    b_health = r_health.json()
+                    self.assertRegex(
+                        str(b_health.get("inventory_last_synced_at") or ""), iso_utc_re
+                    )
+                    self.assertIs(b_health["is_inventory_stale"], expected_stale)
+                    self.assertEqual(
+                        self._collect_all_keys(b_health) & set(self._FORBIDDEN_ADMIN_KEYS),
+                        set(),
+                    )
+
+                    # 5. GET /api/v1/favorites (regular user — preserves last_bonus_sync_at)
+                    r_fav = regular_client.get("/api/v1/favorites")
+                    self.assertEqual(r_fav.status_code, 200)
+                    b_fav = r_fav.json()
+                    self.assertRegex(
+                        str(b_fav.get("inventory_last_synced_at") or ""), iso_utc_re
+                    )
+                    self.assertEqual(
+                        b_fav["last_bonus_sync_at"], b_fav["inventory_last_synced_at"]
+                    )
+                    self.assertIs(b_fav["is_inventory_stale"], expected_stale)
+                    self.assertEqual(
+                        self._collect_all_keys(b_fav) & set(self._FORBIDDEN_ADMIN_KEYS),
+                        set(),
+                    )
+
+                # Admin endpoint access control unchanged: guest 401, regular 403, admin 200
+                self.assertEqual(
+                    guest_client.get("/api/v1/admin/bonus-sync-status").status_code, 401
+                )
+                self.assertEqual(
+                    regular_client.get("/api/v1/admin/bonus-sync-status").status_code, 403
+                )
+                self.assertEqual(
+                    admin_client.get("/api/v1/admin/bonus-sync-status").status_code, 200
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

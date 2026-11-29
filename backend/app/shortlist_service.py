@@ -502,6 +502,7 @@ def _enforce_unavailable_iron_rule(
         it["outbound_bonus_id"] = None
         it["inbound_bonus_id"] = None
     live_proposal["flight_bonus_value_score"] = 0.0
+    live_proposal["alternative_strategies"] = []
     live_proposal["explanation_summary_he"] = _unavailable_explanation_he(canonical_status)
     return live_proposal
 
@@ -1522,8 +1523,8 @@ class ShortlistService:
         )
         bookable_count = sum(1 for it in items if it["is_bookable"])
         unavailable_count = len(items) - bookable_count
-        diag = self.repository.get_bonus_sync_diagnostics()
-        last_bonus_sync_at = diag.get("last_synced_at") if isinstance(diag, dict) else None
+        freshness = self.repository.get_public_inventory_freshness()
+        last_bonus_sync_at = freshness.get("inventory_last_synced_at")
 
         return {
             "items": items,
@@ -1533,6 +1534,8 @@ class ShortlistService:
             "unavailable_count": unavailable_count,
             "max_active": _MAX_ACTIVE_FAVORITES,
             "last_bonus_sync_at": last_bonus_sync_at,
+            "inventory_last_synced_at": freshness["inventory_last_synced_at"],
+            "is_inventory_stale": freshness["is_inventory_stale"],
         }
 
     def _assert_active_favorites_quota(self, conn: Any, user_id: str) -> None:
