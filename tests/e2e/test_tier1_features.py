@@ -4979,9 +4979,13 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
 
         soup = BeautifulSoup(html, "html.parser")
 
-        # 1. Shared toggleable popup markup & dual side-by-side ledgers
+        # 1. Shared toggleable popup markup & dual side-by-side ledgers (top-level outside #dashboard-shell so it opens over Favorites & Seat Hunter)
         cal_zone = soup.find("section", id="zone-calendar")
         self.assertIsNotNone(cal_zone)
+        self.assertIsNone(
+            cal_zone.find_parent(id="dashboard-shell"),
+            "#zone-calendar must live outside #dashboard-shell so it renders when dedicated Favorites/Hunter views hide #dashboard-shell",
+        )
         self.assertTrue(cal_zone.has_attr("hidden"))
         self.assertIn("calendar-popup-modal", cal_zone.get("class") or [])
         self.assertNotIn("בוגרים", cal_zone.get_text(" ", strip=True))

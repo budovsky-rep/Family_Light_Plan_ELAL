@@ -1177,6 +1177,7 @@
     '#vacation-hero',
     '.sidebar-column',
     '#zone-results',
+    '#m6-dedicated-view',
     '#site-footer'
   ];
   let calendarModalOpenerEl = null;

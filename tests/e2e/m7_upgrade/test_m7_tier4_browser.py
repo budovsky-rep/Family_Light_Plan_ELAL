@@ -995,3 +995,82 @@ def test_s6_cross_feature_browser_sold_out_to_hunter_and_admin_analytics() -> No
             summary = admin.get("/api/v1/admin/analytics/summary", params={"range": "30d"}).json()
             assert int(summary["kpis"].get("total_searches", 0)) >= 1
             assert browser.js_errors() == [], f"Console/JS errors in S6: {browser.js_errors()}"
+
+
+# ===========================================================================
+# S7: Calendar Popup Visible & Topmost Over Favorites & Bonus-Seat Hunter Views
+# ===========================================================================
+def test_s7_calendar_popup_visible_over_favorites_and_hunter() -> None:
+    """Regression: `#zone-calendar` sits outside `#dashboard-shell` so it renders cleanly when Favorites or Bonus-Seat Hunter hides `#dashboard-shell`."""
+    with M7TestEnv() as env:
+        user, _ = env.make_user_client("s7.calendar@gmail.com")
+        base_url, _ = env.start_live_server()
+
+        with ChromeCDPSession(width=1440, height=900) as browser:
+            browser.inject_session_cookie(base_url, user)
+            browser.navigate(f"{base_url}/")
+            _wait_spa_boot(browser, "s7.calendar@gmail.com")
+
+            # 1. Favorites view -> click #btn-toggle-calendar -> #zone-calendar visible & topmost
+            _open_favorites_view(browser)
+            browser.wait_until(
+                "document.body.classList.contains('m6-dedicated-active')",
+                "Favorites dedicated view active",
+                timeout_ms=8000,
+            )
+            browser.real_click("#btn-toggle-calendar", after_ms=300)
+            fav_cal = browser.eval(
+                """(() => {
+                  const c = document.getElementById('zone-calendar');
+                  const rc = c.getBoundingClientRect();
+                  const topEl = document.elementFromPoint(rc.left + rc.width / 2, rc.top + rc.height / 2);
+                  return {
+                    dedicatedActive: document.body.classList.contains('m6-dedicated-active'),
+                    shellHidden: getComputedStyle(document.getElementById('dashboard-shell')).display === 'none',
+                    m6Inert: document.getElementById('m6-dedicated-view').hasAttribute('inert'),
+                    calOpen: c.classList.contains('is-calendar-open'),
+                    calVis: window.__fvpTest.vis(c),
+                    w: Math.round(rc.width),
+                    h: Math.round(rc.height),
+                    topInsideCal: Boolean(topEl && c.contains(topEl)),
+                  };
+                })()"""
+            )
+            assert fav_cal["dedicatedActive"] and fav_cal["shellHidden"], fav_cal
+            assert fav_cal["m6Inert"] and fav_cal["calOpen"] and fav_cal["calVis"], fav_cal
+            assert fav_cal["topInsideCal"] and fav_cal["w"] > 600 and fav_cal["h"] > 300, fav_cal
+            browser.capture_screenshot("s7_calendar_over_favorites")
+
+            # 2. Switch directly to Seat Hunter -> calendar closes cleanly -> re-open over Seat Hunter
+            browser.real_click("#btn-open-hunter", after_ms=300)
+            assert not browser.eval(
+                "document.getElementById('zone-calendar').classList.contains('is-calendar-open')"
+            )
+            browser.real_click("#btn-toggle-calendar", after_ms=300)
+            hunt_cal = browser.eval(
+                """(() => {
+                  const c = document.getElementById('zone-calendar');
+                  const rc = c.getBoundingClientRect();
+                  const topEl = document.elementFromPoint(rc.left + rc.width / 2, rc.top + rc.height / 2);
+                  return {
+                    dedicatedActive: document.body.classList.contains('m6-dedicated-active'),
+                    calOpen: c.classList.contains('is-calendar-open'),
+                    calVis: window.__fvpTest.vis(c),
+                    w: Math.round(rc.width),
+                    h: Math.round(rc.height),
+                    topInsideCal: Boolean(topEl && c.contains(topEl)),
+                  };
+                })()"""
+            )
+            assert hunt_cal["dedicatedActive"] and hunt_cal["calOpen"] and hunt_cal["calVis"], hunt_cal
+            assert hunt_cal["topInsideCal"] and hunt_cal["w"] > 600 and hunt_cal["h"] > 300, hunt_cal
+
+            # 3. 2nd click on #btn-toggle-calendar closes calendar & restores #m6-dedicated-view interactivity
+            browser.real_click("#btn-toggle-calendar", after_ms=250)
+            assert not browser.eval(
+                "document.getElementById('zone-calendar').classList.contains('is-calendar-open')"
+            )
+            assert not browser.eval(
+                "document.getElementById('m6-dedicated-view').hasAttribute('inert')"
+            )
+            assert browser.js_errors() == [], f"Console/JS errors in S7: {browser.js_errors()}"

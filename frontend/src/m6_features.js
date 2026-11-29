@@ -3377,18 +3377,33 @@
 
       if (target.closest('#btn-open-favorites')) {
         ev.preventDefault();
+        const calEl = document.getElementById('zone-calendar');
+        const calCloseBtn = document.getElementById('btn-close-calendar');
+        if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
+          calCloseBtn.click();
+        }
         openFavoritesView();
         return;
       }
 
       if (target.closest('#btn-open-hunter')) {
         ev.preventDefault();
+        const calEl = document.getElementById('zone-calendar');
+        const calCloseBtn = document.getElementById('btn-close-calendar');
+        if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
+          calCloseBtn.click();
+        }
         openHunterView();
         return;
       }
 
       if (target.closest('#btn-mobile-dock-dossier')) {
         ev.preventDefault();
+        const calEl = document.getElementById('zone-calendar');
+        const calCloseBtn = document.getElementById('btn-close-calendar');
+        if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
+          calCloseBtn.click();
+        }
         if (Number(m6State.alertsMeta.totalUnseenMatches || 0) > 0) {
           openHunterView();
         } else if (m6State.lastWorkspaceTab === 'hunter') {
