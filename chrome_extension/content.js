@@ -397,6 +397,55 @@
   let lastSyncedSignature = "";
   let bridgeReqSeq = 0;
   let savedResumeState = null; // { modeChoice, customDateIso, startWindowIdx, totalWindows }
+  let extensionContextInvalidated = false;
+  let domObserver = null;
+
+  function isExtensionContextInvalidated(errOrMsg) {
+    const msg = String(
+      (errOrMsg && errOrMsg.message) || errOrMsg || ""
+    ).toLowerCase();
+    return (
+      msg.includes("extension context invalidated") ||
+      msg.includes("context invalidated")
+    );
+  }
+
+  function isExtensionContextAlive() {
+    if (extensionContextInvalidated) return false;
+    try {
+      if (
+        typeof chrome === "undefined" ||
+        !chrome.runtime ||
+        typeof chrome.runtime.sendMessage !== "function"
+      ) {
+        return false;
+      }
+      if (typeof chrome.runtime.getManifest === "function" && !chrome.runtime.id) {
+        return false;
+      }
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function markExtensionContextInvalidated(statusEl, hadPriorWindows = false) {
+    extensionContextInvalidated = true;
+    autoPilotRunning = false;
+    savedResumeState = null;
+    if (domObserver) {
+      try {
+        domObserver.disconnect();
+      } catch (_e) {}
+    }
+    updateButtonLabelForSelection();
+    const targetStatusEl = statusEl || document.getElementById("fvp-sync-status");
+    if (targetStatusEl) {
+      targetStatusEl.textContent = hadPriorWindows
+        ? "🔄 התוסף עודכן או נטען מחדש — יש לרענן את הדף (F5) כדי להמשיך בסנכרון (החלונות שהושלמו קודם כבר נשמרו בשרת)."
+        : "🔄 התוסף עודכן או נטען מחדש — יש ללחוץ על הכפתור או לרענן את הדף (F5) כדי לחדש את הסנכרון.";
+    }
+  }
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -506,27 +555,66 @@
         resolve({ ok: true, records_synced: 0, destinations: [] });
         return;
       }
-      chrome.runtime.sendMessage(
-        {
-          action: "SYNC_ELAL_ROWS",
-          serverUrl: "https://breezyflights.com",
-          rows: hasRows ? rows : [],
-          reconcileSlices: hasSlices ? reconcileSlices : []
-        },
-        (resp) => {
-          resolve(resp || { ok: false, error: "No response from extension worker" });
-        }
-      );
+      if (!isExtensionContextAlive()) {
+        resolve({
+          ok: false,
+          contextInvalidated: true,
+          error: "Extension context invalidated"
+        });
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(
+          {
+            action: "SYNC_ELAL_ROWS",
+            serverUrl: "https://breezyflights.com",
+            rows: hasRows ? rows : [],
+            reconcileSlices: hasSlices ? reconcileSlices : []
+          },
+          (resp) => {
+            try {
+              const lastErr = chrome.runtime && chrome.runtime.lastError;
+              if (lastErr) {
+                const errMsg = String(lastErr.message || lastErr);
+                resolve({
+                  ok: false,
+                  contextInvalidated: isExtensionContextInvalidated(errMsg),
+                  error: errMsg
+                });
+                return;
+              }
+            } catch (err) {
+              const errMsg = String((err && err.message) || err);
+              resolve({
+                ok: false,
+                contextInvalidated: isExtensionContextInvalidated(errMsg),
+                error: errMsg
+              });
+              return;
+            }
+            resolve(resp || { ok: false, error: "No response from extension worker" });
+          }
+        );
+      } catch (err) {
+        const errMsg = String((err && err.message) || err);
+        resolve({
+          ok: false,
+          contextInvalidated: isExtensionContextInvalidated(errMsg),
+          error: errMsg
+        });
+      }
     });
   }
 
   window.addEventListener("message", (ev) => {
     if (!ev.data) return;
     if (ev.data.source === "FVP_MAIN_CAPTURED_ROWS" && Array.isArray(ev.data.rows)) {
-      if (!autoPilotRunning && ev.data.rows.length > 0) {
+      if (!autoPilotRunning && !extensionContextInvalidated && ev.data.rows.length > 0) {
         sendRowsToServerPromise(ev.data.rows).then((resp) => {
           if (resp && resp.ok) {
             totalSyncedCount += Number(resp.records_synced || ev.data.rows.length);
+          } else if (resp && resp.contextInvalidated) {
+            markExtensionContextInvalidated(null, totalSyncedCount > 0);
           }
         });
       }
@@ -534,7 +622,7 @@
   });
 
   function syncVisibleRowsPassive() {
-    if (autoPilotRunning) return;
+    if (autoPilotRunning || extensionContextInvalidated) return;
     const rows = extractVisibleTableRows();
     if (rows.length === 0) return;
     const sig = JSON.stringify(rows);
@@ -548,6 +636,8 @@
         if (statusEl) {
           statusEl.textContent = `✅ סונכרנו אוטומטית ${resp.records_synced} טיסות (${(resp.destinations || []).join(", ")}) לשרת!`;
         }
+      } else if (resp && resp.contextInvalidated) {
+        markExtensionContextInvalidated(statusEl, totalSyncedCount > 0);
       }
     });
   }
@@ -599,6 +689,15 @@
     const val = modeSelectEl.value;
     if (dateRowEl) {
       dateRowEl.style.display = val === "date" ? "flex" : "none";
+    }
+
+    if (extensionContextInvalidated) {
+      btnEl.textContent = "🔄 רענן את הדף (F5) לטעינת התוסף";
+      btnEl.style.background = "#f59e0b";
+      if (resumeBtnEl) {
+        resumeBtnEl.style.display = "none";
+      }
+      return;
     }
 
     if (val === "date") {
@@ -715,6 +814,16 @@
     const modeSelectEl = document.getElementById("fvp-mode-select");
     const dateInputEl = document.getElementById("fvp-target-date");
     const resumeBtnEl = document.getElementById("fvp-resume-btn");
+
+    if (extensionContextInvalidated) {
+      window.location.reload();
+      return;
+    }
+
+    if (!isExtensionContextAlive()) {
+      markExtensionContextInvalidated(statusEl, totalSyncedCount > 0);
+      return;
+    }
 
     if (autoPilotRunning) {
       autoPilotRunning = false;
@@ -849,6 +958,21 @@
           const syncResp = await sendRowsToServerPromise(windowRows, windowSlices);
           if (syncResp && syncResp.ok) {
             totalSyncedCount += Number(syncResp.records_synced || windowRows.length);
+          } else if (syncResp && syncResp.contextInvalidated) {
+            markExtensionContextInvalidated(statusEl, totalSyncedCount > 0 || wIdx > startWindowIdx);
+            return;
+          } else if (syncResp && syncResp.error) {
+            savedResumeState = {
+              modeChoice,
+              customDateIso,
+              startWindowIdx: wIdx,
+              totalWindows: activeWindows.length
+            };
+            abortedOnError = true;
+            if (statusEl) {
+              statusEl.textContent = `⚠️ שגיאת שמירה לשרת בחלון ${wIdx + 1}/${activeWindows.length}: ${syncResp.error}. כל מה שנסרק קודם נשמר — אפשר להמשיך בלחיצה!`;
+            }
+            break;
           }
         }
 
@@ -872,6 +996,10 @@
         statusEl.textContent = `🎉 ${plan.modeTitle} הושלם בבטחה! סה"כ סונכרנו ${totalSyncedCount} טיסות (כולל ניקוי כרטיסים שאזלו) לשרת.`;
       }
     } catch (err) {
+      if (isExtensionContextInvalidated(err)) {
+        markExtensionContextInvalidated(statusEl, totalSyncedCount > 0);
+        return;
+      }
       autoPilotRunning = false;
       updateButtonLabelForSelection();
       if (statusEl) {
@@ -950,9 +1078,9 @@
 
   createFloatingBadge();
 
-  const observer = new MutationObserver(() => {
+  domObserver = new MutationObserver(() => {
     createFloatingBadge();
     syncVisibleRowsPassive();
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  domObserver.observe(document.documentElement, { childList: true, subtree: true });
 })();
