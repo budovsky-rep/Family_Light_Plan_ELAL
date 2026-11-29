@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
 from backend.app.cli.main import main as cli_main
 from backend.app.main import VacationPlannerTestClient
+from backend.app.storage_cache.repository import SQLiteRepository
 
 
 class _EnvCtx:
@@ -148,10 +150,18 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             # Cross-origin rejected
             r_xorig = client.post(
                 "/api/v1/analytics/events",
-                json={"event_type": "insights_viewed"},
+                json={"event_type": "open_proposal"},
                 headers={"Host": "breezyflights.com", "Origin": "https://evil.example"},
             )
             self.assertEqual(r_xorig.status_code, 403)
+
+            # Removed insights_viewed beacon rejected on same-origin with 400
+            r_ins_beacon = client.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "insights_viewed"},
+                headers={"Host": "breezyflights.com", "Origin": "https://breezyflights.com"},
+            )
+            self.assertEqual(r_ins_beacon.status_code, 400)
 
             # >2KB beacon body rejected with 413
             r_big = client.post(
@@ -267,6 +277,214 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     ).fetchone()["c"]
                     self.assertEqual(orphans, 0)
                     self.assertEqual(kept, 2)
+
+    def test_insights_routes_removed_and_return_404(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "m1_insights_404.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+
+            for path in (
+                "/insights",
+                "/insights/",
+                "/api/v1/insights/overview",
+                "/api/v1/insights/overview?horizon_months=12&region=ALL",
+                "/api/v1/insights/route-signal?destination=FCO&month=2027-04",
+            ):
+                resp = client.get(path)
+                self.assertEqual(resp.status_code, 404, f"Expected 404 for {path}, got {resp.status_code}")
+
+    def test_reconcile_live_bonus_slices_succeeds_without_inventory_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "m1_reconcile.db"
+            repo = SQLiteRepository(db_path=db_path, auto_seed=False)
+            try:
+                health = repo.get_health_status()
+                self.assertEqual(health["tables_count"], 16)
+                self.assertNotIn("bonus_inventory_snapshots", repo.list_tables())
+
+                # Insert a live outbound bonus row and reconcile its Economy bucket
+                with repo.connection() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO elal_bonus_availability (
+                            id, origin_iata, destination_iata, direction, flight_number,
+                            operating_carrier, flight_date, departure_time_local, arrival_time_local,
+                            aircraft_type, economy_award_seats, economy_seats_is_two_plus, economy_rbd_code,
+                            premium_award_seats, premium_seats_is_two_plus, premium_rbd_code,
+                            business_award_seats, business_seats_is_two_plus, business_rbd_code,
+                            award_zone, economy_points_per_pax, premium_points_per_pax,
+                            business_points_per_pax, flycard_promo_active, taxes_usd_per_pax,
+                            source_url, fetched_at, expires_at
+                        ) VALUES (
+                            'elal-live-fco-1', 'TLV', 'FCO', 'OUTBOUND', 'LY385',
+                            'LY', '2027-04-18', '08:00', '11:30',
+                            '738', 2, 1, 'E',
+                            0, 0, 'P',
+                            0, 0, 'I',
+                            'EUROPE', 22500, 35000,
+                            55000, 0, 85.0,
+                            'https://www.elal.com#live', '2026-11-28T10:00:00Z', '2099-12-31T00:00:00Z'
+                        )
+                        """
+                    )
+
+                reconciled = repo.reconcile_live_bonus_slices(
+                    [
+                        {
+                            "destinations": ["FCO"],
+                            "start_date": "2027-04-01",
+                            "end_date": "2027-04-30",
+                            "cabins": ["E"],
+                        }
+                    ]
+                )
+                self.assertEqual(reconciled, 1)
+                self.assertEqual(repo.get_health_status()["tables_count"], 16)
+                with repo.connection() as conn:
+                    remaining = conn.execute(
+                        "SELECT COUNT(*) AS c FROM elal_bonus_availability WHERE id = 'elal-live-fco-1'"
+                    ).fetchone()["c"]
+                    self.assertEqual(remaining, 0)
+            finally:
+                repo.close()
+
+    def test_legacy_18_table_db_upgrade_drops_snapshots_and_adds_10_columns_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_18_table.db"
+
+            # Bootstrap a fresh DB, then downgrade it to simulate a pre-M1 18-table DB
+            repo_init = SQLiteRepository(db_path=db_path, auto_seed=False)
+            repo_init.close()
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                # Recreate removed bonus_inventory_snapshots table & indexes
+                conn.execute(
+                    """
+                    CREATE TABLE bonus_inventory_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        snapshot_date TEXT NOT NULL,
+                        destination_iata TEXT NOT NULL,
+                        travel_month TEXT NOT NULL,
+                        holiday_code TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX idx_inventory_snap_month_dest ON bonus_inventory_snapshots(travel_month, destination_iata)"
+                )
+                conn.execute(
+                    "CREATE INDEX idx_inventory_snap_date ON bonus_inventory_snapshots(snapshot_date, destination_iata)"
+                )
+                # Drop the 6 new columns from saved_proposals and 4 new columns from saved_alerts
+                for col in (
+                    "return_origin_iata",
+                    "outbound_bonus_id",
+                    "inbound_bonus_id",
+                    "saved_min_points_per_bonus_ticket",
+                    "saved_outbound_seats",
+                    "saved_inbound_seats",
+                ):
+                    conn.execute(f"ALTER TABLE saved_proposals DROP COLUMN {col}")
+                for col in (
+                    "notify_email",
+                    "last_seen_match_fingerprint",
+                    "live_matches_count",
+                    "last_matched_at",
+                ):
+                    conn.execute(f"ALTER TABLE saved_alerts DROP COLUMN {col}")
+                conn.commit()
+            finally:
+                conn.close()
+
+            # Upgrade via SQLiteRepository — must drop bonus_inventory_snapshots and add all 10 columns
+            upgraded = SQLiteRepository(db_path=db_path, auto_seed=False)
+            try:
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 16)
+                self.assertNotIn("bonus_inventory_snapshots", upgraded.list_tables())
+                self.assertNotIn("proposal_share_links", upgraded.list_tables())
+                self.assertNotIn("idx_inventory_snap_month_dest", upgraded.list_indexes())
+                self.assertNotIn("idx_inventory_snap_date", upgraded.list_indexes())
+
+                with upgraded.connection() as c2:
+                    sp_cols = {
+                        str(r["name"])
+                        for r in c2.execute("PRAGMA table_info(saved_proposals)").fetchall()
+                    }
+                    for col in (
+                        "return_origin_iata",
+                        "outbound_bonus_id",
+                        "inbound_bonus_id",
+                        "saved_min_points_per_bonus_ticket",
+                        "saved_outbound_seats",
+                        "saved_inbound_seats",
+                    ):
+                        self.assertIn(col, sp_cols)
+
+                    sa_cols = {
+                        str(r["name"])
+                        for r in c2.execute("PRAGMA table_info(saved_alerts)").fetchall()
+                    }
+                    for col in (
+                        "notify_email",
+                        "last_seen_match_fingerprint",
+                        "live_matches_count",
+                        "last_matched_at",
+                    ):
+                        self.assertIn(col, sa_cols)
+
+                    # Verify CHECK (notify_email IN (0, 1)) is enforced on upgraded table
+                    c2.execute(
+                        "INSERT INTO users (id, google_sub, email, display_name, notification_email) VALUES ('u1', 'sub1', 'u1@example.com', 'U1', 'u1@example.com')"
+                    )
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        c2.execute(
+                            """
+                            INSERT INTO saved_alerts (
+                                id, user_id, destination_iatas_json, expanded_airport_iatas_json,
+                                date_selection_mode, window_start_date, window_end_date,
+                                unsubscribe_token_sha256, notify_email
+                            ) VALUES (
+                                'a-bad', 'u1', '["FCO"]', '["FCO"]',
+                                'SPECIFIC_DATES', '2027-04-01', '2027-04-20',
+                                ?, 2
+                            )
+                            """,
+                            ("a" * 64,),
+                        )
+
+                # Re-running init_schema() must be completely idempotent
+                upgraded.init_schema()
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 16)
+            finally:
+                upgraded.close()
+
+    def test_frontend_static_assets_smoke_and_zero_insights_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "m1_assets.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+
+            r_html = client.get("/")
+            self.assertEqual(r_html.status_code, 200)
+            self.assertNotIn("insights", r_html.text.lower())
+
+            r_js = client.get("/src/m6_features.js")
+            self.assertEqual(r_js.status_code, 200)
+            self.assertIn("renderAdminAnalyticsView", r_js.text)
+            self.assertIn("atc-error-card", r_js.text)
+            self.assertNotIn("insights", r_js.text.lower())
+
+            r_css = client.get("/src/styles/m6_features.css")
+            self.assertEqual(r_css.status_code, 200)
+            self.assertIn(".admin-analytics-shell", r_css.text)
+            self.assertIn(".atc-error-card", r_css.text)
+            self.assertNotIn("insights", r_css.text.lower())
+
+            r_sw = client.get("/sw.js")
+            self.assertEqual(r_sw.status_code, 200)
+            self.assertIn("family-vacation-planner-v4", r_sw.text)
+            self.assertIn("/admin/", r_sw.text)
 
 
 if __name__ == "__main__":

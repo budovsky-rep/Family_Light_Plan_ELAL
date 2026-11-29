@@ -512,6 +512,10 @@ class _Run13ChromeSession:
         css_link = '<link rel="stylesheet" href="/src/styles/app.css" />'
         self.test.assertIn(css_link, inlined)
         inlined = inlined.replace(css_link, f"<style>{css_text}</style>")
+        m6_css_link = '<link rel="stylesheet" href="/src/styles/m6_features.css" />'
+        if m6_css_link in inlined:
+            m6_css_text = (frontend / "src" / "styles" / "m6_features.css").read_text("utf-8")
+            inlined = inlined.replace(m6_css_link, f"<style>{m6_css_text}</style>")
         inlined, n_js = re.subn(r'<script[^>]+src="/src/app\.js"[^>]*></script>', "", inlined)
         self.test.assertEqual(n_js, 1)
         # Same neutralisation scenario 21 applies: a click on the Gmail button records the login URL instead of navigating away
@@ -1140,7 +1144,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             health = h_resp.json()
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
-            self.assertEqual(health["tables_count"], 18)
+            self.assertEqual(health["tables_count"], 16)
             s_resp = client.post(
                 "/api/v1/vacations/search",
                 {"date_selection_mode": "HOLIDAY_DIRECT_INTENT", "direct_holiday_code": "PESACH", "direct_target_year": 2027, "airline_selection_mode": "EL_AL_ONLY", "destination_iatas": ["FCO"]},
@@ -1157,7 +1161,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert health is not None
         self.assertEqual(health["status"], "ok")
         self.assertTrue(health["wal_mode"])
-        self.assertEqual(health["tables_count"], 18)
+        self.assertEqual(health["tables_count"], 16)
 
         req = urllib.request.Request(
             f"{base_url}/api/v1/vacations/search",

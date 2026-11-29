@@ -251,14 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_chk.add_argument("--json", action="store_true", help="Output raw JSON")
 
-    # 7. rollup-insights (M6d daily snapshot rollup)
-    p_rol = subparsers.add_parser(
-        "rollup-insights",
-        help="Roll up live EL AL bonus inventory into bonus_inventory_snapshots",
-    )
-    p_rol.add_argument("--json", action="store_true", help="Output raw JSON")
-
-    # 8. prune-salts (M6a salt hygiene)
+    # 7. prune-salts (M6a salt hygiene)
     p_prn = subparsers.add_parser(
         "prune-salts",
         help="Purge daily_visitor_salts older than 48 hours",
@@ -530,16 +523,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"Checked {res['checked_alerts']} alerts: sent={res['sent_alerts']}, "
                 f"expired={res['expired_alerts']}, cooldown={res['skipped_cooldown']}, "
                 f"opt_out={res['skipped_opt_out']}, failed={res['failed_smtp']}"
-            )
-        return 0
-
-    if args.subcommand == "rollup-insights":
-        res = client.router.insights_service.rollup_daily_snapshots()
-        if args.json:
-            print(json.dumps(res, ensure_ascii=False, indent=2))
-        else:
-            print(
-                f"Rolled up {res['buckets_upserted']} snapshot buckets for {res['snapshot_date']}"
             )
         return 0
 

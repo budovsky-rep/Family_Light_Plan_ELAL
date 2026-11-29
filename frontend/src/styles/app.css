@@ -2898,7 +2898,7 @@ body.is-keyboard-open .profile-sheet-footer {
   z-index: 70;
   min-height: calc(var(--mobile-dock-h) + env(safe-area-inset-bottom));
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding-block: 6px calc(6px + env(safe-area-inset-bottom));
   padding-inline: 8px;
@@ -2909,6 +2909,7 @@ body.is-keyboard-open .profile-sheet-footer {
 }
 
 .mobile-dock-btn {
+  position: relative;
   min-height: 48px;
   padding-block: 4px;
   padding-inline: 4px;

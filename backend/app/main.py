@@ -58,7 +58,7 @@ def _handle_spa_or_static_get(
     request_headers: Optional[dict[str, str]] = None,
     remote_addr: Optional[str] = None,
 ) -> tuple[int, dict[str, Any], str | bytes]:
-    """Serve SPA routes (`/admin/analytics`, `/insights`, `/share/<token>`, `/`) with access control & page_visit telemetry."""
+    """Serve SPA routes (`/admin/analytics`, `/`) with access control & page_visit telemetry."""
     parsed = urllib.parse.urlsplit(raw_path)
     norm_path = parsed.path.rstrip("/") or "/"
     private_html_hdrs: dict[str, Any] = {
@@ -82,33 +82,6 @@ def _handle_spa_or_static_get(
             )
         if not router.auth_service.is_admin_session(session):
             return 403, private_html_hdrs, _ADMIN_FORBIDDEN_HTML
-        status, _, body = serve_static_asset("/index.html")
-        return status, private_html_hdrs, body
-
-    if norm_path == "/insights":
-        session = router.auth_service.resolve_session(request_headers)
-        router.analytics_service.record_event(
-            event_type="page_visit",
-            remote_addr=remote_addr,
-            request_headers=request_headers,
-            user_id=session["user_id"] if session else None,
-            is_authenticated=bool(session),
-            skip_bots=True,
-            metadata={"path": "/insights"},
-        )
-        return serve_static_asset("/index.html")
-
-    if norm_path.startswith("/share/") and len(norm_path) > len("/share/"):
-        session = router.auth_service.resolve_session(request_headers)
-        router.analytics_service.record_event(
-            event_type="page_visit",
-            remote_addr=remote_addr,
-            request_headers=request_headers,
-            user_id=session["user_id"] if session else None,
-            is_authenticated=bool(session),
-            skip_bots=True,
-            metadata={"path": "/share"},
-        )
         status, _, body = serve_static_asset("/index.html")
         return status, private_html_hdrs, body
 
@@ -452,7 +425,6 @@ def create_http_server(
                 or req_path.startswith("/api/v1/alerts")
                 or req_path.startswith("/api/v1/share")
                 or req_path.startswith("/admin")
-                or req_path.startswith("/share")
                 or "private" in cache_ctrl_val
                 or (req_path.startswith("/api/") and has_cookie_hdr)
             )

@@ -44,7 +44,6 @@ from backend.app.auth_service import (
     redact_pii,
     sha256_hex,
 )
-from backend.app.insights_service import InsightsService
 from backend.app.share_email_service import (
     ShareEmailError,
     ShareEmailService,
@@ -1265,17 +1264,6 @@ class VacationPlannerAPIRouter:
             on_signin_callback=self._on_gmail_signin,
         )
         self.share_email_service = ShareEmailService()
-        self.shortlist_service = ShortlistService(
-            self.repository, self.share_email_service, self.analytics_service
-        )
-        self.alert_service = AlertService(
-            self.repository, self.share_email_service, self.analytics_service
-        )
-        self.alert_worker = AlertEvaluatorWorker(
-            self.alert_service,
-            base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
-        )
-        self.insights_service = InsightsService(self.repository)
         self.calendar_service = MoECalendarService(self.repository)
         self.auto_updater = MoECalendarAutoUpdaterService(self.repository)
         self.maximizer_engine = VacationMaximizerEngine(self.calendar_service)
@@ -1287,6 +1275,21 @@ class VacationPlannerAPIRouter:
             self.maximizer_engine,
             self.elal_adapter,
             self.commercial_adapter,
+        )
+        self.shortlist_service = ShortlistService(
+            self.repository,
+            planner_service=self.planner_service,
+            analytics_service=self.analytics_service,
+        )
+        self.alert_service = AlertService(
+            self.repository,
+            self.share_email_service,
+            self.analytics_service,
+            planner_service=self.planner_service,
+        )
+        self.alert_worker = AlertEvaluatorWorker(
+            self.alert_service,
+            base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
         )
 
     def _on_gmail_signin(
@@ -1317,6 +1320,36 @@ class VacationPlannerAPIRouter:
             proto = "https" if self.auth_service.is_https_request(request_headers) else "http"
             return f"{proto}://{host}".rstrip("/")
         return "https://breezyflights.com"
+
+    def _trigger_post_sync_alert_evaluation(
+        self,
+        *,
+        touched_destinations: Optional[list[str]] = None,
+        min_date: Optional[str] = None,
+        max_date: Optional[str] = None,
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> None:
+        """Dispatch post-sync alert evaluation asynchronously when worker is started, or synchronously in TestClient."""
+        base_url = self._resolve_public_base_url(request_headers)
+        if getattr(self.alert_worker, "_started", False):
+            self.alert_worker.enqueue(
+                touched_destinations=touched_destinations,
+                min_date=min_date,
+                max_date=max_date,
+                base_url=base_url,
+            )
+            return
+        try:
+            self.alert_service.evaluate_alerts(
+                touched_destinations=touched_destinations,
+                min_date=min_date,
+                max_date=max_date,
+                base_url=base_url,
+                request_headers=request_headers,
+            )
+        except Exception:
+            # Never fail a sync response due to alert evaluation or SMTP errors
+            pass
 
     def _build_effective_request_profile(
         self,
@@ -1487,10 +1520,6 @@ class VacationPlannerAPIRouter:
             "Cache-Control": "no-store, private",
             "Vary": "Cookie",
         }
-        public_insights_headers: dict[str, Any] = {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "public, max-age=300",
-        }
         active_err_headers = private_json_headers if is_private_route else json_headers
 
         try:
@@ -1503,7 +1532,7 @@ class VacationPlannerAPIRouter:
                     "version": "1.0.0",
                     "sqlite_version": sqlite3.sqlite_version,
                     "wal_mode": bool(health.get("wal_mode", True)),
-                    "tables_count": int(health.get("tables_count", 18)),
+                    "tables_count": int(health.get("tables_count", 16)),
                     "db_path": str(self.repository.db_path),
                 }
                 return 200, json_headers, json.dumps(payload, ensure_ascii=False)
@@ -1606,15 +1635,13 @@ class VacationPlannerAPIRouter:
                 }
                 return 200, csv_headers, csv_text
 
-            # 1d. M6 Saved Favorite Vacations (Shortlist) & Partner Share Links
+            # 1d. M6 Saved Favorite Vacations (Always-Live Full-Card Rehydration)
             if method_u == "GET" and path == "/api/v1/favorites":
                 session = self.auth_service.require_session(request_headers)
                 inc_arch = str(q_params.get("include_archived") or "0").strip() in ("1", "true", "yes")
-                recheck = str(q_params.get("recheck") or "0").strip() in ("1", "true", "yes")
                 fav_res = self.shortlist_service.list_favorites(
                     user_id=session["user_id"],
                     include_archived=inc_arch,
-                    recheck=recheck,
                 )
                 return 200, private_json_headers, json.dumps(fav_res, ensure_ascii=False)
 
@@ -1628,39 +1655,6 @@ class VacationPlannerAPIRouter:
                     remote_addr=remote_addr,
                 )
                 return st_code, private_json_headers, json.dumps(item, ensure_ascii=False)
-
-            if method_u == "POST" and path == "/api/v1/favorites/share-link":
-                session = self.auth_service.require_session(request_headers)
-                self.auth_service.verify_csrf(session, request_headers)
-                link_res = self.shortlist_service.create_share_link(
-                    user_id=session["user_id"],
-                    body=json_body,
-                    base_url=self._resolve_public_base_url(request_headers),
-                    request_headers=request_headers,
-                    remote_addr=remote_addr,
-                )
-                return 201, private_json_headers, json.dumps(link_res, ensure_ascii=False)
-
-            if method_u == "POST" and path == "/api/v1/favorites/email-summary":
-                session = self.auth_service.require_session(request_headers)
-                self.auth_service.verify_csrf(session, request_headers)
-                mail_res = self.shortlist_service.email_summary(
-                    session=session,
-                    body=json_body,
-                    base_url=self._resolve_public_base_url(request_headers),
-                    request_headers=request_headers,
-                    remote_addr=remote_addr,
-                )
-                return 200, private_json_headers, json.dumps(mail_res, ensure_ascii=False)
-
-            if method_u == "DELETE" and path.startswith("/api/v1/favorites/share-links/"):
-                session = self.auth_service.require_session(request_headers)
-                self.auth_service.verify_csrf(session, request_headers)
-                link_id = urllib.parse.unquote(path[len("/api/v1/favorites/share-links/") :]).strip()
-                rev_res = self.shortlist_service.revoke_share_link(
-                    user_id=session["user_id"], link_id=link_id
-                )
-                return 200, private_json_headers, json.dumps(rev_res, ensure_ascii=False)
 
             if path.startswith("/api/v1/favorites/") and path.count("/") == 4:
                 fav_id = urllib.parse.unquote(path[len("/api/v1/favorites/") :]).strip()
@@ -1679,15 +1673,12 @@ class VacationPlannerAPIRouter:
                     )
                     return 200, private_json_headers, json.dumps(del_res, ensure_ascii=False)
 
-            if method_u == "GET" and path.startswith("/api/v1/share-links/"):
-                raw_tok = urllib.parse.unquote(path[len("/api/v1/share-links/") :]).strip()
-                pub_res = self.shortlist_service.get_public_share_link_by_token(raw_tok)
-                return 200, private_json_headers, json.dumps(pub_res, ensure_ascii=False)
-
-            # 1e. M6 Bonus-Seat Email Alerts ("צייד כרטיסי בונוס") & RFC 8058 Unsubscribe
+            # 1e. M4 Bonus-Seat Hunter ("צייד הבונוסים") & RFC 8058 Unsubscribe
             if method_u == "GET" and path == "/api/v1/alerts":
                 session = self.auth_service.require_session(request_headers)
-                al_res = self.alert_service.list_alerts(user_id=session["user_id"])
+                al_res = self.alert_service.list_alerts(
+                    user_id=session["user_id"], request_headers=request_headers
+                )
                 return 200, private_json_headers, json.dumps(al_res, ensure_ascii=False)
 
             if method_u == "POST" and path == "/api/v1/alerts":
@@ -1700,6 +1691,14 @@ class VacationPlannerAPIRouter:
                     remote_addr=remote_addr,
                 )
                 return 201, private_json_headers, json.dumps(created, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/alerts/check":
+                session = self.auth_service.require_session(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                checked_all = self.alert_service.check_all_alerts(
+                    user_id=session["user_id"], request_headers=request_headers
+                )
+                return 200, private_json_headers, json.dumps(checked_all, ensure_ascii=False)
 
             if path.startswith("/api/v1/alerts/unsubscribe/"):
                 raw_tok = urllib.parse.unquote(path[len("/api/v1/alerts/unsubscribe/") :]).strip()
@@ -1727,44 +1726,62 @@ class VacationPlannerAPIRouter:
                         return st_c, private_json_headers, json.dumps(json_meta, ensure_ascii=False)
                     return st_c, html_headers, html_doc
 
-            if path.startswith("/api/v1/alerts/") and path.count("/") == 4:
-                alert_id = urllib.parse.unquote(path[len("/api/v1/alerts/") :]).strip()
-                if method_u == "PATCH":
+            if (
+                method_u == "POST"
+                and path.startswith("/api/v1/alerts/")
+                and path.endswith("/check")
+                and path.count("/") == 5
+            ):
+                alert_id = urllib.parse.unquote(
+                    path[len("/api/v1/alerts/") : -len("/check")]
+                ).strip()
+                if alert_id and alert_id != "unsubscribe":
                     session = self.auth_service.require_session(request_headers)
                     self.auth_service.verify_csrf(session, request_headers)
-                    upd_al = self.alert_service.update_alert(
-                        user_id=session["user_id"], alert_id=alert_id, body=json_body
+                    chk_res = self.alert_service.check_alert(
+                        user_id=session["user_id"],
+                        alert_id=alert_id,
+                        request_headers=request_headers,
                     )
-                    return 200, private_json_headers, json.dumps(upd_al, ensure_ascii=False)
-                if method_u == "DELETE":
+                    return 200, private_json_headers, json.dumps(chk_res, ensure_ascii=False)
+
+            if (
+                method_u == "POST"
+                and path.startswith("/api/v1/alerts/")
+                and path.endswith("/mark-seen")
+                and path.count("/") == 5
+            ):
+                alert_id = urllib.parse.unquote(
+                    path[len("/api/v1/alerts/") : -len("/mark-seen")]
+                ).strip()
+                if alert_id and alert_id != "unsubscribe":
                     session = self.auth_service.require_session(request_headers)
                     self.auth_service.verify_csrf(session, request_headers)
-                    del_al = self.alert_service.delete_alert(
+                    seen_res = self.alert_service.mark_alert_seen(
                         user_id=session["user_id"], alert_id=alert_id
                     )
-                    return 200, private_json_headers, json.dumps(del_al, ensure_ascii=False)
+                    return 200, private_json_headers, json.dumps(seen_res, ensure_ascii=False)
 
-            # 1f. M6 User-Facing Data Insights ("תובנות וזמינות") — Public Read-Only
-            if method_u == "GET" and path == "/api/v1/insights/overview":
-                horizon_val = 12
-                if q_params.get("horizon_months"):
-                    horizon_val = _parse_strict_int(
-                        q_params["horizon_months"], "horizon_months", min_val=3, max_val=18
-                    )
-                region_val = str(q_params.get("region") or "ALL").strip().upper()
-                overview = self.insights_service.get_overview(
-                    horizon_months=horizon_val, region=region_val
-                )
-                return 200, public_insights_headers, json.dumps(overview, ensure_ascii=False)
-
-            if method_u == "GET" and path == "/api/v1/insights/route-signal":
-                dest_param = str(q_params.get("destination") or "").strip().upper()
-                month_param = str(q_params.get("month") or "").strip()
-                holiday_param = str(q_params.get("holiday") or "").strip().upper() or None
-                sig = self.insights_service.get_route_signal(
-                    destination=dest_param, month=month_param, holiday=holiday_param
-                )
-                return 200, public_insights_headers, json.dumps(sig, ensure_ascii=False)
+            if path.startswith("/api/v1/alerts/") and path.count("/") == 4:
+                alert_id = urllib.parse.unquote(path[len("/api/v1/alerts/") :]).strip()
+                if alert_id and alert_id not in ("check", "unsubscribe"):
+                    if method_u == "PATCH":
+                        session = self.auth_service.require_session(request_headers)
+                        self.auth_service.verify_csrf(session, request_headers)
+                        upd_al = self.alert_service.update_alert(
+                            user_id=session["user_id"],
+                            alert_id=alert_id,
+                            body=json_body,
+                            request_headers=request_headers,
+                        )
+                        return 200, private_json_headers, json.dumps(upd_al, ensure_ascii=False)
+                    if method_u == "DELETE":
+                        session = self.auth_service.require_session(request_headers)
+                        self.auth_service.verify_csrf(session, request_headers)
+                        del_al = self.alert_service.delete_alert(
+                            user_id=session["user_id"], alert_id=alert_id
+                        )
+                        return 200, private_json_headers, json.dumps(del_al, ensure_ascii=False)
 
             if method_u == "GET" and path == "/api/v1/admin/bonus-sync-status":
                 self.auth_service.require_admin(request_headers)
@@ -2199,6 +2216,7 @@ class VacationPlannerAPIRouter:
                 expanded = self.elal_adapter.expand_metro_iatas(destinations)
 
                 reconciled_cnt = 0
+                validated_slices: list[dict[str, Any]] = []
                 has_reconcile_slices = (
                     "reconcile_slices" in body and body["reconcile_slices"] is not None
                 )
@@ -2211,7 +2229,7 @@ class VacationPlannerAPIRouter:
                         validated_slices
                     )
 
-                # If caller provided an external `rbd_payload` (e.g. from browser/partner sync), validate & import it directly
+                # Branch 1: External `rbd_payload` (e.g. from browser/partner sync)
                 if "rbd_payload" in body and body["rbd_payload"] is not None:
                     _validate_rbd_payload_strict(body["rbd_payload"])
                     imported_rows = self.elal_adapter.parse_and_import_external_rbd_payload(
@@ -2219,21 +2237,24 @@ class VacationPlannerAPIRouter:
                         default_origin=origin,
                         default_destination=expanded[0] if expanded else "FCO",
                     )
-                    if imported_rows or reconciled_cnt > 0:
-                        self.insights_service.invalidate_cache()
-                    if imported_rows:
-                        touched_dests = sorted(
-                            {
-                                (r.destination_iata if r.direction == "OUTBOUND" else r.origin_iata)
-                                for r in imported_rows
-                            }
+                    touched_dest_set: set[str] = set()
+                    touched_dates: list[str] = []
+                    for r in imported_rows:
+                        touched_dest_set.add(
+                            str(r.destination_iata if r.direction == "OUTBOUND" else r.origin_iata).upper()
                         )
-                        min_d = min(str(r.flight_date) for r in imported_rows)
-                        max_d = max(str(r.flight_date) for r in imported_rows)
-                        self.alert_worker.enqueue(
-                            touched_destinations=touched_dests,
-                            min_date=min_d,
-                            max_date=max_d,
+                        touched_dates.append(str(r.flight_date)[:10])
+                    for sl in validated_slices:
+                        for d_code in sl.get("destinations") or []:
+                            touched_dest_set.add(str(d_code).upper())
+                        touched_dates.append(sl["start_date"].isoformat())
+                        touched_dates.append(sl["end_date"].isoformat())
+                    if touched_dest_set or imported_rows or has_reconcile_slices:
+                        self._trigger_post_sync_alert_evaluation(
+                            touched_destinations=sorted(touched_dest_set) or list(expanded),
+                            min_date=min(touched_dates) if touched_dates else start_d.isoformat(),
+                            max_date=max(touched_dates) if touched_dates else end_d.isoformat(),
+                            request_headers=request_headers,
                         )
                     resp_payload = {
                         "status": "ok",
@@ -2252,7 +2273,26 @@ class VacationPlannerAPIRouter:
                     }
                     return 200, json_headers, json.dumps(resp_payload, ensure_ascii=False)
 
+                # Branch 2: Empty-slice reconciliation (`RECONCILED_EMPTY_SLICE`)
                 if has_reconcile_slices:
+                    slice_dests = sorted(
+                        {
+                            str(d).upper()
+                            for sl in validated_slices
+                            for d in (sl.get("destinations") or [])
+                        }
+                    )
+                    slice_dates = [
+                        iso
+                        for sl in validated_slices
+                        for iso in (sl["start_date"].isoformat(), sl["end_date"].isoformat())
+                    ]
+                    self._trigger_post_sync_alert_evaluation(
+                        touched_destinations=slice_dests or list(expanded),
+                        min_date=min(slice_dates) if slice_dates else start_d.isoformat(),
+                        max_date=max(slice_dates) if slice_dates else end_d.isoformat(),
+                        request_headers=request_headers,
+                    )
                     resp_payload = {
                         "status": "ok",
                         "origin": origin,
@@ -2270,12 +2310,19 @@ class VacationPlannerAPIRouter:
                     }
                     return 200, json_headers, json.dumps(resp_payload, ensure_ascii=False)
 
+                # Branch 3: Server-side `elal_adapter.sync_award_availability`
                 synced_res = self.elal_adapter.sync_award_availability(
                     destinations=destinations,
                     start_date=start_d,
                     end_date=end_d,
                     origin=origin,
                     force_refresh=force_refresh,
+                )
+                self._trigger_post_sync_alert_evaluation(
+                    touched_destinations=list(expanded),
+                    min_date=start_d.isoformat(),
+                    max_date=end_d.isoformat(),
+                    request_headers=request_headers,
                 )
                 if isinstance(synced_res, dict):
                     rec_cnt = int(synced_res.get("records_synced", 0))

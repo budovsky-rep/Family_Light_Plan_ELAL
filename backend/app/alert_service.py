@@ -1,26 +1,40 @@
-"""Account-Linked El Al Bonus-Seat Email Alerts ("צייד כרטיסי בונוס", `M6c` Part B).
+"""Account-Linked El Al Bonus-Seat Hunter ("צייד הבונוסים", `M4` Re-implementation).
 
-Provides:
-- Verified-Gmail & explicit `notifications_enabled` consent enforcement
-  (atomic opt-in when `enable_notifications: true`; `409 notifications_opt_in_required` otherwise).
-- Metropolitan IATA expansion via `METRO_IATA_EXPANSION` stored in `expanded_airport_iatas_json`.
-- Additive `zero_bonus_alert_suggestion` builder for `POST /api/v1/vacations/search`.
-- El Al `0`/`1`/`2+` seat cap & split-cabin matching logic + Sun d'Or & Shabbat filters.
-- Deduplication, `cooldown_hours` with Upgrade Override (`BOTH_DIRECTIONS` or `1` -> `2+` seats),
-  and failed-SMTP retry tracking (`retry_count < 2`).
-- RFC 8058 safe unsubscribe: read-only GET confirmation HTML + immediate one-click POST pause.
-- Non-blocking in-process daemon worker (`AlertEvaluatorWorker`) triggered post-sync.
+Provides a decoupled two-phase Bonus-Seat Hunter engine (`saved_alerts` + `alert_deliveries`):
+- Phase A (In-App Live Resolution & State Sync):
+  - Evaluates all `ACTIVE` and `TRIGGERED` hunts directly against live `#live` El Al award inventory
+    without `INNER JOIN` starvation (updating `last_checked_at` even on 0 matches).
+  - Auto-expires past windows (`window_end_date < today_utc` -> `EXPIRED`).
+  - Enforces Ben Gurion Airport Yom Kippur closure ALWAYS (even when `avoid_shabbat_and_yom_kippur=0`),
+    while allowing trips staying abroad across Yom Kippur; filters Shabbat (Friday >= 14:00 or overnight /
+    Saturday < 20:30) when `avoid_shabbat_and_yom_kippur=1`.
+  - Supports metropolitan cross-airport round-trip pairing (`LON`: LHR/LTN, `NYC`: JFK/EWR, `MIA_AREA`: MIA/FLL),
+    El Al `0`/`1`/`2+` seat cap & split-cabin matching, round-trip vs one-way `max_points_per_ticket`,
+    deterministic ranking before top-6 slicing, lightweight `proposal` attachment for 1-click favorites/booking,
+    and automatic sold-out clearing (`TRIGGERED` -> `ACTIVE`).
+  - Immediate live evaluation on `create_alert`, `update_alert`, `check_alert`, and `check_all_alerts`.
+  - Duplicate hunt prevention (`409 duplicate_alert` + `existing_alert_id`), 15-active quota enforcement
+    across `ACTIVE` + `TRIGGERED` on create & resume, canonical aliases, and `mark_alert_seen`.
+- Phase B (Optional Non-Blocking Email Delivery & RFC 8058 Unsubscribe):
+  - Respects per-alert `notify_email` (4-cell consent matrix) and account `notifications_enabled`.
+  - Deduplicates against `alert_deliveries` (`SENT`/`TEST_OUTBOX`), enforces `FAILED_SMTP` retry cap
+    (`retry_count < 2`), applies `cooldown_hours` with Upgrade Override (`ONE_WAY -> ROUND_TRIP` or `1 -> 2+`),
+    composes Hebrew RTL deep-linked emails (`/?view=hunter&alert_id=<id>`), and derives stable HMAC
+    RFC 8058 unsubscribe tokens (zero rotation across repeat emails).
+  - Never blocks or hides Phase A in-app matches when SMTP is unconfigured or fails.
 """
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, date, datetime, timedelta
 import hashlib
+import hmac
 import html
 import json
+import os
 import queue
 import re
-import secrets
 import threading
 from typing import Any, Optional
 import urllib.parse
@@ -29,7 +43,12 @@ import uuid
 from backend.app.analytics_service import AnalyticsService
 from backend.app.calendar_engine.moe_calendar_service import (
     IsraeliWorkplaceCalendarService,
-    MoECalendarService,
+)
+from backend.app.planner_synthesizer.bonus_planner_service import (
+    _build_passenger_specs,
+    _PassengerSpec,
+    build_elal_google_flights_url,
+    resolve_google_flights_place_name,
 )
 from backend.app.providers.elal_rbd_client import METRO_IATA_EXPANSION
 from backend.app.share_email_service import (
@@ -54,6 +73,7 @@ def _sha256_hex(raw: str) -> str:
 
 
 _MAX_ACTIVE_ALERTS = 15
+_ELAL_BOOKING_URL = "https://www.elal.com/heb/israel"
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _VALID_CABINS = frozenset({"ECONOMY", "PREMIUM", "BUSINESS"})
 _VALID_DIRECTIONS = frozenset({"BOTH_DIRECTIONS", "ANY_DIRECTION", "OUTBOUND_ONLY"})
@@ -69,11 +89,103 @@ _HOLIDAY_LABELS_HE: dict[str, str] = {
     "SHAVUOT": "שבועות",
     "PURIM": "פורים",
     "YOM_HAATZMAUT": "יום העצמאות",
+    "LAG_BAOMER": "ל״ג בעומר",
+    "SUMMER_JUNE_20_30": "תחילת החופש הגדול (20–30 ביוני)",
     "SUMMER_JULY": "יולי (חופש גדול)",
     "SUMMER_AUGUST": "אוגוסט (חופש גדול)",
+    "YOM_KIPPUR_SUKKOT": "יום כיפור וסוכות",
     "YOM_KIPPUR_SUKKOT_BRIDGE": "גשר כיפור-סוכות",
+    "ROSH_HASHANAH_KIPPUR_BRIDGE": "גשר ראש השנה–כיפור",
     "FULL_TISHREI": "חגי תשרי",
 }
+
+_CABIN_LABELS_HE: dict[str, str] = {
+    "ECONOMY": "תיירים",
+    "PREMIUM": "פרימיום",
+    "BUSINESS": "עסקים",
+}
+
+_METRO_CITY_NAMES: dict[str, tuple[str, str]] = {
+    "LON": ("לונדון", "London"),
+    "NYC": ("ניו יורק", "New York"),
+    "MIA_AREA": ("מיאמי", "Miami"),
+    "ROM": ("רומא", "Rome"),
+    "PAR": ("פריז", "Paris"),
+    "MIL": ("מילאנו", "Milan"),
+    "TYO": ("טוקיו", "Tokyo"),
+    "KIV": ("קישינב", "Chisinau"),
+}
+
+_AIRPORT_TO_METRO: dict[str, str] = {}
+for _metro_code, _airports in METRO_IATA_EXPANSION.items():
+    for _ap in _airports:
+        _AIRPORT_TO_METRO[str(_ap).strip().upper()] = str(_metro_code).strip().upper()
+
+
+def _are_same_metro(iata_a: str, iata_b: str) -> bool:
+    a = str(iata_a or "").strip().upper()
+    b = str(iata_b or "").strip().upper()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ma = _AIRPORT_TO_METRO.get(a)
+    mb = _AIRPORT_TO_METRO.get(b)
+    return bool(ma and mb and ma == mb)
+
+
+def _resolve_city_names(code: str) -> tuple[str, str]:
+    c = str(code or "").strip().upper()
+    if not c:
+        return ("", "")
+    if c in _METRO_CITY_NAMES:
+        return _METRO_CITY_NAMES[c]
+    cat = DESTINATION_CATALOG.get(c)
+    if cat:
+        return (str(cat.get("city_he") or c), str(cat.get("city_en") or c))
+    expanded = METRO_IATA_EXPANSION.get(c)
+    if expanded:
+        first_cat = DESTINATION_CATALOG.get(str(expanded[0]).upper())
+        if first_cat:
+            return (str(first_cat.get("city_he") or c), str(first_cat.get("city_en") or c))
+    return (c, c)
+
+
+def _format_cabin_he(cabin_str: str) -> str:
+    parts = [p.strip().upper() for p in str(cabin_str or "").split("+") if p.strip()]
+    if not parts:
+        return "תיירים"
+    return " + ".join(_CABIN_LABELS_HE.get(p, p) for p in parts)
+
+
+def _normalize_alert_input_aliases(raw_body: dict[str, Any]) -> dict[str, Any]:
+    """Normalize optional shorthand aliases into canonical DB/API field names."""
+    body = dict(raw_body)
+    if "name" in body and "alert_name" not in body:
+        body["alert_name"] = body["name"]
+    if "min_seats_required" in body and "required_seats" not in body:
+        body["required_seats"] = body["min_seats_required"]
+    if "cabins" in body and "preferred_cabins" not in body:
+        body["preferred_cabins"] = body["cabins"]
+    if "date_selection_mode" in body:
+        d_raw = str(body["date_selection_mode"] or "").strip().upper()
+        if d_raw == "EXPLICIT_DATES":
+            body["date_selection_mode"] = "SPECIFIC_DATES"
+    return body
+
+
+def _parse_hhmm_minutes(time_str: Optional[str]) -> Optional[int]:
+    if not time_str or ":" not in str(time_str):
+        return None
+    try:
+        parts = str(time_str).strip().split(":", 1)
+        hh = int(parts[0])
+        mm = int(parts[1][:2])
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return hh * 60 + mm
+    except (ValueError, IndexError):
+        return None
+    return None
 
 
 class AlertError(Exception):
@@ -120,27 +232,41 @@ def _validate_alert_destinations(raw_dests: Any) -> tuple[list[str], list[str]]:
             422,
             "destination_iatas must be a list of 1 to 5 destination codes.",
             error_code="invalid_destinations",
+            message_he="יש לבחור בין יעד אחד ל-5 יעדים למעקב.",
         )
     dests: list[str] = []
     seen: set[str] = set()
     for raw in raw_dests:
         if not isinstance(raw, str):
-            raise AlertError(422, "Each destination code must be a string.", error_code="invalid_destinations")
+            raise AlertError(
+                422,
+                "Each destination code must be a string.",
+                error_code="invalid_destinations",
+            )
         tok = raw.strip().upper()
         if tok in ("ANYWHERE", "ALL", "*"):
             raise AlertError(
                 422,
                 "Please choose 1 to 5 specific destinations for bonus-seat alerts.",
                 error_code="invalid_destinations",
+                message_he="יש לבחור בין 1 ל-5 יעדים ספציפיים עבור צייד הבונוסים.",
             )
         if tok not in _VALID_METRO_CODES and not (len(tok) == 3 and tok.isalpha() and tok.isascii()):
-            raise AlertError(422, f"Invalid destination code: {tok!r}", error_code="invalid_destinations")
+            raise AlertError(
+                422,
+                f"Invalid destination code: {tok!r}",
+                error_code="invalid_destinations",
+            )
         if tok not in seen:
             seen.add(tok)
             dests.append(tok)
     expanded = expand_destination_airports(dests)
     if not expanded:
-        raise AlertError(422, "No valid destination airports resolved.", error_code="invalid_destinations")
+        raise AlertError(
+            422,
+            "No valid destination airports resolved.",
+            error_code="invalid_destinations",
+        )
     return dests, expanded
 
 
@@ -148,12 +274,21 @@ def _validate_cabins(raw_cabins: Any) -> list[str]:
     if raw_cabins is None:
         return ["ECONOMY"]
     if not isinstance(raw_cabins, list) or not raw_cabins:
-        raise AlertError(422, "preferred_cabins must be a non-empty list.", error_code="invalid_cabins")
+        raise AlertError(
+            422,
+            "preferred_cabins must be a non-empty list.",
+            error_code="invalid_cabins",
+            message_he="יש לבחור לפחות מחלקת טיסה אחת.",
+        )
     out: list[str] = []
     for c in raw_cabins:
         cu = str(c or "").strip().upper()
         if cu not in _VALID_CABINS:
-            raise AlertError(422, f"Invalid cabin: {cu!r}", error_code="invalid_cabins")
+            raise AlertError(
+                422,
+                f"Invalid cabin: {cu!r}",
+                error_code="invalid_cabins",
+            )
         if cu not in out:
             out.append(cu)
     return out
@@ -197,19 +332,22 @@ def _resolve_holiday_window(
     except Exception:
         pass
 
-    # Deterministic month fallback for summer/named months
-    month_defaults = {
+    # Deterministic month fallback for summer/named holidays
+    month_defaults: dict[str, tuple[int, int, int]] = {
+        "SUMMER_JUNE_20_30": (6, 20, 30),
         "SUMMER_JULY": (7, 1, 31),
         "SUMMER_AUGUST": (8, 1, 31),
         "PESACH": (4, 1, 30),
-        "SUKKOT": (9, 20, 10),
         "HANUKKAH": (12, 1, 31),
         "ROSH_HASHANAH": (9, 1, 30),
-        "SHAVUOT": (5, 15, 6),
         "PURIM": (3, 1, 31),
+        "YOM_HAATZMAUT": (4, 15, 30),
+        "LAG_BAOMER": (5, 1, 28),
     }
-    if h_code == "SUKKOT":
+    if h_code in ("SUKKOT", "YOM_KIPPUR_SUKKOT", "YOM_KIPPUR_SUKKOT_BRIDGE", "FULL_TISHREI"):
         return f"{target_year}-09-20", f"{target_year}-10-28"
+    if h_code == "ROSH_HASHANAH_KIPPUR_BRIDGE":
+        return f"{target_year}-09-10", f"{target_year}-10-10"
     if h_code == "SHAVUOT":
         return f"{target_year}-05-15", f"{target_year}-06-15"
     if h_code in month_defaults:
@@ -256,8 +394,16 @@ def build_zero_bonus_alert_suggestion(
     win_end = ""
     if d_mode == "SPECIFIC_DATES" and query.specific_departure_date and query.specific_return_date:
         flex = max(0, min(7, int(getattr(query, "flex_days_plus_minus", 0) or 0)))
-        s_d = query.specific_departure_date if isinstance(query.specific_departure_date, date) else date.fromisoformat(str(query.specific_departure_date)[:10])
-        e_d = query.specific_return_date if isinstance(query.specific_return_date, date) else date.fromisoformat(str(query.specific_return_date)[:10])
+        s_d = (
+            query.specific_departure_date
+            if isinstance(query.specific_departure_date, date)
+            else date.fromisoformat(str(query.specific_departure_date)[:10])
+        )
+        e_d = (
+            query.specific_return_date
+            if isinstance(query.specific_return_date, date)
+            else date.fromisoformat(str(query.specific_return_date)[:10])
+        )
         win_start = (s_d - timedelta(days=flex)).isoformat()
         win_end = (e_d + timedelta(days=flex)).isoformat()
     elif holiday_code and target_year:
@@ -267,10 +413,19 @@ def build_zero_bonus_alert_suggestion(
         win_start = (today + timedelta(days=14)).isoformat()
         win_end = (today + timedelta(days=120)).isoformat()
 
-    seated_pax = int(getattr(profile, "adults_count", 2) or 2) + sum(
-        1 for c in (getattr(profile, "children", None) or []) if int(getattr(c, "child_age_years", 6) or 0) >= 2
-    )
-    required_seats = max(1, min(8, seated_pax))
+    # Count seated passengers accurately: adults + children >= 2 + INFANT_SEAT (exclude INFANT_LAP)
+    seated_pax = 0
+    try:
+        pax_specs = _build_passenger_specs(profile)
+        seated_pax = sum(1 for p in pax_specs if p.requires_seat)
+    except Exception:
+        seated_pax = int(getattr(profile, "adults_count", 2) or 2) + sum(
+            1
+            for c in (getattr(profile, "children", None) or [])
+            if int(getattr(c, "child_age_years", 6) or 0) >= 2
+            or str(getattr(c, "passenger_Current_type", "") or "").upper() == "INFANT_SEAT"
+        )
+    required_seats = max(1, min(8, seated_pax or 2))
     pref_cabins = [
         str(c).upper()
         for c in (getattr(query, "preferred_cabins", None) or ["ECONOMY"])
@@ -282,43 +437,49 @@ def build_zero_bonus_alert_suggestion(
         "reason": "NO_BONUS_SEATS_IN_WINDOW",
         "origin_iata": str(getattr(query, "origin_iata", "TLV") or "TLV").upper(),
         "destination_iatas": raw_dests,
+        "destination_labels_he": [_resolve_city_names(d)[0] for d in raw_dests],
+        "requires_destination_selection": len(raw_dests) == 0,
         "date_selection_mode": d_mode if d_mode in _VALID_DATE_MODES else "HOLIDAY_DIRECT_INTENT",
         "holiday_code": holiday_code,
+        "holiday_label_he": _HOLIDAY_LABELS_HE.get(holiday_code or "", holiday_code) if holiday_code else None,
         "target_year": int(target_year) if target_year else None,
         "window_start_date": win_start,
         "window_end_date": win_end,
         "min_trip_nights": max(1, int(getattr(query, "min_trip_nights", 4) or 4)),
         "max_trip_nights": max(1, int(getattr(query, "max_trip_nights", 10) or 10)),
         "required_seats": required_seats,
+        "match_direction": "BOTH_DIRECTIONS",
         "preferred_cabins": pref_cabins,
         "allow_split_cabin": True,
         "include_sundor_flights": bool(getattr(query, "include_sundor_flights", True)),
+        "notify_email": False,
         "created_from_zero_bonus": True,
         "two_plus_cap_notice_he": (
-            f"מאגר אל על מדווח עד 2+ מושבים לטיסה — בהתראה ל-{required_seats} מושבים נעדכן ברגע שייפתחו 2+ מושבים "
-            f"(או שילוב מחלקות) ונציין אימות מהיר בצ׳ק-אאוט."
+            f"מחשבון אל על מדווח עד 2+ מושבים לטיסה — בהתראה ל-{required_seats} מושבים נעדכן כאן באתר "
+            f"(ובמייל אם תבחרו) ברגע שייפתחו 2+ מושבים או שילוב מחלקות, לאימות מהיר בצ׳ק-אאוט של אל על."
             if required_seats >= 3
-            else "נעדכן במייל ברגע שייפתחו מושבי בונוס מתאימים באל על עבור הבחירה שלך."
+            else "נבדוק בכל סנכרון של אל על ונעדכן כאן באתר (ובאופציה גם במייל) ברגע שייפתחו מושבי בונוס מתאימים."
         ),
     }
 
 
-def _seat_match_for_flight(
+def _seat_match_candidates_for_flight(
     row: dict[str, Any],
     *,
     required_seats: int,
     preferred_cabins: list[str],
     allow_split_cabin: bool,
     max_points_per_ticket: Optional[int],
-) -> Optional[dict[str, Any]]:
-    """Apply El Al `0`/`1`/`2+` seat cap and split-cabin domain rules to a single live flight."""
+) -> list[dict[str, Any]]:
+    """Return all qualifying cabin/split-cabin match candidates for a single live flight."""
     cabin_info: list[dict[str, Any]] = []
     for cab in preferred_cabins:
         prefix = cab.lower()
         seats = int(row.get(f"{prefix}_award_seats") or 0)
         is_two_plus = bool(row.get(f"{prefix}_seats_is_two_plus"))
-        pts = row.get(f"{prefix}_points_per_pax")
-        if max_points_per_ticket is not None and pts is not None and int(pts) > int(max_points_per_ticket):
+        pts_raw = row.get(f"{prefix}_points_per_pax")
+        pts = int(pts_raw) if pts_raw is not None else None
+        if max_points_per_ticket is not None and pts is not None and pts > int(max_points_per_ticket):
             continue
         if seats > 0:
             cabin_info.append(
@@ -326,128 +487,952 @@ def _seat_match_for_flight(
                     "cabin": cab,
                     "seats": seats,
                     "is_two_plus": is_two_plus,
-                    "points_per_pax": int(pts) if pts is not None else None,
+                    "points_per_pax": pts,
                 }
             )
     if not cabin_info:
-        return None
+        return []
+
+    candidates: list[dict[str, Any]] = []
 
     # 1. Exact match (required_seats <= 2)
     if required_seats <= 2:
         for ci in cabin_info:
             if ci["seats"] >= required_seats:
-                tier = "2+" if (ci["is_two_plus"] or ci["seats"] >= 2) else "1"
-                return {
-                    "match_strategy": "EXACT_CABIN_BONUS",
-                    "matched_cabin": ci["cabin"],
-                    "seat_tier": tier,
-                    "requires_two_plus_verification": False,
-                    "points_per_pax": ci["points_per_pax"],
-                }
-        return None
+                is_tp = bool(ci["is_two_plus"] or ci["seats"] >= 2)
+                tier = "2+" if is_tp else "1"
+                candidates.append(
+                    {
+                        "match_strategy": "EXACT_CABIN_BONUS",
+                        "matched_cabin": ci["cabin"],
+                        "seats": ci["seats"],
+                        "is_two_plus": is_tp,
+                        "seat_tier": tier,
+                        "requires_two_plus_verification": False,
+                        "points_per_pax": ci["points_per_pax"],
+                    }
+                )
+    else:
+        # 2. Single-cabin 2+ match (required_seats >= 3)
+        for ci in cabin_info:
+            if ci["is_two_plus"]:
+                candidates.append(
+                    {
+                        "match_strategy": "TWO_PLUS_SINGLE_CABIN",
+                        "matched_cabin": ci["cabin"],
+                        "seats": max(2, ci["seats"]),
+                        "is_two_plus": True,
+                        "seat_tier": "2+",
+                        "requires_two_plus_verification": True,
+                        "points_per_pax": ci["points_per_pax"],
+                    }
+                )
 
-    # 2. Single-cabin 2+ match (required_seats >= 3)
-    for ci in cabin_info:
-        if ci["is_two_plus"]:
-            return {
-                "match_strategy": "TWO_PLUS_SINGLE_CABIN",
-                "matched_cabin": ci["cabin"],
-                "seat_tier": "2+",
-                "requires_two_plus_verification": True,
-                "points_per_pax": ci["points_per_pax"],
-            }
+        # 3. Split-cabin match (required_seats >= 3 and allow_split_cabin)
+        if allow_split_cabin and len(cabin_info) >= 2:
+            total_reported = sum(ci["seats"] for ci in cabin_info)
+            two_plus_cnt = sum(1 for ci in cabin_info if ci["is_two_plus"])
+            if total_reported >= min(required_seats, 4) or two_plus_cnt >= 2:
+                cabs_str = "+".join(ci["cabin"] for ci in cabin_info)
+                min_pts = min(
+                    (ci["points_per_pax"] for ci in cabin_info if ci["points_per_pax"] is not None),
+                    default=None,
+                )
+                candidates.append(
+                    {
+                        "match_strategy": "SPLIT_CABIN_BONUS",
+                        "matched_cabin": cabs_str,
+                        "seats": total_reported,
+                        "is_two_plus": True,
+                        "seat_tier": "2+",
+                        "requires_two_plus_verification": True,
+                        "points_per_pax": min_pts,
+                    }
+                )
 
-    # 3. Split-cabin match (required_seats >= 3 and allow_split_cabin)
-    if allow_split_cabin and len(cabin_info) >= 2:
-        total_reported = sum(ci["seats"] for ci in cabin_info)
-        two_plus_cnt = sum(1 for ci in cabin_info if ci["is_two_plus"])
-        if total_reported >= min(required_seats, 4) or two_plus_cnt >= 2:
-            cabs_str = "+".join(ci["cabin"] for ci in cabin_info)
-            min_pts = min(
-                (ci["points_per_pax"] for ci in cabin_info if ci["points_per_pax"] is not None),
-                default=None,
-            )
-            return {
-                "match_strategy": "SPLIT_CABIN_BONUS",
-                "matched_cabin": cabs_str,
-                "seat_tier": "2+",
-                "requires_two_plus_verification": True,
-                "points_per_pax": min_pts,
-            }
-    return None
+    candidates.sort(
+        key=lambda c: (
+            0 if c["match_strategy"] != "SPLIT_CABIN_BONUS" else 1,
+            0 if c["seat_tier"] == "2+" else 1,
+            c["points_per_pax"] if c["points_per_pax"] is not None else 10**9,
+            preferred_cabins.index(c["matched_cabin"]) if c["matched_cabin"] in preferred_cabins else 99,
+        )
+    )
+    return candidates
 
 
-def _is_shabbat_flight(flight_date_str: str, dep_time_local: Optional[str]) -> bool:
-    """Conservative Shabbat check (Friday >= 15:30 or Saturday < 20:30)."""
-    try:
-        d = date.fromisoformat(flight_date_str[:10])
-    except ValueError:
+def _is_flight_blocked_by_tlv_yom_kippur(fl: dict[str, Any], origin_iata: str = "TLV") -> bool:
+    """ALWAYS filter flights departing or arriving at TLV during Ben Gurion Yom Kippur closure.
+
+    Staying abroad across Yom Kippur (departing before Yom Kippur and returning after) is ALLOWED.
+    """
+    orig_u = str(origin_iata or "TLV").strip().upper()
+    if orig_u != "TLV":
         return False
-    wd = d.weekday()  # Mon=0 .. Fri=4, Sat=5
-    hh = 12
-    mm = 0
-    if dep_time_local and ":" in str(dep_time_local):
-        try:
-            parts = str(dep_time_local).split(":", 1)
-            hh = int(parts[0])
-            mm = int(parts[1][:2])
-        except ValueError:
-            pass
-    mins = hh * 60 + mm
-    if wd == 4 and mins >= 15 * 60 + 30:
-        return True
-    if wd == 5 and mins < 20 * 60 + 30:
-        return True
+
+    fl_orig = str(fl.get("origin_iata") or "").strip().upper()
+    fl_dest = str(fl.get("destination_iata") or "").strip().upper()
+    fl_date_str = str(fl.get("flight_date") or "")[:10]
+    if not _ISO_DATE_RE.match(fl_date_str):
+        return False
+    fl_d = date.fromisoformat(fl_date_str)
+    dep_time = fl.get("departure_time_local")
+    arr_time = fl.get("arrival_time_local")
+
+    # Outbound departing TLV
+    if fl_orig == "TLV":
+        if IsraeliWorkplaceCalendarService.is_tlv_yom_kippur_closure(fl_d, dep_time or None):
+            return True
+
+    # Inbound arriving TLV (including overnight crossing midnight into yk_eve/yk_day)
+    if fl_dest == "TLV":
+        dep_mins = _parse_hhmm_minutes(dep_time)
+        arr_mins = _parse_hhmm_minutes(arr_time)
+        arr_d = (
+            fl_d + timedelta(days=1)
+            if (dep_mins is not None and arr_mins is not None and arr_mins < dep_mins)
+            else fl_d
+        )
+        if IsraeliWorkplaceCalendarService.is_tlv_yom_kippur_closure(arr_d, arr_time or None):
+            return True
+
     return False
 
 
+def _is_shabbat_flight(
+    flight_date_str: str,
+    dep_time_local: Optional[str],
+    arrival_time_local: Optional[str] = None,
+) -> bool:
+    """Shabbat filter (Friday dep >= 14:00 or arr >= 14:00 or overnight, Saturday dep < 20:30 or daytime arr < 20:30)."""
+    try:
+        d = date.fromisoformat(str(flight_date_str)[:10])
+    except ValueError:
+        return False
+    wd = d.weekday()  # Mon=0 .. Thu=3, Fri=4, Sat=5
+    dep_mins = _parse_hhmm_minutes(dep_time_local)
+    arr_mins = _parse_hhmm_minutes(arrival_time_local)
+
+    if wd == 3:  # Thursday overnight landing on Friday afternoon
+        if dep_mins is not None and arr_mins is not None and arr_mins < dep_mins and arr_mins >= 14 * 60:
+            return True
+    if wd == 4:  # Friday
+        if dep_mins is None:
+            return True
+        if dep_mins >= 14 * 60:
+            return True
+        if arr_mins is not None:
+            if arr_mins >= 14 * 60 or arr_mins < dep_mins:
+                return True
+    if wd == 5:  # Saturday
+        if dep_mins is None or dep_mins < 20 * 60 + 30:
+            return True
+        if arr_mins is not None and arr_mins >= dep_mins and arr_mins < 20 * 60 + 30:
+            return True
+    return False
+
+
+def _build_default_passenger_specs(required_seats: int) -> list[_PassengerSpec]:
+    n = max(1, min(8, int(required_seats or 2)))
+    return [
+        _PassengerSpec(
+            passenger_id=f"ADULT_{i}",
+            passenger_label=f"מבוגר {i}",
+            is_adult=True,
+            age_years=35,
+            fare_type="ADULT",
+            requires_seat=True,
+            is_under_12=False,
+        )
+        for i in range(1, n + 1)
+    ]
+
+
+def _build_one_way_google_flights_url(
+    *,
+    origin_iata: str,
+    dest_iata: str,
+    flight_date_str: str,
+    required_seats: int,
+    primary_cabin: str,
+) -> str:
+    orig_place = resolve_google_flights_place_name(origin_iata)
+    dest_place = resolve_google_flights_place_name(dest_iata)
+    n = max(1, min(8, int(required_seats or 2)))
+    pax_phrase = "1 adult" if n == 1 else f"{n} adults"
+    norm_cab = str(primary_cabin or "ECONOMY").split("+", 1)[0].strip().upper()
+    cabin_phrase = ""
+    if norm_cab == "BUSINESS":
+        cabin_phrase = " business class"
+    elif norm_cab == "PREMIUM":
+        cabin_phrase = " premium economy"
+    q = f"One way flights to {dest_place} from {orig_place} on {flight_date_str} with {pax_phrase}{cabin_phrase} nonstop"
+    params = [("q", q), ("curr", "USD"), ("gl", "IL"), ("hl", "en")]
+    return f"https://www.google.com/travel/flights?{urllib.parse.urlencode(params)}"
+
+
+def _alert_canonical_key(
+    *,
+    origin_iata: str,
+    expanded_airport_iatas: list[str],
+    window_start_date: str,
+    window_end_date: str,
+    min_trip_nights: int,
+    max_trip_nights: int,
+    required_seats: int,
+    preferred_cabins: list[str],
+    match_direction: str,
+) -> tuple[Any, ...]:
+    return (
+        str(origin_iata or "TLV").strip().upper(),
+        tuple(sorted(str(x).strip().upper() for x in expanded_airport_iatas)),
+        str(window_start_date)[:10],
+        str(window_end_date)[:10],
+        int(min_trip_nights),
+        int(max_trip_nights),
+        int(required_seats),
+        tuple(sorted(str(c).strip().upper() for c in preferred_cabins)),
+        str(match_direction or "BOTH_DIRECTIONS").strip().upper(),
+    )
+
+
+def _match_rank_key(m: dict[str, Any]) -> tuple[Any, ...]:
+    is_ow = 0 if m.get("match_type") == "ROUND_TRIP" else 1
+    tier_rank = 0 if m.get("seat_tier") == "2+" else 1
+    metro_rank = 0 if not m.get("is_cross_airport_metro") else 1
+    pts_val = m.get("min_points_per_bonus_ticket")
+    pts_rank = int(pts_val) if pts_val is not None else 10**9
+    dep_or_ret = str(m.get("departure_date") or m.get("return_date") or "9999-99-99")
+    ret_d = str(m.get("return_date") or "9999-99-99")
+    dest = str(m.get("destination_iata") or "")
+    return (is_ow, tier_rank, metro_rank, pts_rank, dep_or_ret, ret_d, dest)
+
+
 class AlertService:
-    """Manages account-linked bonus-seat watchlists, evaluation, email delivery, and RFC 8058 unsubscribe."""
+    """Manages account-linked Bonus-Seat Hunter watchlists, live evaluation, email delivery, and RFC 8058 unsubscribe."""
 
     def __init__(
         self,
         repository: SQLiteRepository,
         share_email_service: ShareEmailService,
         analytics_service: Optional[AnalyticsService] = None,
+        planner_service: Optional[Any] = None,
     ) -> None:
         self.repository = repository
         self.share_email_service = share_email_service
         self.analytics_service = analytics_service
+        self.planner_service = planner_service
+
+    # ------------------------------------------------------------------
+    # Stable HMAC Unsubscribe Token Helpers
+    # ------------------------------------------------------------------
+    def _get_unsubscribe_hmac_secret(self) -> bytes:
+        secret = (
+            os.environ.get("ALERT_UNSUBSCRIBE_SECRET", "").strip()
+            or os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+            or os.environ.get("SMTP_PASSWORD", "").strip()
+            or f"fvp-local-unsub-key:{self.repository.db_path}"
+        )
+        return secret.encode("utf-8")
+
+    def _derive_unsubscribe_token(self, alert_id: str, user_id: str, version: int = 1) -> str:
+        digest = hmac.new(
+            self._get_unsubscribe_hmac_secret(),
+            f"alert-unsub:v{version}:{alert_id}:{user_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+        return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    # ------------------------------------------------------------------
+    # Sync Diagnostics, Consent & Duplicate Helpers
+    # ------------------------------------------------------------------
+    def _get_live_sync_health(self) -> tuple[Optional[str], Optional[float], str]:
+        """Return `(last_bonus_sync_at, last_sync_age_hours, sync_health_status)` for live inventory only."""
+        try:
+            diag = self.repository.get_bonus_sync_diagnostics()
+        except Exception:
+            return None, None, "empty"
+        if str(diag.get("inventory_source") or "").upper() != "LIVE":
+            return None, None, "empty"
+        return (
+            diag.get("last_synced_at_utc"),
+            diag.get("last_sync_age_hours"),
+            str(diag.get("overall_status") or "empty"),
+        )
 
     @staticmethod
-    def _row_to_alert(row: Any, last_delivery: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    def _find_duplicate_alert_id(
+        conn: Any,
+        *,
+        user_id: str,
+        canonical_key: tuple[Any, ...],
+        exclude_alert_id: Optional[str] = None,
+    ) -> Optional[str]:
+        rows = conn.execute(
+            """
+            SELECT id, origin_iata, expanded_airport_iatas_json, window_start_date, window_end_date,
+                   min_trip_nights, max_trip_nights, required_seats, preferred_cabins_json, match_direction
+            FROM saved_alerts
+            WHERE user_id = ? AND status IN ('ACTIVE', 'TRIGGERED')
+            """,
+            (user_id,),
+        ).fetchall()
+        for r in rows:
+            rid = str(r["id"])
+            if exclude_alert_id and rid == exclude_alert_id:
+                continue
+            r_key = _alert_canonical_key(
+                origin_iata=str(r["origin_iata"] or "TLV"),
+                expanded_airport_iatas=json.loads(str(r["expanded_airport_iatas_json"] or "[]")),
+                window_start_date=str(r["window_start_date"]),
+                window_end_date=str(r["window_end_date"]),
+                min_trip_nights=int(r["min_trip_nights"]),
+                max_trip_nights=int(r["max_trip_nights"]),
+                required_seats=int(r["required_seats"]),
+                preferred_cabins=json.loads(str(r["preferred_cabins_json"] or '["ECONOMY"]')),
+                match_direction=str(r["match_direction"] or "BOTH_DIRECTIONS"),
+            )
+            if r_key == canonical_key:
+                return rid
+        return None
+
+    @staticmethod
+    def _ensure_email_consent_if_needed(
+        conn: Any,
+        *,
+        user_id: str,
+        notify_email: bool,
+        enable_notifications: bool,
+        now_iso: str,
+    ) -> bool:
+        """Enforce docs/08 §4.4 consent matrix; return effective `users.notifications_enabled`."""
+        u_row = conn.execute(
+            "SELECT email, email_verified, notification_email, notifications_enabled, notification_preferences_json FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if u_row is None:
+            raise AlertError(401, "Authenticated user not found.", error_code="unauthorized")
+
+        notif_enabled = int(u_row["notifications_enabled"] or 0) == 1
+        if not notify_email:
+            return notif_enabled
+
+        if int(u_row["email_verified"] or 0) != 1:
+            raise AlertError(
+                403,
+                "Verified Gmail address is required for email alerts.",
+                error_code="email_not_verified",
+                message_he="נדרשת כתובת Gmail מאומתת כדי להפעיל התראות מייל.",
+            )
+
+        if not notif_enabled:
+            if not enable_notifications:
+                raise AlertError(
+                    409,
+                    "Explicit email notification opt-in is required before enabling bonus-seat email alerts.",
+                    error_code="notifications_opt_in_required",
+                    message_he="נדרש אישור מפורש לקבלת התראות במייל לפני הפעלת מייל לצייד הבונוסים (ניתן גם להפעיל מעקב באתר בלבד).",
+                )
+            try:
+                prefs = json.loads(str(u_row["notification_preferences_json"] or "{}"))
+                if not isinstance(prefs, dict):
+                    prefs = {}
+            except Exception:
+                prefs = {}
+            prefs["award_seat_alerts"] = True
+            conn.execute(
+                """
+                UPDATE users
+                SET notifications_enabled = 1,
+                    notification_preferences_json = ?,
+                    notification_consent_updated_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (json.dumps(prefs, ensure_ascii=False), now_iso, now_iso, user_id),
+            )
+            return True
+        return True
+
+    @staticmethod
+    def _fetch_last_delivery(conn: Any, alert_id: str) -> Optional[dict[str, Any]]:
+        deliv = conn.execute(
+            """
+            SELECT id, delivery_status, retry_count, error_code, sent_at
+            FROM alert_deliveries
+            WHERE alert_id = ?
+            ORDER BY sent_at DESC
+            LIMIT 1
+            """,
+            (alert_id,),
+        ).fetchone()
+        if deliv is None:
+            return None
         return {
-            "id": str(row["id"]),
-            "alert_name": str(row["alert_name"] or ""),
-            "origin_iata": str(row["origin_iata"] or "TLV"),
-            "destination_iatas": json.loads(str(row["destination_iatas_json"] or "[]")),
-            "expanded_airport_iatas": json.loads(str(row["expanded_airport_iatas_json"] or "[]")),
-            "date_selection_mode": str(row["date_selection_mode"]),
-            "holiday_code": row["holiday_code"],
-            "target_year": row["target_year"],
-            "window_start_date": str(row["window_start_date"]),
-            "window_end_date": str(row["window_end_date"]),
-            "min_trip_nights": int(row["min_trip_nights"]),
-            "max_trip_nights": int(row["max_trip_nights"]),
-            "required_seats": int(row["required_seats"]),
-            "match_direction": str(row["match_direction"]),
-            "preferred_cabins": json.loads(str(row["preferred_cabins_json"] or '["ECONOMY"]')),
-            "allow_split_cabin": bool(row["allow_split_cabin"]),
-            "include_sundor_flights": bool(row["include_sundor_flights"]),
-            "avoid_shabbat_and_yom_kippur": bool(row["avoid_shabbat_and_yom_kippur"]),
-            "max_points_per_ticket": row["max_points_per_ticket"],
-            "created_from_zero_bonus": bool(row["created_from_zero_bonus"]),
-            "status": str(row["status"]),
-            "cooldown_hours": int(row["cooldown_hours"]),
-            "last_checked_at": row["last_checked_at"],
-            "last_notified_at": row["last_notified_at"],
-            "notification_count": int(row["notification_count"] or 0),
-            "created_at": str(row["created_at"]),
-            "updated_at": str(row["updated_at"]),
-            "last_delivery": last_delivery,
+            "id": str(deliv["id"]),
+            "delivery_status": str(deliv["delivery_status"]),
+            "retry_count": int(deliv["retry_count"] or 0),
+            "error_code": deliv["error_code"],
+            "sent_at": str(deliv["sent_at"]),
         }
 
-    def list_alerts(self, *, user_id: str) -> dict[str, Any]:
+    # ------------------------------------------------------------------
+    # Row Serialization
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_alert(
+        row: Any,
+        last_delivery: Optional[dict[str, Any]] = None,
+        live_matches: Optional[list[dict[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        rd = dict(row)
+        status = str(rd["status"])
+        h_code = rd.get("holiday_code")
+        h_label = _HOLIDAY_LABELS_HE.get(str(h_code or ""), h_code) if h_code else None
+        matches_list = list(live_matches) if live_matches is not None else []
+        live_cnt = int(rd.get("live_matches_count") or 0)
+        if live_matches is not None:
+            live_cnt = len(matches_list)
+        last_matched_fp = rd.get("last_matched_fingerprint")
+        last_seen_fp = rd.get("last_seen_match_fingerprint")
+        has_unseen = bool(
+            status == "TRIGGERED"
+            and live_cnt > 0
+            and last_matched_fp
+            and str(last_matched_fp) != str(last_seen_fp or "")
+        )
+        return {
+            "id": str(rd["id"]),
+            "alert_name": str(rd["alert_name"] or ""),
+            "origin_iata": str(rd["origin_iata"] or "TLV"),
+            "destination_iatas": json.loads(str(rd["destination_iatas_json"] or "[]")),
+            "expanded_airport_iatas": json.loads(str(rd["expanded_airport_iatas_json"] or "[]")),
+            "date_selection_mode": str(rd["date_selection_mode"]),
+            "holiday_code": h_code,
+            "holiday_label_he": h_label,
+            "target_year": rd.get("target_year"),
+            "window_start_date": str(rd["window_start_date"]),
+            "window_end_date": str(rd["window_end_date"]),
+            "min_trip_nights": int(rd["min_trip_nights"]),
+            "max_trip_nights": int(rd["max_trip_nights"]),
+            "required_seats": int(rd["required_seats"]),
+            "match_direction": str(rd["match_direction"]),
+            "preferred_cabins": json.loads(str(rd["preferred_cabins_json"] or '["ECONOMY"]')),
+            "allow_split_cabin": bool(rd["allow_split_cabin"]),
+            "include_sundor_flights": bool(rd["include_sundor_flights"]),
+            "avoid_shabbat_and_yom_kippur": bool(rd["avoid_shabbat_and_yom_kippur"]),
+            "max_points_per_ticket": rd.get("max_points_per_ticket"),
+            "created_from_zero_bonus": bool(rd["created_from_zero_bonus"]),
+            "notify_email": bool(rd.get("notify_email", 1)),
+            "cooldown_hours": int(rd["cooldown_hours"]),
+            "status": status,
+            "live_matches_count": live_cnt,
+            "has_unseen_matches": has_unseen,
+            "last_checked_at": rd.get("last_checked_at"),
+            "last_matched_at": rd.get("last_matched_at"),
+            "last_matched_fingerprint": last_matched_fp,
+            "last_seen_match_fingerprint": last_seen_fp,
+            "last_notified_at": rd.get("last_notified_at"),
+            "notification_count": int(rd.get("notification_count") or 0),
+            "last_delivery": last_delivery,
+            "live_matches": matches_list,
+            "created_at": str(rd["created_at"]),
+            "updated_at": str(rd["updated_at"]),
+        }
+
+    # ------------------------------------------------------------------
+    # Phase A: Live Match Resolution & State Sync (Decoupled from Email)
+    # ------------------------------------------------------------------
+    def _resolve_live_matches_for_alert(
+        self,
+        conn: Any,
+        alert_row: dict[str, Any],
+        *,
+        now_iso: str,
+        today_str: str,
+    ) -> tuple[list[dict[str, Any]], Optional[str]]:
+        """Resolve, rank, and slice top-6 live matches for a single alert against `#live` flights."""
+        origin_iata = str(alert_row.get("origin_iata") or "TLV").strip().upper()
+        expanded_json = str(alert_row.get("expanded_airport_iatas_json") or "[]")
+        cabins_json = str(alert_row.get("preferred_cabins_json") or '["ECONOMY"]')
+        pref_cabins = json.loads(cabins_json)
+        win_start = str(alert_row["window_start_date"])[:10]
+        win_end = str(alert_row["window_end_date"])[:10]
+        match_dir = str(alert_row.get("match_direction") or "BOTH_DIRECTIONS").strip().upper()
+        include_sundor = 1 if bool(alert_row.get("include_sundor_flights", 1)) else 0
+        avoid_shabbat = bool(alert_row.get("avoid_shabbat_and_yom_kippur", 0))
+        req_seats = int(alert_row.get("required_seats") or 2)
+        allow_split = bool(alert_row.get("allow_split_cabin", 1))
+        max_pts = alert_row.get("max_points_per_ticket")
+        min_n = int(alert_row.get("min_trip_nights") or 4)
+        max_n = int(alert_row.get("max_trip_nights") or 10)
+        h_code = alert_row.get("holiday_code")
+
+        rows = conn.execute(
+            """
+            SELECT
+                f.id AS flight_id,
+                f.direction,
+                f.origin_iata,
+                f.destination_iata,
+                f.flight_number,
+                f.operating_carrier,
+                f.flight_date,
+                f.departure_time_local,
+                f.arrival_time_local,
+                f.economy_award_seats,
+                f.economy_seats_is_two_plus,
+                f.economy_points_per_pax,
+                f.premium_award_seats,
+                f.premium_seats_is_two_plus,
+                f.premium_points_per_pax,
+                f.business_award_seats,
+                f.business_seats_is_two_plus,
+                f.business_points_per_pax
+            FROM elal_bonus_availability f
+            WHERE f.flight_date BETWEEN :win_start AND :win_end
+              AND f.flight_date >= :today_date
+              AND f.expires_at >= :now_iso
+              AND f.source_url LIKE '%#live%'
+              AND (:include_sundor = 1 OR f.operating_carrier != '2U')
+              AND (
+                  (f.direction = 'OUTBOUND' AND f.origin_iata = :origin_iata AND EXISTS (
+                      SELECT 1 FROM json_each(:expanded_json) jd
+                      WHERE UPPER(CAST(jd.value AS TEXT)) = f.destination_iata
+                  ))
+                  OR
+                  (f.direction = 'INBOUND' AND :match_dir != 'OUTBOUND_ONLY' AND f.destination_iata = :origin_iata AND EXISTS (
+                      SELECT 1 FROM json_each(:expanded_json) jd
+                      WHERE UPPER(CAST(jd.value AS TEXT)) = f.origin_iata
+                  ))
+              )
+              AND (
+                  (f.economy_award_seats > 0 AND EXISTS (SELECT 1 FROM json_each(:cabins_json) jc WHERE UPPER(CAST(jc.value AS TEXT)) = 'ECONOMY'))
+                  OR (f.premium_award_seats > 0 AND EXISTS (SELECT 1 FROM json_each(:cabins_json) jc WHERE UPPER(CAST(jc.value AS TEXT)) = 'PREMIUM'))
+                  OR (f.business_award_seats > 0 AND EXISTS (SELECT 1 FROM json_each(:cabins_json) jc WHERE UPPER(CAST(jc.value AS TEXT)) = 'BUSINESS'))
+              )
+            ORDER BY f.flight_date ASC, f.departure_time_local ASC
+            """,
+            {
+                "win_start": win_start,
+                "win_end": win_end,
+                "today_date": today_str,
+                "now_iso": now_iso,
+                "include_sundor": include_sundor,
+                "origin_iata": origin_iata,
+                "expanded_json": expanded_json,
+                "match_dir": match_dir,
+                "cabins_json": cabins_json,
+            },
+        ).fetchall()
+
+        matched_out: list[dict[str, Any]] = []
+        matched_in: list[dict[str, Any]] = []
+
+        for r in rows:
+            fl = dict(r)
+            # ALWAYS block TLV Yom Kippur closure regardless of avoid_shabbat_and_yom_kippur
+            if _is_flight_blocked_by_tlv_yom_kippur(fl, origin_iata=origin_iata):
+                continue
+            # Filter Shabbat only when user opted in
+            if avoid_shabbat and _is_shabbat_flight(
+                str(fl["flight_date"]),
+                fl.get("departure_time_local"),
+                fl.get("arrival_time_local"),
+            ):
+                continue
+            cands = _seat_match_candidates_for_flight(
+                fl,
+                required_seats=req_seats,
+                preferred_cabins=pref_cabins,
+                allow_split_cabin=allow_split,
+                max_points_per_ticket=max_pts,
+            )
+            if not cands:
+                continue
+            leg_entry = {
+                "flight_id": str(fl["flight_id"]),
+                "direction": str(fl["direction"]).upper(),
+                "origin_iata": str(fl["origin_iata"]).upper(),
+                "destination_iata": str(fl["destination_iata"]).upper(),
+                "flight_number": str(fl["flight_number"]),
+                "operating_carrier": str(fl.get("operating_carrier") or "LY"),
+                "flight_date": str(fl["flight_date"])[:10],
+                "departure_time_local": fl.get("departure_time_local"),
+                "arrival_time_local": fl.get("arrival_time_local"),
+                "candidates": cands,
+            }
+            if leg_entry["direction"] == "OUTBOUND":
+                matched_out.append(leg_entry)
+            else:
+                matched_in.append(leg_entry)
+
+        pax_specs = _build_default_passenger_specs(req_seats)
+
+        def _leg_public_dict(leg: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "flight_number": leg["flight_number"],
+                "operating_carrier": leg["operating_carrier"],
+                "origin_iata": leg["origin_iata"],
+                "destination_iata": leg["destination_iata"],
+                "flight_date": leg["flight_date"],
+                "departure_time_local": leg["departure_time_local"],
+                "arrival_time_local": leg["arrival_time_local"],
+            }
+
+        def _build_rt_match(
+            ob: dict[str, Any],
+            ib: dict[str, Any],
+            ob_c: dict[str, Any],
+            ib_c: dict[str, Any],
+            nights: int,
+            combined_pts: Optional[int],
+        ) -> dict[str, Any]:
+            dest_iata = ob["destination_iata"]
+            ret_orig = ib["origin_iata"]
+            is_cross = dest_iata != ret_orig
+            city_he, city_en = _resolve_city_names(dest_iata)
+            cab_str = (
+                ob_c["matched_cabin"]
+                if ob_c["matched_cabin"] == ib_c["matched_cabin"]
+                else f"{ob_c['matched_cabin']}+{ib_c['matched_cabin']}"
+            )
+            primary_cab = str(ob_c["matched_cabin"]).split("+", 1)[0]
+            tier = "2+" if (ob_c["seat_tier"] == "2+" and ib_c["seat_tier"] == "2+") else "1"
+            req_verify = bool(ob_c["requires_two_plus_verification"] or ib_c["requires_two_plus_verification"])
+            if "SPLIT_CABIN_BONUS" in (ob_c["match_strategy"], ib_c["match_strategy"]):
+                strat = "SPLIT_CABIN_BONUS"
+            elif req_verify:
+                strat = "TWO_PLUS_SINGLE_CABIN"
+            else:
+                strat = "EXACT_CABIN_BONUS"
+
+            dep_d = date.fromisoformat(ob["flight_date"])
+            ret_d = date.fromisoformat(ib["flight_date"])
+            gf_url = build_elal_google_flights_url(
+                origin_iata,
+                dest_iata,
+                ret_orig,
+                dep_d,
+                ret_d,
+                pax_specs,
+                primary_cabin=primary_cab,
+            )
+            ob_pub = _leg_public_dict(ob)
+            ib_pub = _leg_public_dict(ib)
+
+            proposal_dict: dict[str, Any] = {
+                "id": f"hunter-{dest_iata.lower()}-{ob['flight_date']}-{ib['flight_date']}",
+                "associated_holiday_codes": [h_code] if h_code else [],
+                "holiday_code": h_code,
+                "origin_iata": origin_iata,
+                "destination_iata": dest_iata,
+                "return_origin_iata": ret_orig,
+                "destination_city_he": city_he,
+                "destination_city_en": city_en,
+                "departure_date": ob["flight_date"],
+                "return_date": ib["flight_date"],
+                "trip_nights": nights,
+                "primary_cabin": primary_cab,
+                "preferred_cabins": list(pref_cabins),
+                "seated_passengers_count": req_seats,
+                "itinerary": {
+                    "origin_iata": origin_iata,
+                    "destination_iata": dest_iata,
+                    "return_origin_iata": ret_orig,
+                    "destination_city_he": city_he,
+                    "destination_city_en": city_en,
+                    "departure_date": ob["flight_date"],
+                    "return_date": ib["flight_date"],
+                    "trip_nights": nights,
+                    "primary_cabin": primary_cab,
+                    "preferred_cabins": list(pref_cabins),
+                    "bonus_direction_coverage": "BOTH_DIRECTIONS",
+                    "fulfillment_strategy": (
+                        "SPLIT_CABIN_BONUS"
+                        if (strat == "SPLIT_CABIN_BONUS" or ob_c["matched_cabin"] != ib_c["matched_cabin"])
+                        else "FULL_BONUS_SAME_CABIN"
+                    ),
+                    "seated_passengers_count": req_seats,
+                    "outbound_bonus_id": ob["flight_id"],
+                    "inbound_bonus_id": ib["flight_id"],
+                    "outbound_bonus_seats": ob_c["seats"],
+                    "inbound_bonus_seats": ib_c["seats"],
+                    "outbound_bonus_seats_is_two_plus": ob_c["is_two_plus"],
+                    "inbound_bonus_seats_is_two_plus": ib_c["is_two_plus"],
+                    "min_points_per_bonus_ticket": combined_pts,
+                    "min_points_per_ticket": combined_pts,
+                    "min_points_basis": "ROUND_TRIP",
+                    "total_matmid_points": (combined_pts * req_seats) if combined_pts else 0,
+                    "outbound_legs": [
+                        {
+                            **ob_pub,
+                            "departure_date": ob["flight_date"],
+                        }
+                    ],
+                    "inbound_legs": [
+                        {
+                            **ib_pub,
+                            "departure_date": ib["flight_date"],
+                        }
+                    ],
+                    "booking_deep_link_url": _ELAL_BOOKING_URL,
+                    "elal_google_flights_url": gf_url,
+                    "rbddataclients_verify_url": _ELAL_BOOKING_URL,
+                },
+            }
+
+            return {
+                "match_type": "ROUND_TRIP",
+                "destination_iata": dest_iata,
+                "return_origin_iata": ret_orig,
+                "is_cross_airport_metro": is_cross,
+                "destination_city_he": city_he,
+                "destination_city_en": city_en,
+                "departure_date": ob["flight_date"],
+                "return_date": ib["flight_date"],
+                "trip_nights": nights,
+                "cabin": cab_str,
+                "match_strategy": strat,
+                "outbound_flight": ob_pub,
+                "inbound_flight": ib_pub,
+                "outbound_seats": ob_c["seats"],
+                "inbound_seats": ib_c["seats"],
+                "outbound_is_two_plus": ob_c["is_two_plus"],
+                "inbound_is_two_plus": ib_c["is_two_plus"],
+                "seat_tier": tier,
+                "requires_two_plus_verification": req_verify,
+                "min_points_per_bonus_ticket": combined_pts,
+                "min_points_basis": "ROUND_TRIP",
+                "booking_url": _ELAL_BOOKING_URL,
+                "google_flights_url": gf_url,
+                "proposal": proposal_dict,
+                "_fp_token": f"RT:{ob['flight_id']}:{ob_c['seat_tier']}|{ib['flight_id']}:{ib_c['seat_tier']}",
+            }
+
+        def _build_ow_match(leg: dict[str, Any], cand: dict[str, Any]) -> dict[str, Any]:
+            is_ob = leg["direction"] == "OUTBOUND"
+            dest_iata = leg["destination_iata"] if is_ob else leg["origin_iata"]
+            city_he, city_en = _resolve_city_names(dest_iata)
+            leg_pub = _leg_public_dict(leg)
+            gf_url = _build_one_way_google_flights_url(
+                origin_iata=leg["origin_iata"],
+                dest_iata=leg["destination_iata"],
+                flight_date_str=leg["flight_date"],
+                required_seats=req_seats,
+                primary_cabin=cand["matched_cabin"],
+            )
+            return {
+                "match_type": "ONE_WAY",
+                "destination_iata": dest_iata,
+                "return_origin_iata": None if is_ob else leg["origin_iata"],
+                "is_cross_airport_metro": False,
+                "destination_city_he": city_he,
+                "destination_city_en": city_en,
+                "departure_date": leg["flight_date"] if is_ob else None,
+                "return_date": None if is_ob else leg["flight_date"],
+                "trip_nights": None,
+                "cabin": cand["matched_cabin"],
+                "match_strategy": cand["match_strategy"],
+                "outbound_flight": leg_pub if is_ob else None,
+                "inbound_flight": None if is_ob else leg_pub,
+                "outbound_seats": cand["seats"] if is_ob else None,
+                "inbound_seats": None if is_ob else cand["seats"],
+                "outbound_is_two_plus": cand["is_two_plus"] if is_ob else False,
+                "inbound_is_two_plus": False if is_ob else cand["is_two_plus"],
+                "seat_tier": cand["seat_tier"],
+                "requires_two_plus_verification": cand["requires_two_plus_verification"],
+                "min_points_per_bonus_ticket": cand["points_per_pax"],
+                "min_points_basis": "ONE_WAY",
+                "booking_url": _ELAL_BOOKING_URL,
+                "google_flights_url": gf_url,
+                "proposal": None,
+                "_fp_token": f"OW:{leg['flight_id']}:{cand['seat_tier']}",
+            }
+
+        def _collect_rt_pairs() -> tuple[list[dict[str, Any]], set[str]]:
+            rt_matches: list[dict[str, Any]] = []
+            paired_ids: set[str] = set()
+            for ob in matched_out:
+                ob_d = date.fromisoformat(ob["flight_date"])
+                for ib in matched_in:
+                    if not _are_same_metro(ob["destination_iata"], ib["origin_iata"]):
+                        continue
+                    ib_d = date.fromisoformat(ib["flight_date"])
+                    nights = (ib_d - ob_d).days
+                    if not (min_n <= nights <= max_n):
+                        continue
+                    # Pick best (ob_cand, ib_cand) satisfying RT max_points_per_ticket
+                    best_combo: Optional[tuple[tuple[Any, ...], dict[str, Any], dict[str, Any], Optional[int]]] = None
+                    for ob_c in ob["candidates"]:
+                        for ib_c in ib["candidates"]:
+                            if not allow_split and ob_c["matched_cabin"] != ib_c["matched_cabin"]:
+                                continue
+                            p_ob = ob_c["points_per_pax"]
+                            p_ib = ib_c["points_per_pax"]
+                            if p_ob is not None and p_ib is not None:
+                                comb_pts: Optional[int] = p_ob + p_ib
+                            elif p_ob is not None or p_ib is not None:
+                                comb_pts = p_ob if p_ob is not None else p_ib
+                            else:
+                                comb_pts = None
+                            if max_pts is not None and comb_pts is not None and comb_pts > int(max_pts):
+                                continue
+                            combo_tier = 0 if (ob_c["seat_tier"] == "2+" and ib_c["seat_tier"] == "2+") else 1
+                            same_cab = 0 if ob_c["matched_cabin"] == ib_c["matched_cabin"] else 1
+                            split_pen = (
+                                1
+                                if "SPLIT_CABIN_BONUS" in (ob_c["match_strategy"], ib_c["match_strategy"])
+                                else 0
+                            )
+                            pts_sort = comb_pts if comb_pts is not None else 10**9
+                            rank = (combo_tier, same_cab, split_pen, pts_sort)
+                            if best_combo is None or rank < best_combo[0]:
+                                best_combo = (rank, ob_c, ib_c, comb_pts)
+                    if best_combo is not None:
+                        _, ob_c, ib_c, comb_pts = best_combo
+                        rt_matches.append(_build_rt_match(ob, ib, ob_c, ib_c, nights, comb_pts))
+                        paired_ids.add(ob["flight_id"])
+                        paired_ids.add(ib["flight_id"])
+            return rt_matches, paired_ids
+
+        all_matches: list[dict[str, Any]] = []
+        if match_dir == "BOTH_DIRECTIONS":
+            rt_matches, _ = _collect_rt_pairs()
+            all_matches.extend(rt_matches)
+        elif match_dir == "OUTBOUND_ONLY":
+            for ob in matched_out:
+                all_matches.append(_build_ow_match(ob, ob["candidates"][0]))
+        else:  # ANY_DIRECTION
+            rt_matches, paired_ids = _collect_rt_pairs()
+            all_matches.extend(rt_matches)
+            for leg in matched_out + matched_in:
+                if leg["flight_id"] not in paired_ids:
+                    all_matches.append(_build_ow_match(leg, leg["candidates"][0]))
+
+        if not all_matches:
+            return [], None
+
+        # Rank ALL matches BEFORE taking top 6
+        all_matches.sort(key=_match_rank_key)
+        top_matches = all_matches[:6]
+        fp_tokens = sorted(str(m["_fp_token"]) for m in top_matches)
+        match_fp = _sha256_hex("|".join(fp_tokens))
+
+        cleaned: list[dict[str, Any]] = []
+        for m in top_matches:
+            cm = {k: v for k, v in m.items() if not k.startswith("_")}
+            cleaned.append(cm)
+        return cleaned, match_fp
+
+    def _sync_alert_live_state(
+        self,
+        conn: Any,
+        alert_row: Any,
+        *,
+        now_iso: str,
+        today_str: str,
+        update_last_checked: bool,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], Optional[str]]:
+        """Phase A state sync for a single alert row. Never sends emails."""
+        rd = dict(alert_row)
+        aid = str(rd["id"])
+        curr_status = str(rd["status"])
+
+        if curr_status in ("PAUSED", "EXPIRED"):
+            return rd, [], None
+
+        # Expire past window
+        if str(rd["window_end_date"])[:10] < today_str:
+            set_clauses = [
+                "status = 'EXPIRED'",
+                "live_matches_count = 0",
+                "last_matched_fingerprint = NULL",
+                "last_seen_match_fingerprint = NULL",
+                "last_matched_at = NULL",
+                "updated_at = ?",
+            ]
+            params: list[Any] = [now_iso]
+            if update_last_checked:
+                set_clauses.append("last_checked_at = ?")
+                params.append(now_iso)
+            params.append(aid)
+            conn.execute(f"UPDATE saved_alerts SET {', '.join(set_clauses)} WHERE id = ?", params)
+            refreshed = conn.execute("SELECT * FROM saved_alerts WHERE id = ?", (aid,)).fetchone()
+            rd_refreshed = dict(refreshed)
+            rd_refreshed["last_seen_match_fingerprint"] = None
+            return rd_refreshed, [], None
+
+        live_matches, match_fp = self._resolve_live_matches_for_alert(
+            conn, rd, now_iso=now_iso, today_str=today_str
+        )
+
+        prev_status = curr_status
+        prev_cnt = int(rd.get("live_matches_count") or 0)
+        prev_fp = rd.get("last_matched_fingerprint")
+        prev_seen_fp = rd.get("last_seen_match_fingerprint")
+        prev_matched_at = rd.get("last_matched_at")
+
+        if live_matches and match_fp:
+            new_status = "TRIGGERED"
+            new_cnt = len(live_matches)
+            new_fp: Optional[str] = match_fp
+            new_seen_fp: Optional[str] = prev_seen_fp
+            new_matched_at: Optional[str] = prev_matched_at if (prev_fp == match_fp and prev_matched_at) else now_iso
+        else:
+            # Sold-out clearing: return to ACTIVE and clear phantom fingerprint/seen state/timestamp
+            new_status = "ACTIVE"
+            new_cnt = 0
+            new_fp = None
+            new_seen_fp = None
+            new_matched_at = None
+
+        state_changed = (
+            new_status != prev_status
+            or new_cnt != prev_cnt
+            or new_fp != prev_fp
+            or new_seen_fp != prev_seen_fp
+            or new_matched_at != prev_matched_at
+        )
+
+        if state_changed or update_last_checked:
+            set_clauses = [
+                "status = ?",
+                "live_matches_count = ?",
+                "last_matched_fingerprint = ?",
+                "last_seen_match_fingerprint = ?",
+                "last_matched_at = ?",
+            ]
+            params = [new_status, new_cnt, new_fp, new_seen_fp, new_matched_at]
+            if update_last_checked:
+                set_clauses.append("last_checked_at = ?")
+                params.append(now_iso)
+            if state_changed:
+                set_clauses.append("updated_at = ?")
+                params.append(now_iso)
+            params.append(aid)
+            conn.execute(f"UPDATE saved_alerts SET {', '.join(set_clauses)} WHERE id = ?", params)
+            refreshed = conn.execute("SELECT * FROM saved_alerts WHERE id = ?", (aid,)).fetchone()
+            rd = dict(refreshed)
+            if new_seen_fp is None:
+                rd["last_seen_match_fingerprint"] = None
+
+        return rd, live_matches, match_fp
+
+    # ------------------------------------------------------------------
+    # Public Read / Check / Mark-Seen API
+    # ------------------------------------------------------------------
+    def _collect_user_alerts_envelope(
+        self,
+        *,
+        user_id: str,
+        request_headers: Optional[dict[str, str]] = None,
+        update_last_checked: bool = False,
+    ) -> tuple[dict[str, Any], str]:
+        now_dt = _utc_now()
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+        today_str = now_dt.date().isoformat()
+
         with self.repository.connection() as conn:
             u_row = conn.execute(
                 "SELECT email, email_verified, notification_email, notifications_enabled FROM users WHERE id = ?",
@@ -456,47 +1441,168 @@ class AlertService:
             if u_row is None:
                 raise AlertError(401, "User account not found.", error_code="unauthorized")
 
-            alert_rows = conn.execute(
-                """
-                SELECT * FROM saved_alerts
-                WHERE user_id = ?
-                ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'TRIGGERED' THEN 1 WHEN 'PAUSED' THEN 2 ELSE 3 END,
-                         updated_at DESC
-                """,
+            raw_rows = conn.execute(
+                "SELECT * FROM saved_alerts WHERE user_id = ?",
                 (user_id,),
             ).fetchall()
 
-            alerts_out: list[dict[str, Any]] = []
-            for ar in alert_rows:
-                deliv = conn.execute(
-                    """
-                    SELECT id, delivery_status, matched_flights_json, retry_count, error_code, sent_at
-                    FROM alert_deliveries
-                    WHERE alert_id = ?
-                    ORDER BY sent_at DESC
-                    LIMIT 1
-                    """,
-                    (str(ar["id"]),),
-                ).fetchone()
-                last_deliv = None
-                if deliv is not None:
-                    last_deliv = {
-                        "id": str(deliv["id"]),
-                        "delivery_status": str(deliv["delivery_status"]),
-                        "retry_count": int(deliv["retry_count"] or 0),
-                        "error_code": deliv["error_code"],
-                        "sent_at": str(deliv["sent_at"]),
-                    }
-                alerts_out.append(self._row_to_alert(ar, last_delivery=last_deliv))
+            synced_items: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+            for ar in raw_rows:
+                synced_row, live_matches, _ = self._sync_alert_live_state(
+                    conn,
+                    ar,
+                    now_iso=now_iso,
+                    today_str=today_str,
+                    update_last_checked=update_last_checked,
+                )
+                synced_items.append((synced_row, live_matches))
 
-        return {
+            # Sort: TRIGGERED (0) -> ACTIVE (1) -> PAUSED (2) -> EXPIRED (3), then updated_at DESC
+            status_order = {"TRIGGERED": 0, "ACTIVE": 1, "PAUSED": 2, "EXPIRED": 3}
+            synced_items.sort(key=lambda pair: str(pair[0].get("updated_at") or ""), reverse=True)
+            synced_items.sort(key=lambda pair: status_order.get(str(pair[0].get("status") or ""), 3))
+
+            alerts_out: list[dict[str, Any]] = []
+            for s_row, live_matches in synced_items:
+                last_deliv = self._fetch_last_delivery(conn, str(s_row["id"]))
+                alerts_out.append(
+                    self._row_to_alert(s_row, last_delivery=last_deliv, live_matches=live_matches)
+                )
+
+        last_sync_at, last_sync_age, sync_health = self._get_live_sync_health()
+        total_unseen = sum(1 for a in alerts_out if a["has_unseen_matches"])
+        active_cnt = sum(1 for a in alerts_out if a["status"] in ("ACTIVE", "TRIGGERED"))
+        matched_cnt = sum(1 for a in alerts_out if a["status"] == "TRIGGERED")
+        email_configured = bool(self.share_email_service.is_configured(request_headers))
+
+        envelope = {
+            "alerts": alerts_out,
+            "total_unseen_matches": total_unseen,
+            "active_count": active_cnt,
+            "matched_count": matched_cnt,
+            "max_active": _MAX_ACTIVE_ALERTS,
+            "last_bonus_sync_at": last_sync_at,
+            "last_sync_age_hours": last_sync_age,
+            "sync_health_status": sync_health,
             "notifications_enabled": bool(u_row["notifications_enabled"]),
+            "email_configured": email_configured,
             "notification_email": str(u_row["notification_email"] or u_row["email"]),
             "email_verified": bool(u_row["email_verified"]),
-            "max_active": _MAX_ACTIVE_ALERTS,
-            "alerts": alerts_out,
+        }
+        return envelope, now_iso
+
+    def list_alerts(
+        self,
+        *,
+        user_id: str,
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        envelope, _ = self._collect_user_alerts_envelope(
+            user_id=user_id,
+            request_headers=request_headers,
+            update_last_checked=False,
+        )
+        return envelope
+
+    def check_alert(
+        self,
+        *,
+        user_id: str,
+        alert_id: str,
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Run immediate live evaluation (Phase A only, no emails) on a single alert."""
+        now_dt = _utc_now()
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+        today_str = now_dt.date().isoformat()
+
+        with self.repository.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM saved_alerts WHERE id = ? AND user_id = ?",
+                (alert_id, user_id),
+            ).fetchone()
+            if row is None:
+                raise AlertError(404, "Alert not found.", error_code="not_found")
+
+            # Idempotent 200 OK no-op on PAUSED or EXPIRED
+            if str(row["status"]) in ("PAUSED", "EXPIRED"):
+                last_deliv = self._fetch_last_delivery(conn, alert_id)
+                alert_dict = self._row_to_alert(row, last_delivery=last_deliv, live_matches=[])
+            else:
+                synced_row, live_matches, _ = self._sync_alert_live_state(
+                    conn,
+                    row,
+                    now_iso=now_iso,
+                    today_str=today_str,
+                    update_last_checked=True,
+                )
+                last_deliv = self._fetch_last_delivery(conn, alert_id)
+                alert_dict = self._row_to_alert(
+                    synced_row, last_delivery=last_deliv, live_matches=live_matches
+                )
+
+        last_sync_at, _, _ = self._get_live_sync_health()
+        return {
+            "alert": alert_dict,
+            "checked_at": now_iso,
+            "last_bonus_sync_at": last_sync_at,
         }
 
+    def check_all_alerts(
+        self,
+        *,
+        user_id: str,
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Run immediate live evaluation (Phase A only, no emails) on all non-paused alerts of `user_id`."""
+        envelope, now_iso = self._collect_user_alerts_envelope(
+            user_id=user_id,
+            request_headers=request_headers,
+            update_last_checked=True,
+        )
+        envelope["checked_at"] = now_iso
+        return envelope
+
+    def mark_alert_seen(self, *, user_id: str, alert_id: str) -> dict[str, Any]:
+        """Persist `last_seen_match_fingerprint = last_matched_fingerprint` and recompute unseen count."""
+        now_iso = _now_iso()
+        with self.repository.connection() as conn:
+            row = conn.execute(
+                "SELECT id, last_matched_fingerprint FROM saved_alerts WHERE id = ? AND user_id = ?",
+                (alert_id, user_id),
+            ).fetchone()
+            if row is None:
+                raise AlertError(404, "Alert not found.", error_code="not_found")
+            seen_fp = row["last_matched_fingerprint"]
+            conn.execute(
+                "UPDATE saved_alerts SET last_seen_match_fingerprint = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (seen_fp, now_iso, alert_id, user_id),
+            )
+            unseen_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM saved_alerts
+                WHERE user_id = ?
+                  AND status = 'TRIGGERED'
+                  AND live_matches_count > 0
+                  AND last_matched_fingerprint IS NOT NULL
+                  AND COALESCE(last_seen_match_fingerprint, '') != last_matched_fingerprint
+                """,
+                (user_id,),
+            ).fetchone()
+            total_unseen = int(unseen_row["cnt"] or 0) if unseen_row is not None else 0
+
+        return {
+            "alert": {
+                "id": alert_id,
+                "has_unseen_matches": False,
+                "last_seen_match_fingerprint": seen_fp,
+            },
+            "total_unseen_matches": total_unseen,
+        }
+
+    # ------------------------------------------------------------------
+    # CRUD: Create, Full Update, Delete
+    # ------------------------------------------------------------------
     def create_alert(
         self,
         *,
@@ -507,6 +1613,7 @@ class AlertService:
     ) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise AlertError(422, "Request body must be a JSON object.")
+        body = _normalize_alert_input_aliases(body)
         user_id = str(session["user_id"])
 
         dests, expanded_airports = _validate_alert_destinations(body.get("destination_iatas"))
@@ -518,7 +1625,7 @@ class AlertService:
 
         d_mode = str(body.get("date_selection_mode") or "HOLIDAY_DIRECT_INTENT").strip().upper()
         if d_mode not in _VALID_DATE_MODES:
-            raise AlertError(422, f"Invalid date_selection_mode: {d_mode!r}")
+            raise AlertError(422, f"Invalid date_selection_mode: {d_mode!r}", error_code="invalid_dates")
 
         holiday_code = _clean_single_line(body.get("holiday_code") or "", 64).upper() or None
         target_year_raw = body.get("target_year")
@@ -527,9 +1634,11 @@ class AlertService:
             try:
                 target_year = int(target_year_raw)
             except (TypeError, ValueError) as exc:
-                raise AlertError(422, "target_year must be an integer between 2025 and 2035.") from exc
+                raise AlertError(
+                    422, "target_year must be an integer between 2025 and 2035.", error_code="invalid_dates"
+                ) from exc
             if not (2025 <= target_year <= 2035):
-                raise AlertError(422, "target_year must be between 2025 and 2035.")
+                raise AlertError(422, "target_year must be between 2025 and 2035.", error_code="invalid_dates")
 
         win_start = str(body.get("window_start_date") or "").strip()[:10]
         win_end = str(body.get("window_end_date") or "").strip()[:10]
@@ -538,26 +1647,55 @@ class AlertService:
                 raise AlertError(
                     422,
                     "HOLIDAY_DIRECT_INTENT requires holiday_code & target_year (or explicit window_start_date & window_end_date).",
+                    error_code="invalid_dates",
                 )
             win_start, win_end = _resolve_holiday_window(self.repository, holiday_code, target_year)
 
         if not _ISO_DATE_RE.match(win_start) or not _ISO_DATE_RE.match(win_end):
-            raise AlertError(422, "window_start_date and window_end_date must be YYYY-MM-DD.")
+            raise AlertError(
+                422, "window_start_date and window_end_date must be YYYY-MM-DD.", error_code="invalid_dates"
+            )
+        try:
+            date.fromisoformat(win_start)
+            date.fromisoformat(win_end)
+        except ValueError as exc:
+            raise AlertError(
+                422,
+                "window_start_date and window_end_date must be valid calendar dates (YYYY-MM-DD).",
+                error_code="invalid_dates",
+            ) from exc
         if win_end < win_start:
-            raise AlertError(422, "window_end_date must be >= window_start_date.")
-        today_str = _utc_now().date().isoformat()
+            raise AlertError(
+                422, "window_end_date must be >= window_start_date.", error_code="invalid_dates"
+            )
+        now_dt = _utc_now()
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+        today_str = now_dt.date().isoformat()
         if win_end < today_str:
-            raise AlertError(422, "window_end_date must be today or in the future.")
+            raise AlertError(
+                422,
+                "window_end_date must be today or in the future.",
+                error_code="invalid_dates",
+                message_he="תאריך סיום החלון חייב להיות היום או בעתיד.",
+            )
 
         try:
-            min_nights = max(1, min(30, int(body.get("min_trip_nights") or 4)))
-            max_nights = max(min_nights, min(45, int(body.get("max_trip_nights") or max(10, min_nights))))
-            req_seats = int(body.get("required_seats") or 2)
-            cooldown = int(body.get("cooldown_hours") or 24)
+            min_nights = max(1, min(30, int(body.get("min_trip_nights") if body.get("min_trip_nights") is not None else 4)))
+            max_nights_raw = body.get("max_trip_nights")
+            max_nights = max(min_nights, min(45, int(max_nights_raw if max_nights_raw is not None else max(10, min_nights))))
+            req_seats_raw = body.get("required_seats")
+            req_seats = int(req_seats_raw if req_seats_raw is not None else 2)
+            cooldown_raw = body.get("cooldown_hours")
+            cooldown = int(cooldown_raw if cooldown_raw is not None else 24)
         except (TypeError, ValueError) as exc:
-            raise AlertError(422, "Invalid numeric alert parameter.") from exc
+            raise AlertError(422, "Invalid numeric alert parameter.", error_code="invalid_seats") from exc
         if not (1 <= req_seats <= 8):
-            raise AlertError(422, "required_seats must be between 1 and 8.")
+            raise AlertError(
+                422,
+                "required_seats must be between 1 and 8.",
+                error_code="invalid_seats",
+                message_he="מספר המושבים חייב להיות בין 1 ל-8.",
+            )
         if not (1 <= cooldown <= 168):
             raise AlertError(422, "cooldown_hours must be between 1 and 168.")
 
@@ -580,58 +1718,60 @@ class AlertService:
         include_sundor = bool(body.get("include_sundor_flights", True))
         avoid_shabbat = bool(body.get("avoid_shabbat_and_yom_kippur", False))
         from_zero = bool(body.get("created_from_zero_bonus", False))
+        notify_email = bool(body.get("notify_email", True))
         enable_notif = body.get("enable_notifications") is True
+
         alert_name = _clean_single_line(body.get("alert_name") or "", 120)
         if not alert_name:
-            dest_lbl = ", ".join(dests[:3])
-            h_lbl = _HOLIDAY_LABELS_HE.get(holiday_code or "", holiday_code or f"{win_start}–{win_end}")
-            alert_name = f"{dest_lbl} · {h_lbl}{f' {target_year}' if target_year and holiday_code else ''}"[:120]
+            dest_lbl_he = ", ".join(_resolve_city_names(d)[0] for d in dests[:3])
+            if holiday_code:
+                h_lbl = _HOLIDAY_LABELS_HE.get(holiday_code, holiday_code)
+                year_suffix = f" {target_year}" if target_year else ""
+                alert_name = f"{h_lbl}{year_suffix} · {dest_lbl_he}"[:120]
+            else:
+                alert_name = f"{dest_lbl_he} · {win_start}–{win_end}"[:120]
 
-        now_iso = _now_iso()
         alert_id = str(uuid.uuid4())
-        raw_unsub_token = secrets.token_urlsafe(32)
+        raw_unsub_token = self._derive_unsubscribe_token(alert_id, user_id)
         unsub_hash = _sha256_hex(raw_unsub_token)
 
-        with self.repository.connection() as conn:
-            u_row = conn.execute(
-                "SELECT email, email_verified, notification_email, notifications_enabled, notification_preferences_json FROM users WHERE id = ?",
-                (user_id,),
-            ).fetchone()
-            if u_row is None:
-                raise AlertError(401, "Authenticated user not found.", error_code="unauthorized")
-            if int(u_row["email_verified"] or 0) != 1:
-                raise AlertError(403, "Verified Gmail address is required for alerts.", error_code="email_not_verified")
+        canonical_key = _alert_canonical_key(
+            origin_iata=origin,
+            expanded_airport_iatas=expanded_airports,
+            window_start_date=win_start,
+            window_end_date=win_end,
+            min_trip_nights=min_nights,
+            max_trip_nights=max_nights,
+            required_seats=req_seats,
+            preferred_cabins=cabins,
+            match_direction=match_dir,
+        )
 
-            # Enforce explicit consent (zero silent opt-in)
-            if int(u_row["notifications_enabled"] or 0) == 0:
-                if not enable_notif:
-                    raise AlertError(
-                        409,
-                        "Explicit email notification opt-in is required before enabling bonus-seat alerts.",
-                        error_code="notifications_opt_in_required",
-                        message_he="נדרש אישור מפורש לקבלת התראות במייל לפני הפעלת צייד הבונוס",
-                    )
-                try:
-                    prefs = json.loads(str(u_row["notification_preferences_json"] or "{}"))
-                    if not isinstance(prefs, dict):
-                        prefs = {}
-                except Exception:
-                    prefs = {}
-                prefs["award_seat_alerts"] = True
-                conn.execute(
-                    """
-                    UPDATE users
-                    SET notifications_enabled = 1,
-                        notification_preferences_json = ?,
-                        notification_consent_updated_at = ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (json.dumps(prefs, ensure_ascii=False), now_iso, now_iso, user_id),
+        with self.repository.connection() as conn:
+            effective_notif_enabled = self._ensure_email_consent_if_needed(
+                conn,
+                user_id=user_id,
+                notify_email=notify_email,
+                enable_notifications=enable_notif,
+                now_iso=now_iso,
+            )
+
+            # Duplicate active/triggered alert prevention
+            dup_id = self._find_duplicate_alert_id(
+                conn, user_id=user_id, canonical_key=canonical_key
+            )
+            if dup_id is not None:
+                raise AlertError(
+                    409,
+                    "An identical active bonus-seat alert already exists.",
+                    error_code="duplicate_alert",
+                    message_he="ציד זהה כבר פעיל אצלך",
+                    extra={"existing_alert_id": dup_id},
                 )
 
+            # Active quota (ACTIVE + TRIGGERED)
             cnt_row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM saved_alerts WHERE user_id = ? AND status = 'ACTIVE'",
+                "SELECT COUNT(*) AS cnt FROM saved_alerts WHERE user_id = ? AND status IN ('ACTIVE', 'TRIGGERED')",
                 (user_id,),
             ).fetchone()
             if int(cnt_row["cnt"] or 0) >= _MAX_ACTIVE_ALERTS:
@@ -639,6 +1779,7 @@ class AlertService:
                     409,
                     f"Maximum of {_MAX_ACTIVE_ALERTS} active bonus-seat alerts reached.",
                     error_code="alert_limit_reached",
+                    message_he=f"הגעת לתקרה של {_MAX_ACTIVE_ALERTS} צידים פעילים. ניתן להשהות או למחוק ציד קיים.",
                 )
 
             conn.execute(
@@ -649,9 +1790,9 @@ class AlertService:
                     window_start_date, window_end_date, min_trip_nights, max_trip_nights,
                     required_seats, match_direction, preferred_cabins_json, allow_split_cabin,
                     include_sundor_flights, avoid_shabbat_and_yom_kippur, max_points_per_ticket,
-                    created_from_zero_bonus, status, cooldown_hours, unsubscribe_token_sha256,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
+                    created_from_zero_bonus, notify_email, status, cooldown_hours,
+                    unsubscribe_token_sha256, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
                 """,
                 (
                     alert_id,
@@ -675,6 +1816,7 @@ class AlertService:
                     1 if avoid_shabbat else 0,
                     max_pts,
                     1 if from_zero else 0,
+                    1 if notify_email else 0,
                     cooldown,
                     unsub_hash,
                     now_iso,
@@ -685,6 +1827,15 @@ class AlertService:
                 "SELECT * FROM saved_alerts WHERE id = ? AND user_id = ?",
                 (alert_id, user_id),
             ).fetchone()
+
+            # Immediate Phase A live evaluation (send_emails=False)
+            synced_row, live_matches, _ = self._sync_alert_live_state(
+                conn,
+                saved_row,
+                now_iso=now_iso,
+                today_str=today_str,
+                update_last_checked=True,
+            )
 
         if self.analytics_service is not None:
             self.analytics_service.record_event(
@@ -697,73 +1848,475 @@ class AlertService:
                 destinations_list=dests,
                 holiday_code=holiday_code,
                 travel_month=win_start[:7],
-                metadata={"created_from_zero_bonus": from_zero, "required_seats": req_seats},
+                metadata={
+                    "created_from_zero_bonus": from_zero,
+                    "required_seats": req_seats,
+                    "notify_email": notify_email,
+                    "immediate_matches_count": len(live_matches),
+                },
             )
 
-        res = self._row_to_alert(saved_row)
-        res["notifications_enabled"] = True
+        res = self._row_to_alert(synced_row, last_delivery=None, live_matches=live_matches)
+        res["notifications_enabled"] = effective_notif_enabled
         return res
 
-    def update_alert(self, *, user_id: str, alert_id: str, body: Any) -> dict[str, Any]:
+    def update_alert(
+        self,
+        *,
+        user_id: str,
+        alert_id: str,
+        body: Any,
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise AlertError(422, "Request body must be a JSON object.")
-        updates: list[str] = []
-        params: list[Any] = []
+        body = _normalize_alert_input_aliases(body)
 
-        if "status" in body:
-            st = str(body["status"] or "").strip().upper()
-            if st not in _VALID_MUTABLE_STATUSES:
-                raise AlertError(422, "status must be ACTIVE or PAUSED.")
-            updates.append("status = ?")
-            params.append(st)
-        if "alert_name" in body:
-            updates.append("alert_name = ?")
-            params.append(_clean_single_line(body["alert_name"] or "", 120))
-        if "required_seats" in body:
-            rs = int(body["required_seats"])
-            if not (1 <= rs <= 8):
-                raise AlertError(422, "required_seats must be between 1 and 8.")
-            updates.append("required_seats = ?")
-            params.append(rs)
-        if "preferred_cabins" in body:
-            cabs = _validate_cabins(body["preferred_cabins"])
-            updates.append("preferred_cabins_json = ?")
-            params.append(json.dumps(cabs, ensure_ascii=False))
-        if "allow_split_cabin" in body:
-            updates.append("allow_split_cabin = ?")
-            params.append(1 if bool(body["allow_split_cabin"]) else 0)
-        if "destination_iatas" in body:
-            dests, expanded = _validate_alert_destinations(body["destination_iatas"])
-            updates.append("destination_iatas_json = ?")
-            params.append(json.dumps(dests, ensure_ascii=False))
-            updates.append("expanded_airport_iatas_json = ?")
-            params.append(json.dumps(expanded, ensure_ascii=False))
-        if "cooldown_hours" in body:
-            cd = int(body["cooldown_hours"])
-            if not (1 <= cd <= 168):
-                raise AlertError(422, "cooldown_hours must be between 1 and 168.")
-            updates.append("cooldown_hours = ?")
-            params.append(cd)
-
-        if not updates:
-            raise AlertError(422, "No valid alert fields provided to update.")
-
-        updates.append("updated_at = ?")
-        params.append(_now_iso())
-        params.extend([alert_id, user_id])
+        now_dt = _utc_now()
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+        today_str = now_dt.date().isoformat()
 
         with self.repository.connection() as conn:
-            cur = conn.execute(
-                f"UPDATE saved_alerts SET {', '.join(updates)} WHERE id = ? AND user_id = ?",
-                params,
-            )
-            if int(cur.rowcount or 0) == 0:
-                raise AlertError(404, "Alert not found.", error_code="not_found")
-            row = conn.execute(
+            # 1. Ownership check FIRST (404 before any validation/quota/duplicate leakage)
+            existing = conn.execute(
                 "SELECT * FROM saved_alerts WHERE id = ? AND user_id = ?",
                 (alert_id, user_id),
             ).fetchone()
-        return self._row_to_alert(row)
+            if existing is None:
+                raise AlertError(404, "Alert not found.", error_code="not_found")
+
+            ex = dict(existing)
+            curr_status = str(ex["status"])
+
+            # Effective values initialized from existing row
+            eff_alert_name = str(ex["alert_name"] or "")
+            eff_origin = str(ex["origin_iata"] or "TLV")
+            eff_dests = json.loads(str(ex["destination_iatas_json"] or "[]"))
+            eff_expanded = json.loads(str(ex["expanded_airport_iatas_json"] or "[]"))
+            eff_d_mode = str(ex["date_selection_mode"])
+            eff_holiday = ex.get("holiday_code")
+            eff_year = ex.get("target_year")
+            eff_win_start = str(ex["window_start_date"])[:10]
+            eff_win_end = str(ex["window_end_date"])[:10]
+            eff_min_nights = int(ex["min_trip_nights"])
+            eff_max_nights = int(ex["max_trip_nights"])
+            eff_req_seats = int(ex["required_seats"])
+            eff_match_dir = str(ex["match_direction"])
+            eff_cabins = json.loads(str(ex["preferred_cabins_json"] or '["ECONOMY"]'))
+            eff_allow_split = bool(ex["allow_split_cabin"])
+            eff_sundor = bool(ex["include_sundor_flights"])
+            eff_shabbat = bool(ex["avoid_shabbat_and_yom_kippur"])
+            eff_max_pts = ex.get("max_points_per_ticket")
+            eff_cooldown = int(ex["cooldown_hours"])
+            eff_notify_email = bool(ex.get("notify_email", 1))
+            eff_status = curr_status
+
+            any_field_touched = False
+            criteria_changed = False
+            holiday_re_resolve_needed = False
+
+            if "status" in body:
+                st = str(body["status"] or "").strip().upper()
+                if st not in _VALID_MUTABLE_STATUSES:
+                    raise AlertError(422, "status must be ACTIVE or PAUSED.")
+                eff_status = st
+                any_field_touched = True
+
+            if "alert_name" in body:
+                eff_alert_name = _clean_single_line(body["alert_name"] or "", 120)
+                any_field_touched = True
+
+            if "origin_iata" in body:
+                orig = _clean_single_line(body["origin_iata"] or "TLV", 8).upper()
+                if len(orig) != 3 or not orig.isalpha():
+                    raise AlertError(422, "origin_iata must be a 3-letter IATA code.")
+                if orig != eff_origin:
+                    criteria_changed = True
+                eff_origin = orig
+                any_field_touched = True
+
+            if "destination_iatas" in body:
+                new_dests, new_expanded = _validate_alert_destinations(body["destination_iatas"])
+                if sorted(new_expanded) != sorted(eff_expanded):
+                    criteria_changed = True
+                eff_dests = new_dests
+                eff_expanded = new_expanded
+                any_field_touched = True
+
+            if "date_selection_mode" in body:
+                dm = str(body["date_selection_mode"] or "").strip().upper()
+                if dm not in _VALID_DATE_MODES:
+                    raise AlertError(422, f"Invalid date_selection_mode: {dm!r}", error_code="invalid_dates")
+                if dm != eff_d_mode:
+                    criteria_changed = True
+                    if dm == "HOLIDAY_DIRECT_INTENT":
+                        holiday_re_resolve_needed = True
+                eff_d_mode = dm
+                any_field_touched = True
+
+            if "holiday_code" in body:
+                hc = _clean_single_line(body["holiday_code"] or "", 64).upper() or None
+                if hc != eff_holiday:
+                    criteria_changed = True
+                    holiday_re_resolve_needed = True
+                eff_holiday = hc
+                any_field_touched = True
+
+            if "target_year" in body:
+                ty_raw = body["target_year"]
+                if ty_raw is None or ty_raw == "":
+                    ty_val = None
+                else:
+                    try:
+                        ty_val = int(ty_raw)
+                    except (TypeError, ValueError) as exc:
+                        raise AlertError(
+                            422, "target_year must be an integer between 2025 and 2035.", error_code="invalid_dates"
+                        ) from exc
+                    if not (2025 <= ty_val <= 2035):
+                        raise AlertError(
+                            422, "target_year must be between 2025 and 2035.", error_code="invalid_dates"
+                        )
+                if ty_val != eff_year:
+                    criteria_changed = True
+                    holiday_re_resolve_needed = True
+                eff_year = ty_val
+                any_field_touched = True
+
+            explicit_dates_supplied = "window_start_date" in body or "window_end_date" in body
+            if "window_start_date" in body:
+                ws = str(body["window_start_date"] or "").strip()[:10]
+                if not _ISO_DATE_RE.match(ws):
+                    raise AlertError(422, "window_start_date must be YYYY-MM-DD.", error_code="invalid_dates")
+                try:
+                    date.fromisoformat(ws)
+                except ValueError as exc:
+                    raise AlertError(
+                        422,
+                        "window_start_date must be a valid calendar date (YYYY-MM-DD).",
+                        error_code="invalid_dates",
+                    ) from exc
+                if ws != eff_win_start:
+                    criteria_changed = True
+                eff_win_start = ws
+                any_field_touched = True
+
+            if "window_end_date" in body:
+                we = str(body["window_end_date"] or "").strip()[:10]
+                if not _ISO_DATE_RE.match(we):
+                    raise AlertError(422, "window_end_date must be YYYY-MM-DD.", error_code="invalid_dates")
+                try:
+                    date.fromisoformat(we)
+                except ValueError as exc:
+                    raise AlertError(
+                        422,
+                        "window_end_date must be a valid calendar date (YYYY-MM-DD).",
+                        error_code="invalid_dates",
+                    ) from exc
+                if we != eff_win_end:
+                    criteria_changed = True
+                eff_win_end = we
+                any_field_touched = True
+
+            if (
+                eff_d_mode == "HOLIDAY_DIRECT_INTENT"
+                and holiday_re_resolve_needed
+                and not explicit_dates_supplied
+            ):
+                if not eff_holiday or not eff_year:
+                    raise AlertError(
+                        422,
+                        "HOLIDAY_DIRECT_INTENT requires holiday_code & target_year.",
+                        error_code="invalid_dates",
+                    )
+                eff_win_start, eff_win_end = _resolve_holiday_window(
+                    self.repository, eff_holiday, int(eff_year)
+                )
+                criteria_changed = True
+
+            if eff_win_end < eff_win_start:
+                raise AlertError(
+                    422, "window_end_date must be >= window_start_date.", error_code="invalid_dates"
+                )
+            # Updating dates/holiday on an EXPIRED alert: reject past window (unless pausing)
+            # and auto-reactivate into ACTIVE when no explicit status was supplied.
+            if curr_status == "EXPIRED" and (explicit_dates_supplied or holiday_re_resolve_needed):
+                if eff_status != "PAUSED" and eff_win_end < today_str:
+                    raise AlertError(
+                        422,
+                        "window_end_date must be today or in the future.",
+                        error_code="invalid_dates",
+                        message_he="תאריך סיום החלון חייב להיות היום או בעתיד.",
+                    )
+                if "status" not in body and eff_win_end >= today_str:
+                    eff_status = "ACTIVE"
+
+            # If user is activating or editing dates into active state, ensure window_end_date >= today
+            if (eff_status in ("ACTIVE", "TRIGGERED") and (explicit_dates_supplied or holiday_re_resolve_needed or "status" in body)):
+                if eff_win_end < today_str:
+                    raise AlertError(
+                        422,
+                        "window_end_date must be today or in the future.",
+                        error_code="invalid_dates",
+                        message_he="תאריך סיום החלון חייב להיות היום או בעתיד.",
+                    )
+
+            if "min_trip_nights" in body:
+                try:
+                    mn = int(body["min_trip_nights"])
+                except (TypeError, ValueError) as exc:
+                    raise AlertError(422, "min_trip_nights must be an integer.") from exc
+                if not (1 <= mn <= 30):
+                    raise AlertError(422, "min_trip_nights must be between 1 and 30.")
+                if mn != eff_min_nights:
+                    criteria_changed = True
+                eff_min_nights = mn
+                any_field_touched = True
+
+            if "max_trip_nights" in body:
+                try:
+                    mx = int(body["max_trip_nights"])
+                except (TypeError, ValueError) as exc:
+                    raise AlertError(422, "max_trip_nights must be an integer.") from exc
+                if not (1 <= mx <= 45):
+                    raise AlertError(422, "max_trip_nights must be between 1 and 45.")
+                if mx != eff_max_nights:
+                    criteria_changed = True
+                eff_max_nights = mx
+                any_field_touched = True
+
+            if eff_max_nights < eff_min_nights:
+                if "min_trip_nights" in body and "max_trip_nights" not in body:
+                    eff_max_nights = eff_min_nights
+                else:
+                    raise AlertError(422, "max_trip_nights must be >= min_trip_nights.")
+
+            if "required_seats" in body:
+                try:
+                    rs = int(body["required_seats"])
+                except (TypeError, ValueError) as exc:
+                    raise AlertError(422, "required_seats must be an integer.", error_code="invalid_seats") from exc
+                if not (1 <= rs <= 8):
+                    raise AlertError(422, "required_seats must be between 1 and 8.", error_code="invalid_seats")
+                if rs != eff_req_seats:
+                    criteria_changed = True
+                eff_req_seats = rs
+                any_field_touched = True
+
+            if "match_direction" in body:
+                md = str(body["match_direction"] or "").strip().upper()
+                if md not in _VALID_DIRECTIONS:
+                    raise AlertError(422, f"Invalid match_direction: {md!r}")
+                if md != eff_match_dir:
+                    criteria_changed = True
+                eff_match_dir = md
+                any_field_touched = True
+
+            if "preferred_cabins" in body:
+                cabs = _validate_cabins(body["preferred_cabins"])
+                if sorted(cabs) != sorted(eff_cabins):
+                    criteria_changed = True
+                eff_cabins = cabs
+                any_field_touched = True
+
+            if "allow_split_cabin" in body:
+                val = bool(body["allow_split_cabin"])
+                if val != eff_allow_split:
+                    criteria_changed = True
+                eff_allow_split = val
+                any_field_touched = True
+
+            if "include_sundor_flights" in body:
+                val = bool(body["include_sundor_flights"])
+                if val != eff_sundor:
+                    criteria_changed = True
+                eff_sundor = val
+                any_field_touched = True
+
+            if "avoid_shabbat_and_yom_kippur" in body:
+                val = bool(body["avoid_shabbat_and_yom_kippur"])
+                if val != eff_shabbat:
+                    criteria_changed = True
+                eff_shabbat = val
+                any_field_touched = True
+
+            if "max_points_per_ticket" in body:
+                mp_raw = body["max_points_per_ticket"]
+                if mp_raw is None or mp_raw == "":
+                    mp_val = None
+                else:
+                    try:
+                        mp_val = int(mp_raw)
+                    except (TypeError, ValueError) as exc:
+                        raise AlertError(422, "max_points_per_ticket must be a positive integer.") from exc
+                    if mp_val <= 0:
+                        raise AlertError(422, "max_points_per_ticket must be > 0.")
+                if mp_val != eff_max_pts:
+                    criteria_changed = True
+                eff_max_pts = mp_val
+                any_field_touched = True
+
+            if "cooldown_hours" in body:
+                try:
+                    cd = int(body["cooldown_hours"])
+                except (TypeError, ValueError) as exc:
+                    raise AlertError(422, "cooldown_hours must be an integer.") from exc
+                if not (1 <= cd <= 168):
+                    raise AlertError(422, "cooldown_hours must be between 1 and 168.")
+                eff_cooldown = cd
+                any_field_touched = True
+
+            if "notify_email" in body:
+                eff_notify_email = bool(body["notify_email"])
+                any_field_touched = True
+
+            if not any_field_touched:
+                raise AlertError(422, "No valid alert fields provided to update.")
+
+            # Consent enforcement if notify_email is being turned on (or explicitly sent as True)
+            if "notify_email" in body and eff_notify_email:
+                self._ensure_email_consent_if_needed(
+                    conn,
+                    user_id=user_id,
+                    notify_email=True,
+                    enable_notifications=(body.get("enable_notifications") is True),
+                    now_iso=now_iso,
+                )
+
+            becoming_active = (curr_status in ("PAUSED", "EXPIRED")) and (eff_status == "ACTIVE")
+            is_resulting_active = eff_status in ("ACTIVE", "TRIGGERED")
+
+            # Enforce 15-active quota on PAUSED/EXPIRED -> ACTIVE resume
+            if becoming_active:
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM saved_alerts WHERE user_id = ? AND status IN ('ACTIVE', 'TRIGGERED')",
+                    (user_id,),
+                ).fetchone()
+                if int(cnt_row["cnt"] or 0) >= _MAX_ACTIVE_ALERTS:
+                    raise AlertError(
+                        409,
+                        f"Maximum of {_MAX_ACTIVE_ALERTS} active bonus-seat alerts reached.",
+                        error_code="alert_limit_reached",
+                        message_he=f"הגעת לתקרה של {_MAX_ACTIVE_ALERTS} צידים פעילים. ניתן להשהות או למחוק ציד קיים.",
+                    )
+
+            # Duplicate check when resulting hunt is active/triggered
+            if is_resulting_active:
+                canonical_key = _alert_canonical_key(
+                    origin_iata=eff_origin,
+                    expanded_airport_iatas=eff_expanded,
+                    window_start_date=eff_win_start,
+                    window_end_date=eff_win_end,
+                    min_trip_nights=eff_min_nights,
+                    max_trip_nights=eff_max_nights,
+                    required_seats=eff_req_seats,
+                    preferred_cabins=eff_cabins,
+                    match_direction=eff_match_dir,
+                )
+                dup_id = self._find_duplicate_alert_id(
+                    conn,
+                    user_id=user_id,
+                    canonical_key=canonical_key,
+                    exclude_alert_id=alert_id,
+                )
+                if dup_id is not None:
+                    raise AlertError(
+                        409,
+                        "An identical active bonus-seat alert already exists.",
+                        error_code="duplicate_alert",
+                        message_he="ציד זהה כבר פעיל אצלך",
+                        extra={"existing_alert_id": dup_id},
+                    )
+
+            # Reset fingerprints if criteria changed (or if paused, zero live_matches_count)
+            new_last_matched_fp = None if criteria_changed else ex.get("last_matched_fingerprint")
+            new_last_seen_fp = None if criteria_changed else ex.get("last_seen_match_fingerprint")
+            new_last_matched_at = None if criteria_changed else ex.get("last_matched_at")
+            new_live_cnt = 0 if (criteria_changed or eff_status == "PAUSED") else int(ex.get("live_matches_count") or 0)
+
+            conn.execute(
+                """
+                UPDATE saved_alerts
+                SET alert_name = ?,
+                    origin_iata = ?,
+                    destination_iatas_json = ?,
+                    expanded_airport_iatas_json = ?,
+                    date_selection_mode = ?,
+                    holiday_code = ?,
+                    target_year = ?,
+                    window_start_date = ?,
+                    window_end_date = ?,
+                    min_trip_nights = ?,
+                    max_trip_nights = ?,
+                    required_seats = ?,
+                    match_direction = ?,
+                    preferred_cabins_json = ?,
+                    allow_split_cabin = ?,
+                    include_sundor_flights = ?,
+                    avoid_shabbat_and_yom_kippur = ?,
+                    max_points_per_ticket = ?,
+                    cooldown_hours = ?,
+                    notify_email = ?,
+                    status = ?,
+                    last_matched_fingerprint = ?,
+                    last_seen_match_fingerprint = ?,
+                    last_matched_at = ?,
+                    live_matches_count = ?,
+                    updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    eff_alert_name,
+                    eff_origin,
+                    json.dumps(eff_dests, ensure_ascii=False),
+                    json.dumps(eff_expanded, ensure_ascii=False),
+                    eff_d_mode,
+                    eff_holiday,
+                    eff_year,
+                    eff_win_start,
+                    eff_win_end,
+                    eff_min_nights,
+                    eff_max_nights,
+                    eff_req_seats,
+                    eff_match_dir,
+                    json.dumps(eff_cabins, ensure_ascii=False),
+                    1 if eff_allow_split else 0,
+                    1 if eff_sundor else 0,
+                    1 if eff_shabbat else 0,
+                    eff_max_pts,
+                    eff_cooldown,
+                    1 if eff_notify_email else 0,
+                    eff_status,
+                    new_last_matched_fp,
+                    new_last_seen_fp,
+                    new_last_matched_at,
+                    new_live_cnt,
+                    now_iso,
+                    alert_id,
+                    user_id,
+                ),
+            )
+
+            updated_row = conn.execute(
+                "SELECT * FROM saved_alerts WHERE id = ? AND user_id = ?",
+                (alert_id, user_id),
+            ).fetchone()
+
+            if is_resulting_active:
+                synced_row, live_matches, _ = self._sync_alert_live_state(
+                    conn,
+                    updated_row,
+                    now_iso=now_iso,
+                    today_str=today_str,
+                    update_last_checked=True,
+                )
+            else:
+                synced_row = dict(updated_row)
+                live_matches = []
+
+            last_deliv = self._fetch_last_delivery(conn, alert_id)
+
+        return self._row_to_alert(synced_row, last_delivery=last_deliv, live_matches=live_matches)
 
     def delete_alert(self, *, user_id: str, alert_id: str) -> dict[str, Any]:
         with self.repository.connection() as conn:
@@ -866,14 +2419,14 @@ class AlertService:
 
         esc = html.escape
         msg = (
-            "כל התראות המייל בחשבון כובו וההתראה הושהתה בהצלחה."
+            "כל התראות המייל בחשבון כובו והציד הושהה בהצלחה."
             if all_off
             else f"ההתראה <strong>{esc(str(row['alert_name'] or ''))}</strong> הושהתה בהצלחה. לא יישלחו עוד מיילים עבור מעקב זה."
         )
         return 200, self._build_unsub_html(
             title="ההתראה הושהתה בהצלחה",
             body=msg,
-            form_html='<div style="margin-top:18px;text-align:center;"><a href="/" style="color:#1452A6;font-weight:700;text-decoration:none;">חזרה למתכנן החופשות</a></div>',
+            form_html='<div style="margin-top:18px;text-align:center;"><a href="/?view=hunter" style="color:#1452A6;font-weight:700;text-decoration:none;">חזרה לצייד הבונוסים</a></div>',
         ), {"status": "paused", "alert_id": str(row["id"]), "all_notifications_disabled": all_off}
 
     @staticmethod
@@ -888,7 +2441,7 @@ class AlertService:
 <body style="margin:0;padding:24px;background:#F2F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:rtl;text-align:right;color:#0B1F3A;">
   <div style="max-width:480px;margin:40px auto;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:16px;overflow:hidden;box-shadow:0 8px 24px rgba(11,31,58,0.08);">
     <div style="background:#0B1F3A;padding:18px 22px;color:#FFFFFF;">
-      <div style="font-size:12px;color:#F5B841;font-weight:700;">breezyflights</div>
+      <div style="font-size:12px;color:#F5B841;font-weight:700;">צייד הבונוסים · <span dir="ltr" style="unicode-bidi:isolate;">breezyflights</span></div>
       <h1 style="margin:6px 0 0 0;font-size:19px;">{html.escape(title)}</h1>
     </div>
     <div style="padding:20px 22px;font-size:15px;line-height:1.55;">
@@ -900,7 +2453,7 @@ class AlertService:
 </html>"""
 
     # ------------------------------------------------------------------
-    # Evaluation & Delivery Engine
+    # Phase B: Email Composer & Two-Phase Evaluation Engine
     # ------------------------------------------------------------------
     def _compose_alert_email(
         self,
@@ -914,17 +2467,24 @@ class AlertService:
         is_he = str(locale or "he").strip().lower() != "en"
         esc = html.escape
         clean_base = base_url.rstrip("/")
+        aid = str(alert_row.get("id") or alert_row.get("alert_id") or "")
+        hunter_deep_link = f"{clean_base}/?view=hunter&alert_id={urllib.parse.quote(aid, safe='')}"
+
         dests = json.loads(str(alert_row.get("destination_iatas_json") or "[]"))
         first_dest = dests[0] if dests else ""
-        cat = DESTINATION_CATALOG.get(first_dest) or {}
-        dest_name = str(cat.get("city_he" if is_he else "city") or first_dest)
+        city_he, city_en = _resolve_city_names(first_dest)
+        dest_name = city_he if is_he else city_en
         h_code = str(alert_row.get("holiday_code") or "")
         h_lbl = _HOLIDAY_LABELS_HE.get(h_code, h_code) if is_he else h_code
         t_year = alert_row.get("target_year") or ""
         req_seats = int(alert_row.get("required_seats") or 2)
         needs_two_plus_note = any(m.get("requires_two_plus_verification") for m in matches)
 
-        window_lbl = f"{h_lbl} {t_year}".strip() if h_lbl else f"{alert_row['window_start_date']}–{alert_row['window_end_date']}"
+        window_lbl = (
+            f"{h_lbl} {t_year}".strip()
+            if h_lbl
+            else f"{alert_row['window_start_date']}–{alert_row['window_end_date']}"
+        )
         if is_he:
             subject = f"🎯 נפתחו מושבי בונוס ל{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | breezyflights"
         else:
@@ -933,18 +2493,27 @@ class AlertService:
         # Plain-text body
         lines: list[str] = []
         if is_he:
-            lines.append(f"צייד כרטיסי הבונוס של breezyflights מצא זמינות חדשה עבור: {alert_row['alert_name']}")
+            lines.append(f"צייד הבונוסים מצא זמינות חדשה עבור: {alert_row['alert_name']}")
             lines.append("=" * 44)
             for idx, m in enumerate(matches[:5], start=1):
-                if m["type"] == "ROUND_TRIP":
+                cab_lbl = _format_cabin_he(str(m.get("cabin") or "ECONOMY"))
+                if m.get("match_type") == "ROUND_TRIP":
+                    ob = m["outbound_flight"]
+                    ib = m["inbound_flight"]
+                    metro_note = " (חזרה משדה סמוך)" if m.get("is_cross_airport_metro") else ""
+                    pts_v = m.get("min_points_per_bonus_ticket")
+                    pts_s = f" · החל מ-{int(pts_v):,} נק׳ הלוך-חזור" if pts_v else ""
                     lines.append(
-                        f"{idx}. הלוך {m['outbound']['flight_number']} ({m['outbound']['flight_date']} {m['outbound']['origin_iata']}→{m['outbound']['destination_iata']}, {m['outbound']['seat_tier']} ב-{m['outbound']['matched_cabin']}) | "
-                        f"חזור {m['inbound']['flight_number']} ({m['inbound']['flight_date']}, {m['inbound']['seat_tier']} ב-{m['inbound']['matched_cabin']}) · {m['nights']} לילות"
+                        f"{idx}. {m.get('destination_city_he', dest_name)}{metro_note}: "
+                        f"הלוך {ob['flight_number']} ({ob['flight_date']} {ob['origin_iata']}→{ob['destination_iata']}, {'2+' if m.get('outbound_is_two_plus') else m.get('outbound_seats')}) | "
+                        f"חזור {ib['flight_number']} ({ib['flight_date']} {ib['origin_iata']}→{ib['destination_iata']}, {'2+' if m.get('inbound_is_two_plus') else m.get('inbound_seats')}) · "
+                        f"{m.get('trip_nights')} לילות · {cab_lbl}{pts_s}"
                     )
                 else:
-                    leg = m["leg"]
+                    leg = m.get("outbound_flight") or m.get("inbound_flight") or {}
+                    dir_lbl = "הלוך" if m.get("outbound_flight") else "חזור"
                     lines.append(
-                        f"{idx}. {leg['direction']} {leg['flight_number']} ({leg['flight_date']} {leg['origin_iata']}→{leg['destination_iata']}, {leg['seat_tier']} ב-{leg['matched_cabin']})"
+                        f"{idx}. {dir_lbl} {leg.get('flight_number', '')} ({leg.get('flight_date', '')} {leg.get('origin_iata', '')}→{leg.get('destination_iata', '')}, {m.get('seat_tier')} ב-{cab_lbl})"
                     )
             if needs_two_plus_note:
                 lines.append("")
@@ -952,22 +2521,30 @@ class AlertService:
                     f"הערה חשובה: מאגר אל על מדווח עד 2+ מושבים — מומלץ לאמת {req_seats} מושבים (או שילוב מחלקות) בצ׳ק-אאוט של אל על."
                 )
             lines.append("")
-            lines.append(f"בדיקה והזמנה באתר: {clean_base}/")
+            lines.append(f"צפייה בהתאמות והזמנה באתר: {hunter_deep_link}")
             lines.append(f"הסרה בלחיצה אחת מהתראה זו: {unsubscribe_url}")
-            lines.append("breezyflights היא אפליקציה עצמאית שאינה שייכת לאל על.")
+            lines.append("אפליקציית breezyflights היא מתכנן חופשות עצמאי ואינה שייכת לאל על.")
         else:
             lines.append(f"breezyflights Bonus-Seat Hunter found new availability for: {alert_row['alert_name']}")
             lines.append("=" * 44)
             for idx, m in enumerate(matches[:5], start=1):
-                if m["type"] == "ROUND_TRIP":
+                if m.get("match_type") == "ROUND_TRIP":
+                    ob = m["outbound_flight"]
+                    ib = m["inbound_flight"]
+                    metro_note = " (cross-airport metro return)" if m.get("is_cross_airport_metro") else ""
+                    pts_v = m.get("min_points_per_bonus_ticket")
+                    pts_s = f" · from {int(pts_v):,} pts RT" if pts_v else ""
                     lines.append(
-                        f"{idx}. Outbound {m['outbound']['flight_number']} ({m['outbound']['flight_date']} {m['outbound']['origin_iata']}→{m['outbound']['destination_iata']}, {m['outbound']['seat_tier']} {m['outbound']['matched_cabin']}) | "
-                        f"Return {m['inbound']['flight_number']} ({m['inbound']['flight_date']}, {m['inbound']['seat_tier']} {m['inbound']['matched_cabin']}) · {m['nights']} nights"
+                        f"{idx}. {m.get('destination_city_en', dest_name)}{metro_note}: "
+                        f"Outbound {ob['flight_number']} ({ob['flight_date']} {ob['origin_iata']}→{ob['destination_iata']}, {'2+' if m.get('outbound_is_two_plus') else m.get('outbound_seats')}) | "
+                        f"Return {ib['flight_number']} ({ib['flight_date']} {ib['origin_iata']}→{ib['destination_iata']}, {'2+' if m.get('inbound_is_two_plus') else m.get('inbound_seats')}) · "
+                        f"{m.get('trip_nights')} nights · {m.get('cabin')}{pts_s}"
                     )
                 else:
-                    leg = m["leg"]
+                    leg = m.get("outbound_flight") or m.get("inbound_flight") or {}
+                    dir_lbl = "Outbound" if m.get("outbound_flight") else "Return"
                     lines.append(
-                        f"{idx}. {leg['direction']} {leg['flight_number']} ({leg['flight_date']} {leg['origin_iata']}→{leg['destination_iata']}, {leg['seat_tier']} {leg['matched_cabin']})"
+                        f"{idx}. {dir_lbl} {leg.get('flight_number', '')} ({leg.get('flight_date', '')} {leg.get('origin_iata', '')}→{leg.get('destination_iata', '')}, {m.get('seat_tier')} {m.get('cabin')})"
                     )
             if needs_two_plus_note:
                 lines.append("")
@@ -975,7 +2552,7 @@ class AlertService:
                     f"Important: EL AL reports up to 2+ seats per cabin — please verify {req_seats} seats at checkout on elal.com."
                 )
             lines.append("")
-            lines.append(f"Check & book on site: {clean_base}/")
+            lines.append(f"View matches & book on site: {hunter_deep_link}")
             lines.append(f"One-click pause/unsubscribe: {unsubscribe_url}")
             lines.append("breezyflights is an independent planner not affiliated with EL AL.")
         plain_body = "\n".join(lines)
@@ -985,38 +2562,73 @@ class AlertService:
         align = "right" if is_he else "left"
         cards_html: list[str] = []
         for m in matches[:5]:
-            if m["type"] == "ROUND_TRIP":
-                ob = m["outbound"]
-                ib = m["inbound"]
-                pts = (ob.get("points_per_pax") or 0) + (ib.get("points_per_pax") or 0)
-                pts_txt = (f"החל מ-{pts:,} נק׳ לכרטיס הלוך-חזור" if is_he else f"From {pts:,} pts round-trip") if pts > 0 else ""
+            cab_lbl = _format_cabin_he(str(m.get("cabin") or "ECONOMY")) if is_he else str(m.get("cabin") or "ECONOMY")
+            pts_val = m.get("min_points_per_bonus_ticket")
+            if m.get("match_type") == "ROUND_TRIP":
+                ob = m["outbound_flight"]
+                ib = m["inbound_flight"]
+                city_lbl = str(m.get("destination_city_he") if is_he else m.get("destination_city_en") or dest_name)
+                if m.get("is_cross_airport_metro"):
+                    route_ltr = f"{esc(ob['origin_iata'])} → {esc(ob['destination_iata'])} · {esc(ib['origin_iata'])} → {esc(ib['destination_iata'])}"
+                    metro_badge = (
+                        '<span style="font-size:12px;color:#C67A12;font-weight:600;"> · חזרה משדה סמוך</span>'
+                        if is_he
+                        else '<span style="font-size:12px;color:#C67A12;font-weight:600;"> · nearby airport return</span>'
+                    )
+                else:
+                    route_ltr = f"{esc(ob['origin_iata'])} ⇄ {esc(ob['destination_iata'])}"
+                    metro_badge = ""
+                ob_seat_lbl = "2+" if m.get("outbound_is_two_plus") else str(m.get("outbound_seats") or 1)
+                ib_seat_lbl = "2+" if m.get("inbound_is_two_plus") else str(m.get("inbound_seats") or 1)
+                pts_txt = (
+                    f"החל מ-{int(pts_val):,} נק׳ לכרטיס הלוך-חזור"
+                    if (is_he and pts_val)
+                    else (f"From {int(pts_val):,} pts round-trip" if pts_val else "")
+                )
+                pts_div = (
+                    f'<div style="margin-top:5px;font-size:13px;color:#1452A6;font-weight:700;">{esc(pts_txt)}</div>'
+                    if pts_txt
+                    else ""
+                )
                 cards_html.append(
                     f'<div style="margin:0 0 12px 0;padding:13px 15px;background:#FFFFFF;border:1px dashed #B8CFF0;border-radius:12px;text-align:{align};">'
                     f'<div style="font-size:15px;font-weight:800;color:#0B1F3A;">'
-                    f'<span dir="ltr">{esc(ob["origin_iata"])} ⇄ {esc(ob["destination_iata"])}</span> · {m["nights"]} {"לילות" if is_he else "nights"}'
+                    f'{esc(city_lbl)} · <span dir="ltr" style="unicode-bidi:isolate;">{route_ltr}</span> · {m["trip_nights"]} {"לילות" if is_he else "nights"}{metro_badge}'
                     f"</div>"
                     f'<div style="font-size:13px;color:#334155;margin-top:5px;">'
-                    f'{"הלוך" if is_he else "Outbound"}: <strong dir="ltr">{esc(ob["flight_number"])}</strong> (<span dir="ltr">{esc(ob["flight_date"])}</span>) · <span style="color:#0C7A60;font-weight:700;">{esc(ob["seat_tier"])} {esc(ob["matched_cabin"])}</span><br/>'
-                    f'{"חזור" if is_he else "Return"}: <strong dir="ltr">{esc(ib["flight_number"])}</strong> (<span dir="ltr">{esc(ib["flight_date"])}</span>) · <span style="color:#0C7A60;font-weight:700;">{esc(ib["seat_tier"])} {esc(ib["matched_cabin"])}</span>'
+                    f'{"הלוך" if is_he else "Outbound"}: <strong dir="ltr" style="unicode-bidi:isolate;">{esc(ob["flight_number"])}</strong> (<span dir="ltr" style="unicode-bidi:isolate;">{esc(ob["flight_date"])}</span>) · <span style="color:#0C7A60;font-weight:700;"><span dir="ltr" style="unicode-bidi:isolate;">{esc(ob_seat_lbl)}</span> {esc(cab_lbl)}</span><br/>'
+                    f'{"חזור" if is_he else "Return"}: <strong dir="ltr" style="unicode-bidi:isolate;">{esc(ib["flight_number"])}</strong> (<span dir="ltr" style="unicode-bidi:isolate;">{esc(ib["flight_date"])}</span>) · <span style="color:#0C7A60;font-weight:700;"><span dir="ltr" style="unicode-bidi:isolate;">{esc(ib_seat_lbl)}</span> {esc(cab_lbl)}</span>'
                     f"</div>"
-                    f'{f"<div style=margin-top:5px;font-size:13px;color:#1452A6;font-weight:700;>{esc(pts_txt)}</div>" if pts_txt else ""}'
+                    f"{pts_div}"
                     f"</div>"
                 )
             else:
-                leg = m["leg"]
+                leg = m.get("outbound_flight") or m.get("inbound_flight") or {}
+                dir_lbl = ("הלוך" if m.get("outbound_flight") else "חזור") if is_he else ("Outbound" if m.get("outbound_flight") else "Return")
+                pts_txt = (
+                    f"החל מ-{int(pts_val):,} נק׳ לכיוון"
+                    if (is_he and pts_val)
+                    else (f"From {int(pts_val):,} pts one-way" if pts_val else "")
+                )
+                pts_div = (
+                    f'<div style="margin-top:5px;font-size:13px;color:#1452A6;font-weight:700;">{esc(pts_txt)}</div>'
+                    if pts_txt
+                    else ""
+                )
                 cards_html.append(
                     f'<div style="margin:0 0 12px 0;padding:13px 15px;background:#FFFFFF;border:1px dashed #B8CFF0;border-radius:12px;text-align:{align};">'
                     f'<div style="font-size:14px;font-weight:800;color:#0B1F3A;">'
-                    f'<span dir="ltr">{esc(leg["flight_number"])} · {esc(leg["origin_iata"])} → {esc(leg["destination_iata"])} · {esc(leg["flight_date"])}</span>'
+                    f'{esc(dir_lbl)} · <span dir="ltr" style="unicode-bidi:isolate;">{esc(str(leg.get("flight_number", "")))} · {esc(str(leg.get("origin_iata", "")))} → {esc(str(leg.get("destination_iata", "")))} · {esc(str(leg.get("flight_date", "")))}</span>'
                     f"</div>"
-                    f'<div style="font-size:13px;color:#0C7A60;font-weight:700;margin-top:4px;">{esc(leg["seat_tier"])} {esc(leg["matched_cabin"])}</div>'
+                    f'<div style="font-size:13px;color:#0C7A60;font-weight:700;margin-top:4px;"><span dir="ltr" style="unicode-bidi:isolate;">{esc(str(m.get("seat_tier", "")))}</span> {esc(cab_lbl)}</div>'
+                    f"{pts_div}"
                     f"</div>"
                 )
 
         two_plus_html = ""
         if needs_two_plus_note:
             note_txt = (
-                f"2+ מושבים מדווחים במאגר — מומלץ לאמת {req_seats} מושבים (או שילוב מחלקות) ישירות בצ׳ק-אאוט של אל על."
+                f"מדווחים 2+ מושבים במאגר אל על — מומלץ לאמת {req_seats} מושבים (או שילוב מחלקות) ישירות בצ׳ק-אאוט של אל על."
                 if is_he
                 else f"EL AL reports 2+ seats — please verify {req_seats} seats directly on elal.com checkout."
             )
@@ -1025,13 +2637,18 @@ class AlertService:
                 f"ℹ️ {esc(note_txt)}</div>"
             )
 
-        cta_lbl = "בדיקה והזמנה באתר" if is_he else "Check & Book on Site"
-        manage_lbl = "ניהול התראות" if is_he else "Manage Alerts"
+        cta_lbl = "צפייה בהתאמות והזמנה באתר" if is_he else "View Matches & Book on Site"
+        manage_lbl = "ניהול הצידים באתר" if is_he else "Manage Alerts"
         unsub_lbl = "הסרה בלחיצה אחת מהתראה זו" if is_he else "Pause / Unsubscribe from this alert"
         disclaimer = (
-            "breezyflights היא אפליקציית תכנון חופשות עצמאית שאינה שייכת או קשורה לאל על."
+            "אפליקציית breezyflights היא מתכנן חופשות עצמאי שאינה שייכת או קשורה לאל על."
             if is_he
             else "breezyflights is an independent vacation planner not affiliated with EL AL."
+        )
+        brand_header = (
+            '🎯 צייד הבונוסים · <span dir="ltr" style="unicode-bidi:isolate;">breezyflights</span>'
+            if is_he
+            else "🎯 Bonus-Seat Hunter · breezyflights"
         )
 
         html_body = f"""<!DOCTYPE html>
@@ -1040,18 +2657,18 @@ class AlertService:
 <body style="margin:0;padding:16px;background:#F2F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:{dir_attr};text-align:{align};">
   <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #CBD5E1;">
     <div style="background:#0B1F3A;padding:18px 22px;color:#FFFFFF;text-align:{align};">
-      <div style="font-size:13px;color:#F5B841;font-weight:700;">breezyflights · 🎯 צייד כרטיסי בונוס</div>
+      <div style="font-size:13px;color:#F5B841;font-weight:700;">{brand_header}</div>
       <div style="font-size:19px;font-weight:800;margin-top:4px;">{esc(str(alert_row['alert_name']))}</div>
     </div>
     <div style="padding:18px 22px;">
       {''.join(cards_html)}
       {two_plus_html}
       <div style="margin:18px 0 8px 0;text-align:center;">
-        <a href="{esc(clean_base)}/" style="display:inline-block;padding:12px 22px;background:#1452A6;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;">{esc(cta_lbl)}</a>
+        <a href="{esc(hunter_deep_link)}" style="display:inline-block;padding:12px 22px;background:#1452A6;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;">{esc(cta_lbl)}</a>
       </div>
     </div>
     <div style="background:#F8FAFC;padding:12px 22px;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;text-align:{align};">
-      <div><a href="{esc(clean_base)}/" style="color:#1452A6;text-decoration:none;font-weight:700;">{esc(manage_lbl)}</a> · <a href="{esc(unsubscribe_url)}" style="color:#64748B;text-decoration:underline;">{esc(unsub_lbl)}</a></div>
+      <div><a href="{esc(hunter_deep_link)}" style="color:#1452A6;text-decoration:none;font-weight:700;">{esc(manage_lbl)}</a> · <a href="{esc(unsubscribe_url)}" style="color:#64748B;text-decoration:underline;">{esc(unsub_lbl)}</a></div>
       <div style="margin-top:6px;">{esc(disclaimer)}</div>
     </div>
   </div>
@@ -1069,7 +2686,7 @@ class AlertService:
         request_headers: Optional[dict[str, str]] = None,
         override_unsubscribe_tokens: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
-        """Evaluate active bonus-seat alerts against live synced inventory and dispatch matching emails."""
+        """Two-phase evaluation across all ACTIVE/TRIGGERED hunts: Phase A in-app sync + Phase B optional email."""
         now_dt = _utc_now()
         now_iso = now_dt.isoformat().replace("+00:00", "Z")
         today_str = now_dt.date().isoformat()
@@ -1077,237 +2694,128 @@ class AlertService:
 
         expired_count = 0
         checked_count = 0
+        triggered_count = 0
+        cleared_count = 0
         sent_count = 0
         skipped_cooldown = 0
         skipped_opt_out = 0
+        skipped_in_app_only = 0
         failed_smtp = 0
+        pending_analytics_events: list[dict[str, Any]] = []
 
         with self.repository.connection() as conn:
-            # 1. Expire past-window alerts
+            # 1. Auto-expire past-window ACTIVE & TRIGGERED alerts
             exp_cur = conn.execute(
                 """
                 UPDATE saved_alerts
-                SET status = 'EXPIRED', updated_at = ?
-                WHERE status = 'ACTIVE' AND window_end_date < ?
+                SET status = 'EXPIRED',
+                    live_matches_count = 0,
+                    last_matched_fingerprint = NULL,
+                    last_seen_match_fingerprint = NULL,
+                    last_matched_at = NULL,
+                    updated_at = ?
+                WHERE status IN ('ACTIVE', 'TRIGGERED') AND window_end_date < ?
                 """,
                 (now_iso, today_str),
             )
             expired_count = int(exp_cur.rowcount or 0)
 
-            # 2. Candidate live flights pre-filter (verified Section 5.4 SQL query)
-            cand_rows = conn.execute(
+            # 2. Load ALL non-expired ACTIVE & TRIGGERED hunts (NO INNER JOIN to flights!)
+            alert_rows = conn.execute(
                 """
-                SELECT
-                    a.id AS alert_id,
-                    a.user_id,
-                    a.alert_name,
-                    a.destination_iatas_json,
-                    a.expanded_airport_iatas_json,
-                    a.holiday_code,
-                    a.target_year,
-                    a.window_start_date,
-                    a.window_end_date,
-                    a.required_seats,
-                    a.match_direction,
-                    a.preferred_cabins_json,
-                    a.allow_split_cabin,
-                    a.avoid_shabbat_and_yom_kippur,
-                    a.max_points_per_ticket,
-                    a.cooldown_hours,
-                    a.last_matched_fingerprint,
-                    a.last_notified_at,
-                    u.notification_email,
-                    u.notifications_enabled,
-                    u.email_verified,
-                    u.notification_preferences_json,
-                    a.min_trip_nights,
-                    a.max_trip_nights,
-                    f.id AS flight_id,
-                    f.direction,
-                    f.origin_iata,
-                    f.destination_iata,
-                    f.flight_number,
-                    f.operating_carrier,
-                    f.flight_date,
-                    f.departure_time_local,
-                    f.economy_award_seats,
-                    f.economy_seats_is_two_plus,
-                    f.economy_points_per_pax,
-                    f.premium_award_seats,
-                    f.premium_seats_is_two_plus,
-                    f.premium_points_per_pax,
-                    f.business_award_seats,
-                    f.business_seats_is_two_plus,
-                    f.business_points_per_pax
-                FROM saved_alerts a
-                JOIN users u ON u.id = a.user_id
-                JOIN elal_bonus_availability f
-                  ON f.flight_date BETWEEN a.window_start_date AND a.window_end_date
-                 AND f.expires_at >= :now_iso
-                 AND f.source_url LIKE '%#live%'
-                 AND (a.include_sundor_flights = 1 OR f.operating_carrier != '2U')
-                 AND (
-                     (f.direction = 'OUTBOUND' AND f.origin_iata = a.origin_iata AND EXISTS (
-                         SELECT 1 FROM json_each(a.expanded_airport_iatas_json) jd
-                         WHERE UPPER(CAST(jd.value AS TEXT)) = f.destination_iata
-                     ))
-                     OR
-                     (f.direction = 'INBOUND' AND a.match_direction != 'OUTBOUND_ONLY' AND f.destination_iata = a.origin_iata AND EXISTS (
-                         SELECT 1 FROM json_each(a.expanded_airport_iatas_json) jd
-                         WHERE UPPER(CAST(jd.value AS TEXT)) = f.origin_iata
-                     ))
-                 )
-                WHERE a.status = 'ACTIVE'
-                  AND a.window_end_date >= :today_date
-                  AND (
-                      (f.economy_award_seats > 0 AND EXISTS (SELECT 1 FROM json_each(a.preferred_cabins_json) jc WHERE jc.value = 'ECONOMY'))
-                      OR (f.premium_award_seats > 0 AND EXISTS (SELECT 1 FROM json_each(a.preferred_cabins_json) jc WHERE jc.value = 'PREMIUM'))
-                      OR (f.business_award_seats > 0 AND EXISTS (SELECT 1 FROM json_each(a.preferred_cabins_json) jc WHERE jc.value = 'BUSINESS'))
-                  )
-                ORDER BY a.id, f.flight_date ASC
+                SELECT *
+                FROM saved_alerts
+                WHERE status IN ('ACTIVE', 'TRIGGERED')
+                  AND window_end_date >= ?
+                ORDER BY id ASC
                 """,
-                {"now_iso": now_iso, "today_date": today_str},
+                (today_str,),
             ).fetchall()
 
-            # Group flights by alert_id
-            grouped: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
-            for r in cand_rows:
-                rd = dict(r)
-                aid = str(rd["alert_id"])
+            for ar in alert_rows:
+                rd = dict(ar)
+                aid = str(rd["id"])
+
+                # Optional post-sync slice scoping
                 if touched_set:
                     ap_list = set(json.loads(str(rd["expanded_airport_iatas_json"] or "[]")))
                     if not (ap_list & touched_set):
                         continue
-                if min_date and str(rd["window_end_date"]) < min_date:
+                if min_date and str(rd["window_end_date"])[:10] < str(min_date)[:10]:
                     continue
-                if max_date and str(rd["window_start_date"]) > max_date:
+                if max_date and str(rd["window_start_date"])[:10] > str(max_date)[:10]:
                     continue
-                if aid not in grouped:
-                    grouped[aid] = (rd, [])
-                grouped[aid][1].append(rd)
 
-            for aid, (alert_meta, flights) in grouped.items():
+                prev_status = str(rd["status"])
                 checked_count += 1
-                conn.execute(
-                    "UPDATE saved_alerts SET last_checked_at = ? WHERE id = ?",
-                    (now_iso, aid),
+
+                # Phase A: Live resolution & state sync (always updates last_checked_at!)
+                synced_row, live_matches, match_fp = self._sync_alert_live_state(
+                    conn,
+                    rd,
+                    now_iso=now_iso,
+                    today_str=today_str,
+                    update_last_checked=True,
                 )
 
-                req_seats = int(alert_meta["required_seats"] or 2)
-                pref_cabins = json.loads(str(alert_meta["preferred_cabins_json"] or '["ECONOMY"]'))
-                allow_split = bool(alert_meta["allow_split_cabin"])
-                avoid_shabbat = bool(alert_meta["avoid_shabbat_and_yom_kippur"])
-                max_pts = alert_meta["max_points_per_ticket"]
-                match_dir = str(alert_meta["match_direction"] or "BOTH_DIRECTIONS")
-                min_n = int(alert_meta["min_trip_nights"] or 4)
-                max_n = int(alert_meta["max_trip_nights"] or 10)
-
-                matched_out: list[dict[str, Any]] = []
-                matched_in: list[dict[str, Any]] = []
-                for fl in flights:
-                    if avoid_shabbat and _is_shabbat_flight(str(fl["flight_date"]), fl.get("departure_time_local")):
-                        continue
-                    sm = _seat_match_for_flight(
-                        fl,
-                        required_seats=req_seats,
-                        preferred_cabins=pref_cabins,
-                        allow_split_cabin=allow_split,
-                        max_points_per_ticket=max_pts,
-                    )
-                    if sm is None:
-                        continue
-                    leg_obj = {
-                        "flight_id": str(fl["flight_id"]),
-                        "direction": str(fl["direction"]),
-                        "origin_iata": str(fl["origin_iata"]),
-                        "destination_iata": str(fl["destination_iata"]),
-                        "flight_number": str(fl["flight_number"]),
-                        "flight_date": str(fl["flight_date"]),
-                        **sm,
-                    }
-                    if leg_obj["direction"] == "OUTBOUND":
-                        matched_out.append(leg_obj)
-                    else:
-                        matched_in.append(leg_obj)
-
-                matches: list[dict[str, Any]] = []
-                if match_dir == "BOTH_DIRECTIONS":
-                    for ob in matched_out:
-                        ob_d = date.fromisoformat(ob["flight_date"][:10])
-                        for ib in matched_in:
-                            if ib["origin_iata"] != ob["destination_iata"]:
-                                continue
-                            ib_d = date.fromisoformat(ib["flight_date"][:10])
-                            nights = (ib_d - ob_d).days
-                            if min_n <= nights <= max_n:
-                                matches.append(
-                                    {
-                                        "type": "ROUND_TRIP",
-                                        "outbound": ob,
-                                        "inbound": ib,
-                                        "nights": nights,
-                                        "seat_tier": "2+" if (ob["seat_tier"] == "2+" and ib["seat_tier"] == "2+") else "1",
-                                        "requires_two_plus_verification": bool(
-                                            ob["requires_two_plus_verification"] or ib["requires_two_plus_verification"]
-                                        ),
-                                    }
-                                )
-                                if len(matches) >= 6:
-                                    break
-                        if len(matches) >= 6:
-                            break
-                elif match_dir == "OUTBOUND_ONLY":
-                    for ob in matched_out[:6]:
-                        matches.append(
-                            {
-                                "type": "ONE_WAY",
-                                "leg": ob,
-                                "seat_tier": ob["seat_tier"],
-                                "requires_two_plus_verification": ob["requires_two_plus_verification"],
-                            }
-                        )
-                else:  # ANY_DIRECTION
-                    for leg in (matched_out + matched_in)[:6]:
-                        matches.append(
-                            {
-                                "type": "ONE_WAY",
-                                "leg": leg,
-                                "seat_tier": leg["seat_tier"],
-                                "requires_two_plus_verification": leg["requires_two_plus_verification"],
-                            }
-                        )
-
-                if not matches:
+                if not live_matches or not match_fp:
+                    if prev_status == "TRIGGERED":
+                        cleared_count += 1
                     continue
 
-                # Deterministic fingerprint
-                fp_tokens: list[str] = []
-                for m in matches[:6]:
-                    if m["type"] == "ROUND_TRIP":
-                        fp_tokens.append(
-                            f"RT:{m['outbound']['flight_id']}:{m['outbound']['seat_tier']}|{m['inbound']['flight_id']}:{m['inbound']['seat_tier']}"
-                        )
-                    else:
-                        fp_tokens.append(f"OW:{m['leg']['flight_id']}:{m['leg']['seat_tier']}")
-                match_fp = _sha256_hex("|".join(sorted(fp_tokens)))
+                triggered_count += 1
 
-                if str(alert_meta.get("last_matched_fingerprint") or "") == match_fp:
+                # Phase B: Optional Non-Blocking Email Delivery
+                if int(synced_row.get("notify_email", 1) or 0) == 0:
+                    skipped_in_app_only += 1
                     continue
 
-                # Cooldown check with Upgrade Override
+                # Dedup against alert_deliveries (already delivered for this exact match fingerprint)
+                already_sent = conn.execute(
+                    """
+                    SELECT 1 FROM alert_deliveries
+                    WHERE alert_id = ? AND match_fingerprint = ?
+                      AND delivery_status IN ('SENT', 'TEST_OUTBOX')
+                    LIMIT 1
+                    """,
+                    (aid, match_fp),
+                ).fetchone()
+                if already_sent is not None:
+                    continue
+
+                # Enforce FAILED_SMTP retry cap (retry_count < 2: initial=0, retry1=1, retry2=2 -> stop)
+                fail_row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS fail_cnt, COALESCE(MAX(retry_count), -1) AS max_rc
+                    FROM alert_deliveries
+                    WHERE alert_id = ? AND match_fingerprint = ? AND delivery_status = 'FAILED_SMTP'
+                    """,
+                    (aid, match_fp),
+                ).fetchone()
+                fail_cnt = int(fail_row["fail_cnt"] or 0) if fail_row is not None else 0
+                max_rc = int(fail_row["max_rc"]) if fail_row is not None else -1
+                if fail_cnt > 0 and (max_rc >= 2 or fail_cnt >= 3):
+                    continue
+                next_retry_count = (max_rc + 1) if fail_cnt > 0 else 0
+
+                # Compact audit payload (without heavyweight nested proposal dict)
+                audit_matches = [
+                    {k: v for k, v in m.items() if k != "proposal"} for m in live_matches
+                ]
+
+                # Cooldown check with Upgrade Override (ONE_WAY -> ROUND_TRIP or 1 -> 2+)
                 in_cooldown = False
-                last_notified = alert_meta.get("last_notified_at")
+                last_notified = synced_row.get("last_notified_at")
                 if last_notified:
                     try:
                         ln_dt = datetime.fromisoformat(str(last_notified).replace("Z", "+00:00"))
-                        cd_h = int(alert_meta.get("cooldown_hours") or 24)
+                        cd_h = int(synced_row.get("cooldown_hours") or 24)
                         if (now_dt - ln_dt) < timedelta(hours=cd_h):
                             in_cooldown = True
                     except ValueError:
                         in_cooldown = False
 
                 if in_cooldown:
-                    # Check previous delivery for upgrade override (BOTH_DIRECTIONS or 1 -> 2+)
                     prev_deliv = conn.execute(
                         """
                         SELECT matched_flights_json FROM alert_deliveries
@@ -1320,10 +2828,13 @@ class AlertService:
                     if prev_deliv is not None:
                         try:
                             prev_matches = json.loads(str(prev_deliv["matched_flights_json"] or "[]"))
-                            prev_had_rt = any(pm.get("type") == "ROUND_TRIP" for pm in prev_matches)
-                            curr_has_rt = any(cm.get("type") == "ROUND_TRIP" for cm in matches)
+                            prev_had_rt = any(
+                                (pm.get("match_type") or pm.get("type")) == "ROUND_TRIP"
+                                for pm in prev_matches
+                            )
+                            curr_has_rt = any(cm.get("match_type") == "ROUND_TRIP" for cm in live_matches)
                             prev_had_two_plus = any(pm.get("seat_tier") == "2+" for pm in prev_matches)
-                            curr_has_two_plus = any(cm.get("seat_tier") == "2+" for cm in matches)
+                            curr_has_two_plus = any(cm.get("seat_tier") == "2+" for cm in live_matches)
                             if (curr_has_rt and not prev_had_rt) or (curr_has_two_plus and not prev_had_two_plus):
                                 is_upgrade = True
                         except Exception:
@@ -1337,14 +2848,21 @@ class AlertService:
                                 delivery_status, retry_count, sent_at
                             ) VALUES (?, ?, ?, ?, ?, 'SKIPPED_COOLDOWN', 0, ?)
                             """,
-                            (str(uuid.uuid4()), aid, str(alert_meta["user_id"]), match_fp, json.dumps(matches, ensure_ascii=False), now_iso),
+                            (
+                                str(uuid.uuid4()),
+                                aid,
+                                str(synced_row["user_id"]),
+                                match_fp,
+                                json.dumps(audit_matches, ensure_ascii=False),
+                                now_iso,
+                            ),
                         )
                         continue
 
                 # Re-verify user consent immediately prior to dispatch
                 fresh_user = conn.execute(
                     "SELECT notifications_enabled, email_verified, notification_email, email, notification_preferences_json FROM users WHERE id = ?",
-                    (str(alert_meta["user_id"]),),
+                    (str(synced_row["user_id"]),),
                 ).fetchone()
                 if (
                     fresh_user is None
@@ -1359,7 +2877,14 @@ class AlertService:
                             delivery_status, retry_count, sent_at
                         ) VALUES (?, ?, ?, ?, ?, 'SKIPPED_OPT_OUT', 0, ?)
                         """,
-                        (str(uuid.uuid4()), aid, str(alert_meta["user_id"]), match_fp, json.dumps(matches, ensure_ascii=False), now_iso),
+                        (
+                            str(uuid.uuid4()),
+                            aid,
+                            str(synced_row["user_id"]),
+                            match_fp,
+                            json.dumps(audit_matches, ensure_ascii=False),
+                            now_iso,
+                        ),
                     )
                     continue
 
@@ -1372,16 +2897,22 @@ class AlertService:
                 except Exception:
                     pass
 
-                # Generate/rotate fresh unsubscribe token per alert email if needed or use provided test token
-                raw_unsub = (override_unsubscribe_tokens or {}).get(aid) or secrets.token_urlsafe(32)
-                conn.execute(
-                    "UPDATE saved_alerts SET unsubscribe_token_sha256 = ? WHERE id = ?",
-                    (_sha256_hex(raw_unsub), aid),
-                )
+                # Stable HMAC RFC 8058 unsubscribe token (NEVER rotates across repeat emails!)
+                if override_unsubscribe_tokens and aid in override_unsubscribe_tokens:
+                    raw_unsub = str(override_unsubscribe_tokens[aid])
+                else:
+                    raw_unsub = self._derive_unsubscribe_token(aid, str(synced_row["user_id"]))
+                expected_hash = _sha256_hex(raw_unsub)
+                if str(synced_row.get("unsubscribe_token_sha256") or "") != expected_hash:
+                    conn.execute(
+                        "UPDATE saved_alerts SET unsubscribe_token_sha256 = ? WHERE id = ?",
+                        (expected_hash, aid),
+                    )
+
                 unsub_url = f"{base_url.rstrip('/')}/api/v1/alerts/unsubscribe/{raw_unsub}"
                 subject, plain_body, html_body = self._compose_alert_email(
-                    alert_row=alert_meta,
-                    matches=matches,
+                    alert_row=synced_row,
+                    matches=live_matches,
                     base_url=base_url,
                     unsubscribe_url=unsub_url,
                     locale=locale,
@@ -1401,7 +2932,7 @@ class AlertService:
                         outbox_meta={
                             "kind": "bonus_seat_alert",
                             "alert_id": aid,
-                            "user_id": str(alert_meta["user_id"]),
+                            "user_id": str(synced_row["user_id"]),
                             "unsubscribe_url": unsub_url,
                             "unsubscribe_token": raw_unsub,
                             "locale": locale,
@@ -1415,30 +2946,42 @@ class AlertService:
                             delivery_status, retry_count, sent_at
                         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
                         """,
-                        (str(uuid.uuid4()), aid, str(alert_meta["user_id"]), match_fp, json.dumps(matches, ensure_ascii=False), deliv_status, now_iso),
+                        (
+                            str(uuid.uuid4()),
+                            aid,
+                            str(synced_row["user_id"]),
+                            match_fp,
+                            json.dumps(audit_matches, ensure_ascii=False),
+                            deliv_status,
+                            now_iso,
+                        ),
                     )
                     conn.execute(
                         """
                         UPDATE saved_alerts
-                        SET last_matched_fingerprint = ?,
-                            last_notified_at = ?,
+                        SET last_notified_at = ?,
                             notification_count = notification_count + 1,
                             updated_at = ?
                         WHERE id = ?
                         """,
-                        (match_fp, now_iso, now_iso, aid),
+                        (now_iso, now_iso, aid),
                     )
                     sent_count += 1
                     if self.analytics_service is not None:
-                        dests = json.loads(str(alert_meta.get("destination_iatas_json") or "[]"))
-                        self.analytics_service.record_event(
-                            event_type="alert_triggered",
-                            user_id=str(alert_meta["user_id"]),
-                            is_authenticated=True,
-                            destination_iata=dests[0] if dests else None,
-                            holiday_code=alert_meta.get("holiday_code"),
-                            travel_month=str(alert_meta.get("window_start_date") or "")[:7],
-                            metadata={"delivery_status": deliv_status, "matches_count": len(matches)},
+                        dests = json.loads(str(synced_row.get("destination_iatas_json") or "[]"))
+                        pending_analytics_events.append(
+                            {
+                                "event_type": "alert_triggered",
+                                "user_id": str(synced_row["user_id"]),
+                                "is_authenticated": True,
+                                "destination_iata": dests[0] if dests else None,
+                                "holiday_code": synced_row.get("holiday_code"),
+                                "travel_month": str(synced_row.get("window_start_date") or "")[:7],
+                                "metadata": {
+                                    "delivery_status": deliv_status,
+                                    "matches_count": len(live_matches),
+                                },
+                            }
                         )
                 except ShareEmailError as se:
                     failed_smtp += 1
@@ -1447,18 +2990,34 @@ class AlertService:
                         INSERT INTO alert_deliveries (
                             id, alert_id, user_id, match_fingerprint, matched_flights_json,
                             delivery_status, retry_count, error_code, sent_at
-                        ) VALUES (?, ?, ?, ?, ?, 'FAILED_SMTP', 0, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, 'FAILED_SMTP', ?, ?, ?)
                         """,
-                        (str(uuid.uuid4()), aid, str(alert_meta["user_id"]), match_fp, json.dumps(matches, ensure_ascii=False), se.error_code[:64], now_iso),
+                        (
+                            str(uuid.uuid4()),
+                            aid,
+                            str(synced_row["user_id"]),
+                            match_fp,
+                            json.dumps(audit_matches, ensure_ascii=False),
+                            next_retry_count,
+                            se.error_code[:64],
+                            now_iso,
+                        ),
                     )
+
+        if self.analytics_service is not None and pending_analytics_events:
+            for ev_payload in pending_analytics_events:
+                self.analytics_service.record_event(**ev_payload)
 
         return {
             "status": "ok",
             "checked_alerts": checked_count,
             "expired_alerts": expired_count,
+            "triggered_alerts": triggered_count,
+            "cleared_alerts": cleared_count,
             "sent_alerts": sent_count,
             "skipped_cooldown": skipped_cooldown,
             "skipped_opt_out": skipped_opt_out,
+            "skipped_in_app_only": skipped_in_app_only,
             "failed_smtp": failed_smtp,
             "evaluated_at": now_iso,
         }
@@ -1493,6 +3052,7 @@ class AlertEvaluatorWorker:
         touched_destinations: Optional[list[str]] = None,
         min_date: Optional[str] = None,
         max_date: Optional[str] = None,
+        base_url: Optional[str] = None,
     ) -> None:
         if not self._started:
             return
@@ -1502,6 +3062,7 @@ class AlertEvaluatorWorker:
                     "touched_destinations": list(touched_destinations or []),
                     "min_date": min_date,
                     "max_date": max_date,
+                    "base_url": base_url,
                 }
             )
         except queue.Full:
@@ -1527,7 +3088,7 @@ class AlertEvaluatorWorker:
                     touched_destinations=item.get("touched_destinations"),
                     min_date=item.get("min_date"),
                     max_date=item.get("max_date"),
-                    base_url=self.base_url,
+                    base_url=item.get("base_url") or self.base_url,
                 )
             except Exception:
                 pass

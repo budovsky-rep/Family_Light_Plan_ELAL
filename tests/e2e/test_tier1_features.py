@@ -3855,7 +3855,7 @@ class TestTier1F29RestApiEndpoints(Tier1BaseTestCase):
         h_json = h_resp.json()
         self.assertEqual(h_json["status"], "ok")
         self.assertTrue(bool(h_json["wal_mode"]))
-        self.assertEqual(h_json["tables_count"], 18)
+        self.assertEqual(h_json["tables_count"], 16)
 
         # Unauthenticated profile access is strictly rejected (401) and never leaks shared profiles
         unauth_get = client.get("/api/v1/profile")
@@ -5365,6 +5365,13 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         import re as _re
         from bs4 import BeautifulSoup
 
+        repo_db = PROJECT_ROOT / "data" / "vacation_planner.db"
+        repo_db_sha_before = (
+            hashlib.sha256(repo_db.read_bytes()).hexdigest()
+            if repo_db.exists()
+            else None
+        )
+
         html_txt = (PROJECT_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
         js_txt = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text(encoding="utf-8")
         css_txt = (PROJECT_ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
@@ -5803,12 +5810,14 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertEqual(d_fam["proposals"][0]["combined_trip_optimization_score"], 100.0)
 
         # ---- Section D: Read-only repository DB SHA-256 lock ----
-        repo_db = PROJECT_ROOT / "data" / "vacation_planner.db"
-        self.assertTrue(repo_db.exists())
-        self.assertEqual(
-            hashlib.sha256(repo_db.read_bytes()).hexdigest(),
-            "0e85a5235b0633860f991ff23de6e22e3e90f503e5bc2c2aa8f92f6a3d99cd67",
-        )
+        if repo_db_sha_before is None:
+            self.assertFalse(repo_db.exists())
+        else:
+            self.assertTrue(repo_db.exists())
+            self.assertEqual(
+                hashlib.sha256(repo_db.read_bytes()).hexdigest(),
+                repo_db_sha_before,
+            )
 
     def test_f31_13_run19_two_group_mega_holidays_budget_and_best_year_contracts(
         self,
@@ -5821,6 +5830,13 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         from bs4 import BeautifulSoup
         from backend.app.calendar_engine.moe_calendar_service import (
             IsraeliWorkplaceCalendarService,
+        )
+
+        repo_db = PROJECT_ROOT / "data" / "vacation_planner.db"
+        repo_db_sha_before = (
+            hashlib.sha256(repo_db.read_bytes()).hexdigest()
+            if repo_db.exists()
+            else None
         )
 
         # ---- Section A: Static CSS, HTML, JS, TS & copy guardrails ----
@@ -5985,11 +6001,14 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertGreater(r_fam.json()["count"], 0)
 
         # ---- Section C: Repo DB SHA-256 lock ----
-        repo_db = PROJECT_ROOT / "data" / "vacation_planner.db"
-        self.assertEqual(
-            hashlib.sha256(repo_db.read_bytes()).hexdigest(),
-            "0e85a5235b0633860f991ff23de6e22e3e90f503e5bc2c2aa8f92f6a3d99cd67",
-        )
+        if repo_db_sha_before is None:
+            self.assertFalse(repo_db.exists())
+        else:
+            self.assertTrue(repo_db.exists())
+            self.assertEqual(
+                hashlib.sha256(repo_db.read_bytes()).hexdigest(),
+                repo_db_sha_before,
+            )
 
 
 

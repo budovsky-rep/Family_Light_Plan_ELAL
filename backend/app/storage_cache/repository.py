@@ -192,10 +192,8 @@ class SQLiteRepository:
                 "daily_visitor_salts",
                 "usage_events",
                 "saved_proposals",
-                "proposal_share_links",
                 "saved_alerts",
                 "alert_deliveries",
-                "bonus_inventory_snapshots",
             }
             existing_indexes = {
                 str(r["name"])
@@ -216,14 +214,10 @@ class SQLiteRepository:
                 "idx_usage_events_user_id",
                 "idx_saved_proposals_user_active",
                 "idx_saved_proposals_dest_dates",
-                "idx_share_links_user",
-                "idx_share_links_expires",
                 "idx_saved_alerts_user_status",
                 "idx_saved_alerts_active_window",
                 "idx_alert_deliveries_alert_time",
                 "idx_alert_deliveries_retry",
-                "idx_inventory_snap_month_dest",
-                "idx_inventory_snap_date",
             }
             if not expected_tables.issubset(existing_tables) or not expected_indexes.issubset(
                 existing_indexes
@@ -488,6 +482,150 @@ class SQLiteRepository:
                     conn.execute(
                         f"ALTER TABLE vacation_option_proposals DROP COLUMN {legacy_p_col}"
                     )
+
+            # M1 Insights rollback: drop removed bonus_inventory_snapshots table (and its indexes)
+            conn.execute("DROP TABLE IF EXISTS bonus_inventory_snapshots;")
+
+            # M3 R2: drop removed proposal_share_links table (and its indexes)
+            conn.execute("DROP TABLE IF EXISTS proposal_share_links;")
+
+            # M1 additive columns on saved_proposals (for R2 live full-card rehydration)
+            sp_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(saved_proposals)").fetchall()
+            }
+            for col_name, col_ddl in (
+                ("return_origin_iata", "TEXT NOT NULL DEFAULT ''"),
+                ("outbound_bonus_id", "TEXT"),
+                ("inbound_bonus_id", "TEXT"),
+                ("saved_min_points_per_bonus_ticket", "INTEGER"),
+                ("saved_outbound_seats", "INTEGER"),
+                ("saved_inbound_seats", "INTEGER"),
+            ):
+                if col_name not in sp_cols:
+                    conn.execute(
+                        f"ALTER TABLE saved_proposals ADD COLUMN {col_name} {col_ddl}"
+                    )
+
+            # M3 idempotent table-rebuild migration: widen saved_proposals.live_availability_status CHECK
+            # to include 'PARTIAL_AVAILABLE' and 'UNAVAILABLE' on pre-M3 databases.
+            sp_master_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'saved_proposals'"
+            ).fetchone()
+            sp_sql = str(sp_master_row["sql"] or "") if sp_master_row is not None else ""
+            if sp_sql and ("PARTIAL_AVAILABLE" not in sp_sql or "UNAVAILABLE" not in sp_sql):
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.executescript(
+                    """
+                    DROP TABLE IF EXISTS saved_proposals__m3_mig;
+                    CREATE TABLE saved_proposals__m3_mig (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        proposal_fingerprint TEXT NOT NULL,
+                        source_proposal_id TEXT,
+                        origin_iata TEXT NOT NULL DEFAULT 'TLV',
+                        destination_iata TEXT NOT NULL,
+                        destination_city_he TEXT NOT NULL,
+                        destination_city_en TEXT NOT NULL,
+                        departure_date TEXT NOT NULL,
+                        return_date TEXT NOT NULL,
+                        trip_nights INTEGER NOT NULL CHECK (trip_nights >= 1),
+                        holiday_code TEXT,
+                        outbound_flight_number TEXT,
+                        inbound_flight_number TEXT,
+                        primary_cabin TEXT NOT NULL DEFAULT 'ECONOMY' CHECK (primary_cabin IN ('ECONOMY', 'PREMIUM', 'BUSINESS')),
+                        bonus_direction_coverage TEXT NOT NULL DEFAULT 'BOTH_DIRECTIONS' CHECK (bonus_direction_coverage IN (
+                            'BOTH_DIRECTIONS', 'OUTBOUND_ONLY', 'INBOUND_ONLY', 'NONE'
+                        )),
+                        seated_passengers_count INTEGER NOT NULL DEFAULT 2 CHECK (seated_passengers_count BETWEEN 1 AND 12),
+                        min_points_per_ticket INTEGER NOT NULL DEFAULT 0 CHECK (min_points_per_ticket >= 0),
+                        total_matmid_points INTEGER NOT NULL DEFAULT 0 CHECK (total_matmid_points >= 0),
+                        workdays_off_required REAL,
+                        combined_trip_optimization_score REAL NOT NULL DEFAULT 0.0 CHECK (combined_trip_optimization_score BETWEEN 0.0 AND 100.0),
+                        user_note TEXT NOT NULL DEFAULT '' CHECK (length(user_note) <= 300),
+                        proposal_snapshot_json TEXT NOT NULL,
+                        live_availability_status TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (live_availability_status IN (
+                            'AVAILABLE', 'PARTIAL_AVAILABLE', 'LOW_SEATS', 'SOLD_OUT', 'DATE_PASSED', 'UNAVAILABLE', 'UNKNOWN'
+                        )),
+                        live_outbound_seats INTEGER CHECK (live_outbound_seats IS NULL OR live_outbound_seats BETWEEN 0 AND 9),
+                        live_inbound_seats INTEGER CHECK (live_inbound_seats IS NULL OR live_inbound_seats BETWEEN 0 AND 9),
+                        last_rechecked_at TEXT,
+                        is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+                        return_origin_iata TEXT NOT NULL DEFAULT '',
+                        outbound_bonus_id TEXT,
+                        inbound_bonus_id TEXT,
+                        saved_min_points_per_bonus_ticket INTEGER,
+                        saved_outbound_seats INTEGER,
+                        saved_inbound_seats INTEGER,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                        UNIQUE(user_id, proposal_fingerprint)
+                    );
+                    INSERT INTO saved_proposals__m3_mig (
+                        id, user_id, proposal_fingerprint, source_proposal_id,
+                        origin_iata, destination_iata, destination_city_he, destination_city_en,
+                        departure_date, return_date, trip_nights, holiday_code,
+                        outbound_flight_number, inbound_flight_number, primary_cabin,
+                        bonus_direction_coverage, seated_passengers_count, min_points_per_ticket,
+                        total_matmid_points, workdays_off_required, combined_trip_optimization_score,
+                        user_note, proposal_snapshot_json, live_availability_status,
+                        live_outbound_seats, live_inbound_seats, last_rechecked_at, is_archived,
+                        return_origin_iata, outbound_bonus_id, inbound_bonus_id,
+                        saved_min_points_per_bonus_ticket, saved_outbound_seats, saved_inbound_seats,
+                        created_at, updated_at
+                    )
+                    SELECT
+                        id, user_id, proposal_fingerprint, source_proposal_id,
+                        origin_iata, destination_iata, destination_city_he, destination_city_en,
+                        departure_date, return_date, trip_nights, holiday_code,
+                        outbound_flight_number, inbound_flight_number, primary_cabin,
+                        bonus_direction_coverage, seated_passengers_count, min_points_per_ticket,
+                        total_matmid_points, workdays_off_required, combined_trip_optimization_score,
+                        user_note, proposal_snapshot_json, live_availability_status,
+                        live_outbound_seats, live_inbound_seats, last_rechecked_at, is_archived,
+                        return_origin_iata, outbound_bonus_id, inbound_bonus_id,
+                        saved_min_points_per_bonus_ticket, saved_outbound_seats, saved_inbound_seats,
+                        created_at, updated_at
+                    FROM saved_proposals;
+                    DROP TABLE saved_proposals;
+                    ALTER TABLE saved_proposals__m3_mig RENAME TO saved_proposals;
+                    CREATE INDEX IF NOT EXISTS idx_saved_proposals_user_active ON saved_proposals(user_id, is_archived, updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_saved_proposals_dest_dates ON saved_proposals(destination_iata, departure_date, return_date);
+                    """
+                )
+                conn.execute("PRAGMA foreign_keys = ON;")
+
+            # M1 additive columns on saved_alerts (for R3 Bonus-Seat Hunter)
+            sa_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(saved_alerts)").fetchall()
+            }
+            for col_name, col_ddl in (
+                ("notify_email", "INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1))"),
+                ("last_seen_match_fingerprint", "TEXT"),
+                ("live_matches_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_matched_at", "TEXT"),
+            ):
+                if col_name not in sa_cols:
+                    conn.execute(
+                        f"ALTER TABLE saved_alerts ADD COLUMN {col_name} {col_ddl}"
+                    )
+
+            # M4 idempotent partial-index migration: idx_saved_alerts_active_window must cover ACTIVE and TRIGGERED
+            sa_idx_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_saved_alerts_active_window'"
+            ).fetchone()
+            sa_idx_sql = str(sa_idx_row["sql"] or "") if sa_idx_row is not None else ""
+            if "TRIGGERED" not in sa_idx_sql.upper():
+                conn.execute("DROP INDEX IF EXISTS idx_saved_alerts_active_window;")
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_saved_alerts_active_window
+                        ON saved_alerts(status, window_start_date, window_end_date)
+                        WHERE status IN ('ACTIVE', 'TRIGGERED');
+                    """
+                )
 
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA foreign_keys = ON;")
@@ -1143,7 +1281,6 @@ class SQLiteRepository:
                 delete_ids: list[str] = []
                 updates: list[tuple[int, int, int, int, int, int, str]] = []
                 touched_ids: list[str] = []
-                sold_out_buckets: dict[tuple[str, str], int] = {}
 
                 for r in rows:
                     rid = str(r["id"])
@@ -1157,36 +1294,11 @@ class SQLiteRepository:
                     b_seats = 0 if "I" in cabins else prev_b
                     b_two = 0 if "I" in cabins else int(r["business_seats_is_two_plus"] or 0)
 
-                    had_seats = (prev_e + prev_p + prev_b) > 0
-                    lost_seats = (e_seats < prev_e) or (p_seats < prev_p) or (b_seats < prev_b)
-                    if had_seats and lost_seats and str(r["direction"] or "").upper() == "OUTBOUND":
-                        dest_code = str(r["destination_iata"] or "").strip().upper()
-                        t_month = str(r["flight_date"] or "")[:7]
-                        if dest_code and len(t_month) == 7:
-                            key = (dest_code, t_month)
-                            sold_out_buckets[key] = sold_out_buckets.get(key, 0) + 1
-
                     touched_ids.append(rid)
                     if e_seats <= 0 and p_seats <= 0 and b_seats <= 0:
                         delete_ids.append(rid)
                     else:
                         updates.append((e_seats, e_two, p_seats, p_two, b_seats, b_two, rid))
-
-                # Record sold-out depletion velocity into bonus_inventory_snapshots (M6d)
-                if sold_out_buckets:
-                    snap_today = _now_iso()[:10]
-                    for (dest_code, t_month), inc_cnt in sold_out_buckets.items():
-                        conn.execute(
-                            """
-                            INSERT INTO bonus_inventory_snapshots (
-                                snapshot_date, destination_iata, travel_month, holiday_code,
-                                sold_out_events_count, created_at
-                            ) VALUES (?, ?, ?, '', ?, ?)
-                            ON CONFLICT(snapshot_date, destination_iata, travel_month, holiday_code)
-                            DO UPDATE SET sold_out_events_count = sold_out_events_count + excluded.sold_out_events_count
-                            """,
-                            (snap_today, dest_code, t_month, inc_cnt, _now_iso()),
-                        )
 
                 # Remove any cached itineraries/proposals referencing modified/sold-out bonus rows
                 for chunk_start in range(0, len(touched_ids), 400):

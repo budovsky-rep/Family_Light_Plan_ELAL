@@ -1185,6 +1185,7 @@
   const BOOKING_HANDOFF_INERT_SELECTORS = [
     '#app-header',
     '#dashboard-shell',
+    '#m6-dedicated-view',
     '#site-footer',
     '#mobile-thumb-dock'
   ];
@@ -1192,6 +1193,42 @@
   let bookingHandoffScrollbarPx = 0;
   let sharePlanOpenerEl = null;
   let sharePlanScrollbarPx = 0;
+
+  const proposalRegistry = new Map();
+  function registerProposal(key, proposal) {
+    if (!key || !proposal) return;
+    proposalRegistry.set(String(key), proposal);
+  }
+  function getProposalByKey(key) {
+    return key ? (proposalRegistry.get(String(key)) || null) : null;
+  }
+  function clearProposalRegistryPrefix(prefix) {
+    const p = String(prefix || '');
+    if (!p) return;
+    Array.from(proposalRegistry.keys()).forEach((k) => {
+      if (k.startsWith(p)) proposalRegistry.delete(k);
+    });
+  }
+  function resolveProposalFromTrigger(el) {
+    if (!el) return null;
+    const directKey = el.getAttribute('data-proposal-key');
+    if (directKey && proposalRegistry.has(directKey)) {
+      return proposalRegistry.get(directKey);
+    }
+    const cardEl = typeof el.closest === 'function' ? el.closest('.proposal-card') : null;
+    const cardKey = cardEl ? cardEl.getAttribute('data-proposal-key') : null;
+    if (cardKey && proposalRegistry.has(cardKey)) {
+      return proposalRegistry.get(cardKey);
+    }
+    const idxAttr = el.getAttribute('data-proposal-idx');
+    if (idxAttr !== null && idxAttr !== '') {
+      const idx = Number(idxAttr);
+      if (Number.isInteger(idx) && idx >= 0 && Array.isArray(state.visibleRenderableProposals)) {
+        return state.visibleRenderableProposals[idx] || null;
+      }
+    }
+    return null;
+  }
 
   function isBookingHandoffSuppressed() {
     try {
@@ -2189,8 +2226,22 @@
       cache: 'no-store'
     });
     if (!resp.ok) {
+      let errText = '';
+      try {
+        errText = await resp.text();
+      } catch (_ignore) {
+        errText = '';
+      }
       const err = new Error(`GET ${path} failed (${resp.status})`);
       err.status = resp.status;
+      err.bodyText = errText;
+      if (errText) {
+        try {
+          err.payload = JSON.parse(errText);
+        } catch (_ignore) {
+          // Non-JSON error body
+        }
+      }
       throw err;
     }
     return resp.json();
@@ -2213,6 +2264,13 @@
       const err = new Error(`${method} ${path} failed (${resp.status}): ${errText}`);
       err.status = resp.status;
       err.bodyText = errText;
+      if (errText) {
+        try {
+          err.payload = JSON.parse(errText);
+        } catch (_ignore) {
+          // Non-JSON error body
+        }
+      }
       throw err;
     }
     return resp.json();
@@ -3555,8 +3613,20 @@
     return '';
   }
 
+  function isItineraryBookableOnElAl(it) {
+    if (!it || !it.is_elal_flight) return false;
+    const cov = String(it.bonus_direction_coverage || '').trim().toUpperCase();
+    const hasAnyServerUrl = Boolean(
+      it.elal_google_flights_url ||
+        it.booking_deep_link_url ||
+        it.elal_google_flights_single_adult_url
+    );
+    if (cov === 'NONE' && !hasAnyServerUrl) return false;
+    return true;
+  }
+
   function resolveElAlBookingUrl(it) {
-    if (!it || !it.is_elal_flight) return null;
+    if (!isItineraryBookableOnElAl(it)) return null;
     const serverGfUrl = String(it.elal_google_flights_url || '').trim();
     if (
       serverGfUrl.startsWith('https://www.google.com/travel/flights') &&
@@ -3617,7 +3687,7 @@
   }
 
   function resolveElAlSingleAdultGoogleFlightsUrl(it) {
-    if (!it || !it.is_elal_flight) return null;
+    if (!isItineraryBookableOnElAl(it)) return null;
     const serverSingleUrl = String(it.elal_google_flights_single_adult_url || '').trim();
     if (
       serverSingleUrl.startsWith('https://www.google.com/travel/flights') &&
@@ -3693,7 +3763,7 @@
   }
 
   function resolveElAlDirectionalBookingUrl(it, direction, singleAdultOnly) {
-    if (!it || !it.is_elal_flight) return null;
+    if (!isItineraryBookableOnElAl(it)) return null;
     const orig = String(it.origin_iata || 'TLV').trim().toUpperCase();
     const dest = String(it.destination_iata || '').trim().toUpperCase();
     const retOrig = String(it.return_origin_iata || dest).trim().toUpperCase();
@@ -4013,6 +4083,9 @@
     }
     if (state.isDestPickerOpen) {
       setDestPickerOpen(false);
+    }
+    if (window.FVP_M6 && typeof window.FVP_M6.closeOverlay === 'function') {
+      window.FVP_M6.closeOverlay();
     }
     clearOpenKpiTooltips();
 
@@ -5180,6 +5253,9 @@
     if (state.isDestPickerOpen) {
       setDestPickerOpen(false);
     }
+    if (window.FVP_M6 && typeof window.FVP_M6.closeOverlay === 'function') {
+      window.FVP_M6.closeOverlay();
+    }
     clearOpenKpiTooltips();
 
     const wasOpen = Boolean(state.isSharePlanOpen);
@@ -5870,12 +5946,504 @@
     };
   }
 
+  function renderProposalCardHtml(p, opts) {
+    if (!p || typeof p !== 'object') return '';
+    const options = opts || {};
+    const isHe = state.locale === 'he';
+    const idx = Number.isInteger(options.idx) ? options.idx : 0;
+    const proposalKey = options.proposalKey ? String(options.proposalKey) : '';
+    if (proposalKey) {
+      registerProposal(proposalKey, p);
+    }
+    const keyAttr = proposalKey ? ` data-proposal-key="${escapeHtml(proposalKey)}"` : '';
+    const tipKey = options.idPrefix ? `${String(options.idPrefix)}-${idx}` : `${idx}`;
+    const extraClass = options.extraClass ? ` ${String(options.extraClass).trim()}` : '';
+    const it = p.itinerary || {};
+    const dirInfo = resolveBonusDirectionInfo(it);
+    const wm = p.weather_metrics || null;
+    const wssVal = Number(
+      p.weather_suitability_score ??
+        (wm && wm.overall_weather_suitability_score) ??
+        0
+    );
+
+    const destIcon = DESTINATION_ICONS[it.destination_iata] || '✈️';
+    const cityTitle = isHe ? (it.destination_city_he || it.destination_iata) : (it.destination_city_en || it.destination_city || it.destination_iata);
+
+    const cardProfile = state.lastSearchProfile || state.profile;
+    const hasChildrenInSearch =
+      Array.isArray(p && p.per_child_impact) && p.per_child_impact.length > 0
+        ? true
+        : state.lastSearchProfile
+          ? Array.isArray(state.lastSearchProfile.children) &&
+            state.lastSearchProfile.children.length > 0
+          : Array.isArray(state.profile && state.profile.children) &&
+            state.profile.children.length > 0;
+    const isWorkplaceCard = !hasChildrenInSearch;
+
+    let topStyleChipHtml = '';
+    let stubWeatherHtml = '';
+    if (wm) {
+      const recList = wm.recommended_vacation_types || [];
+      if (recList.length > 0) {
+        topStyleChipHtml = `<span class="weather-badge-tag">${formatVacationTypeBadge(recList[0])}</span>`;
+      }
+      const wIcon = pickCompactWeatherIcon(wm);
+      const highC = Math.round(Number(wm.avg_day_high_c ?? wm.avg_max_temp_c ?? 0));
+      const lowC = Math.round(Number(wm.avg_night_low_c ?? wm.avg_min_temp_c ?? 0));
+      const sunH = Number(wm.sunshine_hours_per_day || 0).toFixed(1);
+      const rainD = Number(
+        wm.estimated_rain_days_in_trip ?? wm.expected_rain_days_in_trip ?? 0
+      ).toFixed(1);
+      const hasSea = wm.sea_water_temp_c !== null && wm.sea_water_temp_c !== undefined;
+      const seaC = hasSea ? Math.round(Number(wm.sea_water_temp_c)) : 0;
+      const seaSpan = hasSea
+        ? `<span class="stub-weather-datum" data-weather-sea="${seaC}">🌊 <span class="num" dir="ltr">${seaC}°C</span></span>`
+        : '';
+      const scoreCls =
+        wssVal >= 75
+          ? 'stub-weather-score stub-weather-score-high'
+          : 'stub-weather-score';
+      const tipIdWeather = `weather-tip-${tipKey}`;
+      const weatherTooltipHtml = renderWeatherTooltipHtml(
+        tipIdWeather,
+        wm,
+        cityTitle,
+        wssVal,
+        isHe,
+        isWorkplaceCard
+      );
+      stubWeatherHtml = `
+                <div class="stub-weather-card" data-weather-compact="true" data-weather-score="${wssVal.toFixed(0)}" tabindex="0" aria-describedby="${tipIdWeather}">
+                  <div class="stub-weather-main">
+                    <span class="stub-weather-temp">
+                      <span aria-hidden="true">${wIcon}</span>
+                      <strong class="num" dir="ltr">${highC}°/${lowC}°C</strong>
+                    </span>
+                    <span class="${scoreCls}">
+                      <span>${isHe ? 'אקלים' : 'Climate'}</span>
+                      <strong class="num" dir="ltr">${wssVal.toFixed(0)}/100</strong>
+                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
+                    </span>
+                  </div>
+                  <div class="stub-weather-meta">
+                    <span class="stub-weather-datum">☀️ <span class="num" dir="ltr">${sunH}h</span></span>
+                    <span class="stub-weather-datum">🌧️ <span class="num" dir="ltr">${rainD}</span> ${isHe ? 'ימי גשם' : 'rain d'}</span>
+                    ${seaSpan}
+                  </div>
+                  ${weatherTooltipHtml}
+                </div>`;
+    }
+
+    const paxInfo = buildHouseholdPassengerSummary(cardProfile, it, isHe);
+    const seatedCount = paxInfo.seatedCount;
+
+    const wpFallback =
+      p &&
+      p.workplace_vacation_days_cost !== undefined &&
+      p.workplace_vacation_days_cost !== null
+        ? {
+            workplace_vacation_days_cost: Number(p.workplace_vacation_days_cost),
+            regular_workdays_count: Number(p.regular_workdays_count ?? 0),
+            chol_hamoed_workdays_count: Number(p.chol_hamoed_workdays_count ?? 0),
+            official_holiday_workdays_saved_count: Number(
+              p.official_holiday_workdays_saved_count ?? 0
+            ),
+            weekend_days_count: Number(p.weekend_days_count ?? 0),
+            holiday_or_weekend_days_count: Number(
+              p.holiday_or_weekend_days_count ??
+                Number(p.official_holiday_workdays_saved_count ?? 0) +
+                  Number(p.weekend_days_count ?? 0)
+            )
+          }
+        : computeTripWorkdaysClient(it.departure_date, it.return_date);
+    const wCost = Number(wpFallback.workplace_vacation_days_cost || 0);
+    const workdaysStr = Number.isInteger(wCost) ? String(wCost) : wCost.toFixed(1);
+
+    const tripDays =
+      p && p.trip_calendar_days !== undefined && p.trip_calendar_days !== null
+        ? Math.max(1, Number(p.trip_calendar_days))
+        : Math.max(1, diffDaysIso(it.departure_date, it.return_date) + 1);
+    const workdaysSaved =
+      p && p.workdays_saved_count !== undefined && p.workdays_saved_count !== null
+        ? Math.max(0, Math.round(Number(p.workdays_saved_count) * 10) / 10)
+        : Math.max(0, Math.round((tripDays - wCost) * 10) / 10);
+    const isZeroWorkday =
+      p && p.is_zero_workday_trip !== undefined && p.is_zero_workday_trip !== null
+        ? Boolean(p.is_zero_workday_trip)
+        : wCost === 0;
+    const effRatioRaw =
+      p && p.workday_efficiency_ratio !== undefined && p.workday_efficiency_ratio !== null
+        ? Number(p.workday_efficiency_ratio)
+        : Math.round((tripDays / Math.max(0.5, wCost)) * 100) / 100;
+    const effRatioDisplay = effRatioRaw.toFixed(1);
+    const effRatioAttr = effRatioRaw.toFixed(2);
+    const savedStr = Number.isInteger(workdaysSaved)
+      ? String(workdaysSaved)
+      : workdaysSaved.toFixed(1);
+
+    const leverageInfo = {
+      isWorkplaceCard,
+      tripDays,
+      workdaysSaved,
+      effRatioDisplay,
+      isZeroWorkday,
+      savedStr
+    };
+
+    const tierCode = p.recommendation_tier || (idx === 0 ? 'RECOMMENDED' : idx < 4 ? 'TOP_CHOICE' : 'ALTERNATIVE');
+    const fbvsVal = p.flight_bonus_value_score ?? p.family_bonus_value_score ?? 0;
+    const hasVal = Number(p.holiday_alignment_score ?? 0).toFixed(1);
+    const schoolMissed = Number(p.total_school_days_missed_across_children || 0);
+    const missedParenText = isHe
+      ? (schoolMissed === 1 ? 'חיסור 1' : `${schoolMissed} חיסורים`)
+      : `${schoolMissed} missed`;
+    const missedParenCls =
+      schoolMissed === 0 ? 'kpi-missed-paren kpi-missed-zero' : 'kpi-missed-paren';
+
+    const kpiInfo = buildKpiExplanations(
+      p,
+      it,
+      dirInfo,
+      seatedCount,
+      hasVal,
+      schoolMissed,
+      fbvsVal,
+      wpFallback,
+      isHe,
+      leverageInfo
+    );
+    const tipIdWork = `kpi-tip-work-${tipKey}`;
+    const workdaysTooltipHtml = renderKpiTooltipHtml(
+      tipIdWork,
+      kpiInfo.workdaysCost.title,
+      kpiInfo.workdaysCost.calc,
+      kpiInfo.workdaysCost.meaning,
+      isHe
+    );
+    const workUnitTxt = isHe
+      ? (wCost === 1 ? 'יום חופש' : 'ימי חופש')
+      : (wCost === 1 ? 'day' : 'days');
+    const effPillCls = isZeroWorkday
+      ? 'kpi-efficiency-pill kpi-efficiency-pill-zero'
+      : 'kpi-efficiency-pill';
+    const effPillText = isZeroWorkday
+      ? (isHe ? '✨ 0 ימי חופש' : '✨ 0 Workdays')
+      : `×${effRatioDisplay}`;
+    const effPillHtml = isWorkplaceCard
+      ? `<span class="${effPillCls}" data-kpi-efficiency="true" data-workday-ratio="${escapeHtml(effRatioAttr)}"${isZeroWorkday ? '' : ' dir="ltr"'}>${escapeHtml(effPillText)}</span>`
+      : '';
+    const savedParenCls =
+      workdaysSaved > 0 ? 'kpi-saved-paren kpi-saved-positive' : 'kpi-saved-paren';
+    const savedParenText =
+      workdaysSaved > 0
+        ? (isHe
+            ? (workdaysSaved === 1 ? 'נחסך יום 1' : `נחסכו ${savedStr} ימים`)
+            : `${savedStr} saved`)
+        : (isHe ? '0 נחסכו' : '0 saved');
+    const savedParenHtml = isWorkplaceCard
+      ? ` <span class="${savedParenCls}" data-workdays-saved="${escapeHtml(savedStr)}">(${escapeHtml(savedParenText)})</span>`
+      : '';
+    const workdaysCellHtml = `
+                  <div class="score-pill kpi-cell" data-kpi="workdays-cost" data-workdays="${escapeHtml(workdaysStr)}" tabindex="0" aria-describedby="${tipIdWork}">
+                    <div class="kpi-cell-head">
+                      <span class="kpi-cell-label">💼 ${isHe ? 'חופשת עבודה' : 'Workdays Off'}</span>
+                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
+                      ${effPillHtml}
+                    </div>
+                    <strong class="kpi-cell-val"><span class="num" dir="ltr">${escapeHtml(workdaysStr)}</span> <span class="kpi-workdays-unit">${escapeHtml(workUnitTxt)}</span>${savedParenHtml}</strong>
+                    ${workdaysTooltipHtml}
+                  </div>`;
+    const pairedVacationAttr = hasChildrenInSearch ? ' data-paired-vacation="true"' : '';
+    let stubKpiGridInnerHtml = workdaysCellHtml;
+    if (hasChildrenInSearch) {
+      const tipIdFit = `kpi-tip-fit-${tipKey}`;
+      const schoolFitTooltipHtml = renderKpiTooltipHtml(
+        tipIdFit,
+        kpiInfo.schoolFit.title,
+        kpiInfo.schoolFit.calc,
+        kpiInfo.schoolFit.meaning,
+        isHe
+      );
+      stubKpiGridInnerHtml += `
+                  <div class="score-pill kpi-cell" data-kpi="school-fit" data-school-missed="${schoolMissed}" tabindex="0" aria-describedby="${tipIdFit}">
+                    <div class="kpi-cell-head">
+                      <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי"ס' : 'School Break Fit'}</span>
+                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
+                    </div>
+                    <strong class="kpi-cell-val"><span class="num" dir="ltr">${hasVal}/100</span> <span class="${missedParenCls}">(${escapeHtml(missedParenText)})</span></strong>
+                    ${schoolFitTooltipHtml}
+                  </div>`;
+    }
+
+    const strategyCode = String(it.fulfillment_strategy || 'FULL_BONUS_SAME_CABIN');
+    const stratBadgeText = resolveCardStrategyBadge(it, dirInfo, isHe);
+    const strategyTagHtml = stratBadgeText
+      ? `<span class="bonus-strategy-tag" title="${escapeHtml(stratBadgeText)}">${escapeHtml(stratBadgeText)}</span>`
+      : '';
+
+    const directionStatementText = formatBonusDirectionStatement(dirInfo.coverage, isHe);
+    const directionBadgeCls =
+      dirInfo.coverage === 'BOTH_DIRECTIONS'
+        ? 'bonus-direction-badge'
+        : 'bonus-direction-badge bonus-direction-badge-partial';
+
+    const effectiveBookable = options.isBookable !== false && dirInfo.coverage !== 'NONE';
+    const elalBookUrl = effectiveBookable ? resolveElAlBookingUrl(it) : null;
+    const outLeg = (it.outbound_legs && it.outbound_legs[0]) || null;
+    const inLeg = (it.inbound_legs && it.inbound_legs[0]) || null;
+    const outboundCouponHtml = renderBonusCouponLane('outbound', dirInfo.outbound, outLeg, isHe);
+    const inboundCouponHtml = renderBonusCouponLane('inbound', dirInfo.inbound, inLeg, isHe);
+
+    const showTwoPlusNote =
+      dirInfo.outbound.twoPlus ||
+      dirInfo.inbound.twoPlus ||
+      Boolean(it.requires_two_plus_seat_verification);
+    const twoPlusTailHtml = isHe
+      ? ' = לפחות 2 מושבי בונוס לפי מחשבון אל על (הזמינות החיה בהזמנה, במיוחד בסאן דור, עלולה להיות נמוכה יותר).'
+      : ' = at least 2 bonus seats per EL AL\'s calculator (live booking inventory, especially on Sun d\'Or, may be lower).';
+    const twoPlusPartyHtml =
+      seatedCount > 2
+        ? (isHe
+            ? ` נדרשים ${escapeHtml(seatedCount)} מושבים — כדאי לבדוק הזמנה של <span class="two-plus-nowrap">2 ועוד 2\u200F.</span>`
+            : ` ${escapeHtml(seatedCount)} seats needed — try booking <span class="two-plus-nowrap">2 and 2.</span>`)
+        : '';
+    const twoPlusNoteHtml = showTwoPlusNote
+      ? `<p class="two-plus-note"><span dir="ltr">2+</span>${twoPlusTailHtml}${twoPlusPartyHtml}</p>`
+      : '';
+
+    const returnOriginLabel =
+      it.return_origin_iata && it.return_origin_iata !== it.destination_iata
+        ? `${it.destination_iata}/${it.return_origin_iata}`
+        : it.destination_iata;
+
+    const rawMinPts = it.min_points_per_bonus_ticket;
+    const minPtsNum =
+      rawMinPts !== null && rawMinPts !== undefined && rawMinPts !== ''
+        ? Math.round(Number(rawMinPts))
+        : NaN;
+    const hasMinPts = Number.isFinite(minPtsNum) && minPtsNum > 0;
+    const rawBasis = String(it.min_points_basis || '').trim().toUpperCase();
+    const minPtsScope =
+      rawBasis === 'ONE_WAY'
+        ? 'one_way'
+        : rawBasis === 'ROUND_TRIP'
+          ? 'round_trip'
+          : dirInfo.coverage === 'BOTH_DIRECTIONS'
+            ? 'round_trip'
+            : 'one_way';
+    const minPtsLabel =
+      minPtsScope === 'round_trip'
+        ? (isHe ? 'נקודות לכרטיס בונוס אחד (הלוך ושוב)' : 'Points for one bonus ticket (round trip)')
+        : (isHe ? 'נקודות לכרטיס בונוס אחד (כיוון אחד)' : 'Points for one bonus ticket (one way)');
+    const minPtsFormatted = hasMinPts ? minPtsNum.toLocaleString('en-US') : '';
+    const minPtsValue = hasMinPts
+      ? (isHe ? `החל מ-${minPtsFormatted}` : `from ${minPtsFormatted}`)
+      : '';
+    const minPointsRowHtml = hasMinPts
+      ? `
+                    <div class="min-points-ticket flight-bonus-points-pill" data-min-points="${minPtsNum}" data-scope="${minPtsScope}">
+                      <span class="flight-points-icon" aria-hidden="true">🎫</span>
+                      <span class="stub-fare-label">${escapeHtml(minPtsLabel)}</span>
+                      <span class="stub-fare-val stub-fare-points">${escapeHtml(minPtsValue)}</span>
+                    </div>`
+      : '';
+
+    const isOpenJawCard = Boolean(
+      it.return_origin_iata &&
+        it.destination_iata &&
+        String(it.return_origin_iata).trim().toUpperCase() !==
+          String(it.destination_iata).trim().toUpperCase()
+    );
+    const outboundBookUrl =
+      effectiveBookable && isOpenJawCard
+        ? resolveElAlDirectionalBookingUrl(it, 'outbound', false)
+        : elalBookUrl;
+    const inboundBookUrl =
+      effectiveBookable && isOpenJawCard
+        ? resolveElAlDirectionalBookingUrl(it, 'inbound', false)
+        : null;
+    const destCodeUpper = String(it.destination_iata || '').trim().toUpperCase();
+    const retOrigCodeUpper = String(it.return_origin_iata || destCodeUpper).trim().toUpperCase();
+    const elalBookBtnHtml =
+      effectiveBookable && isOpenJawCard && outboundBookUrl && inboundBookUrl
+        ? `
+              <div class="btn-elal-book-pair" data-open-jaw-actions="true">
+                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-outbound" href="${escapeHtml(outboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="outbound" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? `הזמנת טיסת הלוך באל על (${it.origin_iata || 'TLV'} → ${destCodeUpper}) ב-Google Flights` : `Book EL AL outbound flight (${it.origin_iata || 'TLV'} → ${destCodeUpper}) on Google Flights`}">
+                  <span>🛫 ${isHe ? 'הלוך' : 'Out'}</span>
+                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(destCodeUpper)}</span>
+                  <span dir="ltr" aria-hidden="true">↗</span>
+                </a>
+                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-inbound" href="${escapeHtml(inboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="inbound" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? `הזמנת טיסת חזור באל על (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'}) ב-Google Flights` : `Book EL AL return flight (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'}) on Google Flights`}">
+                  <span>🛬 ${isHe ? 'חזור' : 'Ret'}</span>
+                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(retOrigCodeUpper)}</span>
+                  <span dir="ltr" aria-hidden="true">↗</span>
+                </a>
+              </div>
+            `
+        : effectiveBookable && elalBookUrl
+          ? `
+              <a class="btn-elal-book" href="${escapeHtml(elalBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? 'פתיחת הטיסה ב-Google Flights לבדיקת זמינות והזמנה באל על' : 'Open the flight on Google Flights to check availability and book with EL AL'}">
+                <span>✈️ ${isHe ? 'להזמנת טיסת אל על' : 'Book EL AL Flight'}</span>
+                <span dir="ltr" aria-hidden="true">↗</span>
+              </a>
+            `
+          : '';
+    const saveBtnHtml =
+      options.showSaveButton === false
+        ? ''
+        : typeof options.saveButtonHtml === 'string'
+          ? options.saveButtonHtml
+          : `<button type="button" class="btn-save-favorite${options.isSaved ? ' is-saved' : ''}" data-proposal-idx="${idx}"${keyAttr} aria-label="${isHe ? 'שמירת חופשה למועדפים' : 'Save trip to shortlist'}"><span class="btn-save-favorite-icon" aria-hidden="true">${options.isSaved ? '♥' : '♡'}</span><span class="btn-save-favorite-label">${options.isSaved ? (isHe ? 'שמור' : 'Saved') : (isHe ? 'שמירה' : 'Save')}</span></button>`;
+    const sharePlanBtnHtml = `
+              <button type="button" class="btn-share-plan" data-share-plan-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="share-plan-modal" aria-label="${isHe ? 'שיתוף תוכנית החופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}" title="${isHe ? 'שתף תוכנית חופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}">
+                <span class="btn-share-plan-icon" aria-hidden="true">📤</span>
+                <span class="btn-share-plan-label">${isHe ? 'שתף' : 'Share'}</span>
+              </button>
+            `;
+    const bookingGuideBtnHtml =
+      effectiveBookable && elalBookUrl
+        ? `
+              <button type="button" class="btn-booking-guide" data-booking-guide-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="booking-handoff-modal" aria-label="${isHe ? 'פתיחת מדריך ההזמנה ופרטי הטיסות' : 'Open booking guide and flight details'}" title="${isHe ? 'פתיחת מדריך ההזמנה ופרטי הטיסות' : 'Open booking guide and flight details'}">
+                <span class="btn-booking-guide-icon" aria-hidden="true">ⓘ</span>
+                <span class="btn-booking-guide-label">${isHe ? 'מדריך הזמנה' : 'Booking guide'}</span>
+              </button>
+            `
+        : '';
+
+    const ctosTitleText = isWorkplaceCard
+      ? (isHe
+          ? 'ציון מיקסום חופשה (יעילות ימי חופש מהעבודה + זמינות בונוס + אקלים)'
+          : 'Trip Maximization Score (Workday Leverage + Award Seats + Climate)')
+      : (isHe ? 'ציון התאמה משוקלל' : 'Overall Optimization Score');
+
+    const mergedHolidaysRaw =
+      isWorkplaceCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
+        ? p.merged_holidays
+        : (isWorkplaceCard && it.departure_date && it.return_date
+            ? detectMergedWorkplaceHolidaysClient(it.departure_date, it.return_date)
+            : []);
+    const mergedStripHtml =
+      isWorkplaceCard && mergedHolidaysRaw.length > 0
+        ? (() => {
+            const isMergedCombo = mergedHolidaysRaw.length >= 2;
+            const spansYkAbroad = mergedHolidaysRaw.some((m) => Boolean(m.is_stay_abroad_holiday));
+            const chipsHtml = mergedHolidaysRaw
+              .map((m) => {
+                const chipLabel = isHe
+                  ? (m.short_name_he || m.name_he || m.code)
+                  : (m.short_name_en || m.name_en || m.code);
+                return `<span class="merged-holiday-chip" data-holiday-code="${escapeHtml(m.code || '')}">${escapeHtml(chipLabel)}</span>`;
+              })
+              .join('<span class="merged-holiday-plus" aria-hidden="true">+</span>');
+            const prefixTxt = isMergedCombo
+              ? (isHe ? '🌉 איחוד חגים:' : '🌉 Merged holidays:')
+              : (isHe ? '🗓️ חג משק:' : '🗓️ Workplace holiday:');
+            const ykPillHtml = spansYkAbroad
+              ? `<span class="merged-yk-pill">${isHe ? '✈️ שהייה בחו״ל בכיפור · חוסך יום חופש' : '✈️ Abroad over Yom Kippur · saves 1 workday'}</span>`
+              : '';
+            return `
+                  <div class="card-merged-holidays-strip ${isMergedCombo ? 'is-mega-combo' : 'is-single-holiday'}" data-merged-holidays="true" data-merged-count="${mergedHolidaysRaw.length}"${spansYkAbroad ? ' data-yom-kippur-abroad="true"' : ''}>
+                    <span class="merged-holidays-label">${escapeHtml(prefixTxt)}</span>
+                    <span class="merged-holidays-chain">${chipsHtml}</span>
+                    ${ykPillHtml}
+                  </div>
+                `;
+          })()
+        : '';
+
+    const topBannerHtml = options.topBannerHtml ? String(options.topBannerHtml) : '';
+    const footerExtraHtml = options.footerExtraHtml ? String(options.footerExtraHtml) : '';
+
+    return `
+          <article class="proposal-card tier-${escapeHtml(tierCode)}${extraClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-proposal-idx="${idx}"${keyAttr}>
+            <div class="proposal-pass-grid">
+              <div class="proposal-pass-main">
+                <div class="proposal-top-bar">
+                  <div class="proposal-dest-header">
+                    <span class="proposal-dest-icon" aria-hidden="true">${destIcon}</span>
+                    <div class="proposal-title-group">
+                      <strong class="proposal-dest-title">${escapeHtml(cityTitle)}</strong>
+                      <span class="proposal-route-pair"><span class="route-pair-origin" dir="ltr">${escapeHtml(it.origin_iata || 'TLV')}</span> <span aria-hidden="true">⇄</span> <span class="route-pair-dest" dir="ltr">${escapeHtml(it.destination_iata)}</span></span>
+                      ${topStyleChipHtml}
+                    </div>
+                    <div class="proposal-header-actions">
+                      ${saveBtnHtml}
+                      ${sharePlanBtnHtml}
+                      ${bookingGuideBtnHtml}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="boarding-route-bar">
+                  <div class="route-endpoint">
+                    <span class="route-iata" dir="ltr">${escapeHtml(it.origin_iata || 'TLV')}</span>
+                    <span class="route-date" dir="ltr">${escapeHtml(it.departure_date)}</span>
+                  </div>
+                  <div class="route-arc-Track">
+                    <span class="route-nights-pill" dir="auto">${escapeHtml(it.trip_nights)} ${isHe ? 'לילות' : 'Nights'}</span>
+                    <div class="route-arc-line">
+                      <span>●</span>
+                      <span class="route-arc-dash"></span>
+                      <span class="route-arc-plane" aria-hidden="true">✈️</span>
+                      <span class="route-arc-dash"></span>
+                      <span>●</span>
+                    </div>
+                  </div>
+                  <div class="route-endpoint route-endpoint-end">
+                    <span class="route-iata" dir="ltr">${escapeHtml(returnOriginLabel)}</span>
+                    <span class="route-date" dir="ltr">${escapeHtml(it.return_date)}</span>
+                  </div>
+                  ${mergedStripHtml}
+                </div>
+
+                <div class="bonus-direction-block">
+                  <div class="bonus-direction-header">
+                    <div class="bonus-direction-status-group">
+                      <span class="${directionBadgeCls}">
+                        <span class="bonus-direction-dot" aria-hidden="true"></span>
+                        <span class="bonus-direction-statement">${escapeHtml(directionStatementText)}</span>
+                      </span>
+                      ${strategyTagHtml}
+                    </div>${minPointsRowHtml}
+                  </div>
+                  <div class="bonus-lanes">
+                    ${outboundCouponHtml}
+                    ${inboundCouponHtml}
+                  </div>
+                  ${twoPlusNoteHtml}
+                </div>
+                ${topBannerHtml}
+              </div>
+
+              <div class="proposal-pass-stub">
+                <div class="stub-score-header">
+                  <div class="stub-ctos-badge" dir="ltr" title="${escapeHtml(ctosTitleText)}">
+                    <span>⭐</span>
+                    <span class="stub-ctos-num">${Number(p.combined_trip_optimization_score || 0).toFixed(1)}</span>
+                    <span class="stub-ctos-max">/100</span>
+                  </div>
+                </div>
+                ${stubWeatherHtml}
+
+                <div class="stub-kpi-grid"${pairedVacationAttr}>${stubKpiGridInnerHtml}
+                </div>
+
+                ${elalBookBtnHtml ? `<div class="stub-actions-stack">${elalBookBtnHtml}</div>` : ''}
+              </div>
+            </div>
+            ${footerExtraHtml}
+          </article>
+        `;
+  }
+
   function renderProposals() {
     const container = document.getElementById('proposals-container');
     if (!container) return;
     const isHe = state.locale === 'he';
     const renderableProposals = getRenderableBonusProposals(state.proposals);
     updateZoneResultsTitle();
+    clearProposalRegistryPrefix('search:');
 
     if (state.validationErrorHe || state.validationErrorEn) {
       const valMsg = isHe
@@ -5965,6 +6533,9 @@
           </div>
         </div>
       `;
+      if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
+        window.FVP_M6.onProposalsRendered();
+      }
       return;
     }
 
@@ -6028,469 +6599,12 @@
     state.visibleRenderableProposals = visibleList;
 
     const cardsHtml = visibleList
-      .map((p, idx) => {
-        const it = p.itinerary || {};
-        const dirInfo = resolveBonusDirectionInfo(it);
-        const wm = p.weather_metrics || null;
-        const wssVal = Number(
-          p.weather_suitability_score ??
-            (wm && wm.overall_weather_suitability_score) ??
-            0
-        );
-
-        const destIcon = DESTINATION_ICONS[it.destination_iata] || '✈️';
-        const cityTitle = isHe ? (it.destination_city_he || it.destination_iata) : (it.destination_city_en || it.destination_iata);
-
-        const cardProfile = state.lastSearchProfile || state.profile;
-        const hasChildrenInSearch = state.lastSearchProfile
-          ? Array.isArray(state.lastSearchProfile.children) &&
-            state.lastSearchProfile.children.length > 0
-          : Array.isArray(p && p.per_child_impact)
-            ? p.per_child_impact.length > 0
-            : Array.isArray(state.profile && state.profile.children) &&
-              state.profile.children.length > 0;
-        const isWorkplaceCard = !hasChildrenInSearch;
-
-        let topStyleChipHtml = '';
-        let stubWeatherHtml = '';
-        if (wm) {
-          const recList = wm.recommended_vacation_types || [];
-          if (recList.length > 0) {
-            topStyleChipHtml = `<span class="weather-badge-tag">${formatVacationTypeBadge(recList[0])}</span>`;
-          }
-          const wIcon = pickCompactWeatherIcon(wm);
-          const highC = Math.round(Number(wm.avg_day_high_c ?? wm.avg_max_temp_c ?? 0));
-          const lowC = Math.round(Number(wm.avg_night_low_c ?? wm.avg_min_temp_c ?? 0));
-          const sunH = Number(wm.sunshine_hours_per_day || 0).toFixed(1);
-          const rainD = Number(
-            wm.estimated_rain_days_in_trip ?? wm.expected_rain_days_in_trip ?? 0
-          ).toFixed(1);
-          const hasSea = wm.sea_water_temp_c !== null && wm.sea_water_temp_c !== undefined;
-          const seaC = hasSea ? Math.round(Number(wm.sea_water_temp_c)) : 0;
-          const seaSpan = hasSea
-            ? `<span class="stub-weather-datum" data-weather-sea="${seaC}">🌊 <span class="num" dir="ltr">${seaC}°C</span></span>`
-            : '';
-          const scoreCls =
-            wssVal >= 75
-              ? 'stub-weather-score stub-weather-score-high'
-              : 'stub-weather-score';
-          const tipIdWeather = `weather-tip-${idx}`;
-          const weatherTooltipHtml = renderWeatherTooltipHtml(
-            tipIdWeather,
-            wm,
-            cityTitle,
-            wssVal,
-            isHe,
-            isWorkplaceCard
-          );
-          stubWeatherHtml = `
-                <div class="stub-weather-card" data-weather-compact="true" data-weather-score="${wssVal.toFixed(0)}" tabindex="0" aria-describedby="${tipIdWeather}">
-                  <div class="stub-weather-main">
-                    <span class="stub-weather-temp">
-                      <span aria-hidden="true">${wIcon}</span>
-                      <strong class="num" dir="ltr">${highC}°/${lowC}°C</strong>
-                    </span>
-                    <span class="${scoreCls}">
-                      <span>${isHe ? 'אקלים' : 'Climate'}</span>
-                      <strong class="num" dir="ltr">${wssVal.toFixed(0)}/100</strong>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
-                    </span>
-                  </div>
-                  <div class="stub-weather-meta">
-                    <span class="stub-weather-datum">☀️ <span class="num" dir="ltr">${sunH}h</span></span>
-                    <span class="stub-weather-datum">🌧️ <span class="num" dir="ltr">${rainD}</span> ${isHe ? 'ימי גשם' : 'rain d'}</span>
-                    ${seaSpan}
-                  </div>
-                  ${weatherTooltipHtml}
-                </div>`;
-        }
-
-        const paxInfo = buildHouseholdPassengerSummary(cardProfile, it, isHe);
-        const seatedCount = paxInfo.seatedCount;
-
-        const wpFallback =
-          p &&
-          p.workplace_vacation_days_cost !== undefined &&
-          p.workplace_vacation_days_cost !== null
-            ? {
-                workplace_vacation_days_cost: Number(p.workplace_vacation_days_cost),
-                regular_workdays_count: Number(p.regular_workdays_count ?? 0),
-                chol_hamoed_workdays_count: Number(p.chol_hamoed_workdays_count ?? 0),
-                official_holiday_workdays_saved_count: Number(
-                  p.official_holiday_workdays_saved_count ?? 0
-                ),
-                weekend_days_count: Number(p.weekend_days_count ?? 0),
-                holiday_or_weekend_days_count: Number(
-                  p.holiday_or_weekend_days_count ??
-                    Number(p.official_holiday_workdays_saved_count ?? 0) +
-                      Number(p.weekend_days_count ?? 0)
-                )
-              }
-            : computeTripWorkdaysClient(it.departure_date, it.return_date);
-        const wCost = Number(wpFallback.workplace_vacation_days_cost || 0);
-        const workdaysStr = Number.isInteger(wCost) ? String(wCost) : wCost.toFixed(1);
-
-        const tripDays =
-          p && p.trip_calendar_days !== undefined && p.trip_calendar_days !== null
-            ? Math.max(1, Number(p.trip_calendar_days))
-            : Math.max(1, diffDaysIso(it.departure_date, it.return_date) + 1);
-        const workdaysSaved =
-          p && p.workdays_saved_count !== undefined && p.workdays_saved_count !== null
-            ? Math.max(0, Math.round(Number(p.workdays_saved_count) * 10) / 10)
-            : Math.max(0, Math.round((tripDays - wCost) * 10) / 10);
-        const isZeroWorkday =
-          p && p.is_zero_workday_trip !== undefined && p.is_zero_workday_trip !== null
-            ? Boolean(p.is_zero_workday_trip)
-            : wCost === 0;
-        const effRatioRaw =
-          p && p.workday_efficiency_ratio !== undefined && p.workday_efficiency_ratio !== null
-            ? Number(p.workday_efficiency_ratio)
-            : Math.round((tripDays / Math.max(0.5, wCost)) * 100) / 100;
-        const effRatioDisplay = effRatioRaw.toFixed(1);
-        const effRatioAttr = effRatioRaw.toFixed(2);
-        const savedStr = Number.isInteger(workdaysSaved)
-          ? String(workdaysSaved)
-          : workdaysSaved.toFixed(1);
-
-        const leverageInfo = {
-          isWorkplaceCard,
-          tripDays,
-          workdaysSaved,
-          effRatioDisplay,
-          isZeroWorkday,
-          savedStr
-        };
-
-        const tierCode = p.recommendation_tier || (idx === 0 ? 'RECOMMENDED' : idx < 4 ? 'TOP_CHOICE' : 'ALTERNATIVE');
-        const fbvsVal = p.flight_bonus_value_score ?? p.family_bonus_value_score ?? 0;
-        const hasVal = Number(p.holiday_alignment_score ?? 0).toFixed(1);
-        const schoolMissed = Number(p.total_school_days_missed_across_children || 0);
-        const missedParenText = isHe
-          ? (schoolMissed === 1 ? 'חיסור 1' : `${schoolMissed} חיסורים`)
-          : `${schoolMissed} missed`;
-        const missedParenCls =
-          schoolMissed === 0 ? 'kpi-missed-paren kpi-missed-zero' : 'kpi-missed-paren';
-
-        const kpiInfo = buildKpiExplanations(
-          p,
-          it,
-          dirInfo,
-          seatedCount,
-          hasVal,
-          schoolMissed,
-          fbvsVal,
-          wpFallback,
-          isHe,
-          leverageInfo
-        );
-        const tipIdWork = `kpi-tip-work-${idx}`;
-        const workdaysTooltipHtml = renderKpiTooltipHtml(
-          tipIdWork,
-          kpiInfo.workdaysCost.title,
-          kpiInfo.workdaysCost.calc,
-          kpiInfo.workdaysCost.meaning,
-          isHe
-        );
-        const workUnitTxt = isHe
-          ? (wCost === 1 ? 'יום חופש' : 'ימי חופש')
-          : (wCost === 1 ? 'day' : 'days');
-        const effPillCls = isZeroWorkday
-          ? 'kpi-efficiency-pill kpi-efficiency-pill-zero'
-          : 'kpi-efficiency-pill';
-        const effPillText = isZeroWorkday
-          ? (isHe ? '✨ 0 ימי חופש' : '✨ 0 Workdays')
-          : `×${effRatioDisplay}`;
-        const effPillHtml = isWorkplaceCard
-          ? `<span class="${effPillCls}" data-kpi-efficiency="true" data-workday-ratio="${escapeHtml(effRatioAttr)}"${isZeroWorkday ? '' : ' dir="ltr"'}>${escapeHtml(effPillText)}</span>`
-          : '';
-        const savedParenCls =
-          workdaysSaved > 0 ? 'kpi-saved-paren kpi-saved-positive' : 'kpi-saved-paren';
-        const savedParenText =
-          workdaysSaved > 0
-            ? (isHe
-                ? (workdaysSaved === 1 ? 'נחסך יום 1' : `נחסכו ${savedStr} ימים`)
-                : `${savedStr} saved`)
-            : (isHe ? '0 נחסכו' : '0 saved');
-        const savedParenHtml = isWorkplaceCard
-          ? ` <span class="${savedParenCls}" data-workdays-saved="${escapeHtml(savedStr)}">(${escapeHtml(savedParenText)})</span>`
-          : '';
-        const workdaysCellHtml = `
-                  <div class="score-pill kpi-cell" data-kpi="workdays-cost" data-workdays="${escapeHtml(workdaysStr)}" tabindex="0" aria-describedby="${tipIdWork}">
-                    <div class="kpi-cell-head">
-                      <span class="kpi-cell-label">💼 ${isHe ? 'חופשת עבודה' : 'Workdays Off'}</span>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
-                      ${effPillHtml}
-                    </div>
-                    <strong class="kpi-cell-val"><span class="num" dir="ltr">${escapeHtml(workdaysStr)}</span> <span class="kpi-workdays-unit">${escapeHtml(workUnitTxt)}</span>${savedParenHtml}</strong>
-                    ${workdaysTooltipHtml}
-                  </div>`;
-        const pairedVacationAttr = hasChildrenInSearch ? ' data-paired-vacation="true"' : '';
-        let stubKpiGridInnerHtml = workdaysCellHtml;
-        if (hasChildrenInSearch) {
-          const tipIdFit = `kpi-tip-fit-${idx}`;
-          const schoolFitTooltipHtml = renderKpiTooltipHtml(
-            tipIdFit,
-            kpiInfo.schoolFit.title,
-            kpiInfo.schoolFit.calc,
-            kpiInfo.schoolFit.meaning,
-            isHe
-          );
-          stubKpiGridInnerHtml += `
-                  <div class="score-pill kpi-cell" data-kpi="school-fit" data-school-missed="${schoolMissed}" tabindex="0" aria-describedby="${tipIdFit}">
-                    <div class="kpi-cell-head">
-                      <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי"ס' : 'School Break Fit'}</span>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
-                    </div>
-                    <strong class="kpi-cell-val"><span class="num" dir="ltr">${hasVal}/100</span> <span class="${missedParenCls}">(${escapeHtml(missedParenText)})</span></strong>
-                    ${schoolFitTooltipHtml}
-                  </div>`;
-        }
-
-        const strategyCode = String(it.fulfillment_strategy || 'FULL_BONUS_SAME_CABIN');
-        const stratBadgeText = resolveCardStrategyBadge(it, dirInfo, isHe);
-        const strategyTagHtml = stratBadgeText
-          ? `<span class="bonus-strategy-tag" title="${escapeHtml(stratBadgeText)}">${escapeHtml(stratBadgeText)}</span>`
-          : '';
-
-        const directionStatementText = formatBonusDirectionStatement(dirInfo.coverage, isHe);
-        const directionBadgeCls =
-          dirInfo.coverage === 'BOTH_DIRECTIONS'
-            ? 'bonus-direction-badge'
-            : 'bonus-direction-badge bonus-direction-badge-partial';
-
-        const elalBookUrl = resolveElAlBookingUrl(it);
-        const outLeg = (it.outbound_legs && it.outbound_legs[0]) || null;
-        const inLeg = (it.inbound_legs && it.inbound_legs[0]) || null;
-        const outboundCouponHtml = renderBonusCouponLane('outbound', dirInfo.outbound, outLeg, isHe);
-        const inboundCouponHtml = renderBonusCouponLane('inbound', dirInfo.inbound, inLeg, isHe);
-
-        const showTwoPlusNote =
-          dirInfo.outbound.twoPlus ||
-          dirInfo.inbound.twoPlus ||
-          Boolean(it.requires_two_plus_seat_verification);
-        const twoPlusTailHtml = isHe
-          ? ' = לפחות 2 מושבי בונוס לפי מחשבון אל על (הזמינות החיה בהזמנה, במיוחד בסאן דור, עלולה להיות נמוכה יותר).'
-          : ' = at least 2 bonus seats per EL AL\'s calculator (live booking inventory, especially on Sun d\'Or, may be lower).';
-        const twoPlusPartyHtml =
-          seatedCount > 2
-            ? (isHe
-                ? ` נדרשים ${escapeHtml(seatedCount)} מושבים — כדאי לבדוק הזמנה של <span class="two-plus-nowrap">2 ועוד 2\u200F.</span>`
-                : ` ${escapeHtml(seatedCount)} seats needed — try booking <span class="two-plus-nowrap">2 and 2.</span>`)
-            : '';
-        const twoPlusNoteHtml = showTwoPlusNote
-          ? `<p class="two-plus-note"><span dir="ltr">2+</span>${twoPlusTailHtml}${twoPlusPartyHtml}</p>`
-          : '';
-
-        const returnOriginLabel =
-          it.return_origin_iata && it.return_origin_iata !== it.destination_iata
-            ? `${it.destination_iata}/${it.return_origin_iata}`
-            : it.destination_iata;
-
-        const rawMinPts = it.min_points_per_bonus_ticket;
-        const minPtsNum =
-          rawMinPts !== null && rawMinPts !== undefined && rawMinPts !== ''
-            ? Math.round(Number(rawMinPts))
-            : NaN;
-        const hasMinPts = Number.isFinite(minPtsNum) && minPtsNum > 0;
-        const rawBasis = String(it.min_points_basis || '').trim().toUpperCase();
-        const minPtsScope =
-          rawBasis === 'ONE_WAY'
-            ? 'one_way'
-            : rawBasis === 'ROUND_TRIP'
-              ? 'round_trip'
-              : dirInfo.coverage === 'BOTH_DIRECTIONS'
-                ? 'round_trip'
-                : 'one_way';
-        const minPtsLabel =
-          minPtsScope === 'round_trip'
-            ? (isHe ? 'נקודות לכרטיס בונוס אחד (הלוך ושוב)' : 'Points for one bonus ticket (round trip)')
-            : (isHe ? 'נקודות לכרטיס בונוס אחד (כיוון אחד)' : 'Points for one bonus ticket (one way)');
-        const minPtsFormatted = hasMinPts ? minPtsNum.toLocaleString('en-US') : '';
-        const minPtsValue = hasMinPts
-          ? (isHe ? `החל מ-${minPtsFormatted}` : `from ${minPtsFormatted}`)
-          : '';
-        const minPointsRowHtml = hasMinPts
-          ? `
-                    <div class="min-points-ticket flight-bonus-points-pill" data-min-points="${minPtsNum}" data-scope="${minPtsScope}">
-                      <span class="flight-points-icon" aria-hidden="true">🎫</span>
-                      <span class="stub-fare-label">${escapeHtml(minPtsLabel)}</span>
-                      <span class="stub-fare-val stub-fare-points">${escapeHtml(minPtsValue)}</span>
-                    </div>`
-          : '';
-
-        const isOpenJawCard = Boolean(
-          it.return_origin_iata &&
-            it.destination_iata &&
-            String(it.return_origin_iata).trim().toUpperCase() !==
-              String(it.destination_iata).trim().toUpperCase()
-        );
-        const outboundBookUrl = isOpenJawCard
-          ? resolveElAlDirectionalBookingUrl(it, 'outbound', false)
-          : elalBookUrl;
-        const inboundBookUrl = isOpenJawCard
-          ? resolveElAlDirectionalBookingUrl(it, 'inbound', false)
-          : null;
-        const destCodeUpper = String(it.destination_iata || '').trim().toUpperCase();
-        const retOrigCodeUpper = String(it.return_origin_iata || destCodeUpper).trim().toUpperCase();
-        const elalBookBtnHtml =
-          isOpenJawCard && outboundBookUrl && inboundBookUrl
-            ? `
-              <div class="btn-elal-book-pair" data-open-jaw-actions="true">
-                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-outbound" href="${escapeHtml(outboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="outbound" data-proposal-idx="${idx}" title="${isHe ? `הזמנת טיסת הלוך באל על (${it.origin_iata || 'TLV'} → ${destCodeUpper}) ב-Google Flights` : `Book EL AL outbound flight (${it.origin_iata || 'TLV'} → ${destCodeUpper}) on Google Flights`}">
-                  <span>🛫 ${isHe ? 'הלוך' : 'Out'}</span>
-                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(destCodeUpper)}</span>
-                  <span dir="ltr" aria-hidden="true">↗</span>
-                </a>
-                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-inbound" href="${escapeHtml(inboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="inbound" data-proposal-idx="${idx}" title="${isHe ? `הזמנת טיסת חזור באל על (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'}) ב-Google Flights` : `Book EL AL return flight (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'}) on Google Flights`}">
-                  <span>🛬 ${isHe ? 'חזור' : 'Ret'}</span>
-                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(retOrigCodeUpper)}</span>
-                  <span dir="ltr" aria-hidden="true">↗</span>
-                </a>
-              </div>
-            `
-            : elalBookUrl
-              ? `
-              <a class="btn-elal-book" href="${escapeHtml(elalBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-proposal-idx="${idx}" title="${isHe ? 'פתיחת הטיסה ב-Google Flights לבדיקת זמינות והזמנה באל על' : 'Open the flight on Google Flights to check availability and book with EL AL'}">
-                <span>✈️ ${isHe ? 'להזמנת טיסת אל על' : 'Book EL AL Flight'}</span>
-                <span dir="ltr" aria-hidden="true">↗</span>
-              </a>
-            `
-              : '';
-        const sharePlanBtnHtml = `
-              <button type="button" class="btn-share-plan" data-share-plan-trigger="true" data-proposal-idx="${idx}" aria-haspopup="dialog" aria-controls="share-plan-modal" aria-label="${isHe ? 'שיתוף תוכנית החופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}" title="${isHe ? 'שתף תוכנית חופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}">
-                <span class="btn-share-plan-icon" aria-hidden="true">📤</span>
-                <span class="btn-share-plan-label">${isHe ? 'שתף' : 'Share'}</span>
-              </button>
-            `;
-        const bookingGuideBtnHtml = elalBookUrl
-          ? `
-              <button type="button" class="btn-booking-guide" data-booking-guide-trigger="true" data-proposal-idx="${idx}" aria-haspopup="dialog" aria-controls="booking-handoff-modal" aria-label="${isHe ? 'פתיחת מדריך ההזמנה ופרטי הטיסות' : 'Open booking guide and flight details'}" title="${isHe ? 'פתיחת מדריך ההזמנה ופרטי הטיסות' : 'Open booking guide and flight details'}">
-                <span class="btn-booking-guide-icon" aria-hidden="true">ⓘ</span>
-                <span class="btn-booking-guide-label">${isHe ? 'מדריך הזמנה' : 'Booking guide'}</span>
-              </button>
-            `
-          : '';
-
-        const ctosTitleText = isWorkplaceCard
-          ? (isHe
-              ? 'ציון מיקסום חופשה (יעילות ימי חופש מהעבודה + זמינות בונוס + אקלים)'
-              : 'Trip Maximization Score (Workday Leverage + Award Seats + Climate)')
-          : (isHe ? 'ציון התאמה משוקלל' : 'Overall Optimization Score');
-
-        const mergedHolidaysRaw =
-          isWorkplaceCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
-            ? p.merged_holidays
-            : (isWorkplaceCard && it.departure_date && it.return_date
-                ? detectMergedWorkplaceHolidaysClient(it.departure_date, it.return_date)
-                : []);
-        const mergedStripHtml =
-          isWorkplaceCard && mergedHolidaysRaw.length > 0
-            ? (() => {
-                const isMergedCombo = mergedHolidaysRaw.length >= 2;
-                const spansYkAbroad = mergedHolidaysRaw.some((m) => Boolean(m.is_stay_abroad_holiday));
-                const chipsHtml = mergedHolidaysRaw
-                  .map((m) => {
-                    const chipLabel = isHe
-                      ? (m.short_name_he || m.name_he || m.code)
-                      : (m.short_name_en || m.name_en || m.code);
-                    return `<span class="merged-holiday-chip" data-holiday-code="${escapeHtml(m.code || '')}">${escapeHtml(chipLabel)}</span>`;
-                  })
-                  .join('<span class="merged-holiday-plus" aria-hidden="true">+</span>');
-                const prefixTxt = isMergedCombo
-                  ? (isHe ? '🌉 איחוד חגים:' : '🌉 Merged holidays:')
-                  : (isHe ? '🗓️ חג משק:' : '🗓️ Workplace holiday:');
-                const ykPillHtml = spansYkAbroad
-                  ? `<span class="merged-yk-pill">${isHe ? '✈️ שהייה בחו״ל בכיפור · חוסך יום חופש' : '✈️ Abroad over Yom Kippur · saves 1 workday'}</span>`
-                  : '';
-                return `
-                  <div class="card-merged-holidays-strip ${isMergedCombo ? 'is-mega-combo' : 'is-single-holiday'}" data-merged-holidays="true" data-merged-count="${mergedHolidaysRaw.length}"${spansYkAbroad ? ' data-yom-kippur-abroad="true"' : ''}>
-                    <span class="merged-holidays-label">${escapeHtml(prefixTxt)}</span>
-                    <span class="merged-holidays-chain">${chipsHtml}</span>
-                    ${ykPillHtml}
-                  </div>
-                `;
-              })()
-            : '';
-
-        return `
-          <article class="proposal-card tier-${escapeHtml(tierCode)}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-proposal-idx="${idx}">
-            <div class="proposal-pass-grid">
-              <div class="proposal-pass-main">
-                <div class="proposal-top-bar">
-                  <div class="proposal-dest-header">
-                    <span class="proposal-dest-icon" aria-hidden="true">${destIcon}</span>
-                    <div class="proposal-title-group">
-                      <strong class="proposal-dest-title">${escapeHtml(cityTitle)}</strong>
-                      <span class="proposal-route-pair"><span class="route-pair-origin" dir="ltr">${escapeHtml(it.origin_iata || 'TLV')}</span> <span aria-hidden="true">⇄</span> <span class="route-pair-dest" dir="ltr">${escapeHtml(it.destination_iata)}</span></span>
-                      ${topStyleChipHtml}
-                    </div>
-                    <div class="proposal-header-actions">
-                      <button type="button" class="btn-save-favorite" data-proposal-idx="${idx}" aria-label="${isHe ? 'שמירת חופשה למועדפים' : 'Save trip to shortlist'}"><span class="btn-save-favorite-icon" aria-hidden="true">♡</span><span class="btn-save-favorite-label">${isHe ? 'שמירה' : 'Save'}</span></button>
-                      ${sharePlanBtnHtml}
-                      ${bookingGuideBtnHtml}
-                    </div>
-                  </div>
-                </div>
-
-                <div class="boarding-route-bar">
-                  <div class="route-endpoint">
-                    <span class="route-iata" dir="ltr">${escapeHtml(it.origin_iata || 'TLV')}</span>
-                    <span class="route-date" dir="ltr">${escapeHtml(it.departure_date)}</span>
-                  </div>
-                  <div class="route-arc-Track">
-                    <span class="route-nights-pill" dir="auto">${escapeHtml(it.trip_nights)} ${isHe ? 'לילות' : 'Nights'}</span>
-                    <div class="route-arc-line">
-                      <span>●</span>
-                      <span class="route-arc-dash"></span>
-                      <span class="route-arc-plane" aria-hidden="true">✈️</span>
-                      <span class="route-arc-dash"></span>
-                      <span>●</span>
-                    </div>
-                  </div>
-                  <div class="route-endpoint route-endpoint-end">
-                    <span class="route-iata" dir="ltr">${escapeHtml(returnOriginLabel)}</span>
-                    <span class="route-date" dir="ltr">${escapeHtml(it.return_date)}</span>
-                  </div>
-                  ${mergedStripHtml}
-                </div>
-
-                <div class="bonus-direction-block">
-                  <div class="bonus-direction-header">
-                    <div class="bonus-direction-status-group">
-                      <span class="${directionBadgeCls}">
-                        <span class="bonus-direction-dot" aria-hidden="true"></span>
-                        <span class="bonus-direction-statement">${escapeHtml(directionStatementText)}</span>
-                      </span>
-                      ${strategyTagHtml}
-                    </div>${minPointsRowHtml}
-                  </div>
-                  <div class="bonus-lanes">
-                    ${outboundCouponHtml}
-                    ${inboundCouponHtml}
-                  </div>
-                  ${twoPlusNoteHtml}
-                </div>
-              </div>
-
-              <div class="proposal-pass-stub">
-                <div class="stub-score-header">
-                  <div class="stub-ctos-badge" dir="ltr" title="${escapeHtml(ctosTitleText)}">
-                    <span>⭐</span>
-                    <span class="stub-ctos-num">${Number(p.combined_trip_optimization_score || 0).toFixed(1)}</span>
-                    <span class="stub-ctos-max">/100</span>
-                  </div>
-                </div>
-                ${stubWeatherHtml}
-
-                <div class="stub-kpi-grid"${pairedVacationAttr}>${stubKpiGridInnerHtml}
-                </div>
-
-                ${elalBookBtnHtml ? `<div class="stub-actions-stack">${elalBookBtnHtml}</div>` : ''}
-              </div>
-            </div>
-          </article>
-        `;
-      })
+      .map((p, idx) =>
+        renderProposalCardHtml(p, {
+          idx,
+          proposalKey: `search:${idx}`
+        })
+      )
       .join('');
 
     const toggleFeedHtml =
@@ -6509,6 +6623,9 @@
         : '';
 
     container.innerHTML = zeroPointsAlertHtml + awardSourceNoteHtml + fallbackBannerHtml + cardsHtml + toggleFeedHtml;
+    if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
+      window.FVP_M6.onProposalsRendered();
+    }
   }
 
   function updateActiveModeBadge() {
@@ -6765,6 +6882,9 @@
     if (state.isSharePlanOpen && state.sharePlanProposal) {
       renderSharePlanModalContent();
     }
+    if (window.FVP_M6 && typeof window.FVP_M6.onLocaleChanged === 'function') {
+      window.FVP_M6.onLocaleChanged(state.locale);
+    }
   }
 
   function collectActiveFrameworksCsv() {
@@ -6821,8 +6941,7 @@
                   const u = new URL(req.url);
                   if (
                     u.pathname.startsWith('/api/') ||
-                    u.pathname.startsWith('/admin/') ||
-                    u.pathname.startsWith('/share/')
+                    u.pathname.startsWith('/admin/')
                   ) {
                     return cacheObj.delete(req);
                   }
@@ -7189,11 +7308,11 @@
       syncPlanningModeUi();
       renderProfileControls();
       await refreshUpcomingHolidaysFromServer(!state.userEditedMaxNights);
-      await loadCalendarForSchoolYear(refIso);
-      await runVacationSearch();
       if (window.FVP_M6 && typeof window.FVP_M6.onAuthLoaded === 'function') {
         window.FVP_M6.onAuthLoaded();
       }
+      await loadCalendarForSchoolYear(refIso);
+      await runVacationSearch();
     } catch (err) {
       console.error('Initialization error:', err);
     }
@@ -7965,12 +8084,17 @@
               state.auth.user = res.user;
             }
             state.saveFeedbackHe = state.notificationsOptIn
-              ? '✓ העדפת ההתראות נשמרה בחשבון.'
-              : '✓ התראות עתידיות כובו.';
+              ? '✓ התראות המייל של צייד הבונוסים הופעלו בחשבון.'
+              : '✓ התראות המייל של צייד הבונוסים כובו (המעקב בתוך האתר ממשיך לפעול).';
             state.saveFeedbackEn = state.notificationsOptIn
-              ? '✓ Notification readiness preference saved.'
-              : '✓ Future email notifications disabled.';
+              ? '✓ Bonus-Seat Hunter email alerts enabled.'
+              : '✓ Bonus-Seat Hunter email alerts disabled (in-app tracking stays active).';
             renderAuthControls();
+            if (window.FVP_M6 && typeof window.FVP_M6.onNotificationsChanged === 'function') {
+              window.FVP_M6.onNotificationsChanged(state.notificationsOptIn);
+            } else if (window.FVP_M6 && typeof window.FVP_M6.onAuthLoaded === 'function') {
+              window.FVP_M6.onAuthLoaded();
+            }
           } catch (err) {
             if (err && err.status === 401) {
               await handleSignOut();
@@ -8060,9 +8184,7 @@
           ? target.closest('[data-share-plan-trigger="true"]')
           : null;
       if (shareTriggerBtn) {
-        const idx = Number(shareTriggerBtn.getAttribute('data-proposal-idx'));
-        const proposal =
-          Number.isInteger(idx) && idx >= 0 ? state.visibleRenderableProposals[idx] : null;
+        const proposal = resolveProposalFromTrigger(shareTriggerBtn);
         if (proposal) {
           openSharePlanModal(proposal, { opener: shareTriggerBtn });
         }
@@ -8073,9 +8195,7 @@
           ? target.closest('[data-booking-guide-trigger="true"]')
           : null;
       if (guideTriggerBtn) {
-        const idx = Number(guideTriggerBtn.getAttribute('data-proposal-idx'));
-        const proposal =
-          Number.isInteger(idx) && idx >= 0 ? state.visibleRenderableProposals[idx] : null;
+        const proposal = resolveProposalFromTrigger(guideTriggerBtn);
         if (proposal) {
           if (window.FVP_M6 && typeof window.FVP_M6.onOpenProposal === 'function') {
             window.FVP_M6.onOpenProposal(proposal, 'booking_guide');
@@ -8089,9 +8209,7 @@
           ? target.closest('a.btn-elal-book[data-elal-book-link="true"]')
           : null;
       if (elalBookLink) {
-        const idxB = Number(elalBookLink.getAttribute('data-proposal-idx'));
-        const propB =
-          Number.isInteger(idxB) && idxB >= 0 ? state.visibleRenderableProposals[idxB] : null;
+        const propB = resolveProposalFromTrigger(elalBookLink);
         if (propB && window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
           window.FVP_M6.onOutboundBookingClick(propB, 'ELAL_BOOKING', elalBookLink.getAttribute('data-elal-book-direction') || 'full_party');
         }
@@ -8103,9 +8221,7 @@
           !ev.altKey &&
           !ev.defaultPrevented;
         if (isUnmodifiedLeft && !isBookingHandoffSuppressed()) {
-          const idx = Number(elalBookLink.getAttribute('data-proposal-idx'));
-          const proposal =
-            Number.isInteger(idx) && idx >= 0 ? state.visibleRenderableProposals[idx] : null;
+          const proposal = propB;
           if (proposal) {
             ev.preventDefault();
             const bookDir = elalBookLink.getAttribute('data-elal-book-direction') || null;
@@ -8204,7 +8320,7 @@
     document.body.addEventListener('focusin', (ev) => {
       const target = ev.target;
       if (!target || typeof target.closest !== 'function') return;
-      const focusedKpi = target.closest('.kpi-cell');
+      const focusedKpi = target.closest('.kpi-cell, .stub-weather-card');
       if (focusedKpi) {
         syncKpiTooltipDirection(focusedKpi);
       }
@@ -8262,9 +8378,16 @@
     document.querySelectorAll('.desktop-nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const zoneId = btn.getAttribute('data-desktop-zone');
+        if (!zoneId) {
+          setCalendarVisibility(false, { restoreFocus: false });
+          return;
+        }
         if (zoneId === 'zone-calendar') {
           setCalendarVisibility(!state.isCalendarVisible, { opener: btn });
           return;
+        }
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
         }
         setCalendarVisibility(false, { restoreFocus: false });
         document.querySelectorAll('.desktop-nav-btn').forEach((b) => {
@@ -8281,6 +8404,10 @@
     document.querySelectorAll('.mobile-dock-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const zoneId = btn.getAttribute('data-dock-zone');
+        if (!zoneId) return;
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
+        }
         if (zoneId === 'zone-calendar') {
           setProfileSheetOpen(false, { restoreFocus: false });
           setCalendarVisibility(!state.isCalendarVisible, { opener: btn });
@@ -8327,9 +8454,114 @@
       syncProfileStateFromDom,
       getSelectedDestinationCodes,
       runVacationSearch,
+      renderProposalCardHtml,
+      registerProposal,
+      getProposalByKey,
+      clearProposalRegistryPrefix,
+      resolveProposalFromTrigger,
+      openSharePlanModal: (proposalOrKey, opts) => {
+        const p = typeof proposalOrKey === 'string' ? getProposalByKey(proposalOrKey) : proposalOrKey;
+        if (p) openSharePlanModal(p, opts || {});
+      },
+      openBookingGuide: (proposalOrKey, opts) => {
+        const p = typeof proposalOrKey === 'string' ? getProposalByKey(proposalOrKey) : proposalOrKey;
+        if (p) openBookingHandoffModal(p, opts || {});
+      },
+      getDestinationCatalog: () => {
+        const sel = document.getElementById('select-destination');
+        if (!sel) return [];
+        return Array.from(sel.options)
+          .filter((o) => o.value && o.value !== 'ANYWHERE')
+          .map((o) => {
+            const code = String(o.value).trim().toUpperCase();
+            return {
+              code,
+              labelHe: String(o.getAttribute('data-he') || o.textContent || code).trim(),
+              labelEn: String(o.getAttribute('data-en') || o.textContent || code).trim(),
+              shortHe: formatDestOptionShortName(o, true) || code,
+              shortEn: formatDestOptionShortName(o, false) || code,
+              icon: DESTINATION_ICONS[code] || '✈️'
+            };
+          });
+      },
+      getDestinationIcon: (code) => DESTINATION_ICONS[String(code || '').trim().toUpperCase()] || '✈️',
+      getUpcomingHolidaysCatalog: () => {
+        const list = Array.isArray(state.upcomingHolidays) ? state.upcomingHolidays : [];
+        const filtered = list.filter((h) => h && h.holiday_code && h.holiday_code !== 'BEST_YEAR_MAXIMIZER');
+        if (filtered.length > 0) return filtered;
+        const sel = document.getElementById('select-direct-holiday');
+        if (!sel) return [];
+        return Array.from(sel.options)
+          .filter((o) => o.value && o.value !== 'BEST_YEAR_MAXIMIZER')
+          .map((o) => ({
+            holiday_code: o.value,
+            target_year: Number(o.dataset.year || 2027),
+            label_he: String(o.getAttribute('data-he') || o.textContent || o.value).trim(),
+            label_en: String(o.getAttribute('data-en') || o.textContent || o.value).trim(),
+            days: Number(o.dataset.days || 0)
+          }));
+      },
+      getSeatedPassengersSummary: () =>
+        buildHouseholdPassengerSummary(state.profile, null, state.locale === 'he'),
+      getCurrentSearchCriteria: () => {
+        const holSel = document.getElementById('select-direct-holiday');
+        const holOpt = holSel && holSel.selectedOptions && holSel.selectedOptions[0];
+        return {
+          dateSelectionMode: state.dateSelectionMode,
+          destinationIatas: getSelectedDestinationCodes(),
+          holidayCode: (holSel && holSel.value) || null,
+          targetYear: Number((holOpt && holOpt.dataset && holOpt.dataset.year) || 0) || null,
+          departureDate: (document.getElementById('input-dep-date') || {}).value || null,
+          returnDate: (document.getElementById('input-ret-date') || {}).value || null,
+          minNights: Number((document.getElementById('input-min-nights') || {}).value || 4),
+          maxNights: Number((document.getElementById('input-max-nights') || {}).value || 7),
+          lastSearchQuery: state.lastSearchQuery || null,
+          zeroBonusAlertSuggestion: state.zeroBonusAlertSuggestion || null
+        };
+      },
+      applySearchFromHuntOrMatch: (params) => {
+        const p = params || {};
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
+        }
+        if (Array.isArray(p.destination_iatas) && p.destination_iatas.length > 0) {
+          state.selectedDestinations = p.destination_iatas
+            .map((c) => String(c).trim().toUpperCase())
+            .filter((c) => c && c !== 'ANYWHERE');
+          syncNativeSelectFromDestState();
+          renderDestinationMultiSelect();
+        } else if (p.destination_iata) {
+          state.selectedDestinations = [String(p.destination_iata).trim().toUpperCase()];
+          syncNativeSelectFromDestState();
+          renderDestinationMultiSelect();
+        }
+        if (p.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && p.holiday_code) {
+          setDateMode('HOLIDAY_DIRECT_INTENT');
+          const sel = document.getElementById('select-direct-holiday');
+          if (sel) sel.value = p.holiday_code;
+          if (p.min_trip_nights) {
+            const minEl = document.getElementById('input-min-nights');
+            if (minEl) minEl.value = String(p.min_trip_nights);
+          }
+          if (p.max_trip_nights) {
+            const maxEl = document.getElementById('input-max-nights');
+            if (maxEl) maxEl.value = String(p.max_trip_nights);
+          }
+        } else if (p.departure_date && p.return_date) {
+          setDateMode('SPECIFIC_DATES');
+          const depEl = document.getElementById('input-dep-date');
+          const retEl = document.getElementById('input-ret-date');
+          const flexEl = document.getElementById('input-flex-days');
+          if (depEl) depEl.value = String(p.departure_date).slice(0, 10);
+          if (retEl) retEl.value = String(p.return_date).slice(0, 10);
+          if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
+        }
+        return runVacationSearch();
+      },
       selectSingleDestinationAndSearch: (code) => {
         if (!code) return;
         state.selectedDestinations = [String(code).toUpperCase()];
+        syncNativeSelectFromDestState();
         renderDestinationMultiSelect();
         runVacationSearch();
       }

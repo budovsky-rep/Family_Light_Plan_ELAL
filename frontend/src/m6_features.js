@@ -1,12 +1,12 @@
 /* ==========================================================================
-   M6 Frontend Features Module (`breezyflights`)
+   M6/M7 Frontend Workspace & Features Module (`breezyflights`)
    Covers:
-     - First-Party Beacons (`open_proposal`, `outbound_booking_click`, `insights_viewed`, `sw_cache`)
-     - Surface 1: Owner-Only Private Admin Analytics Console (`/admin/analytics`)
-     - Surface 2: Unified Dossier Drawer (`♥ מועדפים` + Compare Matrix + Partner `/share/<token>`
-       + Email Summary + Lossless `fvp_pending_oauth_intent_v2` Continuity + `🎯 צייד בונוס`
-       + 0-Bonus-Seat Radar Ticket inside `.awaiting-flights-scrim`)
-     - Surface 3: User-Facing Data Insights (`/insights` + Quiet Inline Search Micro-Signal)
+     - First-Party Beacons (`open_proposal`, `outbound_booking_click`, `page_visit`)
+     - Private Admin Analytics Console (`/admin/analytics`)
+     - Full-Width Live Favorites Workspace (`/?view=favorites`)
+     - Redesigned Bonus-Seat Hunter Watch Board (`/?view=hunter`)
+     - Contextual Search Entry Points (0-Results Radar Card & Non-Zero Hunter Strip)
+     - Lossless `fvp_pending_oauth_intent_v2` Continuity
    Zero third-party scripts, zero analytics cookies, strict Hebrew RTL & BiDi isolation.
    ========================================================================== */
 (function () {
@@ -14,23 +14,69 @@
 
   const INTENT_KEY = 'fvp_pending_oauth_intent_v2';
   const INTENT_TTL_MS = 10 * 60 * 1000;
+  const QUICK_DEST_CODES = ['ROM', 'ATH', 'LON', 'PAR', 'BKK', 'NYC'];
+  const AIRPORT_TO_METRO = {
+    FCO: 'ROM',
+    CIA: 'ROM',
+    LHR: 'LON',
+    LTN: 'LON',
+    LGW: 'LON',
+    CDG: 'PAR',
+    ORY: 'PAR',
+    JFK: 'NYC',
+    EWR: 'NYC',
+    NRT: 'TYO',
+    HND: 'TYO',
+    MXP: 'MIL',
+    LIN: 'MIL',
+    BGY: 'MIL',
+    RMO: 'KIV'
+  };
 
   const m6State = {
+    // Favorites (Live M3)
     favorites: [],
-    activeShareLinks: [],
+    favoritesTotalCount: 0,
+    favoritesBookableCount: 0,
+    favoritesUnavailableCount: 0,
+    favoritesLastSyncAt: null,
+    favoritesLoading: false,
+
+    // Bonus-Seat Hunter (Live M4)
     alerts: [],
-    notificationsEnabled: false,
-    notificationEmail: '',
-    selectedCompareIds: new Set(),
-    drawerOpen: false,
-    drawerTab: 'favorites', // 'favorites' | 'alerts'
-    dedicatedView: null, // null | 'admin_analytics' | 'insights' | 'share'
+    alertsMeta: {
+      totalUnseenMatches: 0,
+      activeCount: 0,
+      matchedCount: 0,
+      maxActive: 15,
+      lastBonusSyncAt: null,
+      lastSyncAgeHours: null,
+      syncHealthStatus: 'empty',
+      notificationsEnabled: false,
+      emailConfigured: false,
+      notificationEmail: '',
+      emailVerified: false
+    },
+    alertsLoading: false,
+    checkingAllAlerts: false,
+    checkingAlertIds: new Set(),
+    confirmDeleteAlertId: null,
+    editingAlertId: null,
+    huntFormOpen: false,
+    huntFormDraft: null,
+    huntFormError: null,
+    huntFormErrorField: null,
+    huntDestFilter: '',
+    huntDestDropdownOpen: false,
+    highlightAlertId: null,
+    radarAnywhereSelected: [],
+
+    // Workspace Navigation & Admin
+    dedicatedView: null, // null | 'favorites' | 'hunter' | 'admin_analytics'
+    lastWorkspaceTab: 'favorites',
     adminRange: '30d',
     adminCrossFilter: null,
-    insightsRegion: 'ALL',
-    insightsSelectedMonth: null,
     sentOpenProposalKeys: new Set(),
-    microSignalReqSeq: 0,
     loadedForUserId: null,
     intentResumed: false
   };
@@ -73,13 +119,215 @@
     }, 4200);
   }
 
+  function getTodayIso() {
+    if (typeof window !== 'undefined' && window.__FVP_REFERENCE_DATE__) {
+      const cand = String(window.__FVP_REFERENCE_DATE__).trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(cand)) return cand;
+    }
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function addDaysIso(isoStr, deltaDays) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoStr || '').trim());
+    if (!m) return isoStr;
+    const utcMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + Number(deltaDays) * 86400000;
+    const dt = new Date(utcMs);
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  }
+
+  function formatTimestampLocal(isoStr) {
+    if (!isoStr) return '';
+    try {
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return String(isoStr).slice(0, 16);
+      const locale = isHe() ? 'he-IL' : 'en-GB';
+      return new Intl.DateTimeFormat(locale, {
+        timeZone: 'Asia/Jerusalem',
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).format(dt);
+    } catch (_e) {
+      return String(isoStr).slice(0, 16).replace('T', ' ');
+    }
+  }
+
+  function formatShortDate(isoStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoStr || ''));
+    if (!m) return String(isoStr || '');
+    return `${m[3]}/${m[2]}/${m[1].slice(2)}`;
+  }
+
+  function getDestCatalog() {
+    const b = bridge();
+    if (b && typeof b.getDestinationCatalog === 'function') {
+      const list = b.getDestinationCatalog();
+      if (Array.isArray(list) && list.length > 0) return list;
+    }
+    return [
+      { code: 'ROM', labelHe: 'רומא, איטליה', labelEn: 'Rome, Italy', shortHe: 'רומא', shortEn: 'Rome', icon: '🏛️' },
+      { code: 'ATH', labelHe: 'אתונה, יוון', labelEn: 'Athens, Greece', shortHe: 'אתונה', shortEn: 'Athens', icon: '🏺' },
+      { code: 'LON', labelHe: 'לונדון, בריטניה', labelEn: 'London, UK', shortHe: 'לונדון', shortEn: 'London', icon: '🎡' },
+      { code: 'PAR', labelHe: 'פריז, צרפת', labelEn: 'Paris, France', shortHe: 'פריז', shortEn: 'Paris', icon: '🗼' },
+      { code: 'BKK', labelHe: 'בנגקוק, תאילנד', labelEn: 'Bangkok, Thailand', shortHe: 'בנגקוק', shortEn: 'Bangkok', icon: '🛕' },
+      { code: 'NYC', labelHe: 'ניו יורק, ארה״ב', labelEn: 'New York, USA', shortHe: 'ניו יורק', shortEn: 'New York', icon: '🗽' }
+    ];
+  }
+
+  function resolveDestDisplay(code) {
+    const norm = String(code || '').trim().toUpperCase();
+    const mapped = AIRPORT_TO_METRO[norm] || norm;
+    const cat = getDestCatalog();
+    const hit = cat.find((c) => c.code === norm) || cat.find((c) => c.code === mapped);
+    if (hit) {
+      return {
+        code: hit.code,
+        name: isHe() ? hit.shortHe : hit.shortEn,
+        fullLabel: isHe() ? hit.labelHe : hit.labelEn,
+        icon: hit.icon || '✈️'
+      };
+    }
+    return { code: norm, name: norm, fullLabel: norm, icon: '✈️' };
+  }
+
+  function normalizeDestCodeForCatalog(code) {
+    const norm = String(code || '').trim().toUpperCase();
+    if (!norm || norm === 'ANYWHERE') return '';
+    const cat = getDestCatalog();
+    if (cat.some((c) => c.code === norm)) return norm;
+    if (AIRPORT_TO_METRO[norm] && cat.some((c) => c.code === AIRPORT_TO_METRO[norm])) {
+      return AIRPORT_TO_METRO[norm];
+    }
+    return norm;
+  }
+
+  function getHolidayCatalog() {
+    const b = bridge();
+    if (b && typeof b.getUpcomingHolidaysCatalog === 'function') {
+      const list = b.getUpcomingHolidaysCatalog();
+      if (Array.isArray(list) && list.length > 0) return list;
+    }
+    return [
+      { holiday_code: 'PESACH', target_year: 2027, label_he: 'חופשת פסח', label_en: 'Passover Break' },
+      { holiday_code: 'SHAVUOT', target_year: 2027, label_he: 'חופשת שבועות', label_en: 'Shavuot Break' },
+      { holiday_code: 'SUMMER_JUNE_20_30', target_year: 2027, label_he: 'החופש הגדול — 20–30 ביוני', label_en: 'Summer Break — June 20–30' },
+      { holiday_code: 'SUMMER_JULY', target_year: 2027, label_he: 'החופש הגדול — יולי', label_en: 'Summer Break — July' },
+      { holiday_code: 'SUMMER_AUGUST', target_year: 2027, label_he: 'החופש הגדול — אוגוסט', label_en: 'Summer Break — August' },
+      { holiday_code: 'ROSH_HASHANAH', target_year: 2027, label_he: 'ראש השנה', label_en: 'Rosh Hashanah' },
+      { holiday_code: 'SUKKOT', target_year: 2027, label_he: 'חופשת סוכות', label_en: 'Sukkot Break' },
+      { holiday_code: 'HANUKKAH', target_year: 2027, label_he: 'חופשת חנוכה', label_en: 'Hanukkah Break' }
+    ];
+  }
+
+  function formatCabinLabel(cabin) {
+    const c = String(cabin || 'ECONOMY').trim().toUpperCase();
+    if (isHe()) {
+      return { ECONOMY: 'תיירים', PREMIUM: 'פרימיום', BUSINESS: 'עסקים' }[c] || c;
+    }
+    return { ECONOMY: 'Economy', PREMIUM: 'Premium', BUSINESS: 'Business' }[c] || c;
+  }
+
+  function formatDirectionLabel(dir) {
+    const d = String(dir || 'BOTH_DIRECTIONS').trim().toUpperCase();
+    if (isHe()) {
+      return {
+        BOTH_DIRECTIONS: '⇄ הלוך ושוב בבונוס',
+        ANY_DIRECTION: '→/← גם כיוון אחד',
+        OUTBOUND_ONLY: '→ הלוך בלבד'
+      }[d] || d;
+    }
+    return {
+      BOTH_DIRECTIONS: '⇄ Round-trip award',
+      ANY_DIRECTION: '→/← Any direction',
+      OUTBOUND_ONLY: '→ Outbound only'
+    }[d] || d;
+  }
+
+  function formatCleanApiErrorMessage(parsed, status) {
+    const he = isHe();
+    const p = parsed && typeof parsed === 'object' ? parsed : {};
+    const code = String(p.error_code || p.error || '').trim();
+    if (he && typeof p.message_he === 'string' && p.message_he.trim()) {
+      return p.message_he.trim();
+    }
+    if (!he && typeof p.detail === 'string' && p.detail.trim()) {
+      return p.detail.trim();
+    }
+    if (code === 'email_not_verified') {
+      return he
+        ? 'יש לאמת את כתובת ה-Gmail שלך לפני הפעלת התראות מייל (ניתן להמשיך במעקב באתר בלבד).'
+        : 'Please verify your Gmail address before enabling email alerts (you can continue with in-app tracking only).';
+    }
+    if (code === 'invalid_destinations') {
+      return he
+        ? 'נא לבחור בין יעד אחד ל-5 יעדים תקפים של אל על.'
+        : 'Please select 1 to 5 valid EL AL destinations.';
+    }
+    if (code === 'invalid_dates') {
+      return he
+        ? 'טווח התאריכים אינו תקין — נא לבחור תאריכים עתידיים תקינים.'
+        : 'Invalid date range — please choose valid future dates.';
+    }
+    if (code === 'alert_limit_reached') {
+      return he
+        ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.'
+        : 'Maximum 15 active hunts reached. Pause or delete one first.';
+    }
+    if (typeof p.message_he === 'string' && p.message_he.trim()) {
+      return p.message_he.trim();
+    }
+    if (typeof p.detail === 'string' && p.detail.trim()) {
+      return p.detail.trim();
+    }
+    if (typeof p.error === 'string' && p.error.trim() && !/^\s*[\[{]/.test(p.error)) {
+      return he ? 'הפעולה לא הושלמה — נא לבדוק את הפרטים ולנסות שוב.' : p.error.trim();
+    }
+    if (status === 401 || status === 403) {
+      return he ? 'אין הרשאה לביצוע פעולה זו — נא להתחבר מחדש.' : 'Authorization required — please sign in again.';
+    }
+    if (status === 422) {
+      return he ? 'חלק מהשדות אינם תקינים — נא לבדוק ולנסות שוב.' : 'Some fields are invalid — please review and try again.';
+    }
+    return he ? 'הפעולה לא הושלמה — נא לנסות שוב.' : 'Request could not be completed — please try again.';
+  }
+
+  function normalizeBridgeApiError(err) {
+    const out = err instanceof Error ? err : new Error(String(err || 'Request failed'));
+    let parsed = out.payload && typeof out.payload === 'object' ? out.payload : null;
+    if (!parsed && typeof out.bodyText === 'string' && out.bodyText.trim()) {
+      try {
+        const candidate = JSON.parse(out.bodyText);
+        if (candidate && typeof candidate === 'object') parsed = candidate;
+      } catch (_ignore) {
+        parsed = null;
+      }
+    }
+    out.payload = parsed || {};
+    out.message = formatCleanApiErrorMessage(out.payload, out.status);
+    return out;
+  }
+
   async function apiReq(method, path, body) {
     const b = bridge();
     if (b && b.apiSend && method !== 'GET') {
-      return b.apiSend(method, path, body);
+      try {
+        return await b.apiSend(method, path, body);
+      } catch (err) {
+        throw normalizeBridgeApiError(err);
+      }
     }
     if (b && b.apiGet && method === 'GET') {
-      return b.apiGet(path);
+      try {
+        return await b.apiGet(path);
+      } catch (err) {
+        throw normalizeBridgeApiError(err);
+      }
     }
     const st = b && b.getState ? b.getState() : null;
     const headers = { Accept: 'application/json' };
@@ -98,11 +346,12 @@
     try {
       parsed = text ? JSON.parse(text) : {};
     } catch (_e) {
-      parsed = { detail: text };
+      parsed = {};
     }
     if (!resp.ok) {
-      const err = new Error(parsed.message_he || parsed.detail || parsed.error || `HTTP ${resp.status}`);
+      const err = new Error(formatCleanApiErrorMessage(parsed, resp.status));
       err.status = resp.status;
+      err.bodyText = text;
       err.payload = parsed;
       throw err;
     }
@@ -264,6 +513,18 @@
     }
   }
 
+  function cleanResumeQueryParam() {
+    try {
+      const u = new URL(window.location.href);
+      if (u.searchParams.has('resume_intent')) {
+        u.searchParams.delete('resume_intent');
+        window.history.replaceState(null, '', u.pathname + (u.search ? u.search : ''));
+      }
+    } catch (_e) {
+      // ignore
+    }
+  }
+
   async function resumePendingOAuthIntentIfAny() {
     if (m6State.intentResumed) return;
     m6State.intentResumed = true;
@@ -294,13 +555,11 @@
     const st = b && b.getState ? b.getState() : {};
     const isAuthed = Boolean(st.auth && st.auth.authenticated);
 
-    // If user cancelled OAuth (returned as guest), restore guest search state & keep draft!
     if (!isAuthed) {
       restoreSearchStateDom(env.search_state);
       return;
     }
 
-    // Authenticated: decoupled restore (search_state + pending_action ALWAYS execute for new & returning users!)
     sessionStorage.removeItem(INTENT_KEY);
     cleanResumeQueryParam();
     restoreSearchStateDom(env.search_state);
@@ -311,95 +570,227 @@
     try {
       if (act.type === 'SAVE_FAVORITE' && act.payload && act.payload.proposal_snapshot) {
         const saved = await apiReq('POST', '/api/v1/favorites', act.payload);
-        await refreshAccountShortlistAndAlerts(false);
+        await refreshAccountShortlistAndAlerts();
         const city = isHe() ? saved.destination_city_he : saved.destination_city_en;
         showToast(
           isHe()
             ? `התחברת בהצלחה — החופשה ל${city} נשמרה למועדפים`
-            : `Signed in — ${city} vacation saved to your shortlist`
+            : `Signed in — ${city} trip saved to favorites`
         );
       } else if (act.type === 'CREATE_ALERT' && act.payload) {
-        if (st.notificationsOptIn || act.payload.enable_notifications) {
-          await apiReq('POST', '/api/v1/alerts', act.payload);
-          await refreshAccountShortlistAndAlerts(false);
+        const wantsEmail = act.payload.notify_email !== false;
+        const onAlertResumedCreated = (created) => {
+          openHunterView({ highlightAlertId: created && created.id });
+          const matchedN = Number((created && created.live_matches_count) || 0);
           showToast(
-            isHe()
-              ? `התחברת בהצלחה — התראת בונוס הופעלה לכתובת ${st.auth.user.email}`
-              : `Signed in — bonus-seat alert enabled for ${st.auth.user.email}`
+            matchedN > 0
+              ? (isHe() ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active — ${matchedN} live matches found!`)
+              : (isHe() ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked against live inventory.')
           );
+        };
+        if (!wantsEmail || st.notificationsOptIn || act.payload.enable_notifications) {
+          const created = await apiReq('POST', '/api/v1/alerts', act.payload);
+          await refreshAccountShortlistAndAlerts();
+          onAlertResumedCreated(created);
         } else {
-          openAlertConsentModal(act.payload);
+          openAlertConsentModal(act.payload, onAlertResumedCreated);
         }
-      } else if (act.type === 'OPEN_SHARE' || act.type === 'EMAIL_SUMMARY') {
-        openDossierDrawer('favorites');
+      } else if (act.type === 'OPEN_FAVORITES') {
+        openFavoritesView();
+      } else if (act.type === 'OPEN_HUNTER') {
+        openHunterView(act.payload || null);
       }
     } catch (err) {
-      if (err && err.payload && err.payload.error_code === 'notifications_opt_in_required') {
-        openAlertConsentModal(act.payload);
+      const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
+      if (code === 'notifications_opt_in_required') {
+        openAlertConsentModal(act.payload, (created) => {
+          openHunterView({ highlightAlertId: created && created.id });
+          const matchedN = Number((created && created.live_matches_count) || 0);
+          showToast(
+            matchedN > 0
+              ? (isHe() ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active — ${matchedN} live matches found!`)
+              : (isHe() ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked against live inventory.')
+          );
+        });
+      } else if (code === 'duplicate_alert') {
+        openHunterView({ highlightAlertId: err.payload.existing_alert_id });
+        showToast(isHe() ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'An identical hunt is already active.');
+      } else if (code === 'alert_limit_reached') {
+        showToast(isHe() ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.' : 'Maximum 15 active hunts reached. Pause or delete one first.', true);
       } else {
         showToast(err.message || (isHe() ? 'שגיאה בהשלמת הפעולה' : 'Could not complete action'), true);
       }
     }
   }
 
-  function cleanResumeQueryParam() {
-    try {
-      const u = new URL(window.location.href);
-      if (u.searchParams.has('resume_intent')) {
-        u.searchParams.delete('resume_intent');
-        window.history.replaceState(null, '', u.pathname + (u.search ? u.search : ''));
-      }
-    } catch (_e) {
-      // ignore
-    }
+  // ------------------------------------------------------------------------
+  // 3. Live Data Sync (`GET /api/v1/favorites` + `GET /api/v1/alerts`) & Badges
+  // ------------------------------------------------------------------------
+  function applyFavoritesPayload(favData) {
+    if (!favData || typeof favData !== 'object') return;
+    m6State.favorites = Array.isArray(favData.items) ? favData.items : [];
+    m6State.favoritesTotalCount = Number(favData.total_count ?? favData.count ?? m6State.favorites.length);
+    m6State.favoritesBookableCount = Number(
+      favData.bookable_count ?? m6State.favorites.filter((i) => i && i.is_bookable).length
+    );
+    m6State.favoritesUnavailableCount = Number(
+      favData.unavailable_count ?? m6State.favorites.filter((i) => i && !i.is_bookable).length
+    );
+    m6State.favoritesLastSyncAt = favData.last_bonus_sync_at || null;
   }
 
-  // ------------------------------------------------------------------------
-  // 3. Favorites & Alerts Data Sync + Badges
-  // ------------------------------------------------------------------------
-  async function refreshAccountShortlistAndAlerts(recheck) {
+  function applyAlertsPayload(alData) {
+    if (!alData || typeof alData !== 'object') return;
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
+    m6State.alerts = Array.isArray(alData.alerts) ? alData.alerts : [];
+    m6State.alertsMeta = {
+      totalUnseenMatches: Number(alData.total_unseen_matches || 0),
+      activeCount: Number(
+        alData.active_count ?? m6State.alerts.filter((a) => a.status === 'ACTIVE' || a.status === 'TRIGGERED').length
+      ),
+      matchedCount: Number(
+        alData.matched_count ?? m6State.alerts.filter((a) => a.status === 'TRIGGERED').length
+      ),
+      maxActive: Number(alData.max_active || 15),
+      lastBonusSyncAt: alData.last_bonus_sync_at || null,
+      lastSyncAgeHours: alData.last_sync_age_hours != null ? Number(alData.last_sync_age_hours) : null,
+      syncHealthStatus: String(alData.sync_health_status || 'empty'),
+      notificationsEnabled: Boolean(alData.notifications_enabled),
+      emailConfigured: Boolean(alData.email_configured),
+      notificationEmail: alData.notification_email || (st && st.auth && st.auth.user && st.auth.user.email) || '',
+      emailVerified: Boolean(alData.email_verified)
+    };
+  }
+
+  async function refreshAccountShortlistAndAlerts() {
     const b = bridge();
     const st = b && b.getState ? b.getState() : null;
     if (!st || !st.auth || !st.auth.authenticated) {
       m6State.favorites = [];
-      m6State.activeShareLinks = [];
+      m6State.favoritesTotalCount = 0;
+      m6State.favoritesBookableCount = 0;
+      m6State.favoritesUnavailableCount = 0;
+      m6State.favoritesLastSyncAt = null;
       m6State.alerts = [];
+      m6State.alertsMeta.totalUnseenMatches = 0;
+      m6State.alertsMeta.activeCount = 0;
+      m6State.alertsMeta.matchedCount = 0;
       m6State.loadedForUserId = null;
       updateNavBadges();
+      if (m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter') {
+        renderWorkspaceView();
+      }
       return;
     }
     try {
       const [favData, alData] = await Promise.all([
-        apiReq('GET', `/api/v1/favorites?recheck=${recheck ? '1' : '0'}`),
+        apiReq('GET', '/api/v1/favorites'),
         apiReq('GET', '/api/v1/alerts')
       ]);
-      m6State.favorites = favData.items || [];
-      m6State.activeShareLinks = favData.active_share_links || [];
-      m6State.alerts = alData.alerts || [];
-      m6State.notificationsEnabled = Boolean(alData.notifications_enabled);
-      m6State.notificationEmail = alData.notification_email || (st.auth.user && st.auth.user.email) || '';
+      applyFavoritesPayload(favData);
+      applyAlertsPayload(alData);
       m6State.loadedForUserId = st.auth.user ? st.auth.user.id : 'authed';
       updateNavBadges();
       syncProposalFavoriteButtons();
-      if (m6State.drawerOpen) renderDossierDrawer();
+      if (m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter') {
+        renderWorkspaceView();
+      }
     } catch (_e) {
       // Non-fatal
     }
   }
 
-  function updateNavBadges() {
-    const total = m6State.favorites.length + m6State.alerts.filter((a) => a.status === 'ACTIVE').length;
-    const badge = document.getElementById('m6-nav-dossier-badge');
-    if (badge) {
-      badge.textContent = String(total);
-      if (total > 0) badge.removeAttribute('hidden');
-      else badge.setAttribute('hidden', '');
+  async function refreshFavoritesOnly() {
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
+    if (!st || !st.auth || !st.auth.authenticated) return;
+    m6State.favoritesLoading = true;
+    if (m6State.dedicatedView === 'favorites') renderWorkspaceView();
+    try {
+      const favData = await apiReq('GET', '/api/v1/favorites');
+      applyFavoritesPayload(favData);
+      updateNavBadges();
+      syncProposalFavoriteButtons();
+    } catch (err) {
+      showToast(err.message || (isHe() ? 'רענון המועדפים נכשל' : 'Failed to refresh favorites'), true);
+    } finally {
+      m6State.favoritesLoading = false;
+      if (m6State.dedicatedView === 'favorites') renderWorkspaceView();
     }
+  }
+
+  async function refreshAlertsOnly() {
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
+    if (!st || !st.auth || !st.auth.authenticated) return;
+    m6State.alertsLoading = true;
+    if (m6State.dedicatedView === 'hunter') renderWorkspaceView();
+    try {
+      const alData = await apiReq('GET', '/api/v1/alerts');
+      applyAlertsPayload(alData);
+      updateNavBadges();
+    } catch (err) {
+      showToast(err.message || (isHe() ? 'טעינת צייד הבונוסים נכשלה' : 'Failed to load alerts'), true);
+    } finally {
+      m6State.alertsLoading = false;
+      if (m6State.dedicatedView === 'hunter') renderWorkspaceView();
+    }
+  }
+
+  function updateNavBadges() {
+    const favCnt = m6State.favorites.length;
+    const unseenCnt = Number(m6State.alertsMeta.totalUnseenMatches || 0);
+    const activeCnt = Number(m6State.alertsMeta.activeCount || 0);
+
+    const favBadge = document.getElementById('m6-nav-favorites-badge');
+    if (favBadge) {
+      favBadge.textContent = String(favCnt);
+      if (favCnt > 0) favBadge.removeAttribute('hidden');
+      else favBadge.setAttribute('hidden', '');
+    }
+
+    const hunterBadge = document.getElementById('m6-nav-hunter-badge');
+    if (hunterBadge) {
+      if (unseenCnt > 0) {
+        hunterBadge.textContent = String(unseenCnt);
+        hunterBadge.classList.add('is-unseen');
+        hunterBadge.removeAttribute('hidden');
+      } else if (activeCnt > 0) {
+        hunterBadge.textContent = String(activeCnt);
+        hunterBadge.classList.remove('is-unseen');
+        hunterBadge.removeAttribute('hidden');
+      } else {
+        hunterBadge.textContent = '0';
+        hunterBadge.classList.remove('is-unseen');
+        hunterBadge.setAttribute('hidden', '');
+      }
+    }
+
     const mobBadge = document.getElementById('m6-mobile-dossier-badge');
     if (mobBadge) {
-      mobBadge.textContent = String(total);
-      if (total > 0) mobBadge.removeAttribute('hidden');
+      const mobVal = unseenCnt > 0 ? unseenCnt : favCnt + activeCnt;
+      mobBadge.textContent = String(mobVal);
+      mobBadge.classList.toggle('is-unseen', unseenCnt > 0);
+      if (mobVal > 0) mobBadge.removeAttribute('hidden');
       else mobBadge.setAttribute('hidden', '');
+    }
+  }
+
+  function syncNavActiveStates() {
+    const favBtn = document.getElementById('btn-open-favorites');
+    const huntBtn = document.getElementById('btn-open-hunter');
+    const mobBtn = document.getElementById('btn-mobile-dock-dossier');
+    if (favBtn) favBtn.classList.toggle('active', m6State.dedicatedView === 'favorites');
+    if (huntBtn) huntBtn.classList.toggle('active', m6State.dedicatedView === 'hunter');
+    if (mobBtn) {
+      const isWs = m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter';
+      mobBtn.classList.toggle('active', isWs);
+      if (isWs) {
+        document.querySelectorAll('.mobile-dock-btn[data-dock-zone]').forEach((bEl) => {
+          bEl.classList.remove('active');
+        });
+      }
     }
   }
 
@@ -407,24 +798,35 @@
     if (!proposal || !m6State.favorites.length) return null;
     const it = proposal.itinerary || {};
     const pid = String(proposal.id || '');
+    const dest = String(it.destination_iata || '').trim().toUpperCase();
+    const retOrig = String(it.return_origin_iata || dest).trim().toUpperCase();
     return (
-      m6State.favorites.find(
-        (f) =>
-          (pid && f.source_proposal_id === pid) ||
-          (f.destination_iata === it.destination_iata &&
-            f.departure_date === it.departure_date &&
-            f.return_date === it.return_date)
-      ) || null
+      m6State.favorites.find((f) => {
+        if (pid && f.source_proposal_id && f.source_proposal_id === pid) return true;
+        const fDest = String(f.destination_iata || '').trim().toUpperCase();
+        const fRetOrig = String(f.return_origin_iata || fDest).trim().toUpperCase();
+        return (
+          fDest === dest &&
+          fRetOrig === retOrig &&
+          f.departure_date === it.departure_date &&
+          f.return_date === it.return_date
+        );
+      }) || null
     );
   }
 
   function syncProposalFavoriteButtons() {
     const b = bridge();
-    const st = b && b.getState ? b.getState() : null;
-    if (!st || !Array.isArray(st.visibleRenderableProposals)) return;
-    document.querySelectorAll('.btn-save-favorite[data-proposal-idx]').forEach((btn) => {
-      const idx = Number(btn.getAttribute('data-proposal-idx'));
-      const prop = st.visibleRenderableProposals[idx];
+    document.querySelectorAll('.btn-save-favorite').forEach((btn) => {
+      let prop = null;
+      if (b && typeof b.resolveProposalFromTrigger === 'function') {
+        prop = b.resolveProposalFromTrigger(btn);
+      } else {
+        const st = b && b.getState ? b.getState() : null;
+        const idx = Number(btn.getAttribute('data-proposal-idx'));
+        prop = st && Array.isArray(st.visibleRenderableProposals) ? st.visibleRenderableProposals[idx] : null;
+      }
+      if (!prop) return;
       const saved = isProposalSaved(prop);
       btn.classList.toggle('is-saved', Boolean(saved));
       const iconEl = btn.querySelector('.btn-save-favorite-icon');
@@ -435,12 +837,11 @@
   }
 
   // ------------------------------------------------------------------------
-  // 4. Contextual Value Sheet (Lossless Guest -> Gmail Handoff)
+  // 4. Lightweight Overlay Modals (Guest Value Sheet & Email Opt-In Choice)
   // ------------------------------------------------------------------------
   function closeOverlay() {
     const root = document.getElementById('m6-overlay-root');
     if (root) root.innerHTML = '';
-    m6State.drawerOpen = false;
   }
 
   function openContextualValueSheet(kind, titleText, pendingAction) {
@@ -456,13 +857,13 @@
     root.innerHTML = `
       <div class="m6-backdrop" data-m6-close="1"></div>
       <div class="m6-modal" role="dialog" aria-modal="true" aria-label="${esc(titleText)}">
-        <div class="m6-drawer-header">
+        <div class="m6-modal-header">
           <strong>${kind === 'alert' ? '🎯' : '♥'} ${esc(titleText)}</strong>
-          <button type="button" class="m6-drawer-close" data-m6-close="1" aria-label="${he ? 'סגירה' : 'Close'}">✕</button>
+          <button type="button" class="m6-modal-close" data-m6-close="1" aria-label="${he ? 'סגירה' : 'Close'}">✕</button>
         </div>
-        <div style="padding:1.2rem 1.25rem;display:flex;flex-direction:column;gap:0.9rem;">
+        <div class="m6-modal-body">
           <p style="margin:0;font-size:0.95rem;line-height:1.55;">${esc(promiseText)}</p>
-          <div style="display:flex;flex-wrap:wrap;gap:0.6rem;justify-content:flex-end;">
+          <div class="m6-modal-actions">
             <button type="button" class="m6-btn-secondary" data-m6-close="1">${esc(cancelText)}</button>
             <button type="button" class="m6-btn-primary" id="m6-btn-oauth-continue">${esc(ctaText)}</button>
           </div>
@@ -475,6 +876,72 @@
     }
   }
 
+  function openAlertConsentModal(alertPayload, onDone) {
+    const root = document.getElementById('m6-overlay-root');
+    if (!root) return;
+    const he = isHe();
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : {};
+    const email = m6State.alertsMeta.notificationEmail || (st.auth && st.auth.user && st.auth.user.email) || '';
+    root.innerHTML = `
+      <div class="m6-backdrop" data-m6-close="1"></div>
+      <div class="m6-modal" role="dialog" aria-modal="true" aria-label="${he ? 'בחירת אופן ההתראה' : 'Choose Alert Delivery'}">
+        <div class="m6-modal-header">
+          <strong>🔔 ${he ? 'בחירת אופן ההתראה לציד הבונוסים' : 'Choose Bonus-Seat Alert Delivery'}</strong>
+          <button type="button" class="m6-modal-close" data-m6-close="1" aria-label="${he ? 'סגירה' : 'Close'}">✕</button>
+        </div>
+        <div class="m6-modal-body">
+          <p style="margin:0;font-size:0.92rem;line-height:1.55;">
+            ${
+              he
+                ? 'אפשר להפעיל גם שליחת מייל לכתובת ה-Gmail שלך, או להמשיך במעקב חי בתוך האתר בלבד.'
+                : 'You can enable email alerts to your verified Gmail, or continue tracking live in-app only.'
+            }
+          </p>
+          <div style="font-size:0.86rem;color:var(--m6-ink-secondary);">
+            ${he ? 'כתובת מייל מאומתת:' : 'Verified Gmail:'} <strong class="m6-num" dir="ltr">${esc(email)}</strong>
+          </div>
+          <div class="m6-modal-actions">
+            <button type="button" class="m6-btn-secondary" id="m6-consent-inapp-only">📱 ${he ? 'מעקב באתר בלבד' : 'In-App Only'}</button>
+            <button type="button" class="m6-btn-primary" id="m6-consent-enable-email">✉️ ${he ? 'אישור מייל והפעלת ציד' : 'Allow Email & Activate'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const submitChoice = async (withEmail) => {
+      const finalPayload = Object.assign({}, alertPayload, {
+        notify_email: Boolean(withEmail),
+        enable_notifications: Boolean(withEmail)
+      });
+      try {
+        const res = await apiReq('POST', '/api/v1/alerts', finalPayload);
+        if (withEmail) {
+          if (st) st.notificationsOptIn = true;
+          const mainOptIn = document.getElementById('input-notifications-opt-in');
+          if (mainOptIn) mainOptIn.checked = true;
+        }
+        closeOverlay();
+        await refreshAccountShortlistAndAlerts();
+        if (typeof onDone === 'function') onDone(res);
+      } catch (err) {
+        const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
+        if (code === 'duplicate_alert') {
+          closeOverlay();
+          openHunterView({ highlightAlertId: err.payload.existing_alert_id });
+          showToast(he ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'An identical hunt is already active.');
+        } else {
+          showToast(err.message || (he ? 'שגיאה ביצירת הציד' : 'Could not create hunt'), true);
+        }
+      }
+    };
+
+    const btnInApp = document.getElementById('m6-consent-inapp-only');
+    if (btnInApp) btnInApp.addEventListener('click', () => submitChoice(false));
+    const btnEmail = document.getElementById('m6-consent-enable-email');
+    if (btnEmail) btnEmail.addEventListener('click', () => submitChoice(true));
+  }
+
   async function handleFavoriteButtonClick(proposal, btnEl) {
     if (!proposal) return;
     recordOpenProposalBeacon(proposal, 'favorite');
@@ -485,7 +952,9 @@
     const b = bridge();
     const st = b && b.getState ? b.getState() : {};
     const it = proposal.itinerary || {};
-    const city = isHe() ? it.destination_city_he || it.destination_iata : it.destination_city || it.destination_iata;
+    const city = isHe()
+      ? it.destination_city_he || it.destination_iata
+      : it.destination_city_en || it.destination_city || it.destination_iata;
 
     if (!st.auth || !st.auth.authenticated) {
       const title = isHe()
@@ -506,16 +975,16 @@
     try {
       if (existing) {
         await apiReq('DELETE', `/api/v1/favorites/${encodeURIComponent(existing.id)}`);
-        await refreshAccountShortlistAndAlerts(false);
-        showToast(isHe() ? `החופשה ל${city} הוסרה מהמועדפים` : `Removed ${city} from shortlist`);
+        await refreshAccountShortlistAndAlerts();
+        showToast(isHe() ? `החופשה ל${city} הוסרה מהמועדפים` : `Removed ${city} from favorites`);
       } else {
         await apiReq('POST', '/api/v1/favorites', {
           proposal_snapshot: proposal,
           user_note: '',
           source_proposal_id: proposal.id || null
         });
-        await refreshAccountShortlistAndAlerts(false);
-        showToast(isHe() ? `♥ החופשה ל${city} נשמרה למועדפים` : `♥ Saved ${city} to shortlist`);
+        await refreshAccountShortlistAndAlerts();
+        showToast(isHe() ? `♥ החופשה ל${city} נשמרה למועדפים` : `♥ Saved ${city} to favorites`);
       }
     } catch (err) {
       showToast(err.message || (isHe() ? 'שגיאה בשמירת המועדף' : 'Could not save favorite'), true);
@@ -523,565 +992,2018 @@
   }
 
   // ------------------------------------------------------------------------
-  // 5. 0-Bonus-Seat Radar Ticket (Inside `.awaiting-flights-scrim`)
+  // 5. Contextual Search Entry Points (0-Results Radar + Non-Zero Strip)
   // ------------------------------------------------------------------------
+  function buildPrefillFromSuggestion(sug, overrideDests) {
+    const b = bridge();
+    const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
+    const dests = Array.isArray(overrideDests)
+      ? overrideDests.map(normalizeDestCodeForCatalog).filter(Boolean).slice(0, 5)
+      : (Array.isArray(sug.destination_iatas) ? sug.destination_iatas : [])
+          .map(normalizeDestCodeForCatalog)
+          .filter(Boolean)
+          .slice(0, 5);
+    return {
+      destination_iatas: dests,
+      date_selection_mode: sug.date_selection_mode === 'SPECIFIC_DATES' ? 'SPECIFIC_DATES' : 'HOLIDAY_DIRECT_INTENT',
+      holiday_code: sug.holiday_code || 'PESACH',
+      target_year: sug.target_year || 2027,
+      window_start_date: sug.window_start_date || addDaysIso(getTodayIso(), 21),
+      window_end_date: sug.window_end_date || addDaysIso(getTodayIso(), 35),
+      min_trip_nights: Number(sug.min_trip_nights || 4),
+      max_trip_nights: Number(sug.max_trip_nights || 10),
+      required_seats: Math.max(1, Math.min(8, Number(sug.required_seats || pax.seatedCount || 2))),
+      preferred_cabins: Array.isArray(sug.preferred_cabins) && sug.preferred_cabins.length ? sug.preferred_cabins : ['ECONOMY'],
+      match_direction: sug.match_direction || 'BOTH_DIRECTIONS',
+      allow_split_cabin: sug.allow_split_cabin !== false,
+      include_sundor_flights: sug.include_sundor_flights !== false,
+      avoid_shabbat_and_yom_kippur: Boolean(sug.avoid_shabbat_and_yom_kippur),
+      notify_email: false,
+      created_from_zero_bonus: true
+    };
+  }
+
+  function buildPrefillFromCurrentSearch() {
+    const b = bridge();
+    const criteria = b && b.getCurrentSearchCriteria ? b.getCurrentSearchCriteria() : {};
+    const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
+    const dests = (Array.isArray(criteria.destinationIatas) ? criteria.destinationIatas : [])
+      .map(normalizeDestCodeForCatalog)
+      .filter(Boolean)
+      .slice(0, 5);
+    const today = getTodayIso();
+    const isSpecific = criteria.dateSelectionMode === 'SPECIFIC_DATES' && criteria.departureDate && criteria.returnDate;
+    return {
+      destination_iatas: dests,
+      date_selection_mode: isSpecific ? 'SPECIFIC_DATES' : 'HOLIDAY_DIRECT_INTENT',
+      holiday_code: criteria.holidayCode && criteria.holidayCode !== 'BEST_YEAR_MAXIMIZER' ? criteria.holidayCode : 'PESACH',
+      target_year: criteria.targetYear || 2027,
+      window_start_date: isSpecific ? criteria.departureDate : addDaysIso(today, 21),
+      window_end_date: isSpecific ? criteria.returnDate : addDaysIso(today, 35),
+      min_trip_nights: Math.max(1, Number(criteria.minNights || 4)),
+      max_trip_nights: Math.max(1, Number(criteria.maxNights || 7)),
+      required_seats: Math.max(1, Math.min(8, Number(pax.seatedCount || 2))),
+      preferred_cabins: ['ECONOMY'],
+      match_direction: 'BOTH_DIRECTIONS',
+      allow_split_cabin: true,
+      include_sundor_flights: true,
+      avoid_shabbat_and_yom_kippur: false,
+      notify_email: Boolean(m6State.alertsMeta.notificationsEnabled && m6State.alertsMeta.emailConfigured && m6State.alertsMeta.emailVerified),
+      created_from_zero_bonus: false
+    };
+  }
+
   function injectZeroBonusRadarCard() {
     const b = bridge();
     const st = b && b.getState ? b.getState() : null;
     const sug = st && st.zeroBonusAlertSuggestion;
     const scrim = document.querySelector('.awaiting-flights-scrim');
     if (!scrim || !sug || !sug.should_prompt) return;
-    if (scrim.querySelector('.m6-radar-ticket')) return;
+
+    const existing = scrim.querySelector('#m6-zero-bonus-radar-card');
+    if (existing) existing.remove();
 
     const he = isHe();
     const isAuthed = Boolean(st.auth && st.auth.authenticated);
-    const userEmail = isAuthed && st.auth.user ? st.auth.user.email : '';
-    const destsText = (sug.destination_iatas && sug.destination_iatas.length ? sug.destination_iatas.join(', ') : 'ROM, ATH');
+    const requiresPick = Boolean(sug.requires_destination_selection || !Array.isArray(sug.destination_iatas) || sug.destination_iatas.length === 0);
+
     const div = document.createElement('div');
     div.className = 'm6-radar-ticket';
     div.id = 'm6-zero-bonus-radar-card';
-    div.innerHTML = `
-      <h4 class="m6-radar-title">🎯 ${he ? 'צייד כרטיסי בונוס — קבלו מייל ברגע שמושבים ייפתחו' : 'Bonus-Seat Hunter — Get Emailed When Seats Open'}</h4>
-      <div style="font-size:0.86rem;">
-        ${he ? 'מעקב אוטומטי עבור:' : 'Watchlist:'}
-        <strong class="m6-num" dir="ltr">${esc(destsText)}</strong> ·
-        <span class="m6-num" dir="ltr">${esc(sug.window_start_date)} → ${esc(sug.window_end_date)}</span>
-      </div>
-      <div class="m6-radar-controls">
-        <label style="font-size:0.82rem;">
-          ${he ? 'יעד (קוד IATA):' : 'Destination:'}
-          <input type="text" id="m6-radar-dests" dir="ltr" value="${esc(sug.destination_iatas && sug.destination_iatas.length ? sug.destination_iatas.join(',') : 'ROM')}" style="width:110px;min-height:34px;padding:0.25rem 0.45rem;border-radius:8px;border:1px solid var(--m6-brass-border);" />
-        </label>
-        <label style="font-size:0.82rem;">
-          ${he ? 'מושבים:' : 'Seats:'}
-          <input type="number" id="m6-radar-seats" min="1" max="8" value="${esc(sug.required_seats || 2)}" style="width:62px;" />
-        </label>
-        <label style="font-size:0.82rem;">
-          ${he ? 'מחלקה:' : 'Cabin:'}
-          <select id="m6-radar-cabin">
-            <option value="ECONOMY">${he ? 'תיירים' : 'Economy'}</option>
-            <option value="PREMIUM">${he ? 'פרימיום' : 'Premium'}</option>
-            <option value="BUSINESS">${he ? 'עסקים' : 'Business'}</option>
-          </select>
-        </label>
-        <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:4px;">
-          <input type="checkbox" id="m6-radar-split" checked />
-          <span>${he ? 'שילוב מחלקות' : 'Split cabin'}</span>
-        </label>
-      </div>
-      ${
-        isAuthed
-          ? `<label style="display:flex;align-items:center;gap:6px;margin-top:0.65rem;font-size:0.82rem;cursor:pointer;">
-               <input type="checkbox" id="m6-radar-optin" ${st.notificationsOptIn ? 'checked' : ''} />
-               <span>${he ? 'אישור קבלת התראות למייל המאומת' : 'Allow alert emails to verified Gmail'} <strong class="m6-num" dir="ltr">${esc(userEmail)}</strong></span>
-             </label>`
-          : ''
-      }
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.6rem;margin-top:0.75rem;">
-        <span style="font-size:0.78rem;color:#78350F;">ℹ️ ${esc(sug.two_plus_cap_notice_he || '')}</span>
-        <button type="button" class="m6-btn-primary" id="m6-btn-activate-radar">🔔 ${he ? 'הפעלת התראה' : 'Enable Alert'}</button>
-      </div>
-    `;
-    scrim.appendChild(div);
 
-    const btn = div.querySelector('#m6-btn-activate-radar');
-    if (btn) {
-      btn.addEventListener('click', async () => {
-        const rawD = String((div.querySelector('#m6-radar-dests') || {}).value || 'ROM')
-          .split(',')
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean)
-          .slice(0, 5);
-        const seatsVal = Math.max(1, Math.min(8, Number((div.querySelector('#m6-radar-seats') || {}).value || 2)));
-        const cabVal = (div.querySelector('#m6-radar-cabin') || {}).value || 'ECONOMY';
-        const splitVal = Boolean((div.querySelector('#m6-radar-split') || {}).checked);
-        const optInEl = div.querySelector('#m6-radar-optin');
-        const payload = {
-          origin_iata: sug.origin_iata || 'TLV',
-          destination_iatas: rawD.length ? rawD : ['ROM'],
-          date_selection_mode: sug.date_selection_mode || 'HOLIDAY_DIRECT_INTENT',
-          holiday_code: sug.holiday_code,
-          target_year: sug.target_year,
-          window_start_date: sug.window_start_date,
-          window_end_date: sug.window_end_date,
-          min_trip_nights: sug.min_trip_nights || 4,
-          max_trip_nights: sug.max_trip_nights || 10,
-          required_seats: seatsVal,
-          preferred_cabins: [cabVal],
-          allow_split_cabin: splitVal,
-          include_sundor_flights: sug.include_sundor_flights !== false,
-          created_from_zero_bonus: true,
-          enable_notifications: optInEl ? Boolean(optInEl.checked) : false
-        };
+    const renderRadarInner = () => {
+      const activeDests = requiresPick
+        ? m6State.radarAnywhereSelected
+        : (sug.destination_iatas || []).map(normalizeDestCodeForCatalog).filter(Boolean).slice(0, 5);
 
-        if (!isAuthed) {
-          const tHe = `הפעלת צייד כרטיסי בונוס אל ${payload.destination_iatas.join(', ')} (${seatsVal} מושבים)`;
-          const tEn = `Enable Bonus-Seat Hunter for ${payload.destination_iatas.join(', ')} (${seatsVal} seats)`;
-          openContextualValueSheet('alert', he ? tHe : tEn, { type: 'CREATE_ALERT', payload });
-          return;
-        }
-        try {
-          await apiReq('POST', '/api/v1/alerts', payload);
-          if (st) st.notificationsOptIn = true;
-          const mainOptIn = document.getElementById('input-notifications-opt-in');
-          if (mainOptIn) mainOptIn.checked = true;
-          await refreshAccountShortlistAndAlerts(false);
-          showToast(he ? `🔔 התראת בונוס הופעלה אל ${userEmail}` : `🔔 Alert enabled for ${userEmail}`);
-        } catch (err) {
-          if (err && err.payload && err.payload.error_code === 'notifications_opt_in_required') {
-            if (optInEl) optInEl.focus();
-            showToast(err.payload.message_he || err.message, true);
-          } else {
-            showToast(err.message || (he ? 'שגיאה ביצירת התראה' : 'Failed to create alert'), true);
+      const destSummaryChips = !requiresPick
+        ? activeDests
+            .map((code, i) => {
+              const label =
+                he && Array.isArray(sug.destination_labels_he) && sug.destination_labels_he[i]
+                  ? sug.destination_labels_he[i]
+                  : resolveDestDisplay(code).name;
+              const icon = resolveDestDisplay(code).icon;
+              return `<span class="m6-crit-chip">${esc(icon)} ${esc(label)}</span>`;
+            })
+            .join('')
+        : '';
+
+      const periodChip =
+        sug.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && sug.holiday_label_he
+          ? `<span class="m6-crit-chip">📅 ${esc(he ? sug.holiday_label_he : (sug.holiday_code || ''))}${sug.target_year ? ` <span class="m6-num" dir="ltr">${esc(sug.target_year)}</span>` : ''}</span>`
+          : `<span class="m6-crit-chip">📅 <span class="m6-num" dir="ltr">${esc(formatShortDate(sug.window_start_date))}–${esc(formatShortDate(sug.window_end_date))}</span></span>`;
+
+      const seatsChip = `<span class="m6-crit-chip">💺 ${esc(sug.required_seats || 2)} ${he ? 'מושבים' : 'seats'}</span>`;
+      const cabinChip = `<span class="m6-crit-chip">✈️ ${esc((sug.preferred_cabins || ['ECONOMY']).map(formatCabinLabel).join(', '))}</span>`;
+
+      const anywherePickerHtml = requiresPick
+        ? `
+          <div class="m6-form-field">
+            <span class="m6-form-label">${he ? 'בחרו 1–5 יעדים למעקב (חיפשתם "כל היעדים"):' : 'Pick 1–5 destinations to track:'}</span>
+            <div class="m6-quick-dest-chips">
+              ${QUICK_DEST_CODES.map((code) => {
+                const info = resolveDestDisplay(code);
+                const selected = m6State.radarAnywhereSelected.includes(code);
+                const disabled = !selected && m6State.radarAnywhereSelected.length >= 5;
+                return `<button type="button" class="m6-dest-chip ${selected ? 'is-selected' : ''}" data-radar-dest="${esc(code)}" data-iata="${esc(code)}" aria-pressed="${selected ? 'true' : 'false'}" ${disabled ? 'disabled' : ''}>${esc(info.icon)} ${esc(info.name)}</button>`;
+              }).join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+      const reqSeatsNum = Number(sug.required_seats || 0);
+      const twoPlusText = he
+        ? sug.two_plus_cap_notice_he
+        : `EL AL's calculator displays up to 2+ seats per flight. We'll alert you as soon as 2+ open so you can verify all ${reqSeatsNum} seats on EL AL.`;
+      const twoPlusNotice =
+        reqSeatsNum >= 3 && (sug.two_plus_cap_notice_he || !he)
+          ? `<div class="m6-two-plus-disclosure">ℹ️ ${esc(twoPlusText)}</div>`
+          : '';
+
+      div.innerHTML = `
+        <h4 class="m6-radar-title">🎯 ${he ? 'אין כרגע מושבי בונוס — הפעילו צייד בונוסים ונתריע כשייפתחו' : 'No open award seats yet — start Bonus-Seat Hunter'}</h4>
+        <div class="m6-radar-summary-chips">
+          ${destSummaryChips}
+          ${periodChip}
+          ${seatsChip}
+          ${cabinChip}
+        </div>
+        ${anywherePickerHtml}
+        ${twoPlusNotice}
+        <div class="m6-radar-actions">
+          <button type="button" class="m6-btn-primary" id="m6-btn-activate-radar" ${activeDests.length === 0 ? 'disabled' : ''}>
+            🎯 ${he ? 'הפעל צייד בונוסים לחיפוש הזה' : 'Activate Hunter for This Search'}
+          </button>
+          <button type="button" class="m6-btn-secondary" id="m6-btn-customize-radar">
+            ⚙️ ${he ? 'התאמת אפשרויות הציד' : 'Customize Hunt Options'}
+          </button>
+        </div>
+      `;
+
+      div.querySelectorAll('[data-radar-dest]').forEach((chipBtn) => {
+        chipBtn.addEventListener('click', () => {
+          const code = chipBtn.getAttribute('data-radar-dest');
+          if (!code) return;
+          if (m6State.radarAnywhereSelected.includes(code)) {
+            m6State.radarAnywhereSelected = m6State.radarAnywhereSelected.filter((c) => c !== code);
+          } else if (m6State.radarAnywhereSelected.length < 5) {
+            m6State.radarAnywhereSelected = m6State.radarAnywhereSelected.concat([code]);
           }
-        }
+          renderRadarInner();
+        });
+      });
+
+      const customizeBtn = div.querySelector('#m6-btn-customize-radar');
+      if (customizeBtn) {
+        customizeBtn.addEventListener('click', () => {
+          openHunterView({ prefill: buildPrefillFromSuggestion(sug, activeDests) });
+        });
+      }
+
+      const activateBtn = div.querySelector('#m6-btn-activate-radar');
+      if (activateBtn) {
+        activateBtn.addEventListener('click', async () => {
+          if (!activeDests.length) {
+            showToast(he ? 'נא לבחור לפחות יעד אחד למעקב.' : 'Select at least one destination.', true);
+            return;
+          }
+          const payload = buildPrefillFromSuggestion(sug, activeDests);
+          if (!isAuthed) {
+            const names = activeDests.map((c) => resolveDestDisplay(c).name).join(', ');
+            const tHe = `הפעלת צייד בונוסים אל ${names} (${payload.required_seats} מושבים)`;
+            const tEn = `Start Bonus-Seat Hunter for ${names} (${payload.required_seats} seats)`;
+            openContextualValueSheet('alert', he ? tHe : tEn, { type: 'CREATE_ALERT', payload });
+            return;
+          }
+          try {
+            activateBtn.disabled = true;
+            const created = await apiReq('POST', '/api/v1/alerts', payload);
+            await refreshAccountShortlistAndAlerts();
+            openHunterView({ highlightAlertId: created && created.id });
+            const matchedN = Number((created && created.live_matches_count) || 0);
+            showToast(
+              matchedN > 0
+                ? (he ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active with ${matchedN} live matches!`)
+                : (he ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked against live inventory.')
+            );
+          } catch (err) {
+            const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
+            if (code === 'duplicate_alert') {
+              openHunterView({ highlightAlertId: err.payload.existing_alert_id });
+              showToast(he ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'Identical hunt is already active.');
+            } else if (code === 'notifications_opt_in_required') {
+              openAlertConsentModal(payload, (created) => {
+                openHunterView({ highlightAlertId: created && created.id });
+              });
+            } else if (code === 'alert_limit_reached') {
+              showToast(he ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.' : 'Maximum 15 active hunts reached. Pause or delete one first.', true);
+            } else {
+              showToast(err.message || (he ? 'שגיאה בהפעלת הציד' : 'Failed to activate hunt'), true);
+            }
+          } finally {
+            activateBtn.disabled = false;
+          }
+        });
+      }
+    };
+
+    renderRadarInner();
+    scrim.appendChild(div);
+  }
+
+  function injectSearchHunterStrip() {
+    const container = document.getElementById('proposals-container');
+    if (!container) return;
+    const existing = container.querySelector('#m6-search-hunter-strip');
+    if (existing) existing.remove();
+    const cards = container.querySelectorAll('.proposal-card');
+    if (!cards.length) return;
+
+    const he = isHe();
+    const strip = document.createElement('div');
+    strip.className = 'm6-search-hunter-strip';
+    strip.id = 'm6-search-hunter-strip';
+    strip.innerHTML = `
+      <span>🎯 ${
+        he
+          ? 'מחפשים יותר מושבים, כיוון חזור בבונוס או תאריך אחר? הפעילו צייד בונוסים לחיפוש הזה.'
+          : 'Looking for more seats, round-trip bonus availability, or different dates? Track this search automatically.'
+      }</span>
+      <button type="button" class="m6-btn-secondary" id="m6-btn-create-hunt-from-search">
+        🎯 ${he ? 'צור ציד מהחיפוש' : 'Create Hunt from Search'}
+      </button>
+    `;
+    container.appendChild(strip);
+
+    const btn = strip.querySelector('#m6-btn-create-hunt-from-search');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        openHunterView({ prefill: buildPrefillFromCurrentSearch() });
       });
     }
   }
 
-  function openAlertConsentModal(alertPayload) {
-    const root = document.getElementById('m6-overlay-root');
-    if (!root) return;
+  // ------------------------------------------------------------------------
+  // 6. Full-Width Workspace Shell (`/?view=favorites` & `/?view=hunter`)
+  // ------------------------------------------------------------------------
+  function renderWorkspaceTopbarHtml(activeTab) {
     const he = isHe();
-    const b = bridge();
-    const st = b && b.getState ? b.getState() : {};
-    const email = (st.auth && st.auth.user && st.auth.user.email) || '';
-    root.innerHTML = `
-      <div class="m6-backdrop" data-m6-close="1"></div>
-      <div class="m6-modal" role="dialog" aria-modal="true">
-        <div class="m6-drawer-header">
-          <strong>🔔 ${he ? 'אישור קבלת התראות מייל' : 'Confirm Email Alert Opt-In'}</strong>
-          <button type="button" class="m6-drawer-close" data-m6-close="1">✕</button>
-        </div>
-        <div style="padding:1.2rem;display:flex;flex-direction:column;gap:0.9rem;">
-          <label style="display:flex;align-items:center;gap:8px;font-size:0.92rem;cursor:pointer;">
-            <input type="checkbox" id="m6-consent-checkbox" checked />
-            <span>${he ? 'אני מאשר/ת לקבל התראות מושבי בונוס למייל המאומת' : 'I opt in to receive bonus-seat alert emails at'} <strong class="m6-num" dir="ltr">${esc(email)}</strong></span>
-          </label>
-          <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
-            <button type="button" class="m6-btn-secondary" data-m6-close="1">${he ? 'ביטול' : 'Cancel'}</button>
-            <button type="button" class="m6-btn-primary" id="m6-consent-submit">${he ? 'אישור והפעלת התראה' : 'Confirm & Enable'}</button>
+    const favCnt = m6State.favorites.length;
+    const activeCnt = Number(m6State.alertsMeta.activeCount || 0);
+    const unseenCnt = Number(m6State.alertsMeta.totalUnseenMatches || 0);
+    const hunterPillText =
+      unseenCnt > 0
+        ? (he ? `${activeCnt} · ${unseenCnt} חדש` : `${activeCnt} · ${unseenCnt} new`)
+        : String(activeCnt);
+
+    const rightActionBtn =
+      activeTab === 'favorites'
+        ? `<button type="button" class="m6-btn-secondary ${m6State.favoritesLoading ? 'is-spinning' : ''}" id="m6-btn-refresh-favorites" ${m6State.favoritesLoading ? 'disabled' : ''}>
+             <span class="m6-spin-icon" aria-hidden="true">↻</span>
+             <span>${m6State.favoritesLoading ? (he ? 'מרענן...' : 'Refreshing...') : (he ? 'רענן זמינות חיה' : 'Refresh Live Availability')}</span>
+           </button>`
+        : `<button type="button" class="m6-btn-primary" id="m6-btn-toggle-new-hunt">
+             ${m6State.huntFormOpen && !m6State.editingAlertId ? (he ? '✕ סגירת טופס' : '✕ Close Form') : (he ? '+ ציד בונוסים חדש' : '+ New Seat Hunt')}
+           </button>`;
+
+    return `
+      <header class="m6-workspace-topbar">
+        <div class="m6-workspace-topbar-start">
+          <button type="button" class="m6-btn-secondary" id="m6-btn-back-to-search">
+            ${he ? '→ חזרה לחיפוש' : '← Back to Search'}
+          </button>
+          <div class="m6-seg-tabs" role="tablist" aria-label="${he ? 'בחירת תצוגה' : 'Workspace view'}">
+            <button type="button" role="tab" aria-selected="${activeTab === 'favorites' ? 'true' : 'false'}" class="m6-seg-tab ${activeTab === 'favorites' ? 'is-active' : ''}" data-ws-tab="favorites">
+              <span>♥ ${he ? 'מועדפים' : 'Favorites'}</span>
+              <span class="m6-seg-pill m6-num" dir="ltr">${favCnt}</span>
+            </button>
+            <button type="button" role="tab" aria-selected="${activeTab === 'hunter' ? 'true' : 'false'}" class="m6-seg-tab ${activeTab === 'hunter' ? 'is-active' : ''}" data-ws-tab="hunter">
+              <span>🎯 ${he ? 'צייד בונוסים' : 'Seat Hunter'}</span>
+              <span class="m6-seg-pill ${unseenCnt > 0 ? 'is-unseen' : ''}">${esc(hunterPillText)}</span>
+            </button>
           </div>
         </div>
-      </div>
+        <div class="m6-workspace-topbar-end">
+          ${rightActionBtn}
+        </div>
+      </header>
     `;
-    const subBtn = document.getElementById('m6-consent-submit');
-    if (subBtn) {
-      subBtn.addEventListener('click', async () => {
-        const checked = Boolean((document.getElementById('m6-consent-checkbox') || {}).checked);
-        try {
-          await apiReq('POST', '/api/v1/alerts', Object.assign({}, alertPayload, { enable_notifications: checked }));
-          if (st) st.notificationsOptIn = true;
-          const mainOptIn = document.getElementById('input-notifications-opt-in');
-          if (mainOptIn) mainOptIn.checked = true;
-          closeOverlay();
-          await refreshAccountShortlistAndAlerts(false);
-          showToast(he ? '🔔 ההתראה הופעלה בהצלחה!' : '🔔 Alert enabled!');
-        } catch (err) {
-          showToast(err.message || 'Error', true);
-        }
-      });
-    }
   }
 
-  // ------------------------------------------------------------------------
-  // 6. Unified Dossier Drawer (`♥ מועדפים` + `🎯 צייד בונוס`) & Compare Matrix
-  // ------------------------------------------------------------------------
-  async function openDossierDrawer(tab) {
-    m6State.drawerTab = tab || 'favorites';
-    m6State.drawerOpen = true;
-    renderDossierDrawer();
-    const b = bridge();
-    const st = b && b.getState ? b.getState() : null;
-    if (st && st.auth && st.auth.authenticated) {
-      await refreshAccountShortlistAndAlerts(tab !== 'alerts');
+  // ---- 6A. Live Full-Card Favorites Workspace (`F12`) ----
+  function formatFavoriteDeltaSummary(item, he) {
+    const changes = (item && item.live_changes) || {};
+    if (he) {
+      return changes.summary_he || '';
     }
+    const status = String((item && item.live_availability_status) || '').toUpperCase();
+    if (!item || !item.is_bookable) {
+      if (status === 'DATE_PASSED') {
+        return 'The flight date has passed. Start a seat hunt for an upcoming break.';
+      }
+      if (status === 'SOLD_OUT') {
+        return 'Award seats for this trip sold out in the latest EL AL sync.';
+      }
+      return 'This offer is no longer available in the latest EL AL sync.';
+    }
+    const parts = [];
+    if (changes.coverage_changed) {
+      parts.push(
+        status === 'PARTIAL_AVAILABLE'
+          ? 'Only one award direction remains'
+          : 'Award coverage expanded to both directions'
+      );
+    }
+    if (changes.seats_changed) {
+      if (
+        changes.saved_outbound_seats != null &&
+        Number(changes.saved_outbound_seats) !== Number(changes.live_outbound_seats) &&
+        !(changes.coverage_changed && Number(changes.live_outbound_seats) === 0)
+      ) {
+        parts.push(`Outbound seats updated from ${changes.saved_outbound_seats} to ${changes.live_outbound_seats}`);
+      }
+      if (
+        changes.saved_inbound_seats != null &&
+        Number(changes.saved_inbound_seats) !== Number(changes.live_inbound_seats) &&
+        !(changes.coverage_changed && Number(changes.live_inbound_seats) === 0)
+      ) {
+        parts.push(`Return seats updated from ${changes.saved_inbound_seats} to ${changes.live_inbound_seats}`);
+      }
+    }
+    if (changes.points_changed && changes.saved_min_points != null && changes.live_min_points != null) {
+      parts.push(
+        `Points updated from ${Number(changes.saved_min_points).toLocaleString('en-US')} to ${Number(changes.live_min_points).toLocaleString('en-US')} pts`
+      );
+    }
+    return parts.length ? parts.join(' · ') : changes.has_changes ? 'Availability updated on last sync' : '';
   }
 
-  function renderDossierDrawer() {
-    const root = document.getElementById('m6-overlay-root');
-    if (!root) return;
+  function renderFavoritesSectionHtml(isAuthed) {
     const he = isHe();
     const b = bridge();
-    const st = b && b.getState ? b.getState() : {};
-    const isAuthed = Boolean(st.auth && st.auth.authenticated);
-    const activeAlertsCnt = m6State.alerts.filter((a) => a.status === 'ACTIVE').length;
-
-    let bodyHtml = '';
-    let toolbarHtml = '';
 
     if (!isAuthed) {
-      bodyHtml = `
-        <div class="m6-voucher-card" style="text-align:center;align-items:center;padding:1.6rem 1.1rem;">
-          <div style="font-size:2rem;">${m6State.drawerTab === 'alerts' ? '🎯' : '♥'}</div>
-          <strong>${he ? 'התחברו עם Gmail לשמירת מועדפים והתראות בונוס' : 'Sign in with Gmail to save favorites & alerts'}</strong>
-          <p style="margin:0;font-size:0.86rem;color:#475569;">${he ? 'שמרו חופשות להשוואה, שתפו קישור לבן/בת הזוג וקבלו מייל ברגע שנפתחים מושבי בונוס.' : 'Shortlist trips, share a link with your partner, and get notified when award seats open.'}</p>
-          <button type="button" class="m6-btn-primary" id="m6-drawer-signin-btn">${he ? 'התחברות עם Gmail' : 'Sign in with Gmail'}</button>
-        </div>
-      `;
-    } else if (m6State.drawerTab === 'favorites') {
-      const selCnt = m6State.selectedCompareIds.size;
-      toolbarHtml = `
-        <div class="m6-drawer-toolbar">
-          <button type="button" class="m6-btn-primary" id="m6-btn-open-compare" ${selCnt < 2 ? 'disabled style="opacity:0.55;"' : ''}>⚖️ ${he ? `השוואה (${selCnt})` : `Compare (${selCnt})`}</button>
-          <button type="button" class="m6-btn-secondary" id="m6-btn-share-partner" ${m6State.favorites.length === 0 ? 'disabled' : ''}>🔗 ${he ? 'שיתוף לבן/בת זוג' : 'Share Link'}</button>
-          <button type="button" class="m6-btn-secondary" id="m6-btn-email-shortlist" ${m6State.favorites.length === 0 ? 'disabled' : ''}>✉️ ${he ? 'סיכום למייל' : 'Email Summary'}</button>
-        </div>
-      `;
-      if (!m6State.favorites.length) {
-        bodyHtml = `
-          <div class="m6-voucher-card" style="border-style:dashed;text-align:center;align-items:center;padding:1.5rem 1rem;">
-            <strong>${he ? 'עדיין לא שמרת חופשות להשוואה.' : 'No saved vacations yet.'}</strong>
-            <p style="margin:0;font-size:0.85rem;color:#475569;">${he ? 'לחצו על ♡ שמירה בכל הצעת חופשה כדי לשמור, להוסיף הערה ולהשוות מול בן/בת הזוג.' : 'Click ♡ Save on any vacation card to bookmark, add a note, and compare.'}</p>
-            <button type="button" class="m6-btn-secondary" data-m6-close="1">${he ? 'חזרה לתוצאות החיפוש' : 'Back to Search'}</button>
+      return `
+        <section class="m6-empty-card" id="m6-favorites-guest-state">
+          <div class="m6-empty-icon" aria-hidden="true">♥</div>
+          <h2 class="m6-empty-title">${he ? 'התחברו עם Gmail לשמירת מועדפים חיים' : 'Sign in with Gmail for Live Favorites'}</h2>
+          <p class="m6-empty-body">${
+            he
+              ? 'שמרו הצעות חופשה מהחיפוש, צפו בכרטיס המלא עם נתוני מושבים ונקודות המתעדכנים בכל סנכרון אל על, ושתפו או הזמינו ישירות.'
+              : 'Save trips from search, view full boarding-pass cards with live EL AL seat and points updates, and book or share directly.'
+          }</p>
+          <div class="m6-empty-actions">
+            <button type="button" class="m6-btn-primary" id="m6-fav-signin-btn">${he ? 'התחברות עם Gmail' : 'Sign in with Gmail'}</button>
+            <button type="button" class="m6-btn-secondary" id="m6-fav-empty-back">${he ? '→ לחיפוש חופשות' : '← Search Trips'}</button>
           </div>
-        `;
-      } else {
-        const availLbl = (code) =>
-          he
-            ? { AVAILABLE: '● זמין', LOW_SEATS: '⚠️ נותר 1', SOLD_OUT: 'אזל', DATE_PASSED: 'חלף', UNKNOWN: 'לא נבדק' }[code] || code
-            : { AVAILABLE: '● Available', LOW_SEATS: '⚠️ Low seats', SOLD_OUT: 'Sold out', DATE_PASSED: 'Passed', UNKNOWN: 'Unknown' }[code] || code;
+        </section>
+      `;
+    }
 
-        bodyHtml = m6State.favorites
-          .map((item) => {
-            const city = he ? item.destination_city_he : item.destination_city_en;
-            const checked = m6State.selectedCompareIds.has(item.id) ? 'checked' : '';
-            const ptsTxt = item.min_points_per_ticket > 0
-              ? (he ? `החל מ-${Number(item.min_points_per_ticket).toLocaleString()} נק׳` : `From ${Number(item.min_points_per_ticket).toLocaleString()} pts`)
-              : '';
-            return `
-              <article class="m6-voucher-card" data-fav-id="${esc(item.id)}">
-                <div class="m6-voucher-top">
-                  <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-                    <input type="checkbox" class="m6-compare-check" data-fav-id="${esc(item.id)}" ${checked} />
-                    <span class="m6-voucher-title">${esc(city)} · <span class="m6-num" dir="ltr">${esc(item.origin_iata)} ⇄ ${esc(item.destination_iata)}</span></span>
-                  </label>
-                  <div style="display:flex;align-items:center;gap:0.4rem;">
-                    <span class="m6-avail-pill m6-avail-${esc(item.live_availability_status)}">${esc(availLbl(item.live_availability_status))}</span>
-                    <button type="button" class="m6-btn-secondary m6-btn-danger m6-del-fav" data-fav-id="${esc(item.id)}" title="${he ? 'מחיקה' : 'Delete'}" style="min-height:30px;padding:0.2rem 0.45rem;">🗑</button>
-                  </div>
-                </div>
-                <div style="font-size:0.83rem;color:#334155;">
-                  <span class="m6-num" dir="ltr">${esc(item.departure_date)} → ${esc(item.return_date)}</span> · ${esc(item.trip_nights)} ${he ? 'לילות' : 'nights'} ${ptsTxt ? `· 🎫 ${esc(ptsTxt)}` : ''}
-                </div>
-                <div class="m6-luggage-note">
-                  <span>🏷️</span>
-                  <input type="text" class="m6-note-input" data-fav-id="${esc(item.id)}" maxlength="300" value="${esc(item.user_note || '')}" placeholder="${he ? '+ הוספת הערה קצרה להשוואה...' : '+ Add a short comparison note...'}" />
-                </div>
-              </article>
-            `;
-          })
-          .join('');
-      }
-    } else {
-      // Alerts Tab
-      const notifStatusText = m6State.notificationsEnabled
-        ? he
-          ? `● התראות מייל פעילות אל`
-          : `● Email alerts active for`
-        : he
-          ? `○ התראות מייל כבויות עבור`
-          : `○ Email alerts paused for`;
-      toolbarHtml = `
-        <div class="m6-drawer-toolbar" style="justify-content:space-between;align-items:center;">
-          <span style="font-size:0.82rem;font-weight:700;">${notifStatusText} <span class="m6-num" dir="ltr">${esc(m6State.notificationEmail)}</span></span>
-          <button type="button" class="m6-btn-secondary" id="m6-toggle-global-notif">${m6State.notificationsEnabled ? (he ? 'כיבוי' : 'Disable') : he ? 'הפעלה' : 'Enable'}</button>
+    const syncTxt = m6State.favoritesLastSyncAt
+      ? `${he ? 'מעודכן לסנכרון אל על:' : 'Synced with EL AL:'} <strong class="m6-num" dir="ltr">${esc(formatTimestampLocal(m6State.favoritesLastSyncAt))}</strong>`
+      : (he ? 'זמינות חיה נבדקת מול מאגר אל על' : 'Live availability checked against EL AL inventory');
+
+    const freshnessStrip = `
+      <div class="m6-fav-freshness-strip" id="m6-fav-freshness-strip">
+        <div class="m6-fav-freshness-meta">
+          <span>● ${syncTxt}</span>
+          <span class="m6-fav-count-pill is-bookable">${he ? `זמינות להזמנה: ${m6State.favoritesBookableCount}` : `Bookable: ${m6State.favoritesBookableCount}`}</span>
+          ${
+            m6State.favoritesUnavailableCount > 0
+              ? `<span class="m6-fav-count-pill is-unavail">${he ? `אינן זמינות עוד: ${m6State.favoritesUnavailableCount}` : `Unavailable: ${m6State.favoritesUnavailableCount}`}</span>`
+              : ''
+          }
         </div>
-      `;
-      const createFormHtml = `
-        <div class="m6-voucher-card" style="border-inline-start-color:var(--m6-brass-matmid);">
-          <strong>+ ${he ? 'יצירת התראת בונוס חדשה' : 'Create New Bonus-Seat Alert'}</strong>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
-            <input type="text" id="m6-new-alert-dests" dir="ltr" placeholder="ROM, ATH" value="ROM, ATH" style="padding:0.4rem 0.55rem;border:1px solid #CBD5E1;border-radius:8px;" />
-            <input type="number" id="m6-new-alert-seats" min="1" max="8" value="2" style="padding:0.4rem 0.55rem;border:1px solid #CBD5E1;border-radius:8px;" />
-            <input type="date" id="m6-new-alert-start" value="2027-04-12" style="padding:0.4rem 0.55rem;border:1px solid #CBD5E1;border-radius:8px;" />
-            <input type="date" id="m6-new-alert-end" value="2027-04-28" style="padding:0.4rem 0.55rem;border:1px solid #CBD5E1;border-radius:8px;" />
+      </div>
+    `;
+
+    if (!m6State.favorites.length) {
+      return `
+        ${freshnessStrip}
+        <section class="m6-empty-card" id="m6-favorites-empty-state">
+          <div class="m6-empty-icon" aria-hidden="true">♡</div>
+          <h2 class="m6-empty-title">${he ? 'עדיין לא שמרתם הצעות במועדפים' : 'No saved trips yet'}</h2>
+          <p class="m6-empty-body">${
+            he
+              ? 'לחצו על כפתור ♡ שמירה בכל הצעת חופשה בתוצאות החיפוש כדי לשמור את הכרטיס המלא, לעקוב אחרי שינויי מושבים ונקודות ולהזמין מתי שנוח לכם.'
+              : 'Click ♡ Save on any search proposal to keep the full card here, track live seat and points updates, and book when ready.'
+          }</p>
+          <div class="m6-empty-actions">
+            <button type="button" class="m6-btn-primary" id="m6-fav-empty-back">${he ? '→ לחיפוש חופשות' : '← Search Trips'}</button>
+            <button type="button" class="m6-btn-secondary" data-ws-tab="hunter">🎯 ${he ? 'או הפעילו צייד בונוסים' : 'Or Start Seat Hunter'}</button>
           </div>
-          <button type="button" class="m6-btn-primary" id="m6-btn-create-alert-submit">🔔 ${he ? 'שמירת התראה' : 'Save Alert'}</button>
-        </div>
+        </section>
       `;
-      const listHtml = !m6State.alerts.length
-        ? `<div class="m6-voucher-card" style="border-style:dashed;text-align:center;">${he ? 'אין כרגע התראות בונוס פעילות. הגדירו יעד ותאריכים ונתריע במייל ברגע שייפתחו מושבי בונוס.' : 'No active bonus-seat alerts yet.'}</div>`
-        : m6State.alerts
-            .map((al) => {
-              const statusBadge =
-                al.status === 'ACTIVE'
-                  ? he
-                    ? '● פעיל'
-                    : '● Active'
-                  : al.status === 'PAUSED'
-                    ? he
-                      ? '⏸ מושהה'
-                      : '⏸ Paused'
-                    : al.status;
+    }
+
+    if (b && typeof b.clearProposalRegistryPrefix === 'function') {
+      b.clearProposalRegistryPrefix('fav:');
+    }
+
+    const bookableItems = m6State.favorites.filter((item) => item && item.is_bookable === true && item.live_proposal);
+    const unavailableItems = m6State.favorites.filter((item) => !item || item.is_bookable !== true || !item.live_proposal);
+
+    const bookableHtml = bookableItems.length
+      ? `
+        <h2 class="m6-section-heading" id="m6-fav-bookable-heading">
+          <span>✈️ ${he ? `הצעות זמינות להזמנה (${bookableItems.length})` : `Available to Book (${bookableItems.length})`}</span>
+        </h2>
+        <div class="m6-fav-list" id="m6-fav-bookable-list">
+          ${bookableItems
+            .map((item, idx) => {
+              const propKey = `fav:${item.id}`;
+              const changes = item.live_changes || {};
+              const deltaSummary = formatFavoriteDeltaSummary(item, he);
+              const showDelta = Boolean(changes.has_changes && deltaSummary);
+              const partialTag =
+                item.live_availability_status === 'PARTIAL_AVAILABLE'
+                  ? `<span class="m6-fav-partial-tag">${he ? 'נותר כיוון אחד בבונוס' : 'One award direction left'}</span>`
+                  : '';
+              const deltaBannerHtml =
+                showDelta || partialTag
+                  ? `<div class="m6-fav-delta-chip" data-fav-delta="true">
+                       <span>⚡ ${esc(deltaSummary || (he ? 'הזמינות עודכנה בסנכרון האחרון' : 'Updated on last sync'))}</span>
+                       ${partialTag}
+                     </div>`
+                  : '';
+              const noteInputId = `m6-fav-note-${idx}`;
+              const metaBarHtml = `
+                <div class="m6-fav-meta-bar">
+                  <div class="m6-fav-note-group">
+                    <label class="m6-fav-note-label" for="${esc(noteInputId)}">🏷️ ${he ? 'הערה אישית:' : 'Personal note:'}</label>
+                    <input type="text" id="${esc(noteInputId)}" class="m6-note-input" data-fav-id="${esc(item.id)}" maxlength="300" value="${esc(item.user_note || '')}" placeholder="${he ? 'הוסיפו הערה קצרה לתכנון...' : 'Add a short trip note...'}" />
+                  </div>
+                  <button type="button" class="m6-btn-secondary m6-btn-danger m6-del-fav" data-fav-id="${esc(item.id)}">
+                    🗑 ${he ? 'הסרה מהמועדפים' : 'Remove'}
+                  </button>
+                </div>
+              `;
+
+              const cardHtml =
+                b && typeof b.renderProposalCardHtml === 'function'
+                  ? b.renderProposalCardHtml(item.live_proposal, {
+                      idx,
+                      proposalKey: propKey,
+                      idPrefix: 'fav',
+                      isBookable: true,
+                      isSaved: true,
+                      topBannerHtml: deltaBannerHtml,
+                      footerExtraHtml: metaBarHtml
+                    })
+                  : '';
+
+              return `<div class="m6-fav-card-wrap" data-fav-id="${esc(item.id)}">${cardHtml}</div>`;
+            })
+            .join('')}
+        </div>
+      `
+      : '';
+
+    const unavailableHtml = unavailableItems.length
+      ? `
+        <h2 class="m6-section-heading is-muted" id="m6-fav-unavail-heading">
+          <span>⚠️ ${he ? `הצעות שאינן זמינות עוד (${unavailableItems.length})` : `No Longer Available (${unavailableItems.length})`}</span>
+        </h2>
+        <div class="m6-fav-list" id="m6-fav-unavail-list">
+          ${unavailableItems
+            .map((item) => {
+              const status = String(item.live_availability_status || 'UNAVAILABLE').toUpperCase();
+              const statusLabel =
+                status === 'SOLD_OUT'
+                  ? (he ? 'אזלו מושבי הבונוס' : 'Award seats sold out')
+                  : status === 'DATE_PASSED'
+                    ? (he ? 'תאריך הטיסה חלף' : 'Flight date passed')
+                    : (he ? 'אינה זמינה עוד' : 'No longer available');
+              const statusCls =
+                status === 'DATE_PASSED'
+                  ? 'is-date-passed'
+                  : status === 'UNAVAILABLE'
+                    ? 'is-unavailable'
+                    : 'is-sold-out';
+              const city = he
+                ? item.destination_city_he || resolveDestDisplay(item.destination_iata).name
+                : item.destination_city_en || resolveDestDisplay(item.destination_iata).name;
+              const icon = resolveDestDisplay(item.destination_iata).icon;
+              const orig = String(item.origin_iata || 'TLV').toUpperCase();
+              const dest = String(item.destination_iata || '').toUpperCase();
+              const retOrig = String(item.return_origin_iata || dest).toUpperCase();
+              const routeStr =
+                retOrig && retOrig !== dest
+                  ? `${orig} → ${dest} · ${retOrig} → ${orig}`
+                  : `${orig} ⇄ ${dest}`;
+              const reasonText =
+                formatFavoriteDeltaSummary(item, he) ||
+                (status === 'DATE_PASSED'
+                  ? (he ? 'תאריך הטיסה של הצעה זו כבר עבר. ניתן להפעיל צייד בונוסים ליעד זה בחג קרוב.' : 'The flight date has passed. Start a seat hunt for an upcoming break.')
+                  : (he ? 'מושבי הבונוס להצעה זו אזלו בסנכרון האחרון של אל על.' : 'Award seats for this trip sold out in the latest EL AL sync.'));
               return `
-                <article class="m6-voucher-card" style="border-inline-start-color:${al.status === 'ACTIVE' ? 'var(--m6-pine-bridge)' : '#94A3B8'};">
-                  <div class="m6-voucher-top">
-                    <strong style="font-size:0.9rem;">${esc(al.alert_name || al.destination_iatas.join(', '))}</strong>
-                    <span class="m6-avail-pill m6-avail-${al.status === 'ACTIVE' ? 'AVAILABLE' : 'UNKNOWN'}">${esc(statusBadge)}</span>
+                <article class="m6-fav-unavail-card ${statusCls}" data-fav-unavail-id="${esc(item.id)}" data-live-status="${esc(status)}">
+                  <div class="m6-fav-unavail-top">
+                    <div class="m6-fav-unavail-title">
+                      <span aria-hidden="true">${esc(icon)}</span>
+                      <span>${esc(city)}</span>
+                      <span class="m6-num" dir="ltr">(${esc(routeStr)})</span>
+                    </div>
+                    <span class="m6-unavail-status-badge">${esc(statusLabel)}</span>
                   </div>
-                  <div style="font-size:0.82rem;color:#334155;">
-                    <span class="m6-num" dir="ltr">${esc((al.destination_iatas || []).join(', '))}</span> ·
-                    <span class="m6-num" dir="ltr">${esc(al.window_start_date)} → ${esc(al.window_end_date)}</span> ·
-                    ${esc(al.required_seats)} ${he ? 'מושבים' : 'seats'}
+                  <div class="m6-fav-unavail-details">
+                    <span>📅 <span class="m6-num" dir="ltr">${esc(item.departure_date)} → ${esc(item.return_date)}</span></span>
+                    ${item.trip_nights ? `<span>· ${esc(item.trip_nights)} ${he ? 'לילות' : 'nights'}</span>` : ''}
+                    ${item.primary_cabin ? `<span>· ${esc(formatCabinLabel(item.primary_cabin))}</span>` : ''}
                   </div>
-                  <div style="display:flex;gap:0.45rem;">
-                    <button type="button" class="m6-btn-secondary m6-toggle-alert-status" data-alert-id="${esc(al.id)}" data-next-status="${al.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'}">${al.status === 'ACTIVE' ? (he ? 'השהה' : 'Pause') : he ? 'הפעל' : 'Resume'}</button>
-                    <button type="button" class="m6-btn-secondary m6-btn-danger m6-del-alert" data-alert-id="${esc(al.id)}">${he ? 'מחיקה' : 'Delete'}</button>
+                  <p class="m6-fav-unavail-reason">${esc(reasonText)}</p>
+                  ${item.user_note ? `<div class="m6-fav-unavail-note">🏷️ ${esc(item.user_note)}</div>` : ''}
+                  <div class="m6-fav-unavail-actions">
+                    <button type="button" class="m6-btn-primary m6-fav-to-hunter-btn" data-fav-id="${esc(item.id)}">
+                      🎯 ${he ? 'הפעל צייד בונוסים ליעד זה' : 'Track This Destination in Seat Hunter'}
+                    </button>
+                    <button type="button" class="m6-btn-secondary m6-btn-danger m6-del-fav" data-fav-id="${esc(item.id)}">
+                      🗑 ${he ? 'הסרה' : 'Remove'}
+                    </button>
                   </div>
                 </article>
               `;
             })
-            .join('');
-      bodyHtml = createFormHtml + listHtml;
-    }
+            .join('')}
+        </div>
+      `
+      : '';
 
-    root.innerHTML = `
-      <div class="m6-backdrop" data-m6-close="1"></div>
-      <aside class="m6-dossier-drawer" id="m6-dossier-drawer" role="dialog" aria-modal="true" aria-label="${he ? 'מועדפים והתראות בונוס' : 'Shortlist & Bonus Alerts'}">
-        <header class="m6-drawer-header">
-          <div class="m6-drawer-tabs">
-            <button type="button" class="m6-tab-btn ${m6State.drawerTab === 'favorites' ? 'is-active' : ''}" data-m6-tab="favorites">♥ ${he ? 'מועדפים' : 'Shortlist'} (${m6State.favorites.length})</button>
-            <button type="button" class="m6-tab-btn ${m6State.drawerTab === 'alerts' ? 'is-active' : ''}" data-m6-tab="alerts">🎯 ${he ? 'צייד בונוס' : 'Alerts'} (${activeAlertsCnt})</button>
-          </div>
-          <button type="button" class="m6-drawer-close" data-m6-close="1" aria-label="${he ? 'סגירה' : 'Close'}">✕</button>
-        </header>
-        ${toolbarHtml}
-        <div class="m6-drawer-body">${bodyHtml}</div>
-      </aside>
-    `;
-
-    bindDossierDrawerEvents(root);
+    return `${freshnessStrip}${bookableHtml}${unavailableHtml}`;
   }
 
-  function bindDossierDrawerEvents(root) {
+  // ---- 6B. Redesigned Bonus-Seat Hunter UI (`F13`) ----
+  function buildDefaultHuntDraft(prefill) {
+    const b = bridge();
+    const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
+    const holidays = getHolidayCatalog();
+    const defaultHol = holidays[0] || { holiday_code: 'PESACH', target_year: 2027 };
+    const today = getTodayIso();
+    const defaultNotify = Boolean(
+      m6State.alertsMeta.notificationsEnabled &&
+        m6State.alertsMeta.emailConfigured &&
+        m6State.alertsMeta.emailVerified
+    );
+
+    const base = {
+      alert_name: '',
+      destination_iatas: [],
+      date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+      holiday_code: defaultHol.holiday_code || 'PESACH',
+      target_year: Number(defaultHol.target_year || 2027),
+      window_start_date: addDaysIso(today, 21),
+      window_end_date: addDaysIso(today, 35),
+      min_trip_nights: 4,
+      max_trip_nights: 10,
+      required_seats: Math.max(1, Math.min(8, Number(pax.seatedCount || 2))),
+      preferred_cabins: ['ECONOMY'],
+      match_direction: 'BOTH_DIRECTIONS',
+      notify_email: defaultNotify,
+      allow_split_cabin: true,
+      avoid_shabbat_and_yom_kippur: false,
+      include_sundor_flights: true,
+      max_points_per_ticket: ''
+    };
+    if (!prefill || typeof prefill !== 'object') return base;
+    const dests = Array.isArray(prefill.destination_iatas)
+      ? prefill.destination_iatas.map(normalizeDestCodeForCatalog).filter(Boolean).slice(0, 5)
+      : base.destination_iatas;
+    const cabins = Array.isArray(prefill.preferred_cabins) && prefill.preferred_cabins.length
+      ? prefill.preferred_cabins.slice()
+      : base.preferred_cabins;
+    return Object.assign({}, base, prefill, {
+      destination_iatas: dests,
+      preferred_cabins: cabins,
+      max_points_per_ticket:
+        prefill.max_points_per_ticket != null && prefill.max_points_per_ticket !== ''
+          ? String(prefill.max_points_per_ticket)
+          : ''
+    });
+  }
+
+  function renderSyncPulseStripHtml() {
     const he = isHe();
-    root.querySelectorAll('[data-m6-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        m6State.drawerTab = btn.getAttribute('data-m6-tab');
-        renderDossierDrawer();
-      });
-    });
-    const signBtn = root.querySelector('#m6-drawer-signin-btn');
-    if (signBtn) {
-      signBtn.addEventListener('click', () => startOAuthWithIntent({ type: 'OPEN_SHARE', payload: {} }));
+    const meta = m6State.alertsMeta;
+    const health = meta.syncHealthStatus || 'empty';
+    const syncTime = meta.lastBonusSyncAt ? formatTimestampLocal(meta.lastBonusSyncAt) : '';
+    const ageDays = meta.lastSyncAgeHours != null ? Math.max(1, Math.round(meta.lastSyncAgeHours / 24)) : 3;
+
+    let pulseCopy = '';
+    if (health === 'fresh') {
+      pulseCopy = he
+        ? `מאגר אל על עודכן לאחרונה: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount} מתוך ${meta.maxActive} צידים פעילים נבדקו`
+        : `EL AL inventory synced: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount}/${meta.maxActive} active hunts checked`;
+    } else if (health === 'partial') {
+      pulseCopy = he
+        ? `מאגר אל על עודכן חלקית ב-<span class="m6-num" dir="ltr">${esc(syncTime)}</span> · חלק מהתקופות ממתינות לסנכרון`
+        : `EL AL inventory partially synced at <span class="m6-num" dir="ltr">${esc(syncTime)}</span>`;
+    } else if (health === 'delayed') {
+      pulseCopy = he
+        ? `מאגר אל על לא סונכרן כבר ${ageDays} ימים (עדכון אחרון: <span class="m6-num" dir="ltr">${esc(syncTime)}</span>) · הבדיקה מתבצעת מול הנתונים האחרונים`
+        : `EL AL sync delayed (${ageDays}d since <span class="m6-num" dir="ltr">${esc(syncTime)}</span>)`;
+    } else if (health === 'stale') {
+      pulseCopy = he
+        ? 'מאגר אל על ישן (מעל שבוע) · ייתכן שמושבים השתנו — מומלץ להמתין לסנכרון חדש'
+        : 'EL AL data is over a week old — live seat counts may have changed';
+    } else {
+      pulseCopy = he
+        ? 'טרם נטענו נתוני בונוס חיים למאגר · הצידים יופעלו אוטומטית מיד עם הסנכרון הראשון'
+        : 'No live award inventory synced yet — hunts will trigger automatically on the first sync';
     }
-    root.querySelectorAll('.m6-compare-check').forEach((chk) => {
-      chk.addEventListener('change', () => {
-        const id = chk.getAttribute('data-fav-id');
-        if (chk.checked) {
-          if (m6State.selectedCompareIds.size >= 4) {
-            chk.checked = false;
-            showToast(he ? 'ניתן להשוות עד 4 חופשות במקביל' : 'Select up to 4 trips to compare', true);
-            return;
-          }
-          m6State.selectedCompareIds.add(id);
-        } else {
-          m6State.selectedCompareIds.delete(id);
+
+    let emailChannelHtml = '';
+    if (!meta.emailConfigured) {
+      emailChannelHtml = `<span class="m6-email-channel-pill">📱 ${he ? 'מעקב באתר פעיל · שליחת מייל תפעל עם חיבור שרת דוא״ל' : 'In-app tracking active · email requires SMTP setup'}</span>`;
+    } else if (meta.notificationsEnabled) {
+      emailChannelHtml = `
+        <span class="m6-email-channel-pill is-enabled">
+          ✉️ ${he ? 'מייל פעיל' : 'Email active'} (<span class="m6-num" dir="ltr">${esc(meta.notificationEmail)}</span>)
+          <button type="button" class="m6-inline-link-btn" id="m6-toggle-email-channel">${he ? 'כיבוי' : 'Disable'}</button>
+        </span>
+      `;
+    } else {
+      emailChannelHtml = `
+        <span class="m6-email-channel-pill">
+          📱 ${he ? 'מעקב באתר בלבד · מייל כבוי' : 'In-app only · email off'}
+          <button type="button" class="m6-inline-link-btn" id="m6-toggle-email-channel">${he ? 'הפעלת מייל' : 'Enable email'}</button>
+        </span>
+      `;
+    }
+
+    return `
+      <section class="m6-sync-pulse-strip health-${esc(health)}" id="m6-sync-pulse-strip" aria-live="polite">
+        <div class="m6-sync-pulse-info">
+          <div class="m6-sync-pulse-primary">
+            <span class="m6-pulse-dot" aria-hidden="true"></span>
+            <span>${pulseCopy}</span>
+          </div>
+          <div class="m6-sync-pulse-secondary">
+            <span>🎯 ${he ? `התאמות חיות: ${meta.matchedCount}` : `Matched hunts: ${meta.matchedCount}`}</span>
+            ${emailChannelHtml}
+          </div>
+        </div>
+        <div class="m6-sync-pulse-actions">
+          <button type="button" class="m6-btn-secondary ${m6State.checkingAllAlerts ? 'is-spinning' : ''}" id="m6-btn-check-all-alerts" ${m6State.checkingAllAlerts ? 'disabled' : ''}>
+            <span class="m6-spin-icon" aria-hidden="true">↻</span>
+            <span>${m6State.checkingAllAlerts ? (he ? 'בודק...' : 'Checking...') : (he ? 'בדוק עכשיו' : 'Check Now')}</span>
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderQuickTemplatesHtml() {
+    const he = isHe();
+    const holidays = getHolidayCatalog();
+    const findHol = (code) => holidays.find((h) => h.holiday_code === code) || holidays[0] || { holiday_code: code, target_year: 2027 };
+    const pesach = findHol('PESACH');
+    const summer = findHol('SUMMER_JULY');
+    const sukkot = findHol('SUKKOT');
+
+    const templates = [
+      {
+        key: 'pesach_med',
+        label: he ? 'פסח הקרוב · רומא ואתונה' : 'Upcoming Passover · Rome & Athens',
+        prefill: {
+          destination_iatas: ['ROM', 'ATH'],
+          date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+          holiday_code: pesach.holiday_code,
+          target_year: Number(pesach.target_year || 2027)
         }
-        renderDossierDrawer();
+      },
+      {
+        key: 'summer_eu',
+        label: he ? 'חופש גדול · לונדון ופריז' : 'Summer · London & Paris',
+        prefill: {
+          destination_iatas: ['LON', 'PAR'],
+          date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+          holiday_code: summer.holiday_code,
+          target_year: Number(summer.target_year || 2027)
+        }
+      },
+      {
+        key: 'sukkot_bkk',
+        label: he ? 'סוכות · בנגקוק' : 'Sukkot · Bangkok',
+        prefill: {
+          destination_iatas: ['BKK'],
+          date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+          holiday_code: sukkot.holiday_code,
+          target_year: Number(sukkot.target_year || 2027)
+        }
+      }
+    ];
+
+    return `
+      <div class="m6-templates-bar" id="m6-quick-templates">
+        <span class="m6-templates-label">✨ ${he ? 'תבניות מהירות:' : 'Quick starts:'}</span>
+        ${templates
+          .map(
+            (t) =>
+              `<button type="button" class="m6-template-chip" data-hunt-template="${esc(t.key)}" data-template-json="${esc(JSON.stringify(t.prefill))}">${esc(t.label)}</button>`
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderHuntFormHtml() {
+    const he = isHe();
+    const draft = m6State.huntFormDraft || buildDefaultHuntDraft();
+    const isEdit = Boolean(m6State.editingAlertId);
+    const catalog = getDestCatalog();
+    const holidays = getHolidayCatalog();
+    const selectedDests = Array.isArray(draft.destination_iatas) ? draft.destination_iatas : [];
+    const maxReached = selectedDests.length >= 5;
+    const filterQ = String(m6State.huntDestFilter || '').trim().toLowerCase();
+    const filteredCatalog = filterQ
+      ? catalog.filter(
+          (c) =>
+            c.code.toLowerCase().includes(filterQ) ||
+            c.labelHe.toLowerCase().includes(filterQ) ||
+            c.labelEn.toLowerCase().includes(filterQ)
+        )
+      : catalog;
+
+    const selectedChipsHtml = selectedDests.length
+      ? selectedDests
+          .map((code) => {
+            const info = resolveDestDisplay(code);
+            return `<button type="button" class="m6-dest-chip is-selected" data-hunt-remove-dest="${esc(code)}" data-iata="${esc(code)}" aria-label="${esc(he ? `הסרת ${info.name}` : `Remove ${info.name}`)}">
+              <span>${esc(info.icon)} ${esc(info.name)}</span>
+              <span class="m6-dest-chip-remove" aria-hidden="true">×</span>
+            </button>`;
+          })
+          .join('')
+      : `<span class="m6-form-hint">${he ? 'בחרו 1 עד 5 יעדים מהצ׳יפים או מרשימת 58 היעדים' : 'Choose 1 to 5 destinations from the chips or list below'}</span>`;
+
+    const quickChipsHtml = QUICK_DEST_CODES.map((code) => {
+      const info = resolveDestDisplay(code);
+      const isSel = selectedDests.includes(code);
+      return `<button type="button" class="m6-dest-chip ${isSel ? 'is-selected' : ''}" data-hunt-toggle-dest="${esc(code)}" data-iata="${esc(code)}" aria-pressed="${isSel ? 'true' : 'false'}" ${!isSel && maxReached ? 'disabled' : ''}>
+        ${esc(info.icon)} ${esc(info.name)}
+      </button>`;
+    }).join('');
+
+    const dropdownHtml = m6State.huntDestDropdownOpen
+      ? `
+        <div class="m6-dest-dropdown" id="m6-hunt-dest-dropdown" role="listbox" aria-multiselectable="true">
+          <div class="m6-dest-dropdown-list">
+            ${
+              filteredCatalog.length
+                ? filteredCatalog
+                    .map((c) => {
+                      const isSel = selectedDests.includes(c.code);
+                      return `<button type="button" class="m6-dest-opt-btn ${isSel ? 'is-selected' : ''}" data-hunt-toggle-dest="${esc(c.code)}" data-iata="${esc(c.code)}" aria-selected="${isSel ? 'true' : 'false'}" ${!isSel && maxReached ? 'disabled' : ''}>
+                        <span>${esc(c.icon)} ${esc(he ? c.labelHe : c.labelEn)}</span>
+                        <span>${isSel ? '✓' : '+'}</span>
+                      </button>`;
+                    })
+                    .join('')
+                : `<div class="m6-form-hint" style="padding:0.5rem;">${he ? 'לא נמצאו יעדים תואמים לסינון.' : 'No matching destinations.'}</div>`
+            }
+          </div>
+          <div class="m6-dest-dropdown-footer">
+            <span>${maxReached ? (he ? 'מקסימום 5 יעדים' : 'Max 5 destinations') : (he ? `נבחרו ${selectedDests.length} מתוך 5` : `${selectedDests.length}/5 selected`)}</span>
+            <button type="button" class="m6-btn-secondary m6-btn-compact" id="m6-hunt-dest-done">✓ ${he ? 'סיום בחירה' : 'Done'}</button>
+          </div>
+        </div>
+      `
+      : '';
+
+    const isHolidayMode = draft.date_selection_mode !== 'SPECIFIC_DATES';
+    const holidaySelectHtml = `
+      <div class="m6-form-field">
+        <label class="m6-form-label" for="m6-hunt-holiday">${he ? 'בחירת חג / חופשה:' : 'Select Holiday / Break:'}</label>
+        <select id="m6-hunt-holiday" class="m6-select ${m6State.huntFormErrorField === 'dates' ? 'is-invalid' : ''}">
+          ${holidays
+            .map((h) => {
+              const code = h.holiday_code || h.code;
+              const yr = Number(h.target_year || h.year || 2027);
+              const lbl = he ? (h.label_he || h.name_he || code) : (h.label_en || h.name_en || code);
+              const sel = code === draft.holiday_code && (!draft.target_year || yr === Number(draft.target_year)) ? 'selected' : '';
+              const displayLbl = String(lbl).includes(String(yr)) ? lbl : `${lbl} (${yr})`;
+              return `<option value="${esc(code)}" data-year="${esc(yr)}" ${sel}>${esc(displayLbl)}</option>`;
+            })
+            .join('')}
+        </select>
+      </div>
+    `;
+
+    const todayIso = getTodayIso();
+    const specificDatesHtml = `
+      <div class="m6-form-grid-2">
+        <div class="m6-form-field">
+          <label class="m6-form-label" for="m6-hunt-start">${he ? 'מתאריך:' : 'From date:'}</label>
+          <input type="date" id="m6-hunt-start" class="m6-input ${m6State.huntFormErrorField === 'dates' ? 'is-invalid' : ''}" dir="ltr" min="${esc(todayIso)}" value="${esc(draft.window_start_date || addDaysIso(todayIso, 21))}" />
+        </div>
+        <div class="m6-form-field">
+          <label class="m6-form-label" for="m6-hunt-end">${he ? 'עד תאריך:' : 'Until date:'}</label>
+          <input type="date" id="m6-hunt-end" class="m6-input ${m6State.huntFormErrorField === 'dates' ? 'is-invalid' : ''}" dir="ltr" min="${esc(todayIso)}" value="${esc(draft.window_end_date || addDaysIso(todayIso, 35))}" />
+        </div>
+      </div>
+    `;
+
+    const seatsNum = Math.max(1, Math.min(8, Number(draft.required_seats || 2)));
+    const twoPlusHtml =
+      seatsNum >= 3
+        ? `<div class="m6-two-plus-disclosure">
+             ℹ️ ${
+               he
+                 ? `שימו לב: מחשבון אל על מציג עד <span class="m6-num" dir="ltr">2+</span> מושבים. כשייפתחו <span class="m6-num" dir="ltr">2+</span> מושבים נתריע מיד כדי שתוכלו לוודא באתר אל על שיש מקום לכל ${seatsNum} הנוסעים.`
+                 : `Note: EL AL's calculator shows up to <span class="m6-num" dir="ltr">2+</span> seats. We'll alert you as soon as <span class="m6-num" dir="ltr">2+</span> open so you can verify all ${seatsNum} seats on EL AL.`
+             }
+           </div>`
+        : '';
+
+    const cabins = Array.isArray(draft.preferred_cabins) ? draft.preferred_cabins : ['ECONOMY'];
+    const cabinOptions = [
+      ['ECONOMY', he ? 'תיירים' : 'Economy'],
+      ['PREMIUM', he ? 'פרימיום' : 'Premium'],
+      ['BUSINESS', he ? 'עסקים' : 'Business']
+    ];
+    const dirOptions = [
+      ['BOTH_DIRECTIONS', he ? '⇄ הלוך ושוב בבונוס (מומלץ)' : '⇄ Round-trip bonus (recommended)'],
+      ['ANY_DIRECTION', he ? '→/← גם כיוון אחד מתאים' : '→/← Either direction'],
+      ['OUTBOUND_ONLY', he ? '→ הלוך בלבד בבונוס' : '→ Outbound only']
+    ];
+
+    const emailAddr = m6State.alertsMeta.notificationEmail || '';
+    const emailOptInNote =
+      draft.notify_email && !m6State.alertsMeta.notificationsEnabled
+        ? `<p class="m6-form-hint">${he ? 'סימון זה יפעיל התראות מייל עבור חשבונך — ניתן לכבות בכל רגע.' : 'Checking this enables email notifications for your account (can be disabled anytime).'}</p>`
+        : !m6State.alertsMeta.emailConfigured
+          ? `<p class="m6-form-hint">${he ? 'המעקב באתר פעיל מיד; שליחת מייל תפעל עם חיבור שרת הדוא״ל.' : 'In-app tracking works immediately; email delivery activates once SMTP is configured.'}</p>`
+          : '';
+
+    const pointsHint =
+      draft.match_direction === 'BOTH_DIRECTIONS'
+        ? (he ? 'סכום כולל לכרטיס הלוך-ושוב (ריק = ללא תקרה)' : 'Total round-trip points per ticket (blank = no cap)')
+        : (he ? 'נקודות לכיוון אחד (ריק = ללא תקרה)' : 'One-way points per ticket (blank = no cap)');
+
+    return `
+      <form class="m6-hunt-form-card" id="m6-hunt-form" novalidate>
+        <div class="m6-hunt-form-header">
+          <h3 class="m6-hunt-form-title">
+            ${isEdit ? (he ? '✏️ עריכת ציד בונוסים' : '✏️ Edit Bonus-Seat Hunt') : (he ? '🎯 הגדרת ציד בונוסים חדש' : '🎯 Create New Bonus-Seat Hunt')}
+          </h3>
+          ${
+            m6State.alerts.length > 0 || isEdit
+              ? `<button type="button" class="m6-btn-secondary m6-btn-compact" id="m6-hunt-form-cancel">${he ? 'ביטול' : 'Cancel'}</button>`
+              : ''
+          }
+        </div>
+
+        ${m6State.huntFormError ? `<p class="m6-form-error" role="alert">⚠️ ${esc(m6State.huntFormError)}</p>` : ''}
+
+        <div class="m6-form-field">
+          <label class="m6-form-label" for="m6-hunt-dest-filter">${he ? '1. לאן תרצו לטוס? (עד 5 יעדים)' : '1. Where do you want to fly? (up to 5 destinations)'}</label>
+          <div class="m6-dest-picker-box ${m6State.huntFormErrorField === 'destinations' ? 'is-invalid' : ''}">
+            <div class="m6-selected-dest-chips" id="m6-hunt-selected-chips">${selectedChipsHtml}</div>
+            <div class="m6-quick-dest-chips">${quickChipsHtml}</div>
+            <div class="m6-dest-filter-wrap">
+              <input type="text" id="m6-hunt-dest-filter" class="m6-input" value="${esc(m6State.huntDestFilter)}" placeholder="${he ? 'חפשו עיר או מדינה מתוך 58 יעדי אל על (למשל רומא, יוון, שווייץ)...' : 'Filter all 58 EL AL cities or countries...'}" autocomplete="off" />
+              ${dropdownHtml}
+            </div>
+          </div>
+        </div>
+
+        <div class="m6-form-field">
+          <span class="m6-form-label">${he ? '2. מתי תרצו לטוס?' : '2. When do you want to fly?'}</span>
+          <div class="m6-mode-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected="${isHolidayMode ? 'true' : 'false'}" class="m6-mode-tab ${isHolidayMode ? 'is-active' : ''}" data-date-mode="HOLIDAY_DIRECT_INTENT">
+              ✨ ${he ? 'לפי חג וחופשה' : 'By Holiday'}
+            </button>
+            <button type="button" role="tab" aria-selected="${!isHolidayMode ? 'true' : 'false'}" class="m6-mode-tab ${!isHolidayMode ? 'is-active' : ''}" data-date-mode="SPECIFIC_DATES">
+              📅 ${he ? 'טווח תאריכים' : 'Specific Dates'}
+            </button>
+          </div>
+          ${isHolidayMode ? holidaySelectHtml : specificDatesHtml}
+        </div>
+
+        <div class="m6-form-grid-2">
+          <div class="m6-form-field">
+            <label class="m6-form-label" for="m6-hunt-seats">${he ? '3. כמה מושבי בונוס נדרשים?' : '3. How many award seats?'}</label>
+            <div class="m6-stepper">
+              <button type="button" class="m6-stepper-btn" id="m6-seats-dec" aria-label="${he ? 'הפחתת מושב' : 'Decrease seats'}" ${seatsNum <= 1 ? 'disabled' : ''}>−</button>
+              <input type="number" id="m6-hunt-seats" class="m6-input m6-stepper-input m6-num" dir="ltr" min="1" max="8" value="${seatsNum}" />
+              <button type="button" class="m6-stepper-btn" id="m6-seats-inc" aria-label="${he ? 'הוספת מושב' : 'Increase seats'}" ${seatsNum >= 8 ? 'disabled' : ''}>+</button>
+            </div>
+            ${twoPlusHtml}
+          </div>
+
+          <div class="m6-form-field">
+            <span class="m6-form-label">${he ? '4. באיזו מחלקה לחפש?' : '4. Preferred cabin(s):'}</span>
+            <div class="m6-pill-group">
+              ${cabinOptions
+                .map(([code, lbl]) => {
+                  const checked = cabins.includes(code);
+                  return `<button type="button" role="checkbox" aria-checked="${checked ? 'true' : 'false'}" class="m6-choice-pill ${checked ? 'is-checked' : ''}" data-hunt-cabin="${code}">
+                    ${checked ? '✓ ' : ''}${esc(lbl)}
+                  </button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="m6-form-field">
+          <span class="m6-form-label">${he ? '5. העדפת כיווני בונוס:' : '5. Award direction preference:'}</span>
+          <div class="m6-pill-group" role="radiogroup">
+            ${dirOptions
+              .map(([code, lbl]) => {
+                const checked = (draft.match_direction || 'BOTH_DIRECTIONS') === code;
+                return `<button type="button" role="radio" aria-checked="${checked ? 'true' : 'false'}" class="m6-choice-pill ${checked ? 'is-checked' : ''}" data-hunt-dir="${code}">
+                  ${esc(lbl)}
+                </button>`;
+              })
+              .join('')}
+          </div>
+        </div>
+
+        <div class="m6-email-optin-box">
+          <label class="m6-checkbox-row" for="m6-hunt-notify-email">
+            <input type="checkbox" id="m6-hunt-notify-email" ${draft.notify_email ? 'checked' : ''} />
+            <span>✉️ ${he ? 'שלחו לי גם מייל כשנמצאת התאמה' : 'Also email me when seats open'}${emailAddr ? ` (<span class="m6-num" dir="ltr">${esc(emailAddr)}</span>)` : ''}</span>
+          </label>
+          ${emailOptInNote}
+        </div>
+
+        <div class="m6-form-field">
+          <label class="m6-form-label" for="m6-hunt-name">${he ? 'שם לציד (אופציונלי):' : 'Hunt name (optional):'}</label>
+          <input type="text" id="m6-hunt-name" class="m6-input" maxlength="120" value="${esc(draft.alert_name || '')}" placeholder="${he ? 'ייווצר אוטומטית אם יישאר ריק (למשל: פסח 2027 · רומא, אתונה)' : 'Auto-generated if left blank'}" />
+        </div>
+
+        <details class="m6-advanced-disclosure">
+          <summary>⚙️ ${he ? 'אפשרויות מתקדמות (לילות, נקודות, שבת, סאן דור)' : 'Advanced options (nights, points, Shabbat, Sun d\'Or)'}</summary>
+          <div class="m6-advanced-body">
+            <div class="m6-form-grid-2">
+              <div class="m6-form-field">
+                <label class="m6-form-label" for="m6-hunt-min-nights">${he ? 'מינימום לילות:' : 'Min nights:'}</label>
+                <input type="number" id="m6-hunt-min-nights" class="m6-input m6-num" dir="ltr" min="1" max="30" value="${esc(draft.min_trip_nights || 4)}" />
+              </div>
+              <div class="m6-form-field">
+                <label class="m6-form-label" for="m6-hunt-max-nights">${he ? 'מקסימום לילות:' : 'Max nights:'}</label>
+                <input type="number" id="m6-hunt-max-nights" class="m6-input m6-num" dir="ltr" min="1" max="45" value="${esc(draft.max_trip_nights || 10)}" />
+              </div>
+            </div>
+            <div class="m6-form-field">
+              <label class="m6-form-label" for="m6-hunt-max-points">${he ? 'תקרת נקודות מקסימלית לכרטיס:' : 'Max points per ticket:'}</label>
+              <input type="number" id="m6-hunt-max-points" class="m6-input m6-num" dir="ltr" min="1000" step="500" value="${esc(draft.max_points_per_ticket || '')}" placeholder="${he ? 'ללא הגבלה' : 'No limit'}" />
+              <p class="m6-form-hint">${esc(pointsHint)}</p>
+            </div>
+            <label class="m6-checkbox-row" for="m6-hunt-split-cabin">
+              <input type="checkbox" id="m6-hunt-split-cabin" ${draft.allow_split_cabin !== false ? 'checked' : ''} />
+              <span>${he ? 'אפשר שילוב מחלקות בין הלוך לחזור' : 'Allow split cabins between outbound & return'}</span>
+            </label>
+            <label class="m6-checkbox-row" for="m6-hunt-shabbat">
+              <input type="checkbox" id="m6-hunt-shabbat" ${draft.avoid_shabbat_and_yom_kippur ? 'checked' : ''} />
+              <span>${he ? 'הימנע מהמראות ונחיתות בשבת (טיסות ביום כיפור מנתב״ג מסוננות אוטומטית תמיד)' : 'Avoid Shabbat departures/arrivals (Yom Kippur TLV flights are always filtered)'}</span>
+            </label>
+            <label class="m6-checkbox-row" for="m6-hunt-sundor">
+              <input type="checkbox" id="m6-hunt-sundor" ${draft.include_sundor_flights !== false ? 'checked' : ''} />
+              <span>${he ? 'כלול טיסות סאן דור (LY)' : 'Include Sun d\'Or flights'}</span>
+            </label>
+          </div>
+        </details>
+
+        <div class="m6-form-footer">
+          <button type="submit" class="m6-btn-primary" id="m6-hunt-submit-btn">
+            ${isEdit ? (he ? '✓ שמירת שינויים' : '✓ Save Changes') : (he ? '🎯 הפעל צייד בונוסים' : '🎯 Activate Seat Hunter')}
+          </button>
+        </div>
+      </form>
+    `;
+  }
+
+  function buildNormalizedMatchProposal(match) {
+    if (!match || !match.proposal || typeof match.proposal !== 'object') return null;
+    const raw = match.proposal;
+    const rawIt = raw.itinerary || {};
+    const normIt = Object.assign({}, rawIt, {
+      is_elal_flight: true,
+      destination_city: rawIt.destination_city || match.destination_city_en || rawIt.destination_city_en || match.destination_iata,
+      destination_city_en: rawIt.destination_city_en || match.destination_city_en || match.destination_iata,
+      destination_city_he: rawIt.destination_city_he || match.destination_city_he || match.destination_iata,
+      elal_google_flights_url: rawIt.elal_google_flights_url || match.google_flights_url || null,
+      booking_deep_link_url: rawIt.booking_deep_link_url || match.booking_url || null
+    });
+    return Object.assign({}, raw, { itinerary: normIt });
+  }
+
+  function renderMatchInboxHtml(al) {
+    const he = isHe();
+    const b = bridge();
+    const matches = Array.isArray(al.live_matches) ? al.live_matches.slice(0, 6) : [];
+    if (!matches.length) return '';
+
+    const rowsHtml = matches
+      .map((m, idx) => {
+        const city = he
+          ? m.destination_city_he || resolveDestDisplay(m.destination_iata).name
+          : m.destination_city_en || resolveDestDisplay(m.destination_iata).name;
+        const icon = resolveDestDisplay(m.destination_iata).icon;
+        const orig = String(al.origin_iata || 'TLV').toUpperCase();
+        const dest = String(m.destination_iata || '').toUpperCase();
+        const retOrig = String(m.return_origin_iata || dest).toUpperCase();
+        const isOneWay = m.match_type === 'ONE_WAY';
+        const routeStr = isOneWay
+          ? `${orig} → ${dest}`
+          : m.is_cross_airport_metro && retOrig !== dest
+            ? `${orig} → ${dest} · ${retOrig} → ${orig}`
+            : `${orig} ⇄ ${dest}`;
+        const metroNote =
+          m.is_cross_airport_metro && !isOneWay
+            ? `<span class="m6-match-metro-note">${he ? `חזרה משדה סמוך (${esc(retOrig)})` : `Return from nearby (${esc(retOrig)})`}</span>`
+            : '';
+
+        const ob = m.outbound_flight;
+        const ib = m.inbound_flight;
+        const flightParts = [];
+        if (ob && ob.flight_number) {
+          flightParts.push(`${ob.flight_number}${ob.departure_time_local ? ` ${ob.departure_time_local}` : ''}${ob.arrival_time_local ? `–${ob.arrival_time_local}` : ''}`);
+        }
+        if (ib && ib.flight_number) {
+          flightParts.push(`${ib.flight_number}${ib.departure_time_local ? ` ${ib.departure_time_local}` : ''}${ib.arrival_time_local ? `–${ib.arrival_time_local}` : ''}`);
+        }
+        const dateRange = m.return_date
+          ? `${formatShortDate(m.departure_date)}–${formatShortDate(m.return_date)}`
+          : formatShortDate(m.departure_date);
+        const nightsTxt = m.trip_nights ? `(${m.trip_nights} ${he ? 'לילות' : 'nights'})` : '';
+        const seatTier = m.seat_tier === '2+' ? '2+' : '1';
+        const twoPlusSpan = '<span class="m6-num" dir="ltr">2+</span>';
+        const seatLabelHtml = m.requires_two_plus_verification
+          ? (he ? `${twoPlusSpan} מושבים (לאימות בצ׳ק-אאוט)` : `${twoPlusSpan} seats (verify at checkout)`)
+          : seatTier === '2+'
+            ? (he ? `${twoPlusSpan} מושבים` : `${twoPlusSpan} seats`)
+            : (he ? 'מושב 1' : '1 seat');
+        const cabinTxt =
+          m.match_strategy === 'SPLIT_CABIN_BONUS'
+            ? (he ? 'שילוב מחלקות' : 'Split cabin')
+            : formatCabinLabel(m.cabin);
+        const ptsNum = Number(m.min_points_per_bonus_ticket || 0);
+        const ptsPill =
+          ptsNum > 0
+            ? `<span class="m6-match-pts-pill">🎫 ${he ? `החל מ-${ptsNum.toLocaleString('en-US')} נק׳` : `From ${ptsNum.toLocaleString('en-US')} pts`}</span>`
+            : '';
+
+        const matchKey = `hunt:${al.id}:${idx}`;
+        const normProposal = buildNormalizedMatchProposal(m);
+        if (normProposal && b && typeof b.registerProposal === 'function') {
+          b.registerProposal(matchKey, normProposal);
+        }
+        const directUrl = m.google_flights_url || m.booking_url || '';
+        const bookBtnHtml = normProposal
+          ? `<button type="button" class="m6-btn-primary m6-btn-pine m6-btn-compact m6-match-book-btn" data-match-key="${esc(matchKey)}">✈️ ${he ? 'להזמנה באל על' : 'Book on EL AL'}</button>`
+          : directUrl
+            ? `<a class="m6-btn-primary m6-btn-pine m6-btn-compact" href="${esc(directUrl)}" target="_blank" rel="noopener noreferrer">✈️ ${he ? 'להזמנה באל על ↗' : 'Book on EL AL ↗'}</a>`
+            : '';
+        const saveFavBtnHtml = m.proposal
+          ? `<button type="button" class="m6-btn-secondary m6-btn-compact m6-match-save-fav" data-alert-id="${esc(al.id)}" data-match-idx="${idx}">♥ ${he ? 'שמירה למועדפים' : 'Save to Favorites'}</button>`
+          : '';
+
+        return `
+          <div class="m6-match-row" data-match-dest="${esc(dest)}">
+            <div class="m6-match-row-top">
+              <div class="m6-match-route-head">
+                <span aria-hidden="true">${esc(icon)}</span>
+                <span>${esc(city)}</span>
+                <span class="m6-num" dir="ltr">${esc(routeStr)}</span>
+                ${metroNote}
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:0.35rem;align-items:center;">
+                <span class="m6-match-seat-pill ${m.requires_two_plus_verification ? 'is-verify' : ''}">💺 ${seatLabelHtml}</span>
+                ${ptsPill}
+              </div>
+            </div>
+            <div class="m6-match-telemetry">
+              <span>📅 <span class="m6-num" dir="ltr">${esc(dateRange)}</span> ${esc(nightsTxt)}</span>
+              <span>✈️ ${esc(cabinTxt)}</span>
+              ${flightParts.length ? `<span class="m6-num" dir="ltr">${flightParts.map((p) => `<span style="white-space:nowrap">${esc(p)}</span>`).join(' / ')}</span>` : ''}
+            </div>
+            <div class="m6-match-actions">
+              ${bookBtnHtml}
+              <button type="button" class="m6-btn-secondary m6-btn-compact m6-match-view-search" data-alert-id="${esc(al.id)}" data-match-idx="${idx}">
+                🔍 ${he ? 'צפייה בחיפוש' : 'View in Search'}
+              </button>
+              ${saveFavBtnHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="m6-match-inbox" data-match-inbox="${esc(al.id)}">
+        <div class="m6-match-inbox-head">
+          <span>🎉 ${he ? `התאמות חיות במלאי אל על (${al.live_matches_count || matches.length})` : `Live EL AL Matches (${al.live_matches_count || matches.length})`}</span>
+        </div>
+        ${rowsHtml}
+      </div>
+    `;
+  }
+
+  function renderHuntCardHtml(al) {
+    const he = isHe();
+    const status = String(al.status || 'ACTIVE').toUpperCase();
+    const matchCount = Number(al.live_matches_count || (Array.isArray(al.live_matches) ? al.live_matches.length : 0));
+    const isHighlighted = m6State.highlightAlertId && m6State.highlightAlertId === al.id;
+    const isChecking = m6State.checkingAlertIds.has(al.id);
+    const isConfirmingDel = m6State.confirmDeleteAlertId === al.id;
+
+    const statusBadgeText =
+      status === 'TRIGGERED'
+        ? (he ? `🎉 נמצאו ${matchCount} אפשרויות` : `🎉 ${matchCount} Matches Found`)
+        : status === 'ACTIVE'
+          ? (he ? '● עוקב' : '● Tracking')
+          : status === 'PAUSED'
+            ? (he ? '⏸ מושהה' : '⏸ Paused')
+            : (he ? '⌛ החלון חלף' : '⌛ Window Expired');
+
+    const destNames = (Array.isArray(al.destination_iatas) ? al.destination_iatas : [])
+      .map((c) => resolveDestDisplay(c).name)
+      .join(', ');
+    const windowChip =
+      al.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && al.holiday_label_he
+        ? `${esc(he ? al.holiday_label_he : (al.holiday_code || ''))} ${esc(al.target_year || '')} · <span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`
+        : `<span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`;
+    const nightsTxt = `${al.min_trip_nights || 4}–${al.max_trip_nights || 10} ${he ? 'לילות' : 'nights'}`;
+    const cabinsTxt = (Array.isArray(al.preferred_cabins) ? al.preferred_cabins : ['ECONOMY']).map(formatCabinLabel).join(', ');
+    const channelTxt = al.notify_email ? (he ? '✉️ מייל + אתר' : '✉️ Email + In-App') : (he ? '📱 באתר בלבד' : '📱 In-App only');
+    const checkedLabelHtml = al.last_checked_at
+      ? (he
+          ? `נבדק לאחרונה: <span class="m6-num" dir="ltr">${esc(formatTimestampLocal(al.last_checked_at))}</span>`
+          : `Last checked: <span class="m6-num" dir="ltr">${esc(formatTimestampLocal(al.last_checked_at))}</span>`)
+      : (he ? 'טרם נבדק' : 'Not checked yet');
+
+    const title = al.alert_name || destNames || (he ? 'ציד בונוסים' : 'Seat Hunt');
+
+    let bodyHtml = '';
+    if (status === 'TRIGGERED' && Array.isArray(al.live_matches) && al.live_matches.length > 0) {
+      bodyHtml = renderMatchInboxHtml(al);
+    } else if (status === 'ACTIVE') {
+      bodyHtml = `
+        <div class="m6-hunt-quiet-status">
+          <span>${
+            he
+              ? `נבדק מול המלאי החי (${al.last_checked_at ? esc(formatTimestampLocal(al.last_checked_at)) : 'עכשיו'}) — טרם נפתחו מושבים תואמים. נבדוק שוב אוטומטית בסנכרון הבא.`
+              : `Checked against live inventory (${al.last_checked_at ? esc(formatTimestampLocal(al.last_checked_at)) : 'just now'}) — no matching seats yet. We will check automatically on the next sync.`
+          }</span>
+          <button type="button" class="m6-inline-link-btn m6-edit-alert" data-alert-id="${esc(al.id)}">✏️ ${he ? 'הרחבת קריטריונים' : 'Broaden criteria'}</button>
+        </div>
+      `;
+    } else if (status === 'EXPIRED') {
+      bodyHtml = `
+        <div class="m6-hunt-quiet-status">
+          <span>${he ? 'חלון התאריכים של ציד זה חלף. עדכנו לתאריכים עתידיים או מחקו.' : 'This hunt window has passed. Update dates or delete.'}</span>
+        </div>
+      `;
+    }
+
+    const confirmBarHtml = isConfirmingDel
+      ? `
+        <div class="m6-inline-confirm-bar" role="alertdialog" aria-label="${he ? 'אישור מחיקת ציד' : 'Confirm hunt deletion'}">
+          <span>${he ? `למחוק לצמיתות את הציד "${esc(title)}"?` : `Permanently delete hunt "${esc(title)}"?`}</span>
+          <div class="m6-inline-confirm-btns">
+            <button type="button" class="m6-btn-danger-solid m6-confirm-del-alert" data-alert-id="${esc(al.id)}">${he ? 'כן, מחק' : 'Yes, delete'}</button>
+            <button type="button" class="m6-btn-secondary m6-cancel-del-alert" data-alert-id="${esc(al.id)}">${he ? 'ביטול' : 'Cancel'}</button>
+          </div>
+        </div>
+      `
+      : '';
+
+    const canCheck = status === 'ACTIVE' || status === 'TRIGGERED';
+    const canTogglePause = status === 'ACTIVE' || status === 'TRIGGERED' || status === 'PAUSED';
+    const nextStatus = status === 'PAUSED' ? 'ACTIVE' : 'PAUSED';
+    const pauseBtnLabel = status === 'PAUSED' ? (he ? '▶ הפעלה מחדש' : '▶ Resume') : (he ? '⏸ השהיה' : '⏸ Pause');
+    const editBtnLabel = status === 'EXPIRED' ? (he ? '✏️ עדכון תאריכים' : '✏️ Update Dates') : (he ? '✏️ עריכה' : '✏️ Edit');
+
+    return `
+      <article class="m6-hunt-card status-${esc(status)} ${isHighlighted ? 'is-highlighted' : ''}" data-alert-id="${esc(al.id)}" data-alert-status="${esc(status)}">
+        <div class="m6-hunt-header">
+          <h3 class="m6-hunt-title">${esc(title)}</h3>
+          <div class="m6-hunt-badges">
+            ${al.has_unseen_matches ? `<span class="m6-badge-new">${he ? 'חדש' : 'New'}</span>` : ''}
+            <span class="m6-status-pill status-${esc(status)}">${esc(statusBadgeText)}</span>
+          </div>
+        </div>
+
+        <div class="m6-hunt-criteria">
+          <span class="m6-crit-chip">📍 ${esc(destNames)}</span>
+          <span class="m6-crit-chip">📅 ${windowChip} (${esc(nightsTxt)})</span>
+          <span class="m6-crit-chip">💺 ${esc(al.required_seats || 2)} ${he ? 'מושבים' : 'seats'}</span>
+          <span class="m6-crit-chip">✈️ ${esc(cabinsTxt)}</span>
+          <span class="m6-crit-chip">${esc(formatDirectionLabel(al.match_direction))}</span>
+          <span class="m6-crit-chip">${esc(channelTxt)}</span>
+        </div>
+
+        ${bodyHtml}
+
+        <div class="m6-hunt-footer">
+          <div class="m6-hunt-footer-actions">
+            ${
+              al.has_unseen_matches
+                ? `<button type="button" class="m6-btn-secondary m6-mark-seen-alert" data-alert-id="${esc(al.id)}">✓ ${he ? 'סמן כנקרא' : 'Mark as seen'}</button>`
+                : ''
+            }
+            ${
+              canCheck
+                ? `<button type="button" class="m6-btn-secondary m6-check-single-alert ${isChecking ? 'is-spinning' : ''}" data-alert-id="${esc(al.id)}" ${isChecking ? 'disabled' : ''}>
+                     <span class="m6-spin-icon" aria-hidden="true">↻</span>
+                     <span>${isChecking ? (he ? 'בודק...' : 'Checking...') : (he ? 'בדוק עכשיו' : 'Check Now')}</span>
+                   </button>`
+                : ''
+            }
+            <button type="button" class="m6-btn-secondary m6-edit-alert" data-alert-id="${esc(al.id)}">${esc(editBtnLabel)}</button>
+            ${
+              canTogglePause
+                ? `<button type="button" class="m6-btn-secondary m6-toggle-alert-status" data-alert-id="${esc(al.id)}" data-next-status="${nextStatus}">${esc(pauseBtnLabel)}</button>`
+                : ''
+            }
+            <button type="button" class="m6-btn-secondary m6-btn-danger m6-request-del-alert" data-alert-id="${esc(al.id)}">🗑 ${he ? 'מחיקה' : 'Delete'}</button>
+          </div>
+          <span class="m6-hunt-checked-meta">${checkedLabelHtml}</span>
+        </div>
+
+        ${confirmBarHtml}
+      </article>
+    `;
+  }
+
+  function renderHunterSectionHtml(isAuthed) {
+    const he = isHe();
+    const onboardingLead = he
+      ? 'בחרו יעדים וחופשה — נבדוק בכל סנכרון של אל על ונתריע כאן (ובמייל) כשייפתחו מושבי בונוס.'
+      : 'Pick destinations and dates — we check every EL AL sync and alert you here (and optionally by email) when award seats open.';
+
+    if (!isAuthed) {
+      return `
+        <p class="m6-workspace-lead">${esc(onboardingLead)}</p>
+        <section class="m6-empty-card" id="m6-hunter-guest-state">
+          <div class="m6-empty-icon" aria-hidden="true">🎯</div>
+          <h2 class="m6-empty-title">${he ? 'הפעילו מעקב אוטומטי על מושבי בונוס בחשבון ה-Gmail שלכם' : 'Track EL AL award seats with your Gmail account'}</h2>
+          <p class="m6-empty-body">${
+            he
+              ? 'צייד הבונוסים שומר את רשימת המעקב האישית שלך, סורק אוטומטית כל סנכרון של אל על ומציג התאמות חיות כאן באתר (ובמייל אם תרצו).'
+              : 'Bonus-Seat Hunter saves your personal watchlists, scans every EL AL sync automatically, and surfaces live matches right here (and optionally by email).'
+          }</p>
+          <div class="m6-empty-actions">
+            <button type="button" class="m6-btn-primary" id="m6-hunter-signin-btn">${he ? 'התחברות עם Gmail להפעלת צייד הבונוסים' : 'Sign in with Gmail to Start Seat Hunter'}</button>
+          </div>
+        </section>
+      `;
+    }
+
+    const b = bridge();
+    if (b && typeof b.clearProposalRegistryPrefix === 'function') {
+      b.clearProposalRegistryPrefix('hunt:');
+    }
+
+    const showForm = m6State.huntFormOpen || m6State.alerts.length === 0;
+    const templatesHtml = m6State.alerts.length === 0 ? renderQuickTemplatesHtml() : '';
+    const formHtml = showForm ? renderHuntFormHtml() : '';
+    const listHtml = m6State.alerts.length
+      ? `<div class="m6-hunt-list" id="m6-hunt-list">${m6State.alerts.map(renderHuntCardHtml).join('')}</div>`
+      : '';
+
+    return `
+      <p class="m6-workspace-lead">${esc(onboardingLead)}</p>
+      ${renderSyncPulseStripHtml()}
+      ${templatesHtml}
+      ${formHtml}
+      ${listHtml}
+    `;
+  }
+
+  function renderWorkspaceView() {
+    const viewEl = document.getElementById('m6-dedicated-view');
+    if (!viewEl) return;
+    const activeTab = m6State.dedicatedView === 'hunter' ? 'hunter' : 'favorites';
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : {};
+    const isAuthed = Boolean(st.auth && st.auth.authenticated);
+
+    document.body.classList.add('m6-dedicated-active');
+    viewEl.removeAttribute('hidden');
+    syncNavActiveStates();
+
+    const bodyHtml =
+      activeTab === 'favorites'
+        ? renderFavoritesSectionHtml(isAuthed)
+        : renderHunterSectionHtml(isAuthed);
+
+    viewEl.innerHTML = `
+      <div class="m6-workspace-shell" id="m6-workspace-shell" data-workspace-tab="${activeTab}">
+        ${renderWorkspaceTopbarHtml(activeTab)}
+        ${bodyHtml}
+      </div>
+    `;
+
+    bindWorkspaceEvents(viewEl);
+
+    if (activeTab === 'hunter' && m6State.highlightAlertId && !m6State.huntFormOpen) {
+      const targetCard = viewEl.querySelector(`.m6-hunt-card[data-alert-id="${CSS.escape(m6State.highlightAlertId)}"]`);
+      if (targetCard && typeof targetCard.scrollIntoView === 'function') {
+        setTimeout(() => {
+          if (!m6State.huntFormOpen && targetCard.isConnected) {
+            targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 60);
+      }
+    }
+  }
+
+  function collectFormDraftFromDom(viewEl) {
+    const draft = Object.assign({}, m6State.huntFormDraft || buildDefaultHuntDraft());
+    const holSel = viewEl.querySelector('#m6-hunt-holiday');
+    if (holSel) {
+      draft.holiday_code = holSel.value;
+      const opt = holSel.selectedOptions && holSel.selectedOptions[0];
+      if (opt && opt.dataset && opt.dataset.year) {
+        draft.target_year = Number(opt.dataset.year);
+      }
+    }
+    const startEl = viewEl.querySelector('#m6-hunt-start');
+    if (startEl) draft.window_start_date = startEl.value;
+    const endEl = viewEl.querySelector('#m6-hunt-end');
+    if (endEl) draft.window_end_date = endEl.value;
+    const seatsEl = viewEl.querySelector('#m6-hunt-seats');
+    if (seatsEl) draft.required_seats = Math.max(1, Math.min(8, Number(seatsEl.value || 2)));
+    const notifyEl = viewEl.querySelector('#m6-hunt-notify-email');
+    if (notifyEl) draft.notify_email = Boolean(notifyEl.checked);
+    const nameEl = viewEl.querySelector('#m6-hunt-name');
+    if (nameEl) draft.alert_name = nameEl.value;
+    const minNEl = viewEl.querySelector('#m6-hunt-min-nights');
+    if (minNEl) draft.min_trip_nights = Math.max(1, Number(minNEl.value || 4));
+    const maxNEl = viewEl.querySelector('#m6-hunt-max-nights');
+    if (maxNEl) draft.max_trip_nights = Math.max(1, Number(maxNEl.value || 10));
+    const maxPtsEl = viewEl.querySelector('#m6-hunt-max-points');
+    if (maxPtsEl) draft.max_points_per_ticket = maxPtsEl.value;
+    const splitEl = viewEl.querySelector('#m6-hunt-split-cabin');
+    if (splitEl) draft.allow_split_cabin = Boolean(splitEl.checked);
+    const shabEl = viewEl.querySelector('#m6-hunt-shabbat');
+    if (shabEl) draft.avoid_shabbat_and_yom_kippur = Boolean(shabEl.checked);
+    const sunEl = viewEl.querySelector('#m6-hunt-sundor');
+    if (sunEl) draft.include_sundor_flights = Boolean(sunEl.checked);
+    m6State.huntFormDraft = draft;
+    return draft;
+  }
+
+  function bindWorkspaceEvents(viewEl) {
+    const he = isHe();
+    const b = bridge();
+
+    const backBtn = viewEl.querySelector('#m6-btn-back-to-search');
+    if (backBtn) backBtn.addEventListener('click', () => closeDedicatedWorkspace());
+    const favEmptyBack = viewEl.querySelector('#m6-fav-empty-back');
+    if (favEmptyBack) favEmptyBack.addEventListener('click', () => closeDedicatedWorkspace());
+
+    viewEl.querySelectorAll('[data-ws-tab]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        const nextTab = tabBtn.getAttribute('data-ws-tab');
+        if (nextTab === 'favorites') openFavoritesView();
+        else if (nextTab === 'hunter') openHunterView();
       });
     });
-    root.querySelectorAll('.m6-note-input').forEach((inp) => {
+
+    const favSignIn = viewEl.querySelector('#m6-fav-signin-btn');
+    if (favSignIn) {
+      favSignIn.addEventListener('click', () => startOAuthWithIntent({ type: 'OPEN_FAVORITES', payload: {} }));
+    }
+    const huntSignIn = viewEl.querySelector('#m6-hunter-signin-btn');
+    if (huntSignIn) {
+      huntSignIn.addEventListener('click', () => startOAuthWithIntent({ type: 'OPEN_HUNTER', payload: {} }));
+    }
+
+    // Favorites actions
+    const refreshFavBtn = viewEl.querySelector('#m6-btn-refresh-favorites');
+    if (refreshFavBtn) {
+      refreshFavBtn.addEventListener('click', async () => {
+        await refreshFavoritesOnly();
+        showToast(he ? 'זמינות המועדפים עודכנה מול המלאי החי.' : 'Favorites refreshed against live inventory.');
+      });
+    }
+
+    viewEl.querySelectorAll('.m6-note-input').forEach((inp) => {
       inp.addEventListener('change', async () => {
         const id = inp.getAttribute('data-fav-id');
         try {
-          await apiReq('PATCH', `/api/v1/favorites/${encodeURIComponent(id)}`, { user_note: inp.value });
-          const target = m6State.favorites.find((f) => f.id === id);
-          if (target) target.user_note = inp.value;
-          showToast(he ? 'ההערה נשמרה' : 'Note saved');
+          const updated = await apiReq('PATCH', `/api/v1/favorites/${encodeURIComponent(id)}`, { user_note: inp.value });
+          const idx = m6State.favorites.findIndex((f) => f.id === id);
+          if (idx >= 0 && updated && updated.id) {
+            m6State.favorites[idx] = updated;
+          }
+          showToast(he ? 'ההערה האישית נשמרה.' : 'Personal note saved.');
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          showToast(err.message || (he ? 'שמירת ההערה נכשלה' : 'Could not save note'), true);
         }
       });
     });
-    root.querySelectorAll('.m6-del-fav').forEach((btn) => {
+
+    viewEl.querySelectorAll('.m6-del-fav').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-fav-id');
         try {
           await apiReq('DELETE', `/api/v1/favorites/${encodeURIComponent(id)}`);
-          m6State.selectedCompareIds.delete(id);
-          await refreshAccountShortlistAndAlerts(false);
+          await refreshAccountShortlistAndAlerts();
+          showToast(he ? 'ההצעה הוסרה מהמועדפים.' : 'Removed from favorites.');
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          showToast(err.message || (he ? 'שגיאה בהסרת המועדף' : 'Could not remove favorite'), true);
         }
       });
     });
-    const cmpBtn = root.querySelector('#m6-btn-open-compare');
-    if (cmpBtn) {
-      cmpBtn.addEventListener('click', () => openCompareMatrixModal());
+
+    viewEl.querySelectorAll('.m6-fav-to-hunter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-fav-id');
+        const item = m6State.favorites.find((f) => f.id === id);
+        if (!item) return;
+        const status = String(item.live_availability_status || '').toUpperCase();
+        const destCode = normalizeDestCodeForCatalog(item.destination_iata);
+        const cabins = item.primary_cabin ? [String(item.primary_cabin).toUpperCase()] : ['ECONOMY'];
+        const seats = Math.max(1, Math.min(8, Number(item.seated_passengers_count || 2)));
+        let prefill;
+        if (status === 'DATE_PASSED') {
+          // Edge Case #9: NEVER pass past dates! Open future holiday selector instead.
+          prefill = {
+            destination_iatas: destCode ? [destCode] : [],
+            date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+            required_seats: seats,
+            preferred_cabins: cabins
+          };
+        } else {
+          const today = getTodayIso();
+          const depMinus = addDaysIso(item.departure_date, -3);
+          const winStart = depMinus >= today ? depMinus : today;
+          const retPlus = addDaysIso(item.return_date, 3);
+          const winEnd = retPlus >= winStart ? retPlus : addDaysIso(winStart, 7);
+          const nights = Math.max(1, Number(item.trip_nights || 5));
+          prefill = {
+            destination_iatas: destCode ? [destCode] : [],
+            date_selection_mode: 'SPECIFIC_DATES',
+            window_start_date: winStart,
+            window_end_date: winEnd,
+            min_trip_nights: Math.max(1, nights - 1),
+            max_trip_nights: Math.min(45, nights + 1),
+            required_seats: seats,
+            preferred_cabins: cabins
+          };
+        }
+        openHunterView({ prefill });
+      });
+    });
+
+    // Hunter Topbar & Sync Pulse Strip
+    const toggleNewBtn = viewEl.querySelector('#m6-btn-toggle-new-hunt');
+    if (toggleNewBtn) {
+      toggleNewBtn.addEventListener('click', () => {
+        if (m6State.huntFormOpen && !m6State.editingAlertId) {
+          m6State.huntFormOpen = false;
+        } else {
+          m6State.editingAlertId = null;
+          m6State.highlightAlertId = null;
+          m6State.huntFormError = null;
+          m6State.huntFormErrorField = null;
+          m6State.huntFormDraft = buildDefaultHuntDraft();
+          m6State.huntFormOpen = true;
+        }
+        renderWorkspaceView();
+      });
     }
-    const shareBtn = root.querySelector('#m6-btn-share-partner');
-    if (shareBtn) {
-      shareBtn.addEventListener('click', async () => {
-        const ids = Array.from(m6State.selectedCompareIds).length
-          ? Array.from(m6State.selectedCompareIds)
-          : m6State.favorites.slice(0, 5).map((f) => f.id);
+
+    const checkAllBtn = viewEl.querySelector('#m6-btn-check-all-alerts');
+    if (checkAllBtn) {
+      checkAllBtn.addEventListener('click', async () => {
+        if (m6State.checkingAllAlerts) return;
+        m6State.checkingAllAlerts = true;
+        renderWorkspaceView();
         try {
-          const res = await apiReq('POST', '/api/v1/favorites/share-link', {
-            saved_proposal_ids: ids,
-            title: he ? 'השוואת אופציות חופשה' : 'Vacation Shortlist Comparison',
-            locale: he ? 'he' : 'en'
-          });
-          if (navigator.clipboard && res.share_url) {
-            navigator.clipboard.writeText(res.share_url).catch(() => {});
-          }
-          showToast(he ? `🔗 קישור השיתוף הועתק: ${res.share_url}` : `🔗 Share link copied: ${res.share_url}`);
+          const res = await apiReq('POST', '/api/v1/alerts/check', {});
+          applyAlertsPayload(res);
+          updateNavBadges();
+          showToast(he ? 'הבדיקה הושלמה מול סנכרון אל על האחרון.' : 'Checked all active hunts against latest EL AL sync.');
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          showToast(err.message || (he ? 'הבדיקה נכשלה' : 'Check failed'), true);
+        } finally {
+          m6State.checkingAllAlerts = false;
+          renderWorkspaceView();
         }
       });
     }
-    const emailBtn = root.querySelector('#m6-btn-email-shortlist');
-    if (emailBtn) {
-      emailBtn.addEventListener('click', async () => {
-        const ids = Array.from(m6State.selectedCompareIds).length
-          ? Array.from(m6State.selectedCompareIds)
-          : m6State.favorites.slice(0, 5).map((f) => f.id);
+
+    const toggleEmailChan = viewEl.querySelector('#m6-toggle-email-channel');
+    if (toggleEmailChan) {
+      toggleEmailChan.addEventListener('click', async () => {
+        const nextVal = !m6State.alertsMeta.notificationsEnabled;
         try {
-          await apiReq('POST', '/api/v1/favorites/email-summary', {
-            saved_proposal_ids: ids,
-            include_share_link: true,
-            locale: he ? 'he' : 'en'
+          await apiReq('PUT', '/api/v1/auth/notifications', {
+            notifications_enabled: nextVal,
+            notification_preferences: {
+              award_seat_alerts: nextVal,
+              holiday_reminders: nextVal,
+              preferred_locale: he ? 'he' : 'en'
+            }
           });
-          showToast(he ? '✉️ סיכום המועדפים נשלח למייל שלך' : '✉️ Shortlist summary emailed');
-        } catch (err) {
-          if (err && err.payload && err.payload.fallback_gmail_compose_url) {
-            window.open(err.payload.fallback_gmail_compose_url, '_blank', 'noopener,noreferrer');
-          } else {
-            showToast(err.message || 'Error', true);
-          }
-        }
-      });
-    }
-    const toggleNotif = root.querySelector('#m6-toggle-global-notif');
-    if (toggleNotif) {
-      toggleNotif.addEventListener('click', async () => {
-        const nextVal = !m6State.notificationsEnabled;
-        try {
-          await apiReq('PUT', '/api/v1/auth/notifications', { notifications_enabled: nextVal });
-          m6State.notificationsEnabled = nextVal;
+          m6State.alertsMeta.notificationsEnabled = nextVal;
+          const st = b && b.getState ? b.getState() : null;
+          if (st) st.notificationsOptIn = nextVal;
           const mainOpt = document.getElementById('input-notifications-opt-in');
           if (mainOpt) mainOpt.checked = nextVal;
-          renderDossierDrawer();
-          showToast(nextVal ? (he ? 'התראות המייל הופעלו' : 'Email alerts enabled') : he ? 'התראות המייל כובו' : 'Email alerts disabled');
+          renderWorkspaceView();
+          showToast(
+            nextVal
+              ? (he ? 'התראות המייל של צייד הבונוסים הופעלו.' : 'Email alerts enabled.')
+              : (he ? 'התראות המייל כובו (המעקב בתוך האתר ממשיך לפעול).' : 'Email alerts disabled (in-app tracking stays active).')
+          );
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          showToast(err.message || (he ? 'עדכון המייל נכשל' : 'Failed to update email preference'), true);
         }
       });
     }
-    const createAlBtn = root.querySelector('#m6-btn-create-alert-submit');
-    if (createAlBtn) {
-      createAlBtn.addEventListener('click', async () => {
-        const dests = String((root.querySelector('#m6-new-alert-dests') || {}).value || 'ROM')
-          .split(',')
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean)
-          .slice(0, 5);
-        const payload = {
-          destination_iatas: dests.length ? dests : ['ROM'],
-          date_selection_mode: 'SPECIFIC_DATES',
-          window_start_date: (root.querySelector('#m6-new-alert-start') || {}).value || '2027-04-12',
-          window_end_date: (root.querySelector('#m6-new-alert-end') || {}).value || '2027-04-28',
-          required_seats: Number((root.querySelector('#m6-new-alert-seats') || {}).value || 2),
-          preferred_cabins: ['ECONOMY'],
-          enable_notifications: true
-        };
+
+    // Quick Templates
+    viewEl.querySelectorAll('[data-hunt-template]').forEach((tplBtn) => {
+      tplBtn.addEventListener('click', () => {
         try {
-          await apiReq('POST', '/api/v1/alerts', payload);
-          await refreshAccountShortlistAndAlerts(false);
-          showToast(he ? '🔔 ההתראה נשמרה והופעלה!' : '🔔 Alert saved!');
+          const prefill = JSON.parse(tplBtn.getAttribute('data-template-json') || '{}');
+          m6State.editingAlertId = null;
+          m6State.huntFormDraft = buildDefaultHuntDraft(prefill);
+          m6State.huntFormOpen = true;
+          m6State.huntFormError = null;
+          m6State.huntFormErrorField = null;
+          renderWorkspaceView();
+        } catch (_e) {
+          // ignore
+        }
+      });
+    });
+
+    // Hunt Create / Edit Form Bindings
+    const formEl = viewEl.querySelector('#m6-hunt-form');
+    if (formEl) {
+      const cancelBtn = formEl.querySelector('#m6-hunt-form-cancel');
+      if (cancelBtn) {
+        cancelBtn.addEventListener('click', () => {
+          m6State.huntFormOpen = false;
+          m6State.editingAlertId = null;
+          m6State.huntFormError = null;
+          m6State.huntFormErrorField = null;
+          m6State.huntDestDropdownOpen = false;
+          renderWorkspaceView();
+        });
+      }
+
+      const destFilter = formEl.querySelector('#m6-hunt-dest-filter');
+      if (destFilter) {
+        destFilter.addEventListener('focus', () => {
+          if (!m6State.huntDestDropdownOpen) {
+            collectFormDraftFromDom(viewEl);
+            m6State.huntDestDropdownOpen = true;
+            renderWorkspaceView();
+            const inp = document.getElementById('m6-hunt-dest-filter');
+            if (inp) {
+              inp.focus();
+              inp.setSelectionRange(inp.value.length, inp.value.length);
+            }
+          }
+        });
+        destFilter.addEventListener('input', () => {
+          collectFormDraftFromDom(viewEl);
+          m6State.huntDestFilter = destFilter.value;
+          m6State.huntDestDropdownOpen = true;
+          renderWorkspaceView();
+          const inp = document.getElementById('m6-hunt-dest-filter');
+          if (inp) {
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          }
+        });
+      }
+
+      const destDone = formEl.querySelector('#m6-hunt-dest-done');
+      if (destDone) {
+        destDone.addEventListener('click', () => {
+          collectFormDraftFromDom(viewEl);
+          m6State.huntDestDropdownOpen = false;
+          m6State.huntDestFilter = '';
+          renderWorkspaceView();
+        });
+      }
+
+      formEl.querySelectorAll('[data-hunt-toggle-dest]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          const code = btn.getAttribute('data-hunt-toggle-dest');
+          if (!code) return;
+          if (draft.destination_iatas.includes(code)) {
+            draft.destination_iatas = draft.destination_iatas.filter((c) => c !== code);
+          } else if (draft.destination_iatas.length < 5) {
+            draft.destination_iatas = draft.destination_iatas.concat([code]);
+          }
+          m6State.huntFormError = null;
+          m6State.huntFormErrorField = null;
+          renderWorkspaceView();
+        });
+      });
+
+      formEl.querySelectorAll('[data-hunt-remove-dest]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          const code = btn.getAttribute('data-hunt-remove-dest');
+          draft.destination_iatas = draft.destination_iatas.filter((c) => c !== code);
+          renderWorkspaceView();
+        });
+      });
+
+      formEl.querySelectorAll('[data-date-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          draft.date_selection_mode = btn.getAttribute('data-date-mode');
+          m6State.huntFormError = null;
+          m6State.huntFormErrorField = null;
+          renderWorkspaceView();
+        });
+      });
+
+      const decBtn = formEl.querySelector('#m6-seats-dec');
+      const incBtn = formEl.querySelector('#m6-seats-inc');
+      const seatsInp = formEl.querySelector('#m6-hunt-seats');
+      if (decBtn) {
+        decBtn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          draft.required_seats = Math.max(1, Number(draft.required_seats || 2) - 1);
+          renderWorkspaceView();
+        });
+      }
+      if (incBtn) {
+        incBtn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          draft.required_seats = Math.min(8, Number(draft.required_seats || 2) + 1);
+          renderWorkspaceView();
+        });
+      }
+      if (seatsInp) {
+        seatsInp.addEventListener('change', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          draft.required_seats = Math.max(1, Math.min(8, Number(seatsInp.value || 2)));
+          renderWorkspaceView();
+        });
+      }
+
+      formEl.querySelectorAll('[data-hunt-cabin]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          const code = btn.getAttribute('data-hunt-cabin');
+          const cur = Array.isArray(draft.preferred_cabins) ? draft.preferred_cabins.slice() : ['ECONOMY'];
+          if (cur.includes(code)) {
+            if (cur.length <= 1) return; // Must keep at least 1 cabin
+            draft.preferred_cabins = cur.filter((c) => c !== code);
+          } else {
+            draft.preferred_cabins = cur.concat([code]);
+          }
+          renderWorkspaceView();
+        });
+      });
+
+      formEl.querySelectorAll('[data-hunt-dir]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          draft.match_direction = btn.getAttribute('data-hunt-dir') || 'BOTH_DIRECTIONS';
+          renderWorkspaceView();
+        });
+      });
+
+      const notifyChk = formEl.querySelector('#m6-hunt-notify-email');
+      if (notifyChk) {
+        notifyChk.addEventListener('change', () => {
+          const draft = collectFormDraftFromDom(viewEl);
+          draft.notify_email = Boolean(notifyChk.checked);
+          renderWorkspaceView();
+        });
+      }
+
+      formEl.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const draft = collectFormDraftFromDom(viewEl);
+        if (!draft.destination_iatas.length) {
+          m6State.huntFormError = he ? 'נא לבחור לפחות יעד אחד למעקב.' : 'Please choose at least one destination.';
+          m6State.huntFormErrorField = 'destinations';
+          renderWorkspaceView();
+          return;
+        }
+        if (draft.date_selection_mode === 'SPECIFIC_DATES') {
+          const today = getTodayIso();
+          if (!draft.window_start_date || !draft.window_end_date || draft.window_end_date < draft.window_start_date || draft.window_end_date < today) {
+            m6State.huntFormError = he ? 'טווח התאריכים אינו תקין — תאריך הסיום חייב להיות עתידי ואחרי תאריך ההתחלה.' : 'Invalid date range — end date must be in the future and on/after start date.';
+            m6State.huntFormErrorField = 'dates';
+            renderWorkspaceView();
+            return;
+          }
+        }
+
+        const payload = {
+          alert_name: String(draft.alert_name || '').trim(),
+          origin_iata: 'TLV',
+          destination_iatas: draft.destination_iatas,
+          date_selection_mode: draft.date_selection_mode,
+          min_trip_nights: Number(draft.min_trip_nights || 4),
+          max_trip_nights: Math.max(Number(draft.min_trip_nights || 4), Number(draft.max_trip_nights || 10)),
+          required_seats: Math.max(1, Math.min(8, Number(draft.required_seats || 2))),
+          preferred_cabins: draft.preferred_cabins.length ? draft.preferred_cabins : ['ECONOMY'],
+          match_direction: draft.match_direction || 'BOTH_DIRECTIONS',
+          allow_split_cabin: Boolean(draft.allow_split_cabin),
+          include_sundor_flights: Boolean(draft.include_sundor_flights),
+          avoid_shabbat_and_yom_kippur: Boolean(draft.avoid_shabbat_and_yom_kippur),
+          notify_email: Boolean(draft.notify_email),
+          enable_notifications: Boolean(draft.notify_email && !m6State.alertsMeta.notificationsEnabled)
+        };
+        if (draft.date_selection_mode === 'HOLIDAY_DIRECT_INTENT') {
+          payload.holiday_code = draft.holiday_code;
+          payload.target_year = Number(draft.target_year || 2027);
+        } else {
+          payload.window_start_date = draft.window_start_date;
+          payload.window_end_date = draft.window_end_date;
+        }
+        if (draft.max_points_per_ticket !== '' && draft.max_points_per_ticket != null) {
+          const ptsVal = Number(draft.max_points_per_ticket);
+          if (Number.isFinite(ptsVal) && ptsVal > 0) payload.max_points_per_ticket = Math.round(ptsVal);
+        } else if (m6State.editingAlertId) {
+          payload.max_points_per_ticket = null;
+        }
+
+        const submitBtn = formEl.querySelector('#m6-hunt-submit-btn');
+        if (submitBtn) submitBtn.disabled = true;
+
+        try {
+          const isEditing = Boolean(m6State.editingAlertId);
+          if (isEditing) {
+            const editedAlert = m6State.alerts.find((a) => a && a.id === m6State.editingAlertId);
+            if (editedAlert && String(editedAlert.status || '').toUpperCase() === 'EXPIRED') {
+              payload.status = 'ACTIVE';
+            }
+          }
+          const savedAlert = isEditing
+            ? await apiReq('PATCH', `/api/v1/alerts/${encodeURIComponent(m6State.editingAlertId)}`, payload)
+            : await apiReq('POST', '/api/v1/alerts', payload);
+
+          if (payload.enable_notifications) {
+            const st = b && b.getState ? b.getState() : null;
+            if (st) st.notificationsOptIn = true;
+            const mainOpt = document.getElementById('input-notifications-opt-in');
+            if (mainOpt) mainOpt.checked = true;
+          }
+
+          m6State.huntFormOpen = false;
+          m6State.editingAlertId = null;
+          m6State.huntFormDraft = null;
+          m6State.huntFormError = null;
+          m6State.huntFormErrorField = null;
+          m6State.huntDestDropdownOpen = false;
+          m6State.highlightAlertId = savedAlert && savedAlert.id ? savedAlert.id : null;
+          await refreshAccountShortlistAndAlerts();
+
+          const matchedN = Number((savedAlert && savedAlert.live_matches_count) || 0);
+          if (isEditing) {
+            showToast(he ? 'השינויים נשמרו והציד נבדק מחדש מול המלאי.' : 'Changes saved and hunt re-checked.');
+          } else if (matchedN > 0) {
+            showToast(he ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active — ${matchedN} live matches found!`);
+          } else {
+            showToast(he ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked — we will alert you on the next sync.');
+          }
+          setTimeout(() => {
+            m6State.highlightAlertId = null;
+          }, 2600);
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          if (submitBtn) submitBtn.disabled = false;
+          const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
+          if (code === 'duplicate_alert') {
+            m6State.huntFormOpen = false;
+            m6State.editingAlertId = null;
+            m6State.huntFormError = null;
+            m6State.huntFormErrorField = null;
+            m6State.highlightAlertId = err.payload.existing_alert_id || null;
+            renderWorkspaceView();
+            showToast(he ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'An identical hunt is already active.');
+            setTimeout(() => {
+              m6State.highlightAlertId = null;
+              document.querySelectorAll('.m6-hunt-card.is-highlighted').forEach((el) => el.classList.remove('is-highlighted'));
+            }, 2600);
+          } else if (code === 'notifications_opt_in_required') {
+            openAlertConsentModal(payload, (savedAlert) => {
+              m6State.huntFormOpen = false;
+              m6State.editingAlertId = null;
+              m6State.huntFormError = null;
+              m6State.huntFormErrorField = null;
+              m6State.highlightAlertId = savedAlert && savedAlert.id;
+              renderWorkspaceView();
+            });
+          } else if (code === 'alert_limit_reached') {
+            showToast(he ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.' : 'Maximum 15 active hunts reached. Pause or delete one first.', true);
+          } else if (code === 'email_not_verified') {
+            m6State.huntFormError = err.message;
+            m6State.huntFormErrorField = 'email';
+            renderWorkspaceView();
+          } else {
+            m6State.huntFormError = err.message || (he ? 'שמירת הציד נכשלה' : 'Could not save hunt');
+            m6State.huntFormErrorField =
+              code === 'invalid_destinations' ? 'destinations' : code === 'invalid_dates' ? 'dates' : null;
+            renderWorkspaceView();
+          }
         }
       });
     }
-    root.querySelectorAll('.m6-toggle-alert-status').forEach((btn) => {
+
+    // Hunt Card Actions (Check, Mark Seen, Edit, Pause/Resume, Inline Delete Confirm)
+    viewEl.querySelectorAll('.m6-mark-seen-alert').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const aid = btn.getAttribute('data-alert-id');
+        try {
+          const res = await apiReq('POST', `/api/v1/alerts/${encodeURIComponent(aid)}/mark-seen`, {});
+          const target = m6State.alerts.find((a) => a.id === aid);
+          if (target) target.has_unseen_matches = false;
+          if (res && res.total_unseen_matches != null) {
+            m6State.alertsMeta.totalUnseenMatches = Number(res.total_unseen_matches);
+          }
+          updateNavBadges();
+          renderWorkspaceView();
+          showToast(he ? 'סומן כנקרא — נמשיך לעדכן אם ייפתחו מושבים חדשים.' : 'Marked as seen.');
+        } catch (err) {
+          showToast(err.message || (he ? 'שגיאה בסימון כנקרא' : 'Error marking seen'), true);
+        }
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-check-single-alert').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const aid = btn.getAttribute('data-alert-id');
+        if (!aid || m6State.checkingAlertIds.has(aid)) return;
+        m6State.checkingAlertIds.add(aid);
+        renderWorkspaceView();
+        try {
+          const res = await apiReq('POST', `/api/v1/alerts/${encodeURIComponent(aid)}/check`, {});
+          if (res && res.alert) {
+            const idx = m6State.alerts.findIndex((a) => a.id === aid);
+            if (idx >= 0) m6State.alerts[idx] = res.alert;
+          }
+          await refreshAlertsOnly();
+          showToast(he ? 'הבדיקה הושלמה מול סנכרון אל על האחרון.' : 'Hunt checked against latest EL AL sync.');
+        } catch (err) {
+          showToast(err.message || (he ? 'הבדיקה נכשלה' : 'Check failed'), true);
+        } finally {
+          m6State.checkingAlertIds.delete(aid);
+          if (m6State.dedicatedView === 'hunter') renderWorkspaceView();
+        }
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-edit-alert').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const aid = btn.getAttribute('data-alert-id');
+        const al = m6State.alerts.find((a) => a.id === aid);
+        if (!al) return;
+        m6State.editingAlertId = al.id;
+        m6State.huntFormOpen = true;
+        m6State.huntFormError = null;
+        m6State.huntFormErrorField = null;
+        m6State.huntFormDraft = buildDefaultHuntDraft({
+          alert_name: al.alert_name || '',
+          destination_iatas: Array.isArray(al.destination_iatas) ? al.destination_iatas : [],
+          date_selection_mode: al.date_selection_mode || 'SPECIFIC_DATES',
+          holiday_code: al.holiday_code || 'PESACH',
+          target_year: al.target_year || 2027,
+          window_start_date: al.window_start_date,
+          window_end_date: al.window_end_date,
+          min_trip_nights: al.min_trip_nights || 4,
+          max_trip_nights: al.max_trip_nights || 10,
+          required_seats: al.required_seats || 2,
+          preferred_cabins: Array.isArray(al.preferred_cabins) ? al.preferred_cabins : ['ECONOMY'],
+          match_direction: al.match_direction || 'BOTH_DIRECTIONS',
+          notify_email: Boolean(al.notify_email),
+          allow_split_cabin: al.allow_split_cabin !== false,
+          avoid_shabbat_and_yom_kippur: Boolean(al.avoid_shabbat_and_yom_kippur),
+          include_sundor_flights: al.include_sundor_flights !== false,
+          max_points_per_ticket: al.max_points_per_ticket
+        });
+        renderWorkspaceView();
+        const formTop = document.getElementById('m6-hunt-form');
+        if (formTop && typeof formTop.scrollIntoView === 'function') {
+          formTop.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-toggle-alert-status').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const aid = btn.getAttribute('data-alert-id');
         const nextStatus = btn.getAttribute('data-next-status');
         try {
           await apiReq('PATCH', `/api/v1/alerts/${encodeURIComponent(aid)}`, { status: nextStatus });
-          await refreshAccountShortlistAndAlerts(false);
+          await refreshAccountShortlistAndAlerts();
+          showToast(
+            nextStatus === 'PAUSED'
+              ? (he ? 'הציד הושהה — ניתן להפעיל מחדש בכל עת.' : 'Hunt paused.')
+              : (he ? 'הציד הופעל מחדש ונבדק מול המלאי החי.' : 'Hunt resumed and re-checked.')
+          );
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          showToast(err.message || (he ? 'עדכון הסטטוס נכשל' : 'Failed to update status'), true);
         }
       });
     });
-    root.querySelectorAll('.m6-del-alert').forEach((btn) => {
+
+    // Inline delete confirmation (NEVER instant delete, NEVER browser native confirm dialogs)
+    viewEl.querySelectorAll('.m6-request-del-alert').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const aid = btn.getAttribute('data-alert-id');
+        m6State.confirmDeleteAlertId = m6State.confirmDeleteAlertId === aid ? null : aid;
+        renderWorkspaceView();
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-cancel-del-alert').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        m6State.confirmDeleteAlertId = null;
+        renderWorkspaceView();
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-confirm-del-alert').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const aid = btn.getAttribute('data-alert-id');
         try {
           await apiReq('DELETE', `/api/v1/alerts/${encodeURIComponent(aid)}`);
-          await refreshAccountShortlistAndAlerts(false);
+          m6State.confirmDeleteAlertId = null;
+          if (m6State.editingAlertId === aid) {
+            m6State.editingAlertId = null;
+            m6State.huntFormOpen = false;
+          }
+          await refreshAccountShortlistAndAlerts();
+          showToast(he ? 'הציד נמחק.' : 'Hunt deleted.');
         } catch (err) {
-          showToast(err.message || 'Error', true);
+          showToast(err.message || (he ? 'מחיקת הציד נכשלה' : 'Could not delete hunt'), true);
+        }
+      });
+    });
+
+    // Live Match Inbox Actions
+    viewEl.querySelectorAll('.m6-match-book-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-match-key');
+        if (key && b && typeof b.openBookingGuide === 'function') {
+          closeOverlay();
+          b.openBookingGuide(key, { opener: btn });
+        }
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-match-view-search').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const aid = btn.getAttribute('data-alert-id');
+        const mIdx = Number(btn.getAttribute('data-match-idx'));
+        const al = m6State.alerts.find((a) => a.id === aid);
+        const match = al && Array.isArray(al.live_matches) ? al.live_matches[mIdx] : null;
+        if (!match || !b || typeof b.applySearchFromHuntOrMatch !== 'function') return;
+        const destCode = normalizeDestCodeForCatalog(match.destination_iata);
+        b.applySearchFromHuntOrMatch({
+          destination_iatas: destCode ? [destCode] : al.destination_iatas,
+          date_selection_mode: 'SPECIFIC_DATES',
+          departure_date: match.departure_date || al.window_start_date,
+          return_date: match.return_date || al.window_end_date,
+          min_trip_nights: match.trip_nights || al.min_trip_nights,
+          max_trip_nights: match.trip_nights || al.max_trip_nights,
+          flex_days: 2
+        });
+      });
+    });
+
+    viewEl.querySelectorAll('.m6-match-save-fav').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const aid = btn.getAttribute('data-alert-id');
+        const mIdx = Number(btn.getAttribute('data-match-idx'));
+        const al = m6State.alerts.find((a) => a.id === aid);
+        const match = al && Array.isArray(al.live_matches) ? al.live_matches[mIdx] : null;
+        if (!match || !match.proposal) return;
+        try {
+          btn.disabled = true;
+          await apiReq('POST', '/api/v1/favorites', {
+            proposal_snapshot: match.proposal,
+            user_note: '',
+            source_proposal_id: match.proposal.id || null
+          });
+          await refreshAccountShortlistAndAlerts();
+          showToast(he ? '♥ ההתאמה נשמרה למועדפים!' : '♥ Match saved to favorites!');
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err.message || (he ? 'השמירה למועדפים נכשלה' : 'Could not save to favorites'), true);
         }
       });
     });
   }
 
-  function openCompareMatrixModal(itemsOverride) {
-    const root = document.getElementById('m6-overlay-root');
-    if (!root) return;
-    const he = isHe();
-    const items = itemsOverride || m6State.favorites.filter((f) => m6State.selectedCompareIds.has(f.id));
-    if (items.length < 2) return;
-
-    const minPts = Math.min(...items.filter((i) => i.min_points_per_ticket > 0).map((i) => i.min_points_per_ticket));
-    const minWd = Math.min(...items.filter((i) => i.workdays_off_required != null).map((i) => Number(i.workdays_off_required)));
-
-    const headers = items
-      .map((i) => `<th>${esc(he ? i.destination_city_he : i.destination_city_en)} (<span class="m6-num" dir="ltr">${esc(i.origin_iata)} ⇄ ${esc(i.destination_iata)}</span>)</th>`)
-      .join('');
-    const datesRow = items
-      .map((i) => `<td><span class="m6-num" dir="ltr">${esc(i.departure_date)} → ${esc(i.return_date)}</span> (${esc(i.trip_nights)} ${he ? 'לילות' : 'nights'})</td>`)
-      .join('');
-    const covRow = items
-      .map((i) => {
-        const win = i.bonus_direction_coverage === 'BOTH_DIRECTIONS';
-        return `<td class="${win ? 'is-winner' : ''}">${win ? '★ ' : ''}${esc(i.bonus_direction_coverage)}</td>`;
-      })
-      .join('');
-    const ptsRow = items
-      .map((i) => {
-        const win = i.min_points_per_ticket > 0 && i.min_points_per_ticket === minPts;
-        return `<td class="${win ? 'is-winner' : ''}">${win ? '★ ' : ''}<span class="m6-num" dir="ltr">${Number(i.min_points_per_ticket || 0).toLocaleString()}</span></td>`;
-      })
-      .join('');
-    const wdRow = items
-      .map((i) => {
-        const win = i.workdays_off_required != null && Number(i.workdays_off_required) === minWd;
-        return `<td class="${win ? 'is-winner' : ''}">${win ? '★ ' : ''}${i.workdays_off_required != null ? esc(i.workdays_off_required) : '—'}</td>`;
-      })
-      .join('');
-    const noteRow = items.map((i) => `<td>${esc(i.user_note || '—')}</td>`).join('');
-
-    root.innerHTML = `
-      <div class="m6-backdrop" data-m6-close="1"></div>
-      <div class="m6-modal m6-modal-wide" role="dialog" aria-modal="true">
-        <div class="m6-drawer-header">
-          <strong>⚖️ ${he ? 'מטריצת השוואת חופשות' : 'Side-by-Side Trip Comparison'}</strong>
-          <button type="button" class="m6-drawer-close" data-m6-close="1">✕</button>
-        </div>
-        <div style="overflow-x:auto;padding:1rem;">
-          <table class="m6-compare-table">
-            <thead><tr><th>${he ? 'קריטריון השוואה' : 'Criterion'}</th>${headers}</tr></thead>
-            <tbody>
-              <tr><th>${he ? 'תאריכים ולילות' : 'Dates & Nights'}</th>${datesRow}</tr>
-              <tr><th>${he ? 'כיסוי מושבי בונוס' : 'Bonus Coverage'}</th>${covRow}</tr>
-              <tr><th>${he ? 'נקודות מינ׳ לכרטיס' : 'Min Points / Ticket'}</th>${ptsRow}</tr>
-              <tr><th>${he ? 'ימי חופש מהעבודה' : 'Workdays Off'}</th>${wdRow}</tr>
-              <tr><th>${he ? 'הערה אישית' : 'Personal Note'}</th>${noteRow}</tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-  }
-
   // ------------------------------------------------------------------------
   // 7. Surface 1: Private Admin Analytics Console (`/admin/analytics`)
+  //    PRESERVED INTACT INCLUDING M1 ERROR CARD
   // ------------------------------------------------------------------------
   async function renderAdminAnalyticsView() {
     const viewEl = document.getElementById('m6-dedicated-view');
@@ -1089,6 +3011,7 @@
     const he = isHe();
     document.body.classList.add('m6-dedicated-active');
     viewEl.removeAttribute('hidden');
+    syncNavActiveStates();
     viewEl.innerHTML = `<div class="admin-analytics-shell"><div class="atc-container"><div class="atc-panel">${he ? 'טוען טלמטריית ניהול...' : 'Loading admin telemetry...'}</div></div></div>`;
 
     try {
@@ -1118,7 +3041,6 @@
         })
         .join('');
 
-      // Inline SVG daily stacked bar chart
       const days = summary.daily_searches || [];
       const maxDay = Math.max(1, ...days.map((d) => Number(d.total_searches || 0)));
       const svgW = Math.max(360, days.length * 22);
@@ -1303,7 +3225,7 @@
         </div>
       `;
 
-      viewEl.querySelector('#m6-back-to-planner').addEventListener('click', () => navigateToPath('/'));
+      viewEl.querySelector('#m6-back-to-planner').addEventListener('click', () => navigateToUrl('/'));
       viewEl.querySelectorAll('[data-atc-range]').forEach((bEl) => {
         bEl.addEventListener('click', () => {
           m6State.adminRange = bEl.getAttribute('data-atc-range');
@@ -1321,320 +3243,24 @@
       });
     } catch (err) {
       viewEl.innerHTML = `
-        <div class="insights-shell">
-          <div class="insights-container" style="max-width:520px;margin-top:3rem;">
-            <div class="insights-card" style="text-align:center;">
-              <div style="font-size:2rem;">🔒</div>
-              <h3>${he ? 'אזור ניהול פרטי' : 'Private Admin Area'}</h3>
-              <p>${esc(err.status === 403 ? (he ? 'החשבון המחובר אינו מורשה לצפות בנתוני הניהול.' : 'This account is not authorized to view admin analytics.') : (he ? 'טעינת נתוני האנליטיקה נכשלה.' : 'Failed to load analytics.'))}</p>
+        <div class="admin-analytics-shell" id="admin-analytics-error-view">
+          <div class="atc-container atc-error-container">
+            <section class="atc-panel atc-error-card" role="alert">
+              <div class="atc-error-icon" aria-hidden="true">🔒</div>
+              <h3 class="atc-error-title">${he ? 'אזור ניהול פרטי' : 'Private Admin Area'}</h3>
+              <p class="atc-error-message">${esc(err.status === 403 ? (he ? 'החשבון המחובר אינו מורשה לצפות בנתוני הניהול.' : 'This account is not authorized to view admin analytics.') : (he ? 'טעינת נתוני האנליטיקה נכשלה.' : 'Failed to load analytics.'))}</p>
               <button type="button" class="m6-btn-primary" id="m6-err-back">${he ? 'חזרה למתכנן החופשות' : 'Back to Planner'}</button>
-            </div>
+            </section>
           </div>
         </div>
       `;
       const bk = viewEl.querySelector('#m6-err-back');
-      if (bk) bk.addEventListener('click', () => navigateToPath('/'));
+      if (bk) bk.addEventListener('click', () => navigateToUrl('/'));
     }
   }
 
   // ------------------------------------------------------------------------
-  // 8. Surface 3: User-Facing Data Insights (`/insights`) & Quiet Micro-Signal
-  // ------------------------------------------------------------------------
-  async function renderInsightsView(entrySource) {
-    const viewEl = document.getElementById('m6-dedicated-view');
-    if (!viewEl) return;
-    const he = isHe();
-    document.body.classList.add('m6-dedicated-active');
-    viewEl.removeAttribute('hidden');
-    sendBeaconEvent('insights_viewed', { metadata: { entry: entrySource || 'nav' } });
-
-    viewEl.innerHTML = `<div class="insights-shell"><div class="insights-container"><div class="insights-card">${he ? 'טוען תובנות ביקוש וזמינות...' : 'Loading demand & scarcity insights...'}</div></div></div>`;
-
-    try {
-      const reg = m6State.insightsRegion || 'ALL';
-      const data = await apiReq('GET', `/api/v1/insights/overview?horizon_months=12&region=${encodeURIComponent(reg)}`);
-
-      const monthsHtml = (data.monthly_matrix || [])
-        .map((m) => {
-          const holLbl = (he ? m.holiday_labels_he : m.holiday_labels_en || [])[0] || '';
-          const dH = Math.max(6, Math.round((Number(m.demand_index_0_100 || 0) / 100) * 58));
-          const aH = Math.max(4, Math.round((Number(m.availability_index_0_100 || 0) / 100) * 58));
-          const isAct = m6State.insightsSelectedMonth === m.travel_month;
-          return `
-            <button type="button" class="insights-month-cell ${isAct ? 'is-active' : ''}" data-ins-month="${esc(m.travel_month)}">
-              <strong style="font-size:0.8rem;">${esc(he ? m.label_he : m.label_en)}</strong>
-              <span style="font-size:0.7rem;color:var(--m6-brass-matmid);min-height:1rem;">${holLbl ? `✦ ${esc(holLbl)}` : ''}</span>
-              <div class="insights-month-bars" aria-hidden="true">
-                <span class="insights-bar-demand" style="height:${dH}px" title="${he ? 'מדד ביקוש' : 'Demand'}: ${m.demand_index_0_100}"></span>
-                <span class="insights-bar-avail" style="height:${aH}px" title="${he ? 'זמינות 2+ מושבים' : '2+ Availability'}: ${m.availability_index_0_100}%"></span>
-              </div>
-              <span class="insights-tier-badge insights-tier-${esc(m.scarcity_tier)}">${esc(he ? m.scarcity_tier_he : m.scarcity_tier_en)}</span>
-            </button>
-          `;
-        })
-        .join('');
-
-      const deplHtml = (data.depletion_leaderboard || [])
-        .map((d) => {
-          const hi = m6State.insightsSelectedMonth && m6State.insightsSelectedMonth === d.travel_month;
-          const city = he ? d.city_he : d.city_en;
-          const hol = he ? d.holiday_label_he : d.holiday_label_en;
-          return `
-            <div class="insights-row-card ${hi ? 'is-month-highlighted' : ''}">
-              <div>
-                <strong>${esc(city)} (<span class="m6-num" dir="ltr">${esc(d.destination_iata)}</span>)</strong>
-                <span style="color:#475569;font-size:0.84rem;"> · <span class="m6-num" dir="ltr">${esc(d.travel_month)}</span> ${hol ? `· ${esc(hol)}` : ''}</span>
-                <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">
-                  ${he ? 'לחץ אוזלות:' : 'Depletion score:'} <strong class="m6-num" dir="ltr" style="color:var(--m6-danger-ink);">${d.depletion_pressure_score}/100</strong> ·
-                  ${he ? 'טיסות עם 2+ מושבים:' : '2+ seat flights:'} <span class="m6-num" dir="ltr">${d.two_plus_flights}/${d.live_flights}</span>
-                </div>
-              </div>
-              <div style="display:flex;gap:0.4rem;">
-                <button type="button" class="m6-btn-secondary m6-ins-search" data-dest="${esc(d.destination_iata)}">🔍 ${he ? 'חפש עכשיו' : 'Search'}</button>
-                <button type="button" class="m6-btn-primary m6-ins-alert" data-dest="${esc(d.destination_iata)}" data-month="${esc(d.travel_month)}">🎯 ${he ? 'התראת בונוס' : 'Alert'}</button>
-              </div>
-            </div>
-          `;
-        })
-        .join('') || `<p style="color:#64748B;">${he ? 'אין נתוני מלאי זמינים עדיין לאזור שנבחר.' : 'No live inventory data yet for this region.'}</p>`;
-
-      const oppHtml = (data.opportunity_windows || [])
-        .map((o) => {
-          const hi = m6State.insightsSelectedMonth && m6State.insightsSelectedMonth === o.travel_month;
-          const city = he ? o.city_he : o.city_en;
-          return `
-            <div class="insights-row-card ${hi ? 'is-month-highlighted' : ''}">
-              <div>
-                <strong>🌿 ${esc(city)} (<span class="m6-num" dir="ltr">${esc(o.destination_iata)}</span>)</strong>
-                <span class="m6-num" dir="ltr" style="color:#475569;font-size:0.84rem;"> · ${esc(o.travel_month)}</span>
-                <div style="font-size:0.8rem;color:var(--m6-pine-bridge);font-weight:600;margin-top:0.2rem;">
-                  ${he ? 'זמינות 2+ מושבים:' : '2+ seat share:'} <span class="m6-num" dir="ltr">${o.two_plus_share_pct}%</span> (${o.two_plus_flights} ${he ? 'טיסות' : 'flights'})
-                </div>
-              </div>
-              <button type="button" class="m6-btn-secondary m6-ins-search" data-dest="${esc(o.destination_iata)}">🔍 ${he ? 'חפש עכשיו' : 'Search'}</button>
-            </div>
-          `;
-        })
-        .join('') || `<p style="color:#64748B;">${he ? 'חלונות הזדמנות יופיעו עם צבירת נתוני מלאי חיים.' : 'Opportunity windows appear once live flights are synced.'}</p>`;
-
-      const regButtons = [
-        ['ALL', he ? 'כל היעדים' : 'All Regions'],
-        ['EUROPE', he ? 'אירופה' : 'Europe'],
-        ['LONG_HAUL', he ? 'ארה״ב והמזרח' : 'Long-Haul']
-      ];
-
-      viewEl.innerHTML = `
-        <div class="insights-shell" id="m6-insights-view">
-          <div class="insights-container">
-            <header class="insights-hero">
-              <div>
-                <h2 style="margin:0;font-size:1.3rem;">📊 ${he ? 'תובנות ביקוש וזמינות מושבי בונוס' : 'Bonus-Seat Demand & Scarcity Insights'}</h2>
-                <p style="margin:0.3rem 0 0;font-size:0.88rem;color:#475569;">${esc(he ? data.data_basis_notice_he : data.data_basis_notice_en)}</p>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:0.45rem;">
-                <button type="button" class="m6-btn-secondary" id="m6-ins-back">← ${he ? 'חזרה למתכנן' : 'Back to Planner'}</button>
-                ${regButtons.map(([rk, rl]) => `<button type="button" class="${reg === rk ? 'm6-btn-primary' : 'm6-btn-secondary'}" data-ins-region="${rk}">${esc(rl)}</button>`).join('')}
-              </div>
-            </header>
-
-            <section class="insights-card">
-              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.5rem;">
-                <h3 style="margin:0;font-size:1.02rem;">★ ${he ? 'מפת עומס וזמינות שנתית — 12 חודשים קרובים' : '12-Month Demand & Availability Matrix'}</h3>
-                <span style="font-size:0.78rem;color:#475569;">
-                  <span style="color:var(--m6-azure-elal);">■</span> ${he ? 'ביקוש' : 'Demand'} &nbsp;
-                  <span style="color:var(--m6-pine-bridge);">■</span> ${he ? 'זמינות 2+ מושבים' : '2+ Seats'} &nbsp;
-                  <span style="color:var(--m6-brass-matmid);">✦</span> ${he ? 'חג' : 'Holiday'}
-                </span>
-              </div>
-              <div class="insights-month-grid">${monthsHtml}</div>
-            </section>
-
-            <section class="insights-card">
-              <h3 style="margin:0 0 0.75rem;font-size:1.02rem;">🔥 ${he ? 'יעדים וחגים שבהם כרטיסי הבונוס אוזלים הכי מהר' : 'Fastest-Depleting Destinations & Holidays'}</h3>
-              <div style="display:flex;flex-direction:column;gap:0.55rem;">${deplHtml}</div>
-            </section>
-
-            <section class="insights-card">
-              <h3 style="margin:0 0 0.75rem;font-size:1.02rem;">🌿 ${he ? 'חלונות הזדמנות (זמינות 2+ גבוהה ועומס נמוך)' : 'Best Opportunity Windows'}</h3>
-              <div style="display:flex;flex-direction:column;gap:0.55rem;">${oppHtml}</div>
-            </section>
-          </div>
-        </div>
-      `;
-
-      viewEl.querySelector('#m6-ins-back').addEventListener('click', () => navigateToPath('/'));
-      viewEl.querySelectorAll('[data-ins-region]').forEach((bEl) => {
-        bEl.addEventListener('click', () => {
-          m6State.insightsRegion = bEl.getAttribute('data-ins-region');
-          renderInsightsView('region_filter');
-        });
-      });
-      viewEl.querySelectorAll('[data-ins-month]').forEach((cell) => {
-        cell.addEventListener('click', () => {
-          const ym = cell.getAttribute('data-ins-month');
-          m6State.insightsSelectedMonth = m6State.insightsSelectedMonth === ym ? null : ym;
-          renderInsightsView('month_highlight');
-        });
-      });
-      viewEl.querySelectorAll('.m6-ins-search').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const dest = btn.getAttribute('data-dest');
-          navigateToPath('/');
-          const b = bridge();
-          if (b && b.selectSingleDestinationAndSearch) {
-            b.selectSingleDestinationAndSearch(dest);
-          }
-        });
-      });
-      viewEl.querySelectorAll('.m6-ins-alert').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const dest = btn.getAttribute('data-dest') || 'ROM';
-          const ym = btn.getAttribute('data-month') || '2027-04';
-          const payload = {
-            destination_iatas: [dest],
-            date_selection_mode: 'SPECIFIC_DATES',
-            window_start_date: `${ym}-01`,
-            window_end_date: `${ym}-28`,
-            required_seats: 2,
-            preferred_cabins: ['ECONOMY'],
-            enable_notifications: true
-          };
-          const b = bridge();
-          const st = b && b.getState ? b.getState() : {};
-          if (!st.auth || !st.auth.authenticated) {
-            openContextualValueSheet('alert', he ? `הפעלת צייד בונוס אל ${dest} (${ym})` : `Enable alert for ${dest} (${ym})`, {
-              type: 'CREATE_ALERT',
-              payload
-            });
-          } else {
-            openDossierDrawer('alerts');
-          }
-        });
-      });
-    } catch (err) {
-      viewEl.innerHTML = `<div class="insights-shell"><div class="insights-container"><div class="insights-card">${esc(err.message || 'Error loading insights')}</div></div></div>`;
-    }
-  }
-
-  async function refreshInlineRouteMicroSignal() {
-    const slot = document.getElementById('m6-route-micro-signal');
-    if (!slot) return;
-    const b = bridge();
-    const dests = b && b.getSelectedDestinationCodes ? b.getSelectedDestinationCodes() : [];
-    const specificDest = dests.find((d) => d && d !== 'ANYWHERE' && d !== 'ALL');
-    if (!specificDest) {
-      slot.setAttribute('hidden', '');
-      return;
-    }
-    const depEl = document.getElementById('input-dep-date');
-    const holSel = document.getElementById('select-direct-holiday');
-    const holOpt = holSel && holSel.selectedOptions && holSel.selectedOptions[0];
-    const holCode = (holSel && holSel.value) || '';
-    const yr = (holOpt && holOpt.dataset && holOpt.dataset.year) || '2027';
-    let monthStr = depEl && depEl.value ? String(depEl.value).slice(0, 7) : `${yr}-04`;
-    if (holCode === 'SUKKOT') monthStr = `${yr}-10`;
-    else if (holCode === 'HANUKKAH') monthStr = `${yr}-12`;
-    else if (holCode === 'SUMMER_JULY') monthStr = `${yr}-07`;
-    else if (holCode === 'SUMMER_AUGUST') monthStr = `${yr}-08`;
-    else if (holCode === 'PESACH') monthStr = `${yr}-04`;
-
-    const seq = ++m6State.microSignalReqSeq;
-    try {
-      const qs = new URLSearchParams({ destination: specificDest, month: monthStr });
-      if (holCode) qs.set('holiday', holCode);
-      const sig = await apiReq('GET', `/api/v1/insights/route-signal?${qs.toString()}`);
-      if (seq !== m6State.microSignalReqSeq) return;
-      if (!sig || !sig.has_signal) {
-        slot.setAttribute('hidden', '');
-        return;
-      }
-      const he = isHe();
-      slot.className = `m6-route-micro-signal tier-${sig.signal_tier}`;
-      slot.innerHTML = `
-        <span>${esc(he ? sig.message_he : sig.message_en)}</span>
-        <button type="button" class="m6-btn-secondary" id="m6-micro-open-insights" style="min-height:28px;padding:0.15rem 0.55rem;font-size:0.78rem;">${he ? 'לכל התובנות ◂' : 'All Insights ▸'}</button>
-      `;
-      slot.removeAttribute('hidden');
-      const openBtn = slot.querySelector('#m6-micro-open-insights');
-      if (openBtn) openBtn.addEventListener('click', () => navigateToPath('/insights', 'micro_signal'));
-    } catch (_e) {
-      slot.setAttribute('hidden', '');
-    }
-  }
-
-  // ------------------------------------------------------------------------
-  // 9. Zero-Login Partner Share View (`/share/<token>`)
-  // ------------------------------------------------------------------------
-  async function renderPartnerShareView(token) {
-    const viewEl = document.getElementById('m6-dedicated-view');
-    if (!viewEl) return;
-    const he = isHe();
-    document.body.classList.add('m6-dedicated-active');
-    viewEl.removeAttribute('hidden');
-    viewEl.innerHTML = `<div class="share-view-shell"><div class="share-view-container"><div class="insights-card">${he ? 'טוען את רשימת החופשות המשותפת...' : 'Loading shared shortlist...'}</div></div></div>`;
-
-    try {
-      const data = await apiReq('GET', `/api/v1/share-links/${encodeURIComponent(token)}`);
-      const items = data.items || [];
-      const cardsHtml = items
-        .map((it) => {
-          const city = he ? it.destination_city_he : it.destination_city_en;
-          return `
-            <article class="m6-voucher-card">
-              <div class="m6-voucher-top">
-                <strong style="font-size:1.04rem;">${esc(city)} · <span class="m6-num" dir="ltr">${esc(it.origin_iata)} ⇄ ${esc(it.destination_iata)}</span></strong>
-                <span class="m6-avail-pill m6-avail-${esc(it.live_availability_status || 'UNKNOWN')}">${esc(it.bonus_direction_coverage || '')}</span>
-              </div>
-              <div style="font-size:0.88rem;color:#334155;">
-                <span class="m6-num" dir="ltr">${esc(it.departure_date)} → ${esc(it.return_date)}</span> · ${esc(it.trip_nights)} ${he ? 'לילות' : 'nights'}
-                ${it.min_points_per_ticket ? `· 🎫 <span class="m6-num" dir="ltr">${Number(it.min_points_per_ticket).toLocaleString()}</span> ${he ? 'נק׳' : 'pts'}` : ''}
-              </div>
-              ${it.user_note ? `<div class="m6-luggage-note">🏷️ ${esc(it.user_note)}</div>` : ''}
-              ${it.booking_deep_link_url ? `<div><a class="m6-btn-primary" href="${esc(it.booking_deep_link_url)}" target="_blank" rel="noopener noreferrer">✈️ ${he ? 'להזמנה באל על ↗' : 'Book on EL AL ↗'}</a></div>` : ''}
-            </article>
-          `;
-        })
-        .join('');
-
-      viewEl.innerHTML = `
-        <div class="share-view-shell" id="m6-partner-share-view">
-          <div class="share-view-container">
-            <header class="insights-hero">
-              <div>
-                <h2 style="margin:0;">🔗 ${esc(data.title || (he ? 'רשימת חופשות להשוואה' : 'Shared Vacation Shortlist'))}</h2>
-                ${data.personal_note ? `<p style="margin:0.4rem 0 0;color:#78350F;">🏷️ ${esc(data.personal_note)}</p>` : ''}
-              </div>
-              <div style="display:flex;gap:0.45rem;">
-                ${items.length >= 2 ? `<button type="button" class="m6-btn-primary" id="m6-share-compare-btn">⚖️ ${he ? 'טבלת השוואה' : 'Compare Table'}</button>` : ''}
-                <button type="button" class="m6-btn-secondary" id="m6-share-open-planner">${he ? 'פתיחת מתכנן החופשות' : 'Open Planner'}</button>
-              </div>
-            </header>
-            <div style="display:flex;flex-direction:column;gap:0.8rem;">${cardsHtml}</div>
-          </div>
-        </div>
-      `;
-      const cmp = viewEl.querySelector('#m6-share-compare-btn');
-      if (cmp) cmp.addEventListener('click', () => openCompareMatrixModal(items));
-      viewEl.querySelector('#m6-share-open-planner').addEventListener('click', () => navigateToPath('/'));
-    } catch (_err) {
-      viewEl.innerHTML = `
-        <div class="share-view-shell">
-          <div class="share-view-container" style="max-width:520px;margin-top:3rem;">
-            <div class="insights-card" style="text-align:center;">
-              <h3>${he ? 'קישור השיתוף פג תוקף או בוטל' : 'Share Link Expired or Revoked'}</h3>
-              <p style="color:#475569;">${he ? 'הקישור אינו זמין עוד. ניתן לבקש קישור מעודכן או לתכנן חופשה חדשה ישירות באתר.' : 'This link is no longer available. You can plan a fresh trip directly on the site.'}</p>
-              <button type="button" class="m6-btn-primary" id="m6-share-err-home">${he ? 'פתיחת מתכנן החופשות' : 'Open Vacation Planner'}</button>
-            </div>
-          </div>
-        </div>
-      `;
-      const homeBtn = viewEl.querySelector('#m6-share-err-home');
-      if (homeBtn) homeBtn.addEventListener('click', () => navigateToPath('/'));
-    }
-  }
-
-  // ------------------------------------------------------------------------
-  // 10. SPA Routing & Global Event Wiring
+  // 8. SPA Routing (`pathname + search`, `popstate`, Workspace Entry Points)
   // ------------------------------------------------------------------------
   function hideDedicatedView() {
     document.body.classList.remove('m6-dedicated-active');
@@ -1644,40 +3270,82 @@
       viewEl.innerHTML = '';
     }
     m6State.dedicatedView = null;
+    m6State.confirmDeleteAlertId = null;
+    m6State.huntDestDropdownOpen = false;
+    syncNavActiveStates();
   }
 
-  function routeFromPathname(entrySource) {
+  function routeFromLocation() {
     const p = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
     if (p === '/admin/analytics') {
       m6State.dedicatedView = 'admin_analytics';
       renderAdminAnalyticsView();
       return true;
     }
-    if (p === '/insights') {
-      m6State.dedicatedView = 'insights';
-      renderInsightsView(entrySource || 'nav');
+    const params = new URLSearchParams(window.location.search || '');
+    const view = String(params.get('view') || '').toLowerCase();
+    if (view === 'favorites') {
+      m6State.dedicatedView = 'favorites';
+      m6State.lastWorkspaceTab = 'favorites';
+      renderWorkspaceView();
+      refreshFavoritesOnly();
       return true;
     }
-    if (p.startsWith('/share/') && p.length > '/share/'.length) {
-      const token = decodeURIComponent(p.slice('/share/'.length));
-      m6State.dedicatedView = 'share';
-      renderPartnerShareView(token);
+    if (view === 'hunter') {
+      m6State.dedicatedView = 'hunter';
+      m6State.lastWorkspaceTab = 'hunter';
+      const deepAlertId = params.get('alert_id');
+      if (deepAlertId) m6State.highlightAlertId = deepAlertId;
+      renderWorkspaceView();
+      refreshAlertsOnly();
       return true;
     }
     hideDedicatedView();
     return false;
   }
 
-  function navigateToPath(targetPath, entrySource) {
+  function navigateToUrl(targetUrl) {
     try {
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState(null, '', targetPath);
+      const currentFull = (window.location.pathname || '/') + (window.location.search || '');
+      if (currentFull !== targetUrl) {
+        window.history.pushState(null, '', targetUrl);
       }
     } catch (_e) {
       // ignore
     }
     closeOverlay();
-    routeFromPathname(entrySource);
+    routeFromLocation();
+  }
+
+  function openFavoritesView() {
+    closeOverlay();
+    m6State.lastWorkspaceTab = 'favorites';
+    navigateToUrl('/?view=favorites');
+  }
+
+  function openHunterView(opts) {
+    closeOverlay();
+    m6State.lastWorkspaceTab = 'hunter';
+    const options = opts && typeof opts === 'object' ? opts : {};
+    if (options.prefill) {
+      m6State.editingAlertId = null;
+      m6State.huntFormDraft = buildDefaultHuntDraft(options.prefill);
+      m6State.huntFormOpen = true;
+      m6State.huntFormError = null;
+      m6State.huntFormErrorField = null;
+    }
+    if (options.highlightAlertId) {
+      m6State.highlightAlertId = options.highlightAlertId;
+    }
+    const target = options.highlightAlertId
+      ? `/?view=hunter&alert_id=${encodeURIComponent(options.highlightAlertId)}`
+      : '/?view=hunter';
+    navigateToUrl(target);
+  }
+
+  function closeDedicatedWorkspace() {
+    if (!m6State.dedicatedView) return;
+    navigateToUrl('/');
   }
 
   function bindGlobalUi() {
@@ -1690,68 +3358,114 @@
         return;
       }
 
-      const favBtn = target.closest('.btn-save-favorite[data-proposal-idx]');
+      const favBtn = target.closest('.btn-save-favorite');
       if (favBtn) {
         ev.preventDefault();
         ev.stopPropagation();
         const b = bridge();
-        const st = b && b.getState ? b.getState() : null;
-        const idx = Number(favBtn.getAttribute('data-proposal-idx'));
-        const prop = st && Array.isArray(st.visibleRenderableProposals) ? st.visibleRenderableProposals[idx] : null;
+        let prop = null;
+        if (b && typeof b.resolveProposalFromTrigger === 'function') {
+          prop = b.resolveProposalFromTrigger(favBtn);
+        } else {
+          const st = b && b.getState ? b.getState() : null;
+          const idx = Number(favBtn.getAttribute('data-proposal-idx'));
+          prop = st && Array.isArray(st.visibleRenderableProposals) ? st.visibleRenderableProposals[idx] : null;
+        }
         handleFavoriteButtonClick(prop, favBtn);
         return;
       }
 
-      if (target.closest('#btn-open-dossier') || target.closest('#btn-mobile-dock-dossier')) {
+      if (target.closest('#btn-open-favorites')) {
         ev.preventDefault();
-        openDossierDrawer('favorites');
+        openFavoritesView();
         return;
       }
 
-      if (target.closest('#btn-open-insights') || target.closest('#btn-mobile-dock-insights')) {
+      if (target.closest('#btn-open-hunter')) {
         ev.preventDefault();
-        navigateToPath('/insights', 'nav');
+        openHunterView();
+        return;
+      }
+
+      if (target.closest('#btn-mobile-dock-dossier')) {
+        ev.preventDefault();
+        if (Number(m6State.alertsMeta.totalUnseenMatches || 0) > 0) {
+          openHunterView();
+        } else if (m6State.lastWorkspaceTab === 'hunter') {
+          openHunterView();
+        } else {
+          openFavoritesView();
+        }
         return;
       }
 
       if (target.closest('#btn-open-admin-analytics')) {
         ev.preventDefault();
-        navigateToPath('/admin/analytics', 'admin_panel');
+        navigateToUrl('/admin/analytics');
         return;
       }
     });
 
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && document.getElementById('m6-overlay-root') && document.getElementById('m6-overlay-root').innerHTML) {
-        closeOverlay();
+      if (ev.key === 'Escape') {
+        const ov = document.getElementById('m6-overlay-root');
+        if (ov && ov.innerHTML) {
+          closeOverlay();
+          return;
+        }
+        if (m6State.huntDestDropdownOpen) {
+          const viewEl = document.getElementById('m6-dedicated-view');
+          if (viewEl && m6State.dedicatedView === 'hunter') {
+            collectFormDraftFromDom(viewEl);
+          }
+          m6State.huntDestDropdownOpen = false;
+          if (m6State.dedicatedView === 'hunter') renderWorkspaceView();
+        }
       }
     });
 
     window.addEventListener('popstate', () => {
-      routeFromPathname('popstate');
+      routeFromLocation();
     });
   }
 
   window.FVP_M6 = {
     onAuthLoaded() {
-      refreshAccountShortlistAndAlerts(false);
+      refreshAccountShortlistAndAlerts();
       resumePendingOAuthIntentIfAny();
+    },
+    onNotificationsChanged(enabled) {
+      m6State.alertsMeta.notificationsEnabled = Boolean(enabled);
+      if (m6State.dedicatedView === 'hunter') {
+        renderWorkspaceView();
+      }
     },
     onProposalsRendered() {
       syncProposalFavoriteButtons();
       injectZeroBonusRadarCard();
-      refreshInlineRouteMicroSignal();
+      injectSearchHunterStrip();
+    },
+    onLocaleChanged() {
+      updateNavBadges();
+      syncProposalFavoriteButtons();
+      if (m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter') {
+        renderWorkspaceView();
+      } else if (m6State.dedicatedView === 'admin_analytics') {
+        renderAdminAnalyticsView();
+      }
     },
     onOpenProposal: recordOpenProposalBeacon,
     onOutboundBookingClick: recordOutboundBookingBeacon,
-    openDossierDrawer,
-    navigateToPath,
-    sendBeaconEvent,
-    refreshInlineRouteMicroSignal
+    openFavoritesView,
+    openHunterView,
+    closeDedicatedWorkspace,
+    closeOverlay,
+    navigateToPath: navigateToUrl,
+    sendBeaconEvent
   };
 
   document.addEventListener('DOMContentLoaded', () => {
     bindGlobalUi();
-    routeFromPathname('direct');
+    routeFromLocation();
   });
 })();

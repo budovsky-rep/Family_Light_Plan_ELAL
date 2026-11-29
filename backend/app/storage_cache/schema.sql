@@ -313,7 +313,7 @@ CREATE TABLE IF NOT EXISTS vacation_option_proposals (
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_query_rank ON vacation_option_proposals(search_query_id, combined_trip_optimization_score DESC);
 
--- [DDL] M6 Schema Extension (Tables 12–18 overall; numbered 9–15 continuing schema.sql's 0a–0c, 1–8 convention; compatible with PRAGMA foreign_keys = ON and SQLite 3.53+)
+-- [DDL] M6 Schema Extension (Tables 12–16 overall; compatible with PRAGMA foreign_keys = ON and SQLite 3.53+)
 
 -- 9. DailyVisitorSalt: Rotating 32-byte CSPRNG daily HMAC keys (auto-purged after 48h; zero raw IP storage)
 CREATE TABLE IF NOT EXISTS daily_visitor_salts (
@@ -335,8 +335,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
         'proposal_shared',
         'proposal_emailed',
         'alert_created',
-        'alert_triggered',
-        'insights_viewed'
+        'alert_triggered'
     )),
     event_date TEXT NOT NULL,                      -- UTC YYYY-MM-DD for fast daily partitioning
     visitor_day_hash TEXT NOT NULL CHECK (length(visitor_day_hash) = 32), -- HMAC-SHA256(daily_salt, ip|ua_family|lang)[:32]
@@ -406,12 +405,18 @@ CREATE TABLE IF NOT EXISTS saved_proposals (
     user_note TEXT NOT NULL DEFAULT '' CHECK (length(user_note) <= 300), -- Short luggage-tag comparison note
     proposal_snapshot_json TEXT NOT NULL,          -- Full immutable serialized proposal & itinerary JSON
     live_availability_status TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (live_availability_status IN (
-        'AVAILABLE', 'LOW_SEATS', 'SOLD_OUT', 'DATE_PASSED', 'UNKNOWN'
+        'AVAILABLE', 'PARTIAL_AVAILABLE', 'LOW_SEATS', 'SOLD_OUT', 'DATE_PASSED', 'UNAVAILABLE', 'UNKNOWN'
     )),
     live_outbound_seats INTEGER CHECK (live_outbound_seats IS NULL OR live_outbound_seats BETWEEN 0 AND 9),
     live_inbound_seats INTEGER CHECK (live_inbound_seats IS NULL OR live_inbound_seats BETWEEN 0 AND 9),
     last_rechecked_at TEXT,
     is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+    return_origin_iata TEXT NOT NULL DEFAULT '',
+    outbound_bonus_id TEXT,
+    inbound_bonus_id TEXT,
+    saved_min_points_per_bonus_ticket INTEGER,
+    saved_outbound_seats INTEGER,
+    saved_inbound_seats INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(user_id, proposal_fingerprint)
@@ -419,26 +424,7 @@ CREATE TABLE IF NOT EXISTS saved_proposals (
 CREATE INDEX IF NOT EXISTS idx_saved_proposals_user_active ON saved_proposals(user_id, is_archived, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_saved_proposals_dest_dates ON saved_proposals(destination_iata, departure_date, return_date);
 
--- 12. ProposalShareLink: Revocable, expiring, zero-PII partner share links (SHA-256 token hash only)
-CREATE TABLE IF NOT EXISTS proposal_share_links (
-    id TEXT PRIMARY KEY,                           -- UUID v4
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    share_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(share_token_sha256) = 64),
-    title TEXT NOT NULL DEFAULT '',                -- Optional title e.g. 'אופציות לפסח 2027'
-    personal_note TEXT NOT NULL DEFAULT '' CHECK (length(personal_note) <= 300),
-    saved_proposal_ids_json TEXT NOT NULL,         -- JSON array of 1..5 saved_proposals.id
-    snapshot_payload_json TEXT NOT NULL,           -- Frozen zero-PII array of shortlisted cards + notes for partner view
-    locale TEXT NOT NULL DEFAULT 'he' CHECK (locale IN ('he', 'en')),
-    view_count INTEGER NOT NULL DEFAULT 0 CHECK (view_count >= 0),
-    last_viewed_at TEXT,
-    expires_at TEXT NOT NULL,                      -- Default now + 30 days
-    revoked_at TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_share_links_user ON proposal_share_links(user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_share_links_expires ON proposal_share_links(expires_at);
-
--- 13. SavedAlert: Account-linked El Al bonus-seat watchlists ("צייד כרטיסי בונוס")
+-- 12. SavedAlert: Account-linked El Al bonus-seat watchlists ("צייד כרטיסי בונוס")
 CREATE TABLE IF NOT EXISTS saved_alerts (
     id TEXT PRIMARY KEY,                           -- UUID v4
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -470,12 +456,16 @@ CREATE TABLE IF NOT EXISTS saved_alerts (
     last_notified_at TEXT,
     notification_count INTEGER NOT NULL DEFAULT 0 CHECK (notification_count >= 0),
     unsubscribe_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(unsubscribe_token_sha256) = 64),
+    notify_email INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1)),
+    last_seen_match_fingerprint TEXT,
+    live_matches_count INTEGER NOT NULL DEFAULT 0,
+    last_matched_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_saved_alerts_user_status ON saved_alerts(user_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_saved_alerts_active_window ON saved_alerts(status, window_start_date, window_end_date)
-    WHERE status = 'ACTIVE';
+    WHERE status IN ('ACTIVE', 'TRIGGERED');
 
 -- 14. AlertDelivery: Audit log & transient retry tracking for bonus-seat alert emails
 CREATE TABLE IF NOT EXISTS alert_deliveries (
@@ -494,23 +484,3 @@ CREATE TABLE IF NOT EXISTS alert_deliveries (
 CREATE INDEX IF NOT EXISTS idx_alert_deliveries_alert_time ON alert_deliveries(alert_id, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_alert_deliveries_retry ON alert_deliveries(delivery_status, retry_count, sent_at)
     WHERE delivery_status = 'FAILED_SMTP';
-
--- 15. BonusInventorySnapshot: Daily & post-sync scarcity and depletion velocity ledger
-CREATE TABLE IF NOT EXISTS bonus_inventory_snapshots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    snapshot_date TEXT NOT NULL,                   -- UTC YYYY-MM-DD
-    destination_iata TEXT NOT NULL,                -- Exact 3-letter airport IATA (e.g. 'FCO', 'ATH', 'BKK')
-    travel_month TEXT NOT NULL,                    -- YYYY-MM
-    holiday_code TEXT NOT NULL DEFAULT '',         -- '' for general monthly bucket, or MoE/workplace holiday_code
-    active_flights_count INTEGER NOT NULL DEFAULT 0 CHECK (active_flights_count >= 0),
-    two_plus_seat_flights_count INTEGER NOT NULL DEFAULT 0 CHECK (two_plus_seat_flights_count >= 0),
-    economy_seat_flights_count INTEGER NOT NULL DEFAULT 0 CHECK (economy_seat_flights_count >= 0),
-    premium_seat_flights_count INTEGER NOT NULL DEFAULT 0 CHECK (premium_seat_flights_count >= 0),
-    business_seat_flights_count INTEGER NOT NULL DEFAULT 0 CHECK (business_seat_flights_count >= 0),
-    sold_out_events_count INTEGER NOT NULL DEFAULT 0 CHECK (sold_out_events_count >= 0), -- Incremented in reconcile_live_bonus_slices
-    avg_min_points INTEGER CHECK (avg_min_points IS NULL OR avg_min_points >= 0),
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(snapshot_date, destination_iata, travel_month, holiday_code)
-);
-CREATE INDEX IF NOT EXISTS idx_inventory_snap_month_dest ON bonus_inventory_snapshots(travel_month, destination_iata, snapshot_date DESC);
-CREATE INDEX IF NOT EXISTS idx_inventory_snap_date ON bonus_inventory_snapshots(snapshot_date DESC, destination_iata);

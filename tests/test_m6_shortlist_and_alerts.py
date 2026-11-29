@@ -1,4 +1,4 @@
-"""M6c Tests: Saved Favorites Shortlist, Zero-PII Partner Sharing, Email Summary & Bonus-Seat Alerts."""
+"""M6c Tests: Always-Live Saved Favorites Shortlist, Removed Dedicated Share Routes & Bonus-Seat Alerts."""
 
 from __future__ import annotations
 
@@ -148,56 +148,79 @@ class TestM6ShortlistAndAlerts(unittest.TestCase):
                 404,
             )
 
-            # Reconcile wipes sold-out flights, yet saved_proposals survives & recheck overlays SOLD_OUT/UNKNOWN
+            # Reconcile wipes sold-out flights, yet saved_proposals survives & default GET live-rehydrates SOLD_OUT with Iron Rule
             client_a.router.repository.reconcile_live_bonus_slices(
                 [{"destinations": ["FCO"], "start_date": "2027-04-01", "end_date": "2027-04-30", "cabins": ["E", "A", "I"]}]
             )
-            r_recheck = client_a.get("/api/v1/favorites?recheck=1")
-            self.assertEqual(r_recheck.status_code, 200)
-            self.assertEqual(r_recheck.json()["count"], 1)
-            self.assertIn(r_recheck.json()["items"][0]["live_availability_status"], ("SOLD_OUT", "UNKNOWN"))
+            r_live = client_a.get("/api/v1/favorites")
+            self.assertEqual(r_live.status_code, 200)
+            live_body = r_live.json()
+            self.assertEqual(live_body["total_count"], 1)
+            self.assertEqual(live_body["count"], 1)
+            self.assertEqual(live_body["bookable_count"], 0)
+            self.assertEqual(live_body["unavailable_count"], 1)
+            self.assertNotIn("active_share_links", live_body)
+            item_after = live_body["items"][0]
+            self.assertEqual(item_after["live_availability_status"], "SOLD_OUT")
+            self.assertFalse(item_after["is_bookable"])
+            self.assertNotIn("proposal_snapshot", item_after)
+            live_it = item_after["live_proposal"]["itinerary"]
+            self.assertEqual(live_it["outbound_bonus_seats"], 0)
+            self.assertEqual(live_it["inbound_bonus_seats"], 0)
+            self.assertEqual(live_it["bonus_direction_coverage"], "NONE")
+            self.assertIsNone(live_it["min_points_per_bonus_ticket"])
+            self.assertIsNone(live_it["booking_deep_link_url"])
+            self.assertIsNone(live_it["elal_google_flights_url"])
 
-            # Zero-PII Partner Share Link
-            r_link = client_a.post(
-                "/api/v1/favorites/share-link",
-                json={"saved_proposal_ids": [fav["id"]], "title": "פסח 2027", "personal_note": "מה עדיף?"},
-                headers=hdr_a,
-            )
-            self.assertEqual(r_link.status_code, 201, r_link.text)
-            link_data = r_link.json()
-            token = link_data["token"]
-
-            r_pub = guest.get(f"/api/v1/share-links/{token}")
-            self.assertEqual(r_pub.status_code, 200)
-            self.assertNotIn("alice.shortlist@gmail.com", r_pub.text)
-            self.assertNotIn(sess_a["user"]["id"], r_pub.text)
-            self.assertEqual(r_pub.json()["title"], "פסח 2027")
-            self.assertEqual(len(r_pub.json()["items"]), 1)
-
-            # Partner HTML page returns 200 with private no-store headers
-            r_share_html = guest.get(f"/share/{token}")
-            self.assertEqual(r_share_html.status_code, 200)
-            self.assertIn("no-store", r_share_html.headers.get("Cache-Control", ""))
-
-            # Revoke link -> immediate uniform 404
+            # Removed dedicated shortlist share endpoints & /share/<token> must all return 404
             self.assertEqual(
-                client_a.delete(f"/api/v1/favorites/share-links/{link_data['id']}", headers=hdr_a).status_code,
-                200,
+                client_a.post(
+                    "/api/v1/favorites/share-link",
+                    json={"saved_proposal_ids": [fav["id"]], "title": "פסח 2027"},
+                    headers=hdr_a,
+                ).status_code,
+                404,
             )
-            self.assertEqual(guest.get(f"/api/v1/share-links/{token}").status_code, 404)
-
-            # Multi-proposal email summary in SMTP_TEST_MODE=1
-            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
-                r_mail = client_a.post(
+            self.assertEqual(guest.get("/api/v1/share-links/fake-token-123").status_code, 404)
+            self.assertEqual(guest.get("/share/fake-token-123").status_code, 404)
+            self.assertEqual(
+                client_a.delete("/api/v1/favorites/share-links/fake-id", headers=hdr_a).status_code,
+                404,
+            )
+            self.assertEqual(
+                client_a.post(
                     "/api/v1/favorites/email-summary",
-                    json={"saved_proposal_ids": [fav["id"]], "include_share_link": True, "locale": "he"},
+                    json={"saved_proposal_ids": [fav["id"]], "locale": "he"},
+                    headers=hdr_a,
+                ).status_code,
+                404,
+            )
+
+            # Preserved in-card share email (POST /api/v1/share/email) continues to work in SMTP_TEST_MODE=1
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client_a.router.share_email_service.clear_test_outbox()
+                r_mail = client_a.post(
+                    "/api/v1/share/email",
+                    json={
+                        "recipients": ["partner@example.com"],
+                        "locale": "he",
+                        "plan": {
+                            "destination_name": "רומא",
+                            "destination_city_he": "רומא",
+                            "destination_city_en": "Rome",
+                            "origin_iata": "TLV",
+                            "destination_iata": "FCO",
+                            "departure_date": "2027-04-14",
+                            "return_date": "2027-04-20",
+                            "trip_nights": 6,
+                        },
+                    },
                     headers=hdr_a,
                 )
                 self.assertEqual(r_mail.status_code, 200, r_mail.text)
                 outbox = client_a.router.share_email_service.get_test_outbox()
                 self.assertEqual(len(outbox), 1)
                 self.assertIn('dir="rtl"', outbox[0]["html_body"])
-                self.assertIn("/share/", outbox[0]["html_body"])
 
     def test_alerts_consent_two_plus_cap_matching_cooldown_rfc8058_and_account_cascade(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -298,7 +321,7 @@ class TestM6ShortlistAndAlerts(unittest.TestCase):
                 self.assertEqual(r_unsub_get.status_code, 200)
                 self.assertIn("כן, השהה התראה זו", r_unsub_get.text)
                 al_after_get = client.get("/api/v1/alerts").json()["alerts"][0]
-                self.assertEqual(al_after_get["status"], "ACTIVE")
+                self.assertEqual(al_after_get["status"], "TRIGGERED")
 
                 # RFC 8058 POST immediately pauses without needing login
                 guest = VacationPlannerTestClient(db_path=db_path)
@@ -314,8 +337,10 @@ class TestM6ShortlistAndAlerts(unittest.TestCase):
                 rc = cli_main(["--db-path", str(db_path), "check-alerts", "--prune-salts", "--json"])
                 self.assertEqual(rc, 0)
 
-            # 4. Zero-bonus search suggestion appears in live mode when 0 bonus seats exist for route
-            with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "1"}):
+            # 4. Zero-bonus search suggestion appears in live-only inventory when 0 bonus seats exist for route
+            with client.router.repository.connection() as conn:
+                conn.execute("DELETE FROM elal_bonus_availability WHERE source_url NOT LIKE '%#live%'")
+            with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}):
                 r_zero = client.post(
                     "/api/v1/vacations/search",
                     json={

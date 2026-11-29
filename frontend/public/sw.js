@@ -40,8 +40,7 @@ self.addEventListener('fetch', (event) => {
   if (
     request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/admin/') ||
-    url.pathname.startsWith('/share/')
+    url.pathname.startsWith('/admin/')
   ) {
     return;
   }

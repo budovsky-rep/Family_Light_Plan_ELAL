@@ -143,13 +143,12 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
             self.assertEqual(health["journal_mode"], "wal")
-            self.assertEqual(health["tables_count"], 18)
+            self.assertEqual(health["tables_count"], 16)
             self.assertTrue(Path(disk_repo.db_path).exists())
 
             expected_tables = [
                 "alert_deliveries",
                 "auth_sessions",
-                "bonus_inventory_snapshots",
                 "child_frameworks",
                 "daily_visitor_salts",
                 "elal_bonus_availability",
@@ -159,7 +158,6 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 "moe_vacation_windows",
                 "oauth_login_states",
                 "passenger_loyalty_wallets",
-                "proposal_share_links",
                 "saved_alerts",
                 "saved_proposals",
                 "usage_events",
@@ -874,7 +872,7 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 self.assertEqual(resolve_db_path(), custom_db)
                 env_repo = SQLiteRepository(auto_seed=True)
                 self.assertEqual(env_repo.db_path, custom_db)
-                self.assertEqual(env_repo.get_health_status()["tables_count"], 18)
+                self.assertEqual(env_repo.get_health_status()["tables_count"], 16)
                 env_repo.close()
             finally:
                 if old_env is None:

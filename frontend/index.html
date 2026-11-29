@@ -55,8 +55,14 @@
     </div>
     <nav class="desktop-zone-nav" aria-label="ניווט אזורי שולחן עבודה" data-aria-he="ניווט אזורי שולחן עבודה" data-aria-en="Workspace zone navigation">
       <button type="button" class="desktop-nav-btn" id="btn-toggle-calendar" data-desktop-zone="zone-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">📅 לוח חופשות</button>
-      <button type="button" class="desktop-nav-btn" id="btn-open-dossier" data-he="♥ מועדפים והתראות" data-en="♥ Shortlist &amp; Alerts">♥ מועדפים והתראות<span class="m6-nav-badge" id="m6-nav-dossier-badge" hidden>0</span></button>
-      <button type="button" class="desktop-nav-btn" id="btn-open-insights" data-he="📊 תובנות וזמינות" data-en="📊 Insights">📊 תובנות וזמינות</button>
+      <button type="button" class="desktop-nav-btn" id="btn-open-favorites">
+        <span class="desktop-nav-label" data-he="♥ מועדפים" data-en="♥ Favorites">♥ מועדפים</span>
+        <span class="m6-nav-badge" id="m6-nav-favorites-badge" hidden>0</span>
+      </button>
+      <button type="button" class="desktop-nav-btn" id="btn-open-hunter">
+        <span class="desktop-nav-label" data-he="🎯 צייד בונוסים" data-en="🎯 Seat Hunter">🎯 צייד בונוסים</span>
+        <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-nav-hunter-badge" hidden>0</span>
+      </button>
     </nav>
     <div class="header-summary-pills">
       <div class="header-auth-wrap" id="header-auth-wrap">
@@ -114,7 +120,7 @@
               </div>
               <label class="auth-notif-toggle-label" for="input-notifications-opt-in">
                 <input type="checkbox" id="input-notifications-opt-in" />
-                <span id="auth-notif-label-short" data-he="🔔 התראות במייל על מושבי בונוס (בקרוב)" data-en="🔔 Email alerts for award seats (coming soon)">🔔 התראות במייל על מושבי בונוס (בקרוב)</span>
+                <span id="auth-notif-label-short" data-he="🔔 שלחו לי גם מייל כשצייד הבונוסים מוצא מושבים" data-en="🔔 Also email me when Bonus-Seat Hunter finds seats">🔔 שלחו לי גם מייל כשצייד הבונוסים מוצא מושבים</span>
               </label>
               <div id="auth-admin-sync-mini" class="auth-admin-sync-mini" hidden style="display: none;"></div>
               <p id="auth-save-feedback" class="auth-save-feedback" hidden style="display: none;"></p>
@@ -507,9 +513,6 @@
           </div>
         </div>
 
-        <!-- M6d Quiet Inline Route Scarcity / Opportunity Micro-Signal -->
-        <div id="m6-route-micro-signal" class="m6-route-micro-signal" hidden></div>
-
         <!-- Weather & Duration Progressive Disclosure (<768px) -->
         <button type="button" class="btn-secondary search-filters-toggle-btn" id="btn-toggle-search-filters" aria-expanded="false" aria-controls="search-secondary-drawer">
           <span id="search-filters-summary-text">🌤️ סגנון: הכל</span>
@@ -807,16 +810,13 @@
       <span class="mobile-dock-label" data-he="חופשות" data-en="Calendar">חופשות</span>
     </button>
     <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-dossier">
-      <span class="mobile-dock-icon" aria-hidden="true">♥<span class="m6-nav-badge" id="m6-mobile-dossier-badge" hidden>0</span></span>
-      <span class="mobile-dock-label" data-he="שמורים" data-en="Saved">שמורים</span>
-    </button>
-    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-insights">
-      <span class="mobile-dock-icon" aria-hidden="true">📊</span>
-      <span class="mobile-dock-label" data-he="תובנות" data-en="Insights">תובנות</span>
+      <span class="mobile-dock-icon" aria-hidden="true">🎯</span>
+      <span class="m6-nav-badge" id="m6-mobile-dossier-badge" hidden>0</span>
+      <span class="mobile-dock-label" data-he="שמורים וצייד" data-en="Saved &amp; Hunt">שמורים וצייד</span>
     </button>
   </nav>
 
-  <!-- M6 Dedicated Views, Dossier Drawer Overlay & Toast Roots -->
+  <!-- Dedicated Workspace Views, Overlay & Toast Roots -->
   <div id="m6-dedicated-view" class="m6-dedicated-view" hidden></div>
   <div id="m6-overlay-root"></div>
   <div id="m6-toast-root" class="m6-toast-root" aria-live="polite"></div>

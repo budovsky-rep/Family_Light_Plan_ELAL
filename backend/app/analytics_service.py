@@ -45,7 +45,7 @@ def _today_utc() -> str:
 
 
 _ALLOWED_BEACON_EVENTS: frozenset[str] = frozenset(
-    {"open_proposal", "outbound_booking_click", "insights_viewed", "page_visit"}
+    {"open_proposal", "outbound_booking_click", "page_visit"}
 )
 
 _ALL_VALID_EVENTS: frozenset[str] = frozenset(
@@ -60,7 +60,6 @@ _ALL_VALID_EVENTS: frozenset[str] = frozenset(
         "proposal_emailed",
         "alert_created",
         "alert_triggered",
-        "insights_viewed",
     }
 )
 
