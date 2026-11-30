@@ -486,3 +486,20 @@ CREATE TABLE IF NOT EXISTS alert_deliveries (
 CREATE INDEX IF NOT EXISTS idx_alert_deliveries_alert_time ON alert_deliveries(alert_id, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_alert_deliveries_retry ON alert_deliveries(delivery_status, retry_count, sent_at)
     WHERE delivery_status = 'FAILED_SMTP';
+
+-- 17. ElAlTuesdayDeal: Cached El Al Tuesday 50% FlyCard points-discount promotions (Economy-only periods)
+CREATE TABLE IF NOT EXISTS elal_tuesday_deals (
+    deal_date TEXT PRIMARY KEY,
+    discount_pct INTEGER NOT NULL DEFAULT 50 CHECK (discount_pct BETWEEN 1 AND 100),
+    headline_he TEXT NOT NULL DEFAULT '',
+    subtitle_he TEXT NOT NULL DEFAULT '',
+    periods_json TEXT NOT NULL CHECK (json_valid(periods_json)),
+    source_url TEXT NOT NULL DEFAULT 'https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points',
+    ingestion_method TEXT NOT NULL DEFAULT 'browser_extension' CHECK (ingestion_method IN (
+        'browser_extension', 'browser_paste', 'browser_dom', 'manual_api'
+    )),
+    raw_text_sha256 TEXT,
+    scanned_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_elal_tuesday_deals_scanned ON elal_tuesday_deals(scanned_at DESC);

@@ -7,7 +7,70 @@
 const DEFAULT_SERVER_URL = "https://breezyflights.com";
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg || msg.action !== "SYNC_ELAL_ROWS") {
+  if (!msg || typeof msg.action !== "string") {
+    return false;
+  }
+
+  if (msg.action === "SYNC_TUESDAY_DEAL") {
+    const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const rawText = typeof msg.rawText === "string" ? msg.rawText.trim() : "";
+    const rawHtml = typeof msg.rawHtml === "string" ? msg.rawHtml.trim() : "";
+    const sourceUrl =
+      typeof msg.sourceUrl === "string" && msg.sourceUrl.trim()
+        ? msg.sourceUrl.trim()
+        : "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points";
+
+    if (!rawText && !rawHtml) {
+      sendResponse({ ok: false, error: "לא נמצא תוכן מבצע בעמוד" });
+      return false;
+    }
+
+    const payloadBody = {
+      source_url: sourceUrl,
+      ingestion_method: "browser_extension"
+    };
+    if (rawText) payloadBody.raw_text = rawText;
+    if (rawHtml) payloadBody.raw_html = rawHtml;
+    if (typeof msg.dealDate === "string" && msg.dealDate.trim()) {
+      payloadBody.deal_date = msg.dealDate.trim();
+    }
+
+    fetch(`${serverUrl}/api/v1/elal-tuesday-deal/sync`, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payloadBody)
+    })
+      .then(async (resp) => {
+        const text = await resp.text();
+        let parsed = null;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch (_ignore) {
+          parsed = null;
+        }
+        if (!resp.ok) {
+          const errMsg = (parsed && parsed.error) || `HTTP ${resp.status}: ${text}`;
+          const errCode = (parsed && parsed.error_code) || "SYNC_FAILED";
+          sendResponse({ ok: false, error: errMsg, error_code: errCode });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          deal: parsed && parsed.deal ? parsed.deal : null,
+          periods_count: parsed && parsed.periods_count ? parsed.periods_count : 0,
+          economy_destinations_count:
+            parsed && parsed.economy_destinations_count ? parsed.economy_destinations_count : 0
+        });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, error: String(err.message || err), error_code: "NETWORK_ERROR" });
+      });
+
+    return true;
+  }
+
+  if (msg.action !== "SYNC_ELAL_ROWS") {
     return false;
   }
 

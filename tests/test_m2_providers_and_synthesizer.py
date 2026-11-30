@@ -5632,7 +5632,7 @@ class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
                         tbls = conn.execute(
                             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                         ).fetchall()
-                        self.assertEqual(len(tbls), 16)
+                        self.assertEqual(len(tbls), 17)
                 finally:
                     migrated.close()
 

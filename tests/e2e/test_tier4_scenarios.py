@@ -1202,7 +1202,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             health = h_resp.json()
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
-            self.assertEqual(health["tables_count"], 16)
+            self.assertEqual(health["tables_count"], 17)
             s_resp = client.post(
                 "/api/v1/vacations/search",
                 {"date_selection_mode": "HOLIDAY_DIRECT_INTENT", "direct_holiday_code": "PESACH", "direct_target_year": 2027, "airline_selection_mode": "EL_AL_ONLY", "destination_iatas": ["FCO"]},
@@ -1219,7 +1219,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert health is not None
         self.assertEqual(health["status"], "ok")
         self.assertTrue(health["wal_mode"])
-        self.assertEqual(health["tables_count"], 16)
+        self.assertEqual(health["tables_count"], 17)
 
         req = urllib.request.Request(
             f"{base_url}/api/v1/vacations/search",

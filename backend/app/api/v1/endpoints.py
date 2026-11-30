@@ -52,6 +52,10 @@ from backend.app.shortlist_service import (
     ShortlistError,
     ShortlistService,
 )
+from backend.app.tuesday_deal_service import (
+    TuesdayDealError,
+    TuesdayDealService,
+)
 from backend.app.calendar_engine.moe_calendar_service import (
     IsraeliWorkplaceCalendarService,
     MoECalendarAutoUpdaterService,
@@ -1291,6 +1295,7 @@ class VacationPlannerAPIRouter:
             self.alert_service,
             base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
         )
+        self.tuesday_deal_service = TuesdayDealService(self.repository)
 
     def _on_gmail_signin(
         self,
@@ -1533,7 +1538,7 @@ class VacationPlannerAPIRouter:
                     "version": "1.0.0",
                     "sqlite_version": sqlite3.sqlite_version,
                     "wal_mode": bool(health.get("wal_mode", True)),
-                    "tables_count": int(health.get("tables_count", 16)),
+                    "tables_count": int(health.get("tables_count", 17)),
                     "db_path": str(self.repository.db_path),
                     **freshness,
                 }
@@ -1801,11 +1806,43 @@ class VacationPlannerAPIRouter:
                 admin_payload = {
                     "status": "ok",
                     "admin_bonus_sync": self.repository.get_bonus_sync_diagnostics(),
+                    "tuesday_deal_feature": self.tuesday_deal_service.get_feature_toggle_state(),
                 }
                 return (
                     200,
                     private_json_headers,
                     json.dumps(admin_payload, ensure_ascii=False),
+                )
+
+            if method_u == "GET" and path == "/api/v1/admin/tuesday-deal-feature":
+                self.auth_service.require_admin(request_headers)
+                as_of_raw = q_params.get("as_of") or q_params.get("now")
+                toggle_state = self.tuesday_deal_service.get_feature_toggle_state(
+                    as_of=as_of_raw
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps(toggle_state, ensure_ascii=False),
+                )
+
+            if method_u == "POST" and path == "/api/v1/admin/tuesday-deal-feature":
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                if not isinstance(json_body, dict) or not isinstance(json_body.get("enabled"), bool):
+                    raise TuesdayDealError(
+                        "INVALID_PAYLOAD",
+                        "enabled must be a boolean (true or false).",
+                    )
+                as_of_raw = q_params.get("as_of") or q_params.get("now")
+                toggle_state = self.tuesday_deal_service.set_feature_enabled(
+                    enabled=json_body["enabled"],
+                    as_of=as_of_raw,
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps(toggle_state, ensure_ascii=False),
                 )
 
             if method_u == "GET" and path == "/api/v1/auth/google/login":
@@ -2165,6 +2202,30 @@ class VacationPlannerAPIRouter:
                     private_json_headers,
                     json.dumps(wp_payload, ensure_ascii=False),
                 )
+
+            # 6a. GET /api/v1/elal-tuesday-deal & POST /api/v1/elal-tuesday-deal/sync
+            if method_u == "GET" and path == "/api/v1/elal-tuesday-deal":
+                as_of_raw = q_params.get("as_of") or q_params.get("now")
+                deal_status = self.tuesday_deal_service.get_tuesday_deal_status(
+                    as_of=as_of_raw
+                )
+                no_store_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                }
+                return 200, no_store_headers, json.dumps(deal_status, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/elal-tuesday-deal/sync":
+                if not isinstance(json_body, dict):
+                    raise TuesdayDealError(
+                        "INVALID_PAYLOAD", "Request body must be a JSON object."
+                    )
+                sync_result = self.tuesday_deal_service.sync_tuesday_deal(dict(json_body))
+                no_store_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                }
+                return 200, no_store_headers, json.dumps(sync_result, ensure_ascii=False)
 
             # 6. POST /api/v1/elal-bonus/sync
             if method_u == "POST" and path == "/api/v1/elal-bonus/sync":
@@ -2763,6 +2824,22 @@ class VacationPlannerAPIRouter:
                 dom_exc.status_code,
                 private_json_headers,
                 json.dumps(err_payload, ensure_ascii=False),
+            )
+        except TuesdayDealError as td_exc:
+            td_headers = {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            }
+            return (
+                td_exc.status_code,
+                td_headers,
+                json.dumps(
+                    {
+                        "error": redact_pii(td_exc.detail),
+                        "error_code": td_exc.error_code,
+                    },
+                    ensure_ascii=False,
+                ),
             )
         except (
             ValueError,

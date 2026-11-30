@@ -267,6 +267,110 @@
   background: #1D4478;
 }
 
+.btn-admin-tuesday-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.75rem;
+  margin-inline-start: 0.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--m6-atc-border);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.btn-admin-tuesday-toggle.is-enabled {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6EE7B7;
+}
+
+.btn-admin-tuesday-toggle.is-enabled:hover {
+  background: rgba(16, 185, 129, 0.28);
+}
+
+.btn-admin-tuesday-toggle.is-disabled {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.38);
+  color: #CBD5E1;
+}
+
+.btn-admin-tuesday-toggle.is-disabled:hover {
+  background: rgba(148, 163, 184, 0.24);
+}
+
+.atc-feature-bar {
+  background: var(--m6-atc-panel);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  border-radius: 12px;
+  padding: 0.82rem 1.05rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.atc-feature-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.atc-feature-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.atc-feature-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #F8FAFC;
+}
+
+.atc-feature-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.atc-feature-pill.is-on {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6EE7B7;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.atc-feature-pill.is-off {
+  background: rgba(239, 68, 68, 0.18);
+  color: #FCA5A5;
+  border: 1px solid rgba(239, 68, 68, 0.42);
+}
+
+.atc-feature-sub {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #CBD5E1;
+}
+
+.atc-tuesday-toggle-btn.is-on {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #FDE68A;
+}
+
+.atc-tuesday-toggle-btn.is-off {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #6EE7B7;
+}
+
 /* Dedicated Full-Page View Shell (`#m6-dedicated-view`: normal flow, z-index auto) */
 .m6-dedicated-view {
   width: 100%;

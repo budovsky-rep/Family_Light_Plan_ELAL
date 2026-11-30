@@ -1135,7 +1135,7 @@ def test_t5_08_legacy_18_table_head_db_migration_idempotency_and_row_preservatio
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                     ).fetchall()
                 }
-                assert len(post_tables) == 16, f"Expected 16 tables after migration, got {len(post_tables)}: {sorted(post_tables)}"
+                assert len(post_tables) == 17, f"Expected 17 tables after migration, got {len(post_tables)}: {sorted(post_tables)}"
                 assert "bonus_inventory_snapshots" not in post_tables
                 assert "proposal_share_links" not in post_tables
 

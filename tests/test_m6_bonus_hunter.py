@@ -1842,7 +1842,7 @@ class TestM6BonusHunter(unittest.TestCase):
             fresh_path = Path(tmpdir) / "fresh.db"
             repo_fresh = SQLiteRepository(db_path=fresh_path, auto_seed=False)
             health = repo_fresh.get_health_status()
-            self.assertEqual(health["tables_count"], 16)
+            self.assertEqual(health["tables_count"], 17)
             with repo_fresh.connection() as conn:
                 idx_sql = conn.execute(
                     "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_saved_alerts_active_window'"
@@ -1865,7 +1865,7 @@ class TestM6BonusHunter(unittest.TestCase):
             # Re-initialize twice (idempotent upgrade)
             repo_migrated = SQLiteRepository(db_path=fresh_path, auto_seed=False)
             repo_migrated.init_schema()
-            self.assertEqual(repo_migrated.get_health_status()["tables_count"], 16)
+            self.assertEqual(repo_migrated.get_health_status()["tables_count"], 17)
             with repo_migrated.connection() as conn:
                 upgraded_sql = conn.execute(
                     "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_saved_alerts_active_window'"

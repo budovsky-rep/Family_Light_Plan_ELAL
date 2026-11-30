@@ -874,8 +874,8 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 guest_client = VacationPlannerTestClient(db_path=legacy_db)
                 repo = guest_client.router.repository
 
-                # All 16 tables exist; #live flights are 100% preserved; legacy profile is quarantined
-                self.assertEqual(repo.get_health_status()["tables_count"], 16)
+                # All 17 tables exist; #live flights are 100% preserved; legacy profile is quarantined
+                self.assertEqual(repo.get_health_status()["tables_count"], 17)
                 live_flights = repo.get_cached_elal_bonus(destinations=["LCA"])
                 self.assertEqual(len(live_flights), 2)
                 self.assertIsNone(repo.get_profile("default-family-profile"))

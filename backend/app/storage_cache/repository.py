@@ -197,6 +197,7 @@ class SQLiteRepository:
                 "saved_proposals",
                 "saved_alerts",
                 "alert_deliveries",
+                "elal_tuesday_deals",
             }
             existing_indexes = {
                 str(r["name"])
@@ -221,6 +222,7 @@ class SQLiteRepository:
                 "idx_saved_alerts_active_window",
                 "idx_alert_deliveries_alert_time",
                 "idx_alert_deliveries_retry",
+                "idx_elal_tuesday_deals_scanned",
             }
             if not expected_tables.issubset(existing_tables) or not expected_indexes.issubset(
                 existing_indexes
@@ -2461,3 +2463,151 @@ class SQLiteRepository:
                 "inventory_last_synced_at": last_synced_iso,
                 "is_inventory_stale": True,
             }
+
+    # ------------------------------------------------------------------
+    # El Al Tuesday 50% Points Deal Persistence (Table #17)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_elal_tuesday_deal(row: sqlite3.Row) -> dict[str, Any]:
+        periods_raw = row["periods_json"]
+        try:
+            periods = json.loads(periods_raw) if isinstance(periods_raw, str) else []
+        except Exception:
+            periods = []
+        if not isinstance(periods, list):
+            periods = []
+        return {
+            "deal_date": str(row["deal_date"]),
+            "discount_pct": int(row["discount_pct"]),
+            "headline_he": str(row["headline_he"] or ""),
+            "subtitle_he": str(row["subtitle_he"] or ""),
+            "periods": periods,
+            "source_url": str(row["source_url"] or ""),
+            "ingestion_method": str(row["ingestion_method"] or "browser_extension"),
+            "raw_text_sha256": (
+                str(row["raw_text_sha256"]) if row["raw_text_sha256"] is not None else None
+            ),
+            "scanned_at": str(row["scanned_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_elal_tuesday_deal(self, deal: dict[str, Any]) -> dict[str, Any]:
+        """Atomically insert or update an El Al Tuesday deal keyed by `deal_date` (YYYY-MM-DD)."""
+        deal_date = str(deal["deal_date"]).strip()
+        discount_pct = int(deal.get("discount_pct", 50))
+        headline_he = str(deal.get("headline_he") or "").strip()
+        subtitle_he = str(deal.get("subtitle_he") or "").strip()
+        periods = deal.get("periods")
+        if not isinstance(periods, list):
+            raise ValueError("periods must be a list")
+        periods_json = json.dumps(periods, ensure_ascii=False)
+        source_url = str(
+            deal.get("source_url")
+            or "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points"
+        ).strip()
+        ingestion_method = str(deal.get("ingestion_method") or "browser_extension").strip()
+        raw_text_sha256 = deal.get("raw_text_sha256")
+        if raw_text_sha256 is not None:
+            raw_text_sha256 = str(raw_text_sha256).strip() or None
+        now_iso = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        scanned_at = str(deal.get("scanned_at") or now_iso).strip()
+
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO elal_tuesday_deals (
+                    deal_date, discount_pct, headline_he, subtitle_he,
+                    periods_json, source_url, ingestion_method,
+                    raw_text_sha256, scanned_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(deal_date) DO UPDATE SET
+                    discount_pct = excluded.discount_pct,
+                    headline_he = excluded.headline_he,
+                    subtitle_he = excluded.subtitle_he,
+                    periods_json = excluded.periods_json,
+                    source_url = excluded.source_url,
+                    ingestion_method = excluded.ingestion_method,
+                    raw_text_sha256 = excluded.raw_text_sha256,
+                    scanned_at = excluded.scanned_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    deal_date,
+                    discount_pct,
+                    headline_he,
+                    subtitle_he,
+                    periods_json,
+                    source_url,
+                    ingestion_method,
+                    raw_text_sha256,
+                    scanned_at,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM elal_tuesday_deals WHERE deal_date = ?",
+                (deal_date,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_elal_tuesday_deal(row)
+
+    TUESDAY_FEATURE_CONFIG_KEY = "__FEATURE_CONFIG__"
+
+    def get_elal_tuesday_deal(self, deal_date: str) -> Optional[dict[str, Any]]:
+        """Fetch a stored El Al Tuesday deal by ISO date (`YYYY-MM-DD`)."""
+        key = str(deal_date or "").strip()
+        if not key or key == self.TUESDAY_FEATURE_CONFIG_KEY:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM elal_tuesday_deals WHERE deal_date = ?",
+                (key,),
+            ).fetchone()
+        return self._row_to_elal_tuesday_deal(row) if row is not None else None
+
+    def get_latest_elal_tuesday_deal(self) -> Optional[dict[str, Any]]:
+        """Fetch the most recent stored El Al Tuesday deal ordered by `deal_date DESC`."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM elal_tuesday_deals WHERE deal_date <> ? ORDER BY deal_date DESC, updated_at DESC LIMIT 1",
+                (self.TUESDAY_FEATURE_CONFIG_KEY,),
+            ).fetchone()
+        return self._row_to_elal_tuesday_deal(row) if row is not None else None
+
+    def get_elal_tuesday_deal_feature_enabled(self) -> bool:
+        """Return whether the EL AL Tuesday 50% Deal feature is enabled (defaults to True)."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT periods_json FROM elal_tuesday_deals WHERE deal_date = ?",
+                (self.TUESDAY_FEATURE_CONFIG_KEY,),
+            ).fetchone()
+        if row is None:
+            return True
+        try:
+            cfg = json.loads(str(row["periods_json"] or "{}"))
+            if isinstance(cfg, dict) and isinstance(cfg.get("enabled"), bool):
+                return cfg["enabled"]
+        except (ValueError, TypeError):
+            pass
+        return True
+
+    def set_elal_tuesday_deal_feature_enabled(self, enabled: bool) -> bool:
+        """Persist the EL AL Tuesday 50% Deal feature enabled/disabled flag in SQLite."""
+        flag = bool(enabled)
+        now_iso = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        cfg_json = json.dumps({"enabled": flag}, ensure_ascii=False)
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO elal_tuesday_deals (
+                    deal_date, discount_pct, headline_he, subtitle_he,
+                    periods_json, source_url, ingestion_method,
+                    raw_text_sha256, scanned_at, updated_at
+                ) VALUES (?, 50, '', '', ?, 'https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points', 'manual_api', NULL, ?, ?)
+                ON CONFLICT(deal_date) DO UPDATE SET
+                    periods_json = excluded.periods_json,
+                    updated_at = excluded.updated_at
+                """,
+                (self.TUESDAY_FEATURE_CONFIG_KEY, cfg_json, now_iso, now_iso),
+            )
+        return flag

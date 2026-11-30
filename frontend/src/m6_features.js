@@ -3173,12 +3173,27 @@
     try {
       const r = m6State.adminRange || '30d';
       const exAdm = m6State.adminExcludeAdmin ? '1' : '0';
-      const [summary, funnel, zr] = await Promise.all([
+      const urlParams = new URLSearchParams(window.location.search || '');
+      const tueAsOf = urlParams.get('tuesday_now') || urlParams.get('as_of') || '';
+      const tueQs = tueAsOf ? `?as_of=${encodeURIComponent(tueAsOf)}` : '';
+      const [summary, funnel, zr, tuesdayFeat] = await Promise.all([
         apiReq('GET', `/api/v1/admin/analytics/summary?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
         apiReq('GET', `/api/v1/admin/analytics/funnel?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
-        apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}&limit=25`)
+        apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}&limit=25`),
+        apiReq('GET', `/api/v1/admin/tuesday-deal-feature${tueQs}`).catch(() => null)
       ]);
       if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
+
+      const tuesdayFeatureEnabled = !(tuesdayFeat && tuesdayFeat.feature_enabled === false);
+      const tuesdayIsTue = Boolean(tuesdayFeat && tuesdayFeat.is_tuesday);
+      const tuesdaySyncedToday = Boolean(tuesdayFeat && tuesdayFeat.has_deal_for_today);
+      const tuesdayStatusSummary = !tuesdayFeatureEnabled
+        ? (he ? 'הפיצ׳ר מושבת — באנר מבצע יום שלישי מוסתר מכל המשתמשים.' : 'Feature disabled — the Tuesday deal banner is hidden for all users.')
+        : tuesdayIsTue && tuesdaySyncedToday
+          ? (he ? 'היום יום שלישי · המבצע סונכרן ומוצג כעת למשתמשים ✓' : "It's Tuesday · Deal synced & visible to users ✓")
+          : tuesdayIsTue
+            ? (he ? 'היום יום שלישי · טרם סונכרן מבצע להיום (הבאנר מוסתר עד לסנכרון)' : "It's Tuesday · Not synced yet today (banner stays hidden until synced)")
+            : (he ? 'הפיצ׳ר פעיל · הבאנר יוצג אוטומטית רק ביום שלישי לאחר סנכרון המבצע.' : 'Feature enabled · Banner appears automatically only on Tuesday once synced.');
 
       const k = summary.kpis || {};
       const deviceIgnored = isDeviceAnalyticsIgnored();
@@ -3414,6 +3429,31 @@
               </button>
             </section>
 
+            <section class="atc-feature-bar" id="atc-tuesday-feature-bar" aria-label="${he ? 'ניהול פיצ׳רים' : 'Feature controls'}">
+              <div class="atc-feature-info">
+                <div class="atc-feature-title-row">
+                  <span class="atc-feature-title">🏷️ ${he ? 'מבצע יום שלישי של אל על (50% הנחה על נקודות)' : 'EL AL Tuesday 50% Points Deal'}</span>
+                  <span class="atc-feature-pill ${tuesdayFeatureEnabled ? 'is-on' : 'is-off'}" id="atc-tuesday-feature-pill">
+                    ${tuesdayFeatureEnabled ? (he ? 'פעיל' : 'Enabled') : (he ? 'מושבת' : 'Disabled')}
+                  </span>
+                </div>
+                <p class="atc-feature-sub" id="atc-tuesday-feature-status">${esc(tuesdayStatusSummary)}</p>
+              </div>
+              <button
+                type="button"
+                class="atc-btn atc-tuesday-toggle-btn ${tuesdayFeatureEnabled ? 'is-on' : 'is-off'}"
+                id="atc-toggle-tuesday-deal"
+                role="switch"
+                aria-checked="${tuesdayFeatureEnabled ? 'true' : 'false'}"
+              >
+                ${
+                  tuesdayFeatureEnabled
+                    ? (he ? '⏸️ כבה פיצ׳ר מבצע שלישי' : '⏸️ Disable Tuesday Deal')
+                    : (he ? '▶️ הפעל פיצ׳ר מבצע שלישי' : '▶️ Enable Tuesday Deal')
+                }
+              </button>
+            </section>
+
             ${resetPanelHtml}
 
             <section class="atc-kpi-strip">
@@ -3535,6 +3575,39 @@
             false
           );
           renderAdminAnalyticsView();
+        });
+      }
+
+      const tuesdayToggleBtn = viewEl.querySelector('#atc-toggle-tuesday-deal');
+      if (tuesdayToggleBtn) {
+        tuesdayToggleBtn.addEventListener('click', async () => {
+          if (tuesdayToggleBtn.disabled) return;
+          const nextEnabled = !tuesdayFeatureEnabled;
+          tuesdayToggleBtn.disabled = true;
+          try {
+            await ensureCsrfTokenForAdmin();
+            await apiReq('POST', `/api/v1/admin/tuesday-deal-feature${tueQs}`, {
+              enabled: nextEnabled
+            });
+            showToast(
+              nextEnabled
+                ? (he ? 'פיצ׳ר מבצע יום שלישי הופעל.' : 'EL AL Tuesday Deal feature enabled.')
+                : (he ? 'פיצ׳ר מבצע יום שלישי הושבת — הבאנר מוסתר.' : 'EL AL Tuesday Deal feature disabled — banner hidden.'),
+              false
+            );
+            if (typeof window.__fvpRefreshTuesdayDeal === 'function') {
+              window.__fvpRefreshTuesdayDeal();
+            }
+            renderAdminAnalyticsView();
+          } catch (tErr) {
+            tuesdayToggleBtn.disabled = false;
+            showToast(
+              he
+                ? `עדכון סטטוס מבצע שלישי נכשל: ${tErr.message || 'שגיאת שרת'}`
+                : `Failed to update Tuesday Deal toggle: ${tErr.message || 'Server error'}`,
+              true
+            );
+          }
         });
       }
 

@@ -371,6 +371,37 @@
       </div>
     </section>
 
+    <!-- El Al Tuesday 50% Points Deal Gate Strip (Shown ONLY when feature enabled + Tuesday + synced) -->
+    <section
+      class="tuesday-deal-strip"
+      id="tuesday-deal-strip"
+      data-tuesday-state="loading"
+      hidden
+      aria-label="מבצע ימי שלישי של אל על"
+      data-aria-he="מבצע ימי שלישי של אל על"
+      data-aria-en="EL AL Tuesday points deal"
+    >
+      <button
+        type="button"
+        class="tuesday-deal-trigger"
+        id="btn-tuesday-deal"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="tuesday-deal-modal"
+        disabled
+      >
+        <span class="tuesday-deal-stamp" id="tuesday-deal-stamp" aria-hidden="true">
+          <span class="tuesday-stamp-value" id="tuesday-stamp-value" dir="ltr">50%</span>
+          <span class="tuesday-stamp-day" id="tuesday-stamp-day" data-he="שלישי" data-en="TUE">שלישי</span>
+        </span>
+        <span class="tuesday-deal-copy">
+          <span class="tuesday-deal-headline" id="tuesday-deal-headline" data-he="מבצע ימי שלישי של אל על — בודק שעון ישראל..." data-en="EL AL Tuesday points deal — Checking Israel time...">מבצע ימי שלישי של אל על — בודק שעון ישראל...</span>
+          <span class="tuesday-deal-subcopy" id="tuesday-deal-subcopy" data-he="50% הנחה על הנקודות ליעדים נבחרים במחלקת תיירים" data-en="50% off points on selected Economy destinations">50% הנחה על הנקודות ליעדים נבחרים במחלקת תיירים</span>
+        </span>
+        <span class="tuesday-deal-cue" id="tuesday-deal-cue" data-he="טוען..." data-en="Loading...">טוען...</span>
+      </button>
+    </section>
+
     <!-- Inline-Start Control Rail: Closed Travelers Summary Above Search + Search Panel -->
     <div class="sidebar-column">
 
@@ -832,6 +863,36 @@
       >✕</button>
     </header>
     <div class="share-plan-body" id="share-plan-body"></div>
+  </section>
+
+  <!-- El Al Tuesday 50% Points Deal Modal (Desktop >=768px) / Bottom Sheet (Mobile <768px) -->
+  <div class="tuesday-deal-backdrop" id="tuesday-deal-backdrop" hidden style="display: none;"></div>
+  <section
+    class="tuesday-deal-modal"
+    id="tuesday-deal-modal"
+    aria-labelledby="tuesday-deal-title"
+    data-aria-he="מבצע יום שלישי של אל על — 50% הנחה על הנקודות"
+    data-aria-en="EL AL Tuesday 50% off points deal"
+    hidden
+    style="display: none;"
+  >
+    <div class="tuesday-deal-sheet-handle" aria-hidden="true"></div>
+    <header class="tuesday-deal-modal-header">
+      <div class="tuesday-deal-modal-title-wrap">
+        <span class="tuesday-deal-modal-eyebrow" id="tuesday-deal-eyebrow" data-he="50% הנחה על הנקודות · מחלקת תיירים" data-en="50% Off Points · Economy Class">50% הנחה על הנקודות · מחלקת תיירים</span>
+        <h2 class="tuesday-deal-modal-title" id="tuesday-deal-title" data-he="מבצע יום שלישי של אל על" data-en="EL AL Tuesday Points Deal">מבצע יום שלישי של אל על</h2>
+        <p class="tuesday-deal-modal-meta" id="tuesday-deal-meta"></p>
+      </div>
+      <button
+        type="button"
+        class="tuesday-deal-close"
+        id="btn-close-tuesday-deal"
+        aria-label="סגירת חלון מבצע יום שלישי"
+        data-aria-he="סגירת חלון מבצע יום שלישי"
+        data-aria-en="Close Tuesday deal dialog"
+      >✕</button>
+    </header>
+    <div class="tuesday-deal-modal-body" id="tuesday-deal-modal-body"></div>
   </section>
 
   <!-- Thumb-Ergonomic Mobile Bottom Navigation Dock (Hidden on Desktop `>=1024px`) -->

@@ -1093,6 +1093,17 @@
     sharePlanPdfNoticeHe: '',
     sharePlanPdfNoticeEn: '',
     sharePlanCopyDone: false,
+    isTuesdayDealOpen: false,
+    tuesdayDealStatus: null,
+    tuesdayDealFeatureToggleBusy: false,
+    tuesdayDealLoading: false,
+    tuesdayDealSyncing: false,
+    tuesdayDealFeedbackType: null,
+    tuesdayDealFeedbackHe: '',
+    tuesdayDealFeedbackEn: '',
+    tuesdayDealPasteDraft: '',
+    tuesdayPrefillNoticeHe: '',
+    tuesdayPrefillNoticeEn: '',
     visibleRenderableProposals: [],
     lastActiveMobileZone: 'zone-search',
     isDestPickerOpen: false,
@@ -1177,6 +1188,7 @@
   // `#app-header` and `#mobile-thumb-dock` stay non-inert & uncovered so clicking the calendar trigger a 2nd time closes it!
   const CALENDAR_MODAL_INERT_SELECTORS = [
     '#vacation-hero',
+    '#tuesday-deal-strip',
     '.sidebar-column',
     '#zone-results',
     '#m6-dedicated-view',
@@ -1196,6 +1208,9 @@
   let bookingHandoffScrollbarPx = 0;
   let sharePlanOpenerEl = null;
   let sharePlanScrollbarPx = 0;
+  let tuesdayDealOpenerEl = null;
+  let tuesdayDealScrollbarPx = 0;
+  let tuesdayPrefillPulseTimer = null;
   const KPI_TOOLTIP_HOST_SELECTOR = '.kpi-cell, .stub-weather-card, .stub-ctos-badge';
 
   const proposalRegistry = new Map();
@@ -1265,7 +1280,8 @@
         state.isCalendarVisible ||
           state.isProfileSheetOpen ||
           state.isBookingHandoffOpen ||
-          state.isSharePlanOpen
+          state.isSharePlanOpen ||
+          state.isTuesdayDealOpen
       )
     );
   }
@@ -1297,6 +1313,9 @@
       }
       if (state.isSharePlanOpen) {
         closeSharePlanModal({ restoreFocus: false });
+      }
+      if (state.isTuesdayDealOpen) {
+        closeTuesdayDealModal({ restoreFocus: false });
       }
       if (state.isProfileSheetOpen) {
         setProfileSheetOpen(false, { restoreFocus: false });
@@ -1435,6 +1454,7 @@
   const DESKTOP_MODAL_INERT_SELECTORS = [
     '#app-header',
     '#vacation-hero',
+    '#tuesday-deal-strip',
     '#household-summary-bar',
     '#zone-search',
     '.content-column',
@@ -1472,6 +1492,9 @@
     }
     if (willOpen && state.isSharePlanOpen) {
       closeSharePlanModal({ restoreFocus: false });
+    }
+    if (willOpen && state.isTuesdayDealOpen) {
+      closeTuesdayDealModal({ restoreFocus: false });
     }
     if (willOpen && state.isProfileSheetOpen) {
       setProfileSheetOpen(false, { restoreFocus: false });
@@ -1566,7 +1589,7 @@
   // A sheet opened below 1180px must not survive at desktop width, and a desktop modal window must not survive below it
   function closeProfileSheetOnBreakpointCross() {
     if (typeof window === 'undefined') return;
-    if ((state.isCalendarVisible || state.isBookingHandoffOpen || state.isSharePlanOpen) && !state.isProfileSheetOpen) return;
+    if ((state.isCalendarVisible || state.isBookingHandoffOpen || state.isSharePlanOpen || state.isTuesdayDealOpen) && !state.isProfileSheetOpen) return;
     if (!state.isProfileSheetOpen && !document.body.classList.contains('is-sheet-locked')) return;
     const isSheetViewport = window.innerWidth < 1180;
     const openedAsDesktopView = state.profileSheetView !== null;
@@ -1583,6 +1606,9 @@
     }
     if (willOpen && state.isSharePlanOpen) {
       closeSharePlanModal({ restoreFocus: false });
+    }
+    if (willOpen && state.isTuesdayDealOpen) {
+      closeTuesdayDealModal({ restoreFocus: false });
     }
     if (willOpen && state.isAuthPopoverOpen) {
       setAuthPopoverOpen(false, { restoreFocus: false });
@@ -3011,6 +3037,38 @@
     }
   }
 
+  async function toggleTuesdayDealFeatureAdmin() {
+    if (!state.auth || !state.auth.authenticated || !state.auth.isAdmin) return;
+    if (state.tuesdayDealFeatureToggleBusy) return;
+    const currEnabled =
+      state.tuesdayDealStatus && typeof state.tuesdayDealStatus.feature_enabled === 'boolean'
+        ? state.tuesdayDealStatus.feature_enabled
+        : true;
+    const nextEnabled = !currEnabled;
+    state.tuesdayDealFeatureToggleBusy = true;
+    renderAdminBonusSync();
+    try {
+      const overrideParam = getTuesdayNowOverrideParam();
+      const qs = overrideParam ? `?as_of=${encodeURIComponent(overrideParam)}` : '';
+      const res = await apiSend('POST', `/api/v1/admin/tuesday-deal-feature${qs}`, {
+        enabled: nextEnabled
+      });
+      if (res && typeof res.feature_enabled === 'boolean') {
+        if (state.tuesdayDealStatus && typeof state.tuesdayDealStatus === 'object') {
+          state.tuesdayDealStatus.feature_enabled = res.feature_enabled;
+          state.tuesdayDealStatus.should_show_banner = Boolean(res.should_show_banner);
+        }
+      }
+      await loadTuesdayDealStatus();
+    } catch (_err) {
+      // Keep previous state on error
+    } finally {
+      state.tuesdayDealFeatureToggleBusy = false;
+      renderAdminBonusSync();
+      renderTuesdayDealStrip();
+    }
+  }
+
   function renderAdminBonusSync() {
     const slot = document.getElementById('admin-bonus-sync-slot');
     const mini = document.getElementById('auth-admin-sync-mini');
@@ -3165,6 +3223,16 @@
               ? 'לא נמצאו טיסות בונוס במסד הנתונים — הפעל סנכרון ידני מתוסף הכרום.'
               : 'No award flights in database — run manual sync from the Chrome extension.');
 
+    const tuesdayFeatureEnabled =
+      state.tuesdayDealStatus && typeof state.tuesdayDealStatus.feature_enabled === 'boolean'
+        ? state.tuesdayDealStatus.feature_enabled
+        : true;
+    const tuesdayToggleLabel = state.tuesdayDealFeatureToggleBusy
+      ? (isHe ? '⏳ מעדכן...' : '⏳ Saving...')
+      : tuesdayFeatureEnabled
+        ? (isHe ? '🏷️ מבצע שלישי: פעיל' : '🏷️ Tuesday Deal: ON')
+        : (isHe ? '🏷️ מבצע שלישי: מושבת' : '🏷️ Tuesday Deal: OFF');
+
     slot.innerHTML = `
       <details class="admin-sync-telemetry" id="admin-bonus-sync-panel" data-health="${escapeHtml(healthState)}"${state.isAdminSyncExpanded ? ' open' : ''}>
         <summary class="admin-sync-summary">
@@ -3195,6 +3263,7 @@
               <span class="admin-sync-mode-note">${escapeHtml(guidanceNote)}</span>
             </div>
             <button type="button" class="btn-admin-sync-refresh" id="btn-refresh-admin-sync"${state.isAdminSyncRefreshing ? ' disabled' : ''}>${state.isAdminSyncRefreshing ? (isHe ? '⏳ מרענן...' : '⏳ Refreshing...') : (isHe ? '↻ בדיקת סטטוס חיה' : '↻ Refresh Status')}</button>
+            <button type="button" class="btn-admin-tuesday-toggle ${tuesdayFeatureEnabled ? 'is-enabled' : 'is-disabled'}" id="btn-toggle-tuesday-deal-admin" aria-pressed="${tuesdayFeatureEnabled ? 'true' : 'false'}"${state.tuesdayDealFeatureToggleBusy ? ' disabled' : ''}>${tuesdayToggleLabel}</button>
             <a class="btn-admin-analytics-entry" id="btn-open-admin-analytics" href="/admin/analytics">📊 ${isHe ? 'אנליטיקה' : 'Analytics'}</a>
           </div>
           <div class="admin-periods-grid" id="admin-periods-grid">${periodsHtml}</div>
@@ -3216,6 +3285,14 @@
         ev.preventDefault();
         ev.stopPropagation();
         refreshAdminBonusSync();
+      });
+    }
+    const tuesdayToggleBtn = document.getElementById('btn-toggle-tuesday-deal-admin');
+    if (tuesdayToggleBtn) {
+      tuesdayToggleBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleTuesdayDealFeatureAdmin();
       });
     }
   }
@@ -4176,6 +4253,9 @@
     if (state.isSharePlanOpen) {
       closeSharePlanModal({ restoreFocus: false });
     }
+    if (state.isTuesdayDealOpen) {
+      closeTuesdayDealModal({ restoreFocus: false });
+    }
     if (state.isCalendarVisible) {
       setCalendarVisibility(false, { restoreFocus: false });
     }
@@ -4282,12 +4362,12 @@
     BOOKING_HANDOFF_INERT_SELECTORS.forEach((sel) => {
       const el = document.querySelector(sel);
       if (!el) return;
-      if (state.profileSheetView !== 'travelers' && !state.isCalendarVisible && !state.isSharePlanOpen) {
+      if (state.profileSheetView !== 'travelers' && !state.isCalendarVisible && !state.isSharePlanOpen && !state.isTuesdayDealOpen) {
         el.removeAttribute('inert');
       }
     });
 
-    if (bookingHandoffScrollbarPx > 0 && state.profileSheetView !== 'travelers' && !state.isSharePlanOpen) {
+    if (bookingHandoffScrollbarPx > 0 && state.profileSheetView !== 'travelers' && !state.isSharePlanOpen && !state.isTuesdayDealOpen) {
       document.body.style.removeProperty('padding-inline-start');
       document.body.style.removeProperty('padding-inline-end');
     }
@@ -5360,6 +5440,9 @@
     if (state.isCalendarVisible) {
       setCalendarVisibility(false, { restoreFocus: false });
     }
+    if (state.isTuesdayDealOpen) {
+      closeTuesdayDealModal({ restoreFocus: false });
+    }
     if (state.isProfileSheetOpen) {
       setProfileSheetOpen(false, { restoreFocus: false });
     }
@@ -5472,13 +5555,19 @@
       if (
         state.profileSheetView !== 'travelers' &&
         !state.isCalendarVisible &&
-        !state.isBookingHandoffOpen
+        !state.isBookingHandoffOpen &&
+        !state.isTuesdayDealOpen
       ) {
         el.removeAttribute('inert');
       }
     });
 
-    if (sharePlanScrollbarPx > 0 && state.profileSheetView !== 'travelers' && !state.isBookingHandoffOpen) {
+    if (
+      sharePlanScrollbarPx > 0 &&
+      state.profileSheetView !== 'travelers' &&
+      !state.isBookingHandoffOpen &&
+      !state.isTuesdayDealOpen
+    ) {
       document.body.style.removeProperty('padding-inline-start');
       document.body.style.removeProperty('padding-inline-end');
     }
@@ -5495,6 +5584,778 @@
       }
     }
     sharePlanOpenerEl = null;
+  }
+
+  /* ==========================================================================
+   * El Al Tuesday 50% Points Deal (Asia/Jerusalem Clock, Modal, Paste & R3 Quick-Fill)
+   * ========================================================================== */
+  const DEFAULT_TUESDAY_DEAL_URL =
+    'https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points';
+
+  function getTuesdayNowOverrideParam() {
+    if (typeof window !== 'undefined' && window.__FVP_NOW_ISO__) {
+      const cand = String(window.__FVP_NOW_ISO__).trim();
+      if (cand) return cand;
+    }
+    try {
+      const params = new URLSearchParams(
+        (typeof window !== 'undefined' && window.location && window.location.search) || ''
+      );
+      const qNow = (params.get('now') || params.get('as_of') || '').trim();
+      if (qNow) return qNow;
+    } catch (_ignore) {
+      // Ignore malformed query string
+    }
+    if (typeof window !== 'undefined' && window.__FVP_REFERENCE_DATE__) {
+      const cand = String(window.__FVP_REFERENCE_DATE__).trim();
+      if (cand) return cand;
+    }
+    return null;
+  }
+
+  function formatIsoToDdMmYyyy(isoStr) {
+    const p = parseIsoParts(String(isoStr || '').slice(0, 10));
+    if (!p) return String(isoStr || '');
+    return `${String(p.d).padStart(2, '0')}.${String(p.m).padStart(2, '0')}.${p.y}`;
+  }
+
+  function formatIsoToDdMmYy(isoStr) {
+    const p = parseIsoParts(String(isoStr || '').slice(0, 10));
+    if (!p) return String(isoStr || '');
+    return `${String(p.d).padStart(2, '0')}.${String(p.m).padStart(2, '0')}.${String(p.y).slice(-2)}`;
+  }
+
+  function computeClientIsraelClockContext(overrideRaw) {
+    const raw = overrideRaw ? String(overrideRaw).trim() : '';
+    let israelDate = '';
+    let weekday = 0;
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      israelDate = raw;
+      weekday = utcWeekdayMon0(raw);
+    } else {
+      let dt = new Date();
+      if (raw) {
+        const parsed = new Date(raw);
+        if (!Number.isNaN(parsed.getTime())) {
+          dt = parsed;
+        }
+      }
+      try {
+        const fmt = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Jerusalem',
+          weekday: 'short',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        });
+        const parts = {};
+        fmt.formatToParts(dt).forEach((pt) => {
+          parts[pt.type] = pt.value;
+        });
+        israelDate = `${parts.year}-${parts.month}-${parts.day}`;
+        const wdMap = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+        weekday = wdMap[parts.weekday] ?? utcWeekdayMon0(israelDate);
+      } catch (_intlErr) {
+        const y = dt.getUTCFullYear();
+        const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(dt.getUTCDate()).padStart(2, '0');
+        israelDate = `${y}-${m}-${d}`;
+        weekday = utcWeekdayMon0(israelDate);
+      }
+    }
+
+    const isTuesday = weekday === 1;
+    const daysUntilNextTue = isTuesday ? 7 : ((1 - weekday + 7) % 7);
+    const nextTuesdayDate = addDaysIso(israelDate, daysUntilNextTue);
+    return {
+      timezone: 'Asia/Jerusalem',
+      israel_date: israelDate,
+      israel_weekday: weekday,
+      is_tuesday: isTuesday,
+      next_tuesday_date: nextTuesdayDate,
+      deal_url: DEFAULT_TUESDAY_DEAL_URL,
+      has_deal_for_today: false,
+      latest_deal_date: null,
+      deal: null
+    };
+  }
+
+  function getEffectiveTuesdayStatus() {
+    if (state.tuesdayDealStatus && typeof state.tuesdayDealStatus === 'object') {
+      return state.tuesdayDealStatus;
+    }
+    return computeClientIsraelClockContext(getTuesdayNowOverrideParam());
+  }
+
+  function getAvailableSearchSelectCodes() {
+    const sel = document.getElementById('select-destination');
+    const codes = new Set();
+    if (!sel) return codes;
+    Array.from(sel.options).forEach((opt) => {
+      const v = String(opt.value || '').trim().toUpperCase();
+      if (v && v !== 'ANYWHERE') codes.add(v);
+    });
+    return codes;
+  }
+
+  function computeTuesdayQuickFillDates(periodStart, periodEnd, israelTodayIso, defaultNights) {
+    const nights = Number.isFinite(Number(defaultNights)) && Number(defaultNights) >= 1
+      ? Math.min(14, Math.floor(Number(defaultNights)))
+      : 5;
+    const startIso = String(periodStart || '').slice(0, 10);
+    const endIso = String(periodEnd || '').slice(0, 10);
+    const todayIso = String(israelTodayIso || '').slice(0, 10);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso)) {
+      const base = /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? addDaysIso(todayIso, 7) : getReferenceToday();
+      return { depIso: base, retIso: addDaysIso(base, nights) };
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(endIso) || endIso <= startIso) {
+      return { depIso: startIso, retIso: addDaysIso(startIso, nights) };
+    }
+
+    let depIso = startIso;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(todayIso) && todayIso > startIso && todayIso <= endIso) {
+      depIso = todayIso;
+    }
+
+    const spanDays = Math.round((isoToUtcMs(endIso) - isoToUtcMs(depIso)) / 86400000);
+    let retIso;
+    if (spanDays >= 1 && spanDays <= 7) {
+      retIso = endIso;
+    } else if (spanDays > 7) {
+      retIso = addDaysIso(depIso, Math.min(nights, spanDays));
+    } else {
+      retIso = addDaysIso(depIso, nights);
+    }
+    if (retIso <= depIso) {
+      retIso = addDaysIso(depIso, nights);
+    }
+    return { depIso, retIso };
+  }
+
+  function renderTuesdayDealStrip() {
+    const stripEl = document.getElementById('tuesday-deal-strip');
+    const btnEl = document.getElementById('btn-tuesday-deal');
+    const stampValEl = document.getElementById('tuesday-stamp-value');
+    const stampDayEl = document.getElementById('tuesday-stamp-day');
+    const headlineEl = document.getElementById('tuesday-deal-headline');
+    const subcopyEl = document.getElementById('tuesday-deal-subcopy');
+    const cueEl = document.getElementById('tuesday-deal-cue');
+    if (!stripEl || !btnEl) return;
+
+    const isHe = state.locale === 'he';
+    const info = getEffectiveTuesdayStatus();
+    const featureEnabled = !(info && info.feature_enabled === false);
+    const isTue = Boolean(info && info.is_tuesday);
+    const deal =
+      featureEnabled &&
+      isTue &&
+      info &&
+      info.deal &&
+      Array.isArray(info.deal.periods) &&
+      info.deal.periods.length > 0
+        ? info.deal
+        : null;
+    const shouldShowBanner = Boolean(featureEnabled && isTue && deal);
+
+    if (!shouldShowBanner) {
+      const hiddenState = !featureEnabled ? 'disabled' : isTue ? 'unsynced' : 'waiting';
+      stripEl.setAttribute('data-tuesday-state', hiddenState);
+      stripEl.setAttribute('hidden', '');
+      stripEl.style.display = 'none';
+      btnEl.disabled = true;
+      btnEl.setAttribute('aria-disabled', 'true');
+      btnEl.setAttribute('aria-expanded', 'false');
+      if (state.isTuesdayDealOpen && !featureEnabled) {
+        closeTuesdayDealModal({ restoreFocus: false });
+      }
+      return;
+    }
+
+    const discountPct = Number((deal && deal.discount_pct) || 50);
+    stripEl.removeAttribute('hidden');
+    stripEl.style.display = '';
+    stripEl.setAttribute('data-tuesday-state', 'active');
+    btnEl.disabled = false;
+    btnEl.setAttribute('aria-disabled', 'false');
+    btnEl.setAttribute('aria-expanded', state.isTuesdayDealOpen ? 'true' : 'false');
+
+    if (stampValEl) stampValEl.textContent = `${discountPct}%`;
+    if (stampDayEl) stampDayEl.textContent = isHe ? 'שלישי' : 'TUE';
+
+    if (headlineEl) {
+      headlineEl.textContent = isHe
+        ? 'היום יום שלישי — בדקו את היעדים שמשתתפים במבצע ובאילו תאריכים'
+        : "It's Tuesday — Check participating 50% off destinations & departure dates";
+    }
+    if (subcopyEl) {
+      const uniq = new Set();
+      deal.periods.forEach((p) => {
+        (p.economy_destinations || []).forEach((d) => {
+          uniq.add((d && (d.search_code || d.city_he)) || '');
+        });
+      });
+      uniq.delete('');
+      subcopyEl.textContent = isHe
+        ? `${discountPct}% הנחה על הנקודות · ${deal.periods.length} תקופות המראה · ${uniq.size} יעדי תיירים זמינים למילוי מהיר`
+        : `${discountPct}% off points · ${deal.periods.length} departure periods · ${uniq.size} Economy destinations ready for quick-fill`;
+    }
+    if (cueEl) {
+      cueEl.textContent = isHe ? 'צפה במבצע ◂' : 'View Deal ▸';
+    }
+  }
+
+  function buildTuesdayPasteFormHtml(isHe) {
+    const feedbackHtml =
+      state.tuesdayDealFeedbackType && (state.tuesdayDealFeedbackHe || state.tuesdayDealFeedbackEn)
+        ? `<div class="tuesday-paste-feedback ${state.tuesdayDealFeedbackType === 'ok' ? 'is-ok' : 'is-error'}" id="tuesday-paste-feedback" role="status">${escapeHtml(
+            isHe ? state.tuesdayDealFeedbackHe : state.tuesdayDealFeedbackEn
+          )}</div>`
+        : '<div class="tuesday-paste-feedback" id="tuesday-paste-feedback" role="status"></div>';
+
+    const labelTxt = isHe
+      ? 'הדבקת תוכן עמוד המבצע שהועתק מהדפדפן (Ctrl+A ואז Ctrl+C בעמוד אל על):'
+      : 'Paste copied EL AL deal page text from your browser (Ctrl+A then Ctrl+C):';
+    const placeholderTxt = isHe
+      ? 'הדביקו כאן את טקסט העמוד מאתר אל על (תקופות ההמראה ויעדי תיירים)...'
+      : 'Paste the EL AL weekly points page text here (departure periods and Economy cities)...';
+    const submitTxt = state.tuesdayDealSyncing
+      ? (isHe ? 'מפענח ושומר...' : 'Parsing & saving...')
+      : (isHe ? 'פענח וטען מבצע' : 'Parse & Load Deal');
+
+    return `
+      <div class="tuesday-paste-panel">
+        <label class="tuesday-paste-label" for="input-tuesday-paste">${escapeHtml(labelTxt)}</label>
+        <textarea
+          id="input-tuesday-paste"
+          class="tuesday-paste-textarea"
+          rows="4"
+          placeholder="${escapeHtml(placeholderTxt)}"
+        >${escapeHtml(state.tuesdayDealPasteDraft || '')}</textarea>
+        <div class="tuesday-paste-footer">
+          <button
+            type="button"
+            class="tuesday-paste-submit"
+            id="btn-tuesday-paste-submit"
+            ${state.tuesdayDealSyncing ? 'disabled' : ''}
+          >${escapeHtml(submitTxt)}</button>
+          ${feedbackHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTuesdayDealModalContent() {
+    const bodyEl = document.getElementById('tuesday-deal-modal-body');
+    const eyebrowEl = document.getElementById('tuesday-deal-eyebrow');
+    const titleEl = document.getElementById('tuesday-deal-title');
+    const metaEl = document.getElementById('tuesday-deal-meta');
+    if (!bodyEl) return;
+
+    const isHe = state.locale === 'he';
+    const info = getEffectiveTuesdayStatus();
+    const deal = info && info.is_tuesday && info.deal ? info.deal : null;
+    const dealUrl = (info && info.deal_url) || DEFAULT_TUESDAY_DEAL_URL;
+    const discountPct = Number((deal && deal.discount_pct) || 50);
+    const todayFmt = formatIsoToDdMmYyyy((deal && deal.deal_date) || (info && info.israel_date));
+
+    if (eyebrowEl) {
+      eyebrowEl.textContent = isHe
+        ? `${discountPct}% הנחה על הנקודות · מחלקת תיירים`
+        : `${discountPct}% Off Points · Economy Class`;
+    }
+    if (titleEl) {
+      titleEl.textContent = isHe
+        ? ((deal && deal.headline_he) || 'מבצע יום שלישי של אל על')
+        : 'EL AL Tuesday Points Deal';
+    }
+    if (metaEl) {
+      if (deal) {
+        metaEl.textContent = isHe
+          ? `תקף לרכישה היום ${todayFmt} · מחלקת תיירים בלבד`
+          : `Valid for purchase today ${todayFmt} · Economy class only`;
+      } else {
+        metaEl.textContent = isHe
+          ? `יום שלישי ${todayFmt} (שעון ישראל)`
+          : `Tuesday ${todayFmt} (Israel time)`;
+      }
+    }
+
+    const openElalTxt = isHe ? 'פתח את עמוד המבצע באל על ↗' : 'Open EL AL Deal Page ↗';
+    const refreshTxt = state.tuesdayDealLoading
+      ? (isHe ? 'מרענן...' : 'Refreshing...')
+      : (isHe ? '🔄 רענן נתונים' : '🔄 Refresh');
+
+    if (deal && Array.isArray(deal.periods) && deal.periods.length > 0) {
+      const validCodes = getAvailableSearchSelectCodes();
+      const hintTxt = isHe
+        ? 'בחרו יעד מתוך תקופת המראה כדי למלא אוטומטית את היעד והתאריכים בטופס החיפוש — ללא הרצת חיפוש אוטומטית.'
+        : 'Choose any Economy destination below to pre-fill the search form (destination & dates only, without auto-searching).';
+
+      const periodsHtml = deal.periods
+        .map((period) => {
+          const pStart = String(period.start_date || '').slice(0, 10);
+          const pEnd = String(period.end_date || '').slice(0, 10);
+          const pLabel =
+            period.label || `${formatIsoToDdMmYy(pStart)}-${formatIsoToDdMmYy(pEnd)}`;
+          const dests = Array.isArray(period.economy_destinations)
+            ? period.economy_destinations
+            : [];
+          const countTxt = isHe
+            ? `תיירים · ${dests.length} יעדים`
+            : `Economy · ${dests.length} destinations`;
+
+          const chipsHtml = dests
+            .map((d) => {
+              const code = d && d.search_code ? String(d.search_code).trim().toUpperCase() : '';
+              const isMatched = Boolean(d && d.matched && code && validCodes.has(code));
+              const cityDisplay = isHe
+                ? String((d && (d.city_he || d.city_en)) || code || '')
+                : String((d && (d.city_en || d.city_he)) || code || '');
+              const icon = (code && DESTINATION_ICONS[code]) || '✈️';
+
+              if (isMatched) {
+                const ariaLbl = isHe
+                  ? `מילוי טופס החיפוש עבור ${cityDisplay} בתקופה ${pLabel}`
+                  : `Fill search form for ${cityDisplay} during ${pLabel}`;
+                return `
+                  <button
+                    type="button"
+                    class="tuesday-dest-chip"
+                    data-tuesday-iata="${escapeHtml(code)}"
+                    data-tuesday-start="${escapeHtml(pStart)}"
+                    data-tuesday-end="${escapeHtml(pEnd)}"
+                    data-tuesday-label="${escapeHtml(cityDisplay)}"
+                    aria-label="${escapeHtml(ariaLbl)}"
+                  >
+                    <span aria-hidden="true">${icon}</span>
+                    <span>${escapeHtml(cityDisplay)}</span>
+                    <span class="tuesday-dest-code" dir="ltr">${escapeHtml(code)}</span>
+                    <span class="tuesday-dest-action" aria-hidden="true">↵</span>
+                  </button>
+                `;
+              }
+              const unmatchedTitle = isHe
+                ? 'יעד זה אינו מוגדר עדיין בקטלוג החיפוש'
+                : 'Destination not yet in search catalog';
+              return `
+                <span class="tuesday-dest-chip is-unmatched" title="${escapeHtml(unmatchedTitle)}">
+                  <span aria-hidden="true">📍</span>
+                  <span>${escapeHtml(cityDisplay)}</span>
+                </span>
+              `;
+            })
+            .join('');
+
+          return `
+            <article class="tuesday-period-card" data-period-start="${escapeHtml(pStart)}" data-period-end="${escapeHtml(pEnd)}">
+              <div class="tuesday-period-header">
+                <div class="tuesday-period-range-wrap">
+                  <span class="tuesday-period-eyebrow">${escapeHtml(isHe ? 'תקופת המראה' : 'Departure period')}</span>
+                  <span class="tuesday-period-range" dir="ltr">${escapeHtml(pLabel)}</span>
+                </div>
+                <span class="tuesday-period-count">${escapeHtml(countTxt)}</span>
+              </div>
+              <div class="tuesday-dest-grid">${chipsHtml}</div>
+            </article>
+          `;
+        })
+        .join('');
+
+      const updateSummaryTxt = isHe
+        ? 'עדכון או טעינה מחדש מהדפדפן (הדבקת תוכן עמוד אל על)'
+        : 'Update or reload from browser (paste EL AL page text)';
+
+      bodyEl.innerHTML = `
+        <p class="tuesday-quickfill-hint">${escapeHtml(hintTxt)}</p>
+        <div class="tuesday-periods-list">${periodsHtml}</div>
+        <div class="tuesday-deal-footer-bar">
+          <a
+            class="tuesday-link-btn"
+            href="${escapeHtml(dealUrl)}"
+            target="_blank"
+            rel="noopener noreferrer"
+          >${escapeHtml(openElalTxt)}</a>
+          <button type="button" class="tuesday-refresh-btn" id="btn-tuesday-refresh">${escapeHtml(refreshTxt)}</button>
+        </div>
+        <details class="tuesday-paste-details">
+          <summary>${escapeHtml(updateSummaryTxt)}</summary>
+          ${buildTuesdayPasteFormHtml(isHe)}
+        </details>
+      `;
+      return;
+    }
+
+    // Empty / unloaded Tuesday state
+    const emptyTitle = isHe
+      ? 'נתוני המבצע של יום שלישי טרם נטענו להיום'
+      : "Today's Tuesday deal has not been loaded yet";
+    const step1 = isHe
+      ? 'פתחו את עמוד המבצע באתר אל על בדפדפן Chrome עם תוסף BreezyFlights — התוסף סורק ומסנכרן את המבצע אוטומטית.'
+      : 'Open the EL AL weekly points page in Chrome with the BreezyFlights extension — it scans and syncs automatically.';
+    const step2 = isHe
+      ? 'ללא התוסף (או במובייל): פתחו את העמוד, העתיקו את הטקסט (Ctrl+A, Ctrl+C) והדביקו בתיבה למטה לטעינה מיידית.'
+      : 'Without the extension (or on mobile): open the page, copy its text (Ctrl+A, Ctrl+C), and paste it below to load immediately.';
+
+    bodyEl.innerHTML = `
+      <div class="tuesday-empty-state" id="tuesday-empty-state">
+        <h3 class="tuesday-empty-title">${escapeHtml(emptyTitle)}</h3>
+        <ol class="tuesday-empty-steps">
+          <li>${escapeHtml(step1)}</li>
+          <li>${escapeHtml(step2)}</li>
+        </ol>
+        <div class="tuesday-modal-actions">
+          <a
+            class="tuesday-link-btn"
+            href="${escapeHtml(dealUrl)}"
+            target="_blank"
+            rel="noopener noreferrer"
+          >${escapeHtml(openElalTxt)}</a>
+          <button type="button" class="tuesday-refresh-btn" id="btn-tuesday-refresh">${escapeHtml(refreshTxt)}</button>
+        </div>
+      </div>
+      ${buildTuesdayPasteFormHtml(isHe)}
+    `;
+  }
+
+  function openTuesdayDealModal(opts) {
+    const options = opts || {};
+    const info = getEffectiveTuesdayStatus();
+    if (!info || !info.is_tuesday) return;
+
+    if (state.isBookingHandoffOpen) closeBookingHandoffModal({ restoreFocus: false });
+    if (state.isSharePlanOpen) closeSharePlanModal({ restoreFocus: false });
+    if (state.isCalendarVisible) setCalendarVisibility(false, { restoreFocus: false });
+    if (state.isProfileSheetOpen) setProfileSheetOpen(false, { restoreFocus: false });
+    if (state.isAuthPopoverOpen) setAuthPopoverOpen(false, { restoreFocus: false });
+    if (state.isDestPickerOpen) setDestPickerOpen(false);
+    if (window.FVP_M6 && typeof window.FVP_M6.closeOverlay === 'function') {
+      window.FVP_M6.closeOverlay();
+    }
+    clearOpenKpiTooltips();
+
+    const wasOpen = Boolean(state.isTuesdayDealOpen);
+    const pageScrollbarPx =
+      typeof window !== 'undefined' && window.innerWidth >= 768
+        ? (document.body.classList.contains('is-sheet-locked')
+            ? tuesdayDealScrollbarPx
+            : Math.max(0, window.innerWidth - document.documentElement.clientWidth))
+        : 0;
+
+    state.isTuesdayDealOpen = true;
+    state.tuesdayDealFeedbackType = null;
+    state.tuesdayDealFeedbackHe = '';
+    state.tuesdayDealFeedbackEn = '';
+
+    if (!wasOpen) {
+      const activeEl = document.activeElement;
+      tuesdayDealOpenerEl =
+        options.opener || (activeEl && activeEl !== document.body ? activeEl : null);
+    }
+
+    renderTuesdayDealStrip();
+    renderTuesdayDealModalContent();
+
+    const backdrop = document.getElementById('tuesday-deal-backdrop');
+    const modal = document.getElementById('tuesday-deal-modal');
+    if (backdrop) {
+      backdrop.removeAttribute('hidden');
+      backdrop.style.display = 'block';
+    }
+    if (modal) {
+      modal.removeAttribute('hidden');
+      modal.style.display = 'flex';
+      modal.classList.add('is-open');
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+    }
+
+    BOOKING_HANDOFF_INERT_SELECTORS.forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.setAttribute('inert', '');
+    });
+
+    syncBodyScrollLock();
+    tuesdayDealScrollbarPx = pageScrollbarPx;
+    if (tuesdayDealScrollbarPx > 0) {
+      const scrollbarSide =
+        getComputedStyle(document.documentElement).direction === 'rtl'
+          ? 'padding-inline-start'
+          : 'padding-inline-end';
+      document.body.style.setProperty(scrollbarSide, `${tuesdayDealScrollbarPx}px`);
+    }
+
+    const closeBtn = document.getElementById('btn-close-tuesday-deal');
+    if (closeBtn && options.focusContent !== false) {
+      setTimeout(() => {
+        if (!state.isTuesdayDealOpen) return;
+        closeBtn.focus();
+      }, 40);
+    }
+  }
+
+  function closeTuesdayDealModal(opts) {
+    const options = opts || {};
+    const wasOpen = Boolean(state.isTuesdayDealOpen);
+    state.isTuesdayDealOpen = false;
+
+    const backdrop = document.getElementById('tuesday-deal-backdrop');
+    const modal = document.getElementById('tuesday-deal-modal');
+    if (modal) {
+      modal.setAttribute('hidden', '');
+      modal.style.display = 'none';
+      modal.classList.remove('is-open');
+      modal.removeAttribute('role');
+      modal.removeAttribute('aria-modal');
+    }
+    if (backdrop) {
+      backdrop.setAttribute('hidden', '');
+      backdrop.style.display = 'none';
+    }
+
+    BOOKING_HANDOFF_INERT_SELECTORS.forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return;
+      if (
+        state.profileSheetView !== 'travelers' &&
+        !state.isCalendarVisible &&
+        !state.isBookingHandoffOpen &&
+        !state.isSharePlanOpen
+      ) {
+        el.removeAttribute('inert');
+      }
+    });
+
+    if (
+      tuesdayDealScrollbarPx > 0 &&
+      state.profileSheetView !== 'travelers' &&
+      !state.isBookingHandoffOpen &&
+      !state.isSharePlanOpen
+    ) {
+      document.body.style.removeProperty('padding-inline-start');
+      document.body.style.removeProperty('padding-inline-end');
+    }
+    tuesdayDealScrollbarPx = 0;
+
+    syncBodyScrollLock();
+    renderTuesdayDealStrip();
+
+    if (wasOpen && options.restoreFocus !== false) {
+      const activeEl = document.activeElement;
+      const focusWasInside =
+        !activeEl || activeEl === document.body || Boolean(modal && modal.contains(activeEl));
+      if (focusWasInside && tuesdayDealOpenerEl && document.contains(tuesdayDealOpenerEl)) {
+        tuesdayDealOpenerEl.focus();
+      }
+    }
+    tuesdayDealOpenerEl = null;
+  }
+
+  async function loadTuesdayDealStatus(opts) {
+    const options = opts || {};
+    state.tuesdayDealLoading = true;
+    const overrideParam = getTuesdayNowOverrideParam();
+    const qs = overrideParam ? `?as_of=${encodeURIComponent(overrideParam)}` : '';
+
+    try {
+      const data = await apiGet(`/api/v1/elal-tuesday-deal${qs}`);
+      if (data && typeof data === 'object') {
+        state.tuesdayDealStatus = data;
+      }
+      if (options.forceFeedback) {
+        if (data && data.has_deal_for_today) {
+          state.tuesdayDealFeedbackType = 'ok';
+          state.tuesdayDealFeedbackHe = '✓ נתוני המבצע של היום עודכנו.';
+          state.tuesdayDealFeedbackEn = "✓ Today's deal data refreshed.";
+        } else {
+          state.tuesdayDealFeedbackType = 'error';
+          state.tuesdayDealFeedbackHe = 'טרם נקלטו נתונים להיום — ניתן להדביק כאן את תוכן עמוד אל על.';
+          state.tuesdayDealFeedbackEn = "No deal loaded yet for today — paste the EL AL page text below.";
+        }
+      }
+    } catch (_err) {
+      if (!state.tuesdayDealStatus) {
+        state.tuesdayDealStatus = computeClientIsraelClockContext(overrideParam);
+      }
+    } finally {
+      state.tuesdayDealLoading = false;
+      renderTuesdayDealStrip();
+      renderAdminBonusSync();
+      if (state.isTuesdayDealOpen) {
+        renderTuesdayDealModalContent();
+      }
+    }
+    return state.tuesdayDealStatus;
+  }
+
+  window.__fvpRefreshTuesdayDeal = loadTuesdayDealStatus;
+
+  async function submitTuesdayDealPaste(rawText) {
+    const text = String(rawText || '').trim();
+    state.tuesdayDealPasteDraft = text;
+    if (!text) {
+      state.tuesdayDealFeedbackType = 'error';
+      state.tuesdayDealFeedbackHe = 'אנא הדביקו את טקסט עמוד המבצע מאתר אל על לפני השליחה.';
+      state.tuesdayDealFeedbackEn = 'Please paste the EL AL deal page text before submitting.';
+      renderTuesdayDealModalContent();
+      return null;
+    }
+
+    state.tuesdayDealSyncing = true;
+    state.tuesdayDealFeedbackType = null;
+    state.tuesdayDealFeedbackHe = '';
+    state.tuesdayDealFeedbackEn = '';
+    renderTuesdayDealModalContent();
+
+    try {
+      const info = getEffectiveTuesdayStatus();
+      const payload = {
+        raw_text: text,
+        ingestion_method: 'browser_paste',
+        source_url: DEFAULT_TUESDAY_DEAL_URL
+      };
+      // If an explicit test/reference Tuesday date is active and pasted text lacks an explicit date, align deal_date
+      if (info && info.is_tuesday && info.israel_date && !/תקף\s+לרכישה/i.test(text)) {
+        payload.deal_date = info.israel_date;
+      }
+      const syncResp = await apiSend('POST', '/api/v1/elal-tuesday-deal/sync', payload);
+      state.tuesdayDealPasteDraft = '';
+      const savedDealDate = String((syncResp && syncResp.deal && syncResp.deal.deal_date) || '').slice(0, 10);
+      const todayIso = String((info && info.israel_date) || '').slice(0, 10);
+      if (savedDealDate && todayIso && savedDealDate !== todayIso) {
+        const savedFmt = formatIsoToDdMmYyyy(savedDealDate);
+        const todayFmt = formatIsoToDdMmYyyy(todayIso);
+        state.tuesdayDealFeedbackType = 'error';
+        state.tuesdayDealFeedbackHe = `שימו לב: הטקסט שהודבק שייך לתאריך ${savedFmt} ולא להיום (${todayFmt}). הנתונים נשמרו לתאריך ${savedFmt}; יש להדביק את עמוד המבצע העדכני של היום.`;
+        state.tuesdayDealFeedbackEn = `Note: Pasted deal is for ${savedFmt}, not today (${todayFmt}). Saved under ${savedFmt}; paste today's updated EL AL deal page.`;
+      } else {
+        state.tuesdayDealFeedbackType = 'ok';
+        state.tuesdayDealFeedbackHe = `✓ נטענו ${syncResp.periods_count || 0} תקופות המראה ו-${syncResp.economy_destinations_count || 0} יעדי תיירים.`;
+        state.tuesdayDealFeedbackEn = `✓ Loaded ${syncResp.periods_count || 0} departure periods and ${syncResp.economy_destinations_count || 0} Economy destinations.`;
+      }
+      await loadTuesdayDealStatus();
+      return syncResp;
+    } catch (err) {
+      const errMsg = String((err && err.message) || '');
+      const isWaf = /waf|blocked|492|access denied/i.test(errMsg);
+      state.tuesdayDealFeedbackType = 'error';
+      state.tuesdayDealFeedbackHe = isWaf
+        ? 'נראה שהודבק עמוד חסימה של אל על — יש להעתיק את העמוד לאחר טעינה מלאה בדפדפן.'
+        : 'לא זוהו תקופות המראה ויעדי תיירים בטקסט שהודבק. ודאו שהועתק תוכן עמוד המבצע המלא.';
+      state.tuesdayDealFeedbackEn = isWaf
+        ? 'Blocked page detected — copy the EL AL page after it loads completely in your browser.'
+        : 'No Economy departure periods found in the pasted text. Copy the full deal page content.';
+      return null;
+    } finally {
+      state.tuesdayDealSyncing = false;
+      if (state.isTuesdayDealOpen) {
+        renderTuesdayDealModalContent();
+      }
+    }
+  }
+
+  function showTuesdayPrefillConfirmation(label, code, depIso, retIso) {
+    const isHe = state.locale === 'he';
+    const depFmt = formatIsoToDdMmYyyy(depIso);
+    const retFmt = formatIsoToDdMmYyyy(retIso);
+    const msg = isHe
+      ? `מולאו פרטי החיפוש: ${label} (${code}) · ${depFmt}–${retFmt} — ניתן להתאים פרטים וללחוץ על חיפוש`
+      : `Search form filled: ${label} (${code}) · ${depFmt}–${retFmt} — adjust details and click Search`;
+
+    state.tuesdayPrefillNoticeHe = `מולאו פרטי החיפוש: ${label} (${code}) · ${depFmt}–${retFmt} — ניתן להתאים פרטים וללחוץ על חיפוש`;
+    state.tuesdayPrefillNoticeEn = `Search form filled: ${label} (${code}) · ${depFmt}–${retFmt} — adjust details and click Search`;
+
+    if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
+      window.FVP_M6.showToast(msg, 'success');
+    }
+
+    const searchZone = document.getElementById('zone-search');
+    if (searchZone) {
+      let noticeEl = document.getElementById('tuesday-prefilled-notice');
+      if (!noticeEl) {
+        noticeEl = document.createElement('div');
+        noticeEl.id = 'tuesday-prefilled-notice';
+        noticeEl.className = 'tuesday-prefilled-notice';
+        noticeEl.setAttribute('role', 'status');
+        const headerEl = searchZone.querySelector('.zone-header');
+        if (headerEl && headerEl.parentNode) {
+          headerEl.insertAdjacentElement('afterend', noticeEl);
+        } else {
+          searchZone.prepend(noticeEl);
+        }
+      }
+      noticeEl.textContent = msg;
+      noticeEl.removeAttribute('hidden');
+
+      searchZone.classList.remove('tuesday-prefilled-pulse');
+      // Force reflow to restart pulse cleanly
+      void searchZone.offsetWidth;
+      searchZone.classList.add('tuesday-prefilled-pulse');
+      if (tuesdayPrefillPulseTimer) clearTimeout(tuesdayPrefillPulseTimer);
+      tuesdayPrefillPulseTimer = setTimeout(() => {
+        searchZone.classList.remove('tuesday-prefilled-pulse');
+      }, 1500);
+    }
+  }
+
+  /**
+   * R3 Quick-Fill: fills destination + dates in `#zone-search` ONLY.
+   * Strictly NEVER triggers `#select-destination` `change` and NEVER calls `runVacationSearch()`.
+   */
+  function applyTuesdayDealToSearchForm(params) {
+    const p = params || {};
+    const code = String(p.destinationIata || p.search_code || '').trim().toUpperCase();
+    const validCodes = getAvailableSearchSelectCodes();
+    if (!code || (validCodes.size > 0 && !validCodes.has(code))) {
+      return { applied: false, reason: 'UNMATCHED_DESTINATION' };
+    }
+
+    closeTuesdayDealModal({ restoreFocus: false });
+    if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+      window.FVP_M6.closeDedicatedWorkspace();
+    }
+
+    const info = getEffectiveTuesdayStatus();
+    const { depIso, retIso } = computeTuesdayQuickFillDates(
+      p.periodStart || p.start_date,
+      p.periodEnd || p.end_date,
+      info && info.israel_date,
+      p.defaultNights || 5
+    );
+
+    setDateMode('SPECIFIC_DATES');
+    state.selectedDestinations = [code];
+    syncNativeSelectFromDestState();
+    renderDestinationMultiSelect();
+
+    const depEl = document.getElementById('input-dep-date');
+    const retEl = document.getElementById('input-ret-date');
+    if (depEl) depEl.value = depIso;
+    if (retEl) retEl.value = retIso;
+    state.userEditedManualDates = true;
+    syncSearchFiltersSummary();
+
+    const label = String(p.destinationLabel || code).trim();
+    showTuesdayPrefillConfirmation(label, code, depIso, retIso);
+
+    const searchZone = document.getElementById('zone-search');
+    if (searchZone && typeof searchZone.scrollIntoView === 'function') {
+      searchZone.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
+    }
+    if (depEl && typeof depEl.focus === 'function') {
+      setTimeout(() => {
+        depEl.focus();
+      }, 80);
+    }
+
+    return {
+      applied: true,
+      destinationIata: code,
+      departureDate: depIso,
+      returnDate: retIso
+    };
   }
 
   async function submitSharePlanEmail() {
@@ -7239,6 +8100,16 @@
     if (state.isSharePlanOpen && state.sharePlanProposal) {
       renderSharePlanModalContent();
     }
+    renderTuesdayDealStrip();
+    if (state.isTuesdayDealOpen) {
+      renderTuesdayDealModalContent();
+    }
+    const tuesdayNoticeEl = document.getElementById('tuesday-prefilled-notice');
+    if (tuesdayNoticeEl && (state.tuesdayPrefillNoticeHe || state.tuesdayPrefillNoticeEn)) {
+      tuesdayNoticeEl.textContent = isHe
+        ? state.tuesdayPrefillNoticeHe
+        : state.tuesdayPrefillNoticeEn;
+    }
     if (window.FVP_M6 && typeof window.FVP_M6.onLocaleChanged === 'function') {
       window.FVP_M6.onLocaleChanged(state.locale);
     }
@@ -7674,6 +8545,8 @@
 
       syncPlanningModeUi();
       renderProfileControls();
+      renderTuesdayDealStrip();
+      await loadTuesdayDealStatus();
       await refreshUpcomingHolidaysFromServer(!state.userEditedMaxNights);
       if (window.FVP_M6 && typeof window.FVP_M6.onAuthLoaded === 'function') {
         window.FVP_M6.onAuthLoaded();
@@ -8323,6 +9196,10 @@
         }
       }
       if (ev.key === 'Escape') {
+        if (state.isTuesdayDealOpen) {
+          closeTuesdayDealModal();
+          return;
+        }
         if (state.isSharePlanOpen) {
           closeSharePlanModal();
           return;
@@ -8376,6 +9253,65 @@
     if (sharePlanBackdrop) {
       sharePlanBackdrop.addEventListener('click', () => {
         closeSharePlanModal();
+      });
+    }
+
+    const btnTuesdayDeal = document.getElementById('btn-tuesday-deal');
+    if (btnTuesdayDeal) {
+      btnTuesdayDeal.addEventListener('click', () => {
+        const info = getEffectiveTuesdayStatus();
+        if (!info || !info.is_tuesday) return;
+        openTuesdayDealModal({ opener: btnTuesdayDeal });
+      });
+    }
+
+    const btnCloseTuesdayDeal = document.getElementById('btn-close-tuesday-deal');
+    if (btnCloseTuesdayDeal) {
+      btnCloseTuesdayDeal.addEventListener('click', () => {
+        closeTuesdayDealModal();
+      });
+    }
+
+    const tuesdayDealBackdrop = document.getElementById('tuesday-deal-backdrop');
+    if (tuesdayDealBackdrop) {
+      tuesdayDealBackdrop.addEventListener('click', () => {
+        closeTuesdayDealModal();
+      });
+    }
+
+    const tuesdayDealModalBody = document.getElementById('tuesday-deal-modal-body');
+    if (tuesdayDealModalBody) {
+      tuesdayDealModalBody.addEventListener('input', (ev) => {
+        if (ev.target && ev.target.id === 'input-tuesday-paste') {
+          state.tuesdayDealPasteDraft = String(ev.target.value || '');
+        }
+      });
+      tuesdayDealModalBody.addEventListener('click', async (ev) => {
+        const t = ev.target;
+        if (!t || typeof t.closest !== 'function') return;
+
+        const chipBtn = t.closest('.tuesday-dest-chip[data-tuesday-iata]');
+        if (chipBtn) {
+          applyTuesdayDealToSearchForm({
+            destinationIata: chipBtn.getAttribute('data-tuesday-iata'),
+            destinationLabel: chipBtn.getAttribute('data-tuesday-label'),
+            periodStart: chipBtn.getAttribute('data-tuesday-start'),
+            periodEnd: chipBtn.getAttribute('data-tuesday-end'),
+            defaultNights: 5
+          });
+          return;
+        }
+
+        if (t.closest('#btn-tuesday-refresh')) {
+          await loadTuesdayDealStatus({ forceFeedback: true });
+          return;
+        }
+
+        if (t.closest('#btn-tuesday-paste-submit')) {
+          const pasteEl = document.getElementById('input-tuesday-paste');
+          const rawVal = pasteEl ? pasteEl.value : state.tuesdayDealPasteDraft;
+          await submitTuesdayDealPaste(rawVal);
+        }
       });
     }
 
@@ -8940,8 +9876,13 @@
         if (state.isProfileSheetOpen) setProfileSheetOpen(false, { restoreFocus: false });
         if (state.isBookingHandoffOpen) closeBookingHandoffModal({ restoreFocus: false });
         if (state.isSharePlanOpen) closeSharePlanModal({ restoreFocus: false });
+        if (state.isTuesdayDealOpen) closeTuesdayDealModal({ restoreFocus: false });
         if (state.isDestPickerOpen) setDestPickerOpen(false);
       },
+      applyTuesdayDealToSearchForm,
+      openTuesdayDealModal,
+      closeTuesdayDealModal,
+      refreshTuesdayDealStatus: loadTuesdayDealStatus,
       syncProfileStateFromDom,
       getSelectedDestinationCodes,
       runVacationSearch,
