@@ -1311,14 +1311,14 @@ class AnalyticsService:
                     GROUP BY s3.event_date, s3.visitor_day_hash
                 ),
                 s5 AS (
-                    SELECT s4.event_date, s4.visitor_day_hash, MIN(e.created_at) AS t_outbound
-                    FROM s4
+                    SELECT s3.event_date, s3.visitor_day_hash, MIN(e.created_at) AS t_outbound
+                    FROM s3
                     JOIN funnel_events e
-                      ON e.event_date = s4.event_date
-                     AND e.visitor_day_hash = s4.visitor_day_hash
+                      ON e.event_date = s3.event_date
+                     AND e.visitor_day_hash = s3.visitor_day_hash
                      AND e.event_type = 'outbound_booking_click'
-                     AND e.created_at >= s4.t_signin
-                    GROUP BY s4.event_date, s4.visitor_day_hash
+                     AND e.created_at >= s3.t_open
+                    GROUP BY s3.event_date, s3.visitor_day_hash
                 )
                 SELECT
                     (SELECT COUNT(*) FROM s1) AS step1_visit_ordered,
@@ -1363,16 +1363,19 @@ class AnalyticsService:
         ordered_steps: list[dict[str, Any]] = []
         raw_steps: list[dict[str, Any]] = []
         first_ord = int((row["step1_visit_ordered"] if row else 0) or 0)
+        step3_ord = int((row["step3_open_proposal_ordered"] if row else 0) or 0)
         prev_ord = first_ord
         for idx, (key, label_he, label_en, ord_col, raw_col) in enumerate(step_defs, start=1):
             ord_cnt = int((row[ord_col] if row else 0) or 0)
             raw_cnt = int((row[raw_col] if row else 0) or 0)
+            # Step 4 (Gmail sign-in) is optional; Step 5 (Booking Click) branches directly from Step 3 (Open Proposal).
+            parent_ord = step3_ord if key == "outbound_booking_click" else prev_ord
             if idx == 1:
                 step_conv = 100.0 if ord_cnt > 0 else 0.0
                 drop_off = 0.0
             else:
-                step_conv = round(100.0 * ord_cnt / prev_ord, 1) if prev_ord > 0 else 0.0
-                drop_off = round(100.0 - step_conv, 1) if prev_ord > 0 else 0.0
+                step_conv = round(100.0 * ord_cnt / parent_ord, 1) if parent_ord > 0 else 0.0
+                drop_off = round(100.0 - step_conv, 1) if parent_ord > 0 else 0.0
             of_top = round(100.0 * ord_cnt / first_ord, 1) if first_ord > 0 else 0.0
             ordered_steps.append(
                 {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import sqlite3
@@ -549,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v6", r_sw.text)
+            self.assertIn("family-vacation-planner-v7", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -1222,6 +1223,76 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"],
                     2,
                 )
+
+    def test_guest_funnel_counts_open_proposal_and_elal_booking_without_gmail_signin(self) -> None:
+        """Guests who visit -> search -> open proposal -> click EL AL (without Gmail sign-in) must count in step 5."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "guest_funnel.db"
+            owner_email = "owner.guestfunnel@gmail.com"
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email}):
+                guest = VacationPlannerTestClient(db_path=db_path)
+                an = guest.router.analytics_service
+                today = datetime.now(UTC).date().isoformat()
+                v_hash = "9" * 32
+                b_hdrs = {"User-Agent": _BROWSER_UA}
+
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    visitor_day_hash_override=v_hash,
+                    event_date_override=today,
+                    created_at_override=f"{today}T09:00:00Z",
+                    viewport_bucket="mobile",
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    request_headers=b_hdrs,
+                    visitor_day_hash_override=v_hash,
+                    event_date_override=today,
+                    created_at_override=f"{today}T09:01:00Z",
+                    holiday_code="SUKKOT",
+                    viewport_bucket="mobile",
+                )
+                an.record_event(
+                    event_type="open_proposal",
+                    request_headers=b_hdrs,
+                    visitor_day_hash_override=v_hash,
+                    event_date_override=today,
+                    created_at_override=f"{today}T09:02:00Z",
+                    proposal_id="prop-sukkot-1",
+                    viewport_bucket="mobile",
+                )
+                an.record_event(
+                    event_type="outbound_booking_click",
+                    request_headers=b_hdrs,
+                    visitor_day_hash_override=v_hash,
+                    event_date_override=today,
+                    created_at_override=f"{today}T09:03:00Z",
+                    proposal_id="prop-sukkot-1",
+                    outbound_target="ELAL_BOOKING",
+                    viewport_bucket="mobile",
+                )
+
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, owner_email)
+                r_fun = owner.get("/api/v1/admin/analytics/funnel?range=30d")
+                self.assertEqual(r_fun.status_code, 200)
+                f_data = r_fun.json()
+                self.assertEqual([s["count"] for s in f_data["ordered_steps"]], [1, 1, 1, 0, 1])
+                self.assertEqual([s["raw_count"] for s in f_data["ordered_steps"]], [1, 1, 1, 0, 1])
+                self.assertEqual(f_data["ordered_steps"][4]["step_conversion_pct"], 100.0)
+                self.assertEqual(f_data["ordered_steps"][4]["drop_off_pct"], 0.0)
+                self.assertEqual(f_data["overall_conversion_pct"], 100.0)
+
+                # Verify frontend triggers open_proposal on booking modal & share modal,
+                # outbound_booking_click on modal CTA links, and fetch keepalive primary transport.
+                app_js = guest.get("/src/app.js").text
+                m6_js = guest.get("/src/m6_features.js").text
+                self.assertIn("onOpenProposal(proposal, 'booking_modal')", app_js)
+                self.assertIn("onOpenProposal(proposal, 'share_modal')", app_js)
+                self.assertIn("onOpenProposal(propB, 'direct_book')", app_js)
+                self.assertIn("onOutboundBookingClick(propH, outboundTarget, ctaVariant)", app_js)
+                self.assertIn("type: 'text/plain;charset=UTF-8'", m6_js)
 
 
 if __name__ == "__main__":

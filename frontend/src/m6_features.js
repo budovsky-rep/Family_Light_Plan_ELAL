@@ -409,19 +409,35 @@
         data || {}
       );
       const bodyStr = JSON.stringify(payload);
-      const preferFetch = eventType === 'page_visit' || Boolean(opts && opts.preferFetch);
-      if (!preferFetch && navigator.sendBeacon) {
-        const blob = new Blob([bodyStr], { type: 'application/json' });
+      // Prefer same-origin fetch(..., { keepalive: true }) across ALL beacon types so
+      // iOS WebKit (Safari & Chrome on iOS) reliably sends Sec-Fetch-Site: same-origin
+      // and avoids navigator.sendBeacon application/json Blob quirks.
+      const useBeaconFirst = Boolean(opts && opts.useSendBeacon);
+      if (!useBeaconFirst && typeof fetch === 'function') {
+        fetch('/api/v1/analytics/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr,
+          keepalive: true,
+          credentials: 'same-origin'
+        }).catch(() => {});
+        return true;
+      }
+      if (navigator.sendBeacon) {
+        const blob = new Blob([bodyStr], { type: 'text/plain;charset=UTF-8' });
         if (navigator.sendBeacon('/api/v1/analytics/events', blob)) return true;
       }
-      fetch('/api/v1/analytics/events', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: bodyStr,
-        keepalive: true,
-        credentials: 'same-origin'
-      }).catch(() => {});
-      return true;
+      if (typeof fetch === 'function') {
+        fetch('/api/v1/analytics/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr,
+          keepalive: true,
+          credentials: 'same-origin'
+        }).catch(() => {});
+        return true;
+      }
+      return false;
     } catch (_e) {
       // Telemetry must never disrupt user flows
       return false;
@@ -434,8 +450,9 @@
       if (currPath === '/admin/analytics') return false;
       if (isDeviceAnalyticsIgnored()) return false;
       if (m6State.pageVisitSent) return false;
+      const todayUtc = new Date().toISOString().slice(0, 10);
       try {
-        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === '1') {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === todayUtc) {
           m6State.pageVisitSent = true;
           return false;
         }
@@ -450,7 +467,7 @@
       m6State.pageVisitSent = true;
       try {
         if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem(PAGE_VISIT_SENT_KEY, '1');
+          sessionStorage.setItem(PAGE_VISIT_SENT_KEY, todayUtc);
         }
       } catch (_ssWriteErr) {
         // Ignore sessionStorage restrictions

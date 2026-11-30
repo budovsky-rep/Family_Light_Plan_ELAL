@@ -9381,6 +9381,15 @@
             ? ev.target.closest('a[data-handoff-cta]')
             : null;
         if (!ctaLink) return;
+        const propH = state.bookingHandoffProposal;
+        if (propH && window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+          const hrefStr = String(ctaLink.getAttribute('href') || '');
+          const outboundTarget = hrefStr.includes('google.com/travel/flights')
+            ? 'GOOGLE_FLIGHTS'
+            : 'ELAL_BOOKING';
+          const ctaVariant = ctaLink.getAttribute('data-handoff-cta') || 'full_party';
+          window.FVP_M6.onOutboundBookingClick(propH, outboundTarget, ctaVariant);
+        }
         closeBookingHandoffModal({ restoreFocus: true });
       });
     }
@@ -9564,6 +9573,9 @@
       if (shareTriggerBtn) {
         const proposal = resolveProposalFromTrigger(shareTriggerBtn);
         if (proposal) {
+          if (window.FVP_M6 && typeof window.FVP_M6.onOpenProposal === 'function') {
+            window.FVP_M6.onOpenProposal(proposal, 'share_modal');
+          }
           openSharePlanModal(proposal, { opener: shareTriggerBtn });
         }
         return;
@@ -9588,9 +9600,6 @@
           : null;
       if (elalBookLink) {
         const propB = resolveProposalFromTrigger(elalBookLink);
-        if (propB && window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
-          window.FVP_M6.onOutboundBookingClick(propB, 'ELAL_BOOKING', elalBookLink.getAttribute('data-elal-book-direction') || 'full_party');
-        }
         const isUnmodifiedLeft =
           ev.button === 0 &&
           !ev.metaKey &&
@@ -9601,10 +9610,29 @@
         if (isUnmodifiedLeft && !isBookingHandoffSuppressed()) {
           const proposal = propB;
           if (proposal) {
+            if (window.FVP_M6 && typeof window.FVP_M6.onOpenProposal === 'function') {
+              window.FVP_M6.onOpenProposal(proposal, 'booking_modal');
+            }
             ev.preventDefault();
             const bookDir = elalBookLink.getAttribute('data-elal-book-direction') || null;
             openBookingHandoffModal(proposal, { opener: elalBookLink, direction: bookDir });
             return;
+          }
+        }
+        if (propB && window.FVP_M6) {
+          if (typeof window.FVP_M6.onOpenProposal === 'function') {
+            window.FVP_M6.onOpenProposal(propB, 'direct_book');
+          }
+          if (typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+            const hrefStr = String(elalBookLink.getAttribute('href') || '');
+            const outboundTarget = hrefStr.includes('google.com/travel/flights')
+              ? 'GOOGLE_FLIGHTS'
+              : 'ELAL_BOOKING';
+            window.FVP_M6.onOutboundBookingClick(
+              propB,
+              outboundTarget,
+              elalBookLink.getAttribute('data-elal-book-direction') || 'full_party'
+            );
           }
         }
         return;
