@@ -1880,7 +1880,10 @@ class TestM6BonusHunter(unittest.TestCase):
             client = VacationPlannerTestClient(db_path=db_path)
             self.assertIsNotNone(client.router.alert_service.analytics_service)
             sess = self._login(client, "deadlock_fix@gmail.com")
-            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+            hdr = {
+                "X-CSRF-Token": sess["csrf_token"],
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+            }
 
             r_cr = client.post(
                 "/api/v1/alerts",

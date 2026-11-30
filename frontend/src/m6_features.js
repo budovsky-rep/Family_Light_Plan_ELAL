@@ -13,6 +13,8 @@
   'use strict';
 
   const INTENT_KEY = 'fvp_pending_oauth_intent_v2';
+  const IGNORE_ANALYTICS_KEY = 'fvp_ignore_analytics_v1';
+  const PAGE_VISIT_SENT_KEY = 'fvp_page_visit_sent_v1';
   const INTENT_TTL_MS = 10 * 60 * 1000;
   const QUICK_DEST_CODES = ['ROM', 'ATH', 'LON', 'PAR', 'BKK', 'NYC'];
   const AIRPORT_TO_METRO = {
@@ -75,7 +77,15 @@
     dedicatedView: null, // null | 'favorites' | 'hunter' | 'admin_analytics'
     lastWorkspaceTab: 'favorites',
     adminRange: '30d',
+    adminExcludeAdmin: true,
+    adminResetPanelOpen: false,
+    adminResetMode: 'before',
+    adminResetCutoffLocal: '',
+    adminResetConfirmPending: false,
+    adminResetSubmitting: false,
+    adminRenderSeq: 0,
     adminCrossFilter: null,
+    pageVisitSent: false,
     sentOpenProposalKeys: new Set(),
     loadedForUserId: null,
     intentResumed: false
@@ -335,6 +345,9 @@
     if (st && st.auth && st.auth.csrfToken && method !== 'GET') {
       headers['X-CSRF-Token'] = st.auth.csrfToken;
     }
+    if (isDeviceAnalyticsIgnored()) {
+      headers['X-Analytics-Ignore'] = '1';
+    }
     const resp = await fetch(path, {
       method,
       headers,
@@ -360,9 +373,33 @@
 
   // ------------------------------------------------------------------------
   // 1. First-Party Beacons (`POST /api/v1/analytics/events`)
+  //    Zero tracking cookies; localStorage opt-out + organic page_visit gate
   // ------------------------------------------------------------------------
-  function sendBeaconEvent(eventType, data) {
+  function isDeviceAnalyticsIgnored() {
     try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(IGNORE_ANALYTICS_KEY) === '1';
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function setDeviceAnalyticsIgnored(ignored) {
+    try {
+      if (typeof localStorage === 'undefined') return false;
+      if (ignored) {
+        localStorage.setItem(IGNORE_ANALYTICS_KEY, '1');
+      } else {
+        localStorage.removeItem(IGNORE_ANALYTICS_KEY);
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function sendBeaconEvent(eventType, data, opts) {
+    try {
+      if (isDeviceAnalyticsIgnored()) return false;
       const payload = Object.assign(
         {
           event_type: eventType,
@@ -372,9 +409,10 @@
         data || {}
       );
       const bodyStr = JSON.stringify(payload);
-      if (navigator.sendBeacon) {
+      const preferFetch = eventType === 'page_visit' || Boolean(opts && opts.preferFetch);
+      if (!preferFetch && navigator.sendBeacon) {
         const blob = new Blob([bodyStr], { type: 'application/json' });
-        if (navigator.sendBeacon('/api/v1/analytics/events', blob)) return;
+        if (navigator.sendBeacon('/api/v1/analytics/events', blob)) return true;
       }
       fetch('/api/v1/analytics/events', {
         method: 'POST',
@@ -383,8 +421,69 @@
         keepalive: true,
         credentials: 'same-origin'
       }).catch(() => {});
+      return true;
     } catch (_e) {
       // Telemetry must never disrupt user flows
+      return false;
+    }
+  }
+
+  function triggerPageVisitCheck() {
+    try {
+      const currPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+      if (currPath === '/admin/analytics') return false;
+      if (isDeviceAnalyticsIgnored()) return false;
+      if (m6State.pageVisitSent) return false;
+      try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === '1') {
+          m6State.pageVisitSent = true;
+          return false;
+        }
+      } catch (_ssReadErr) {
+        // Continue with in-memory guard if sessionStorage is unavailable
+      }
+      if (typeof navigator !== 'undefined' && navigator.webdriver) return false;
+      if (document.visibilityState !== 'visible') return false;
+      if (document.prerendering) return false;
+      if (Number(window.innerWidth || 0) <= 0) return false;
+
+      m6State.pageVisitSent = true;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(PAGE_VISIT_SENT_KEY, '1');
+        }
+      } catch (_ssWriteErr) {
+        // Ignore sessionStorage restrictions
+      }
+      return sendBeaconEvent(
+        'page_visit',
+        {
+          metadata: {
+            path: currPath,
+            source: 'client_js'
+          }
+        },
+        { preferFetch: true }
+      );
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function scheduleOrganicPageVisit() {
+    if (triggerPageVisitCheck()) return;
+    if (m6State.pageVisitSent) return;
+    if (document.visibilityState !== 'visible' || document.prerendering) {
+      const onReveal = () => {
+        if (triggerPageVisitCheck() || m6State.pageVisitSent) {
+          document.removeEventListener('visibilitychange', onReveal);
+          document.removeEventListener('prerenderingchange', onReveal);
+        }
+      };
+      document.addEventListener('visibilitychange', onReveal);
+      if (document.prerendering) {
+        document.addEventListener('prerenderingchange', onReveal, { once: true });
+      }
     }
   }
 
@@ -3028,9 +3127,43 @@
   // 7. Surface 1: Private Admin Analytics Console (`/admin/analytics`)
   //    PRESERVED INTACT INCLUDING M1 ERROR CARD
   // ------------------------------------------------------------------------
+  function getDefaultLocalDateTimeInput() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  }
+
+  function convertLocalDateTimeToUtcIso(localStr) {
+    const raw = String(localStr || '').trim();
+    if (!raw) return null;
+    const dt = new Date(raw);
+    if (Number.isNaN(dt.getTime())) return null;
+    return dt.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  async function ensureCsrfTokenForAdmin() {
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
+    if (st && st.auth && st.auth.csrfToken) {
+      return st.auth.csrfToken;
+    }
+    try {
+      const sess = await apiReq('GET', '/api/v1/auth/session');
+      if (sess && sess.csrf_token && st && st.auth) {
+        st.auth.csrfToken = sess.csrf_token;
+        return sess.csrf_token;
+      }
+    } catch (_e) {
+      // Let server enforce CSRF rejection if unavailable
+    }
+    return null;
+  }
+
   async function renderAdminAnalyticsView() {
     const viewEl = document.getElementById('m6-dedicated-view');
     if (!viewEl) return;
+    m6State.adminRenderSeq = (m6State.adminRenderSeq || 0) + 1;
+    const mySeq = m6State.adminRenderSeq;
     const he = isHe();
     document.body.classList.add('m6-dedicated-active');
     viewEl.removeAttribute('hidden');
@@ -3039,13 +3172,19 @@
 
     try {
       const r = m6State.adminRange || '30d';
+      const exAdm = m6State.adminExcludeAdmin ? '1' : '0';
       const [summary, funnel, zr] = await Promise.all([
-        apiReq('GET', `/api/v1/admin/analytics/summary?range=${encodeURIComponent(r)}`),
-        apiReq('GET', `/api/v1/admin/analytics/funnel?range=${encodeURIComponent(r)}`),
-        apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&limit=25`)
+        apiReq('GET', `/api/v1/admin/analytics/summary?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
+        apiReq('GET', `/api/v1/admin/analytics/funnel?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
+        apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}&limit=25`)
       ]);
+      if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
 
       const k = summary.kpis || {};
+      const deviceIgnored = isDeviceAnalyticsIgnored();
+      if (!m6State.adminResetCutoffLocal) {
+        m6State.adminResetCutoffLocal = getDefaultLocalDateTimeInput();
+      }
       const steps = funnel.ordered_steps || [];
       const funnelHtml = steps
         .map((s, idx) => {
@@ -3149,6 +3288,89 @@
         ['90d', he ? '90 ימים' : '90d']
       ];
 
+      const cutoffUtcPreview = convertLocalDateTimeToUtcIso(m6State.adminResetCutoffLocal);
+      const cutoffLocalDisplay = cutoffUtcPreview ? formatTimestampLocal(cutoffUtcPreview) : (m6State.adminResetCutoffLocal || '');
+
+      const confirmBarHtml = m6State.adminResetConfirmPending
+        ? `
+          <div class="atc-reset-confirm-bar" id="atc-reset-confirm-bar" role="alertdialog" aria-live="assertive" aria-labelledby="atc-reset-confirm-title">
+            <div class="atc-reset-confirm-copy">
+              <strong id="atc-reset-confirm-title">⚠️ ${he ? 'אישור מחיקה קבועה ממסד הנתונים' : 'Confirm Permanent Database Deletion'}</strong>
+              <p>
+                ${
+                  m6State.adminResetMode === 'all'
+                    ? (he
+                        ? 'פעולה זו תמחק לצמיתות את כלל אירועי האנליטיקס ממסד הנתונים ולא ניתן יהיה לשחזר אותם.'
+                        : 'This will permanently delete ALL analytics events from the database and cannot be undone.')
+                    : (he
+                        ? `פעולה זו תמחק לצמיתות את כל אירועי האנליטיקס שנוצרו לפני <span class="m6-num" dir="ltr">${esc(cutoffLocalDisplay)}</span> (זמן UTC: <span class="m6-num" dir="ltr">${esc(cutoffUtcPreview || '')}</span>). אירועים מאוחרים יותר יישמרו.`
+                        : `This will permanently delete all analytics events created before <span class="m6-num" dir="ltr">${esc(cutoffUtcPreview || '')}</span> (UTC). Newer events will be preserved.`)
+                }
+              </p>
+            </div>
+            <div class="atc-reset-confirm-actions">
+              <button type="button" class="atc-btn atc-btn-danger-solid" id="atc-reset-confirm-btn" ${m6State.adminResetSubmitting ? 'disabled' : ''}>
+                ${m6State.adminResetSubmitting ? (he ? 'מוחק...' : 'Deleting...') : (he ? 'כן, מחק לצמיתות' : 'Yes, Delete Permanently')}
+              </button>
+              <button type="button" class="atc-btn" id="atc-reset-cancel-btn" ${m6State.adminResetSubmitting ? 'disabled' : ''}>
+                ${he ? 'ביטול' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        `
+        : '';
+
+      const resetPanelHtml = m6State.adminResetPanelOpen
+        ? `
+          <section class="atc-panel atc-reset-panel" id="atc-reset-panel" aria-label="${he ? 'איפוס ומחיקת נתוני אנליטיקס' : 'Reset and delete analytics data'}">
+            <div class="atc-reset-header">
+              <div>
+                <h3 class="atc-panel-title" style="margin-bottom:0.2rem;">🗑️ ${he ? 'מחיקה קבועה ואיפוס נתוני אנליטיקס' : 'Permanent Analytics Deletion & Reset'}</h3>
+                <p class="atc-reset-sub">${he ? 'פעולה זו מוגנת בהרשאות אדמין ובאימות CSRF ומוחקת נתונים לצמיתות ממסד הנתונים.' : 'Protected by admin authorization and CSRF verification; deletes records permanently from SQLite.'}</p>
+              </div>
+              <button type="button" class="atc-btn" id="atc-reset-close-btn">${he ? 'סגור' : 'Close'}</button>
+            </div>
+            <div class="atc-reset-modes">
+              <label class="atc-reset-radio-card ${m6State.adminResetMode === 'before' ? 'is-selected' : ''}">
+                <input type="radio" name="atc-reset-mode" value="before" ${m6State.adminResetMode === 'before' ? 'checked' : ''} />
+                <div>
+                  <strong>${he ? 'מחיקה לפני תאריך ושעה סף' : 'Delete Before Date & Time Cutoff'}</strong>
+                  <div class="atc-reset-radio-desc">${he ? 'מוחק רק אירועים שנוצרו לפני מועד הסף (אירועים מאוחרים יותר נשמרים).' : 'Deletes only events created before the selected cutoff (newer events remain).'}</div>
+                </div>
+              </label>
+              <label class="atc-reset-radio-card ${m6State.adminResetMode === 'all' ? 'is-selected' : ''}">
+                <input type="radio" name="atc-reset-mode" value="all" ${m6State.adminResetMode === 'all' ? 'checked' : ''} />
+                <div>
+                  <strong>${he ? 'איפוס מלא (מחיקת כל הנתונים)' : 'Full Reset (Delete All Events)'}</strong>
+                  <div class="atc-reset-radio-desc">${he ? 'מוחק לצמיתות את כלל אירועי האנליטיקס ממסד הנתונים.' : 'Permanently removes every analytics event from the database.'}</div>
+                </div>
+              </label>
+            </div>
+            ${
+              m6State.adminResetMode === 'before'
+                ? `
+                  <div class="atc-reset-cutoff-row">
+                    <label for="atc-reset-cutoff" class="atc-reset-cutoff-label">${he ? 'מחק אירועים לפני מועד סף (זמן מקומי בדפדפן, מומר אוטומטית ל-UTC):' : 'Delete events before cutoff (browser local time, auto-converted to UTC):'}</label>
+                    <input type="datetime-local" id="atc-reset-cutoff" class="atc-datetime-input" dir="ltr" value="${esc(m6State.adminResetCutoffLocal)}" />
+                  </div>
+                `
+                : ''
+            }
+            <div class="atc-reset-footer">
+              <button type="button" class="atc-btn atc-btn-danger-outline" id="atc-reset-request-btn" ${m6State.adminResetSubmitting ? 'disabled' : ''}>
+                ${he ? 'המשך לאישור מחיקה' : 'Continue to Confirmation'}
+              </button>
+            </div>
+            ${confirmBarHtml}
+          </section>
+        `
+        : '';
+
+      const organicVisitsVal = k.organic_visits != null ? Number(k.organic_visits) : Number(k.unique_visitor_days || 0);
+      const uniqueOrganicVal = k.unique_organic_visitors != null ? Number(k.unique_organic_visitors) : Number(k.unique_visitor_days || 0);
+      const engagedUsersVal = Number(k.engaged_users || 0);
+      const engagedRateVal = Number(k.engaged_rate_pct || 0);
+
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-view">
           <div class="atc-container">
@@ -3160,18 +3382,55 @@
               <div class="atc-controls">
                 <button type="button" class="atc-btn" id="m6-back-to-planner">← ${he ? 'חזרה למתכנן' : 'Back to Planner'}</button>
                 ${ranges.map(([rk, rl]) => `<button type="button" class="atc-btn ${r === rk ? 'is-active' : ''}" data-atc-range="${rk}">${esc(rl)}</button>`).join('')}
-                <a class="atc-btn" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=daily">CSV ⬇</a>
+                <a class="atc-btn" id="atc-export-csv-link" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=daily&exclude_admin=${exAdm}">CSV ⬇</a>
               </div>
             </header>
 
+            <section class="atc-filter-bar" aria-label="${he ? 'מסנני פרטיות ובקרה' : 'Privacy and filter controls'}">
+              <label class="atc-switch-label" for="atc-toggle-exclude-admins">
+                <input type="checkbox" id="atc-toggle-exclude-admins" role="switch" ${m6State.adminExcludeAdmin ? 'checked' : ''} />
+                <span>${he ? 'החרגת תנועת בעל האתר ומנהלים (ADMIN_EMAILS)' : 'Exclude owner & admin traffic (ADMIN_EMAILS)'}</span>
+              </label>
+
+              <div class="atc-device-ignore-group">
+                <button type="button" class="atc-btn atc-ignore-btn ${deviceIgnored ? 'is-ignored' : ''}" id="atc-toggle-ignore-device" aria-pressed="${deviceIgnored ? 'true' : 'false'}">
+                  ${
+                    deviceIgnored
+                      ? (he ? '🚫 המכשיר שלי מוחרג מאנליטיקס (פעיל)' : '🚫 My Device Ignored (Active)')
+                      : (he ? 'התעלם מהמכשיר שלי' : 'Ignore My Device')
+                  }
+                </button>
+                <span class="atc-ignore-status" id="atc-ignore-device-status">
+                  ${
+                    deviceIgnored
+                      ? (he ? 'נשמר מקומית ב-localStorage (ללא עוגיות) — חוסם מעקב גם בגלישה אנונימית.' : 'Saved in localStorage (no cookies) — blocks tracking even while signed out.')
+                      : (he ? 'ללא עוגיות · חוסם מעקב מדפדפן זה גם בגלישה אנונימית' : 'No cookies · excludes this browser even while signed out')
+                  }
+                </span>
+              </div>
+
+              <button type="button" class="atc-btn atc-btn-danger-outline" id="atc-btn-open-reset" aria-expanded="${m6State.adminResetPanelOpen ? 'true' : 'false'}">
+                🗑️ ${he ? 'איפוס / מחיקת נתונים' : 'Reset / Delete Data'}
+              </button>
+            </section>
+
+            ${resetPanelHtml}
+
             <section class="atc-kpi-strip">
-              <div class="atc-kpi-card">
-                <div class="atc-kpi-label">${he ? 'ביקורים ייחודיים' : 'Unique Visitor-Days'}</div>
-                <div class="atc-kpi-val m6-num" dir="ltr">${Number(k.unique_visitor_days || 0).toLocaleString()}</div>
+              <div class="atc-kpi-card" id="atc-kpi-organic-visits">
+                <div class="atc-kpi-label">${he ? 'ביקורים אורגניים' : 'Organic Visits'}</div>
+                <div class="atc-kpi-val m6-num" dir="ltr">${organicVisitsVal.toLocaleString()}</div>
+                <div class="atc-kpi-sub">${he ? 'מבקרים אורגניים ייחודיים:' : 'Unique organic visitors:'} <span class="m6-num" dir="ltr">${uniqueOrganicVal.toLocaleString()}</span></div>
+              </div>
+              <div class="atc-kpi-card is-engaged" id="atc-kpi-engaged-users">
+                <div class="atc-kpi-label">${he ? 'משתמשים מעורבים' : 'Engaged Users'}</div>
+                <div class="atc-kpi-val m6-num" dir="ltr" style="color:var(--m6-guest-cyan);">${engagedUsersVal.toLocaleString()}</div>
+                <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement rate:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'חיפוש, פתיחת כרטיס, מועדפים או ציד' : 'Search, card open, favorite or hunt'}</div>
               </div>
               <div class="atc-kpi-card">
                 <div class="atc-kpi-label">${he ? 'סה״כ חיפושים' : 'Total Searches'}</div>
                 <div class="atc-kpi-val m6-num" dir="ltr">${Number(k.total_searches || 0).toLocaleString()}</div>
+                <div class="atc-kpi-sub">${he ? 'מבקרים יומיים:' : 'Visitor-days:'} <span class="m6-num" dir="ltr">${Number(k.unique_visitor_days || 0).toLocaleString()}</span></div>
               </div>
               <div class="atc-kpi-card">
                 <div class="atc-kpi-label">${he ? 'אורחים / מחוברים' : 'Guests / Signed-In'}</div>
@@ -3255,6 +3514,143 @@
           renderAdminAnalyticsView();
         });
       });
+
+      const excludeAdminsEl = viewEl.querySelector('#atc-toggle-exclude-admins');
+      if (excludeAdminsEl) {
+        excludeAdminsEl.addEventListener('change', () => {
+          m6State.adminExcludeAdmin = Boolean(excludeAdminsEl.checked);
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const ignoreDeviceBtn = viewEl.querySelector('#atc-toggle-ignore-device');
+      if (ignoreDeviceBtn) {
+        ignoreDeviceBtn.addEventListener('click', () => {
+          const nextState = !isDeviceAnalyticsIgnored();
+          setDeviceAnalyticsIgnored(nextState);
+          showToast(
+            nextState
+              ? (he ? 'המכשיר שלך הוחרג מאנליטיקס (כולל גלישה אנונימית).' : 'This device is now ignored by analytics (including signed-out browsing).')
+              : (he ? 'החרגת המכשיר בוטלה — תנועה מהדפדפן תימדד שוב.' : 'Device exclusion disabled — browser traffic will be counted again.'),
+            false
+          );
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const openResetBtn = viewEl.querySelector('#atc-btn-open-reset');
+      if (openResetBtn) {
+        openResetBtn.addEventListener('click', () => {
+          m6State.adminResetPanelOpen = !m6State.adminResetPanelOpen;
+          m6State.adminResetConfirmPending = false;
+          if (m6State.adminResetPanelOpen && !m6State.adminResetCutoffLocal) {
+            m6State.adminResetCutoffLocal = getDefaultLocalDateTimeInput();
+          }
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const closeResetBtn = viewEl.querySelector('#atc-reset-close-btn');
+      if (closeResetBtn) {
+        closeResetBtn.addEventListener('click', () => {
+          m6State.adminResetPanelOpen = false;
+          m6State.adminResetConfirmPending = false;
+          renderAdminAnalyticsView();
+        });
+      }
+
+      viewEl.querySelectorAll('input[name="atc-reset-mode"]').forEach((radEl) => {
+        radEl.addEventListener('change', () => {
+          m6State.adminResetMode = radEl.value === 'all' ? 'all' : 'before';
+          m6State.adminResetConfirmPending = false;
+          renderAdminAnalyticsView();
+        });
+      });
+
+      const cutoffInputEl = viewEl.querySelector('#atc-reset-cutoff');
+      if (cutoffInputEl) {
+        cutoffInputEl.addEventListener('input', () => {
+          m6State.adminResetCutoffLocal = cutoffInputEl.value;
+          if (m6State.adminResetConfirmPending) {
+            m6State.adminResetConfirmPending = false;
+            renderAdminAnalyticsView();
+          }
+        });
+      }
+
+      const reqResetBtn = viewEl.querySelector('#atc-reset-request-btn');
+      if (reqResetBtn) {
+        reqResetBtn.addEventListener('click', () => {
+          if (m6State.adminResetMode === 'before') {
+            const val = cutoffInputEl ? cutoffInputEl.value : m6State.adminResetCutoffLocal;
+            m6State.adminResetCutoffLocal = val;
+            if (!convertLocalDateTimeToUtcIso(val)) {
+              showToast(he ? 'נא לבחור תאריך ושעה תקינים לפני המשך לאישור.' : 'Please select a valid cutoff date and time first.', true);
+              return;
+            }
+          }
+          m6State.adminResetConfirmPending = true;
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const cancelResetBtn = viewEl.querySelector('#atc-reset-cancel-btn');
+      if (cancelResetBtn) {
+        cancelResetBtn.addEventListener('click', () => {
+          m6State.adminResetConfirmPending = false;
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const confirmResetBtn = viewEl.querySelector('#atc-reset-confirm-btn');
+      if (confirmResetBtn) {
+        confirmResetBtn.addEventListener('click', async () => {
+          if (m6State.adminResetSubmitting) return;
+          const payload = { mode: m6State.adminResetMode };
+          if (m6State.adminResetMode === 'before') {
+            const beforeIso = convertLocalDateTimeToUtcIso(m6State.adminResetCutoffLocal);
+            if (!beforeIso) {
+              showToast(he ? 'תאריך הסף אינו תקין.' : 'Invalid cutoff timestamp.', true);
+              return;
+            }
+            payload.before = beforeIso;
+          }
+          m6State.adminResetSubmitting = true;
+          const origConfirmLabel = confirmResetBtn.textContent;
+          confirmResetBtn.disabled = true;
+          confirmResetBtn.textContent = he ? 'מוחק...' : 'Deleting...';
+          if (cancelResetBtn) cancelResetBtn.disabled = true;
+          if (reqResetBtn) reqResetBtn.disabled = true;
+          try {
+            await ensureCsrfTokenForAdmin();
+            const res = await apiReq('POST', '/api/v1/admin/analytics/reset', payload);
+            const delCnt = Number((res && res.deleted_count) || 0);
+            m6State.adminResetSubmitting = false;
+            m6State.adminResetConfirmPending = false;
+            m6State.adminResetPanelOpen = false;
+            showToast(
+              he
+                ? `נמחקו לצמיתות ${delCnt.toLocaleString()} אירועי אנליטיקס ממסד הנתונים.`
+                : `Permanently deleted ${delCnt.toLocaleString()} analytics events.`,
+              false
+            );
+            renderAdminAnalyticsView();
+          } catch (resetErr) {
+            m6State.adminResetSubmitting = false;
+            confirmResetBtn.disabled = false;
+            confirmResetBtn.textContent = origConfirmLabel || (he ? 'כן, מחק לצמיתות' : 'Yes, Delete Permanently');
+            if (cancelResetBtn) cancelResetBtn.disabled = false;
+            if (reqResetBtn) reqResetBtn.disabled = false;
+            showToast(
+              he
+                ? `מחיקת נתוני האנליטיקס נכשלה: ${resetErr.message || 'שגיאת שרת'}`
+                : `Analytics reset failed: ${resetErr.message || 'Server error'}`,
+              true
+            );
+          }
+        });
+      }
+
       viewEl.querySelectorAll('tr[data-zr-dest]').forEach((tr) => {
         tr.addEventListener('click', () => {
           m6State.adminCrossFilter = {
@@ -3265,6 +3661,7 @@
         });
       });
     } catch (err) {
+      if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-error-view">
           <div class="atc-container atc-error-container">
@@ -3541,11 +3938,15 @@
     closeDedicatedWorkspace,
     closeOverlay,
     navigateToPath: navigateToUrl,
-    sendBeaconEvent
+    sendBeaconEvent,
+    isDeviceAnalyticsIgnored,
+    setDeviceAnalyticsIgnored,
+    triggerPageVisitCheck
   };
 
   document.addEventListener('DOMContentLoaded', () => {
     bindGlobalUi();
     routeFromLocation();
+    scheduleOrganicPageVisit();
   });
 })();

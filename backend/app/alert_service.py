@@ -2981,6 +2981,7 @@ class AlertService:
                                     "delivery_status": deliv_status,
                                     "matches_count": len(live_matches),
                                 },
+                                "skip_bots": False,
                             }
                         )
                 except ShareEmailError as se:

@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from backend.app.analytics_service import _parse_host_only
 from backend.app.cli.main import main as cli_main
 from backend.app.main import VacationPlannerTestClient
 from backend.app.storage_cache.repository import SQLiteRepository
@@ -35,6 +36,31 @@ class _EnvCtx:
                 os.environ[k] = prev
 
 
+_BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+
+
+def _same_origin_beacon_headers(
+    host: str = "breezyflights.com",
+    *,
+    scheme: str = "https",
+    user_agent: str = _BROWSER_UA,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    hdrs = {
+        "Host": host,
+        "Origin": f"{scheme}://{host}",
+        "Sec-Fetch-Site": "same-origin",
+        "User-Agent": user_agent,
+        "Accept-Language": "he-IL,he;q=0.9",
+    }
+    if extra:
+        hdrs.update(extra)
+    return hdrs
+
+
 class TestM6AnalyticsAndAdmin(unittest.TestCase):
     def _login_user(self, client: VacationPlannerTestClient, email: str) -> dict:
         with _EnvCtx({"VACATION_PLANNER_AUTH_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
@@ -53,26 +79,48 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             client = VacationPlannerTestClient(db_path=db_path)
             an = client.router.analytics_service
 
-            # 1. Human page_visit via trusted loopback Caddy proxy extracts X-Forwarded-For in memory only
-            r_home = client.get(
-                "/",
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/128.0.0.0 Safari/537.36",
-                    "Accept-Language": "he-IL,he;q=0.9",
-                    "X-Forwarded-For": "203.0.113.42, 10.0.0.1",
-                },
+            # 1. R1: Raw GET / and GET /index.html MUST NOT record any page_visit server-side
+            for raw_path in ("/", "/index.html"):
+                r_home = client.get(
+                    raw_path,
+                    headers={
+                        "User-Agent": _BROWSER_UA,
+                        "Accept-Language": "he-IL,he;q=0.9",
+                        "X-Forwarded-For": "203.0.113.42, 10.0.0.1",
+                    },
+                    remote_addr="127.0.0.1",
+                )
+                self.assertEqual(r_home.status_code, 200)
+
+            with client.router.repository.connection() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"],
+                    0,
+                )
+
+            # 2. Human page_visit via verified client beacon extracts X-Forwarded-For in memory only
+            r_pv = client.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "page_visit", "metadata": {"path": "/", "source": "client_js"}},
+                headers=_same_origin_beacon_headers(
+                    extra={"X-Forwarded-For": "203.0.113.42, 10.0.0.1"}
+                ),
                 remote_addr="127.0.0.1",
             )
-            self.assertEqual(r_home.status_code, 200)
+            self.assertEqual(r_pv.status_code, 204)
 
-            # 2. Bot UA is filtered out of page_visit
-            client.get(
-                "/",
-                headers={"User-Agent": "Googlebot/2.1 (+http://www.google.com/bot.html)"},
+            # 3. Bot UA on beacon is silently filtered (204, zero DB writes)
+            r_bot = client.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "page_visit", "metadata": {"path": "/", "source": "client_js"}},
+                headers=_same_origin_beacon_headers(
+                    user_agent="Googlebot/2.1 (+http://www.google.com/bot.html)"
+                ),
                 remote_addr="127.0.0.1",
             )
+            self.assertEqual(r_bot.status_code, 204)
 
-            # 3. Direct non-loopback connection ignores spoofed X-Forwarded-For
+            # 4. Direct non-loopback connection ignores spoofed X-Forwarded-For
             ip_spoofed = an.extract_client_ip(
                 "198.51.100.7", {"X-Forwarded-For": "1.2.3.4"}
             )
@@ -109,6 +157,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "m6_beacon.db"
             client = VacationPlannerTestClient(db_path=db_path)
+            valid_hdrs = _same_origin_beacon_headers()
 
             # Allowed beacons -> 204
             r1 = client.post(
@@ -121,37 +170,51 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     "travel_month": "2027-04",
                     "metadata": {"trigger": "booking_guide"},
                 },
-                headers={"Host": "breezyflights.com", "Origin": "https://breezyflights.com"},
+                headers=valid_hdrs,
             )
             self.assertEqual(r1.status_code, 204)
             self.assertIn("no-store", r1.headers.get("Cache-Control", ""))
 
-            # page_visit allowed ONLY with metadata.source == 'sw_cache'
-            r_pv_bad = client.post("/api/v1/analytics/events", json={"event_type": "page_visit"})
-            self.assertEqual(r_pv_bad.status_code, 400)
-            r_pv_ok = client.post(
+            # R1: page_visit accepted for both client_js and sw_cache with valid browser headers
+            r_pv_js = client.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
+                headers=valid_hdrs,
+            )
+            self.assertEqual(r_pv_js.status_code, 204)
+            r_pv_sw = client.post(
                 "/api/v1/analytics/events",
                 json={"event_type": "page_visit", "metadata": {"source": "sw_cache"}},
+                headers=valid_hdrs,
             )
-            self.assertEqual(r_pv_ok.status_code, 204)
+            self.assertEqual(r_pv_sw.status_code, 204)
 
-            # Server-only events rejected
+            # Missing Sec-Fetch-Site or missing Origin/Referer rejected with 403
+            r_pv_no_hdrs = client.post("/api/v1/analytics/events", json={"event_type": "page_visit"})
+            self.assertEqual(r_pv_no_hdrs.status_code, 403)
+
+            # Server-only events rejected with 400 (validated before 403 header checks)
             for srv_ev in ("search_executed", "gmail_signin", "proposal_saved", "alert_created"):
                 r_bad = client.post("/api/v1/analytics/events", json={"event_type": srv_ev})
                 self.assertEqual(r_bad.status_code, 400, f"{srv_ev} must be rejected")
 
-            # PII keys rejected
+            # PII keys rejected with 400
             r_pii = client.post(
                 "/api/v1/analytics/events",
                 json={"event_type": "open_proposal", "metadata": {"email": "leak@gmail.com"}},
             )
             self.assertEqual(r_pii.status_code, 400)
 
-            # Cross-origin rejected
+            # Cross-origin rejected with 403
             r_xorig = client.post(
                 "/api/v1/analytics/events",
                 json={"event_type": "open_proposal"},
-                headers={"Host": "breezyflights.com", "Origin": "https://evil.example"},
+                headers={
+                    "Host": "breezyflights.com",
+                    "Origin": "https://evil.example",
+                    "Sec-Fetch-Site": "same-origin",
+                    "User-Agent": _BROWSER_UA,
+                },
             )
             self.assertEqual(r_xorig.status_code, 403)
 
@@ -159,7 +222,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             r_ins_beacon = client.post(
                 "/api/v1/analytics/events",
                 json={"event_type": "insights_viewed"},
-                headers={"Host": "breezyflights.com", "Origin": "https://breezyflights.com"},
+                headers=valid_hdrs,
             )
             self.assertEqual(r_ins_beacon.status_code, 400)
 
@@ -196,9 +259,11 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 an = guest.router.analytics_service
                 v_hash = "1" * 32
                 today = an.parse_date_range({"range": "1d"})[0]
-                an.record_event(event_type="page_visit", visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:00:00Z")
+                b_hdrs = {"User-Agent": _BROWSER_UA}
+                an.record_event(event_type="page_visit", request_headers=b_hdrs, visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:00:00Z")
                 an.record_event(
                     event_type="search_executed",
+                    request_headers=b_hdrs,
                     visitor_day_hash_override=v_hash,
                     event_date_override=today,
                     created_at_override=f"{today}T08:01:00Z",
@@ -215,9 +280,9 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     is_zero_result=True,
                     is_zero_bonus_seats=True,
                 )
-                an.record_event(event_type="open_proposal", visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:02:00Z", proposal_id="p1")
-                an.record_event(event_type="gmail_signin", visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:03:00Z", user_id=reg_sess["user"]["id"], is_authenticated=True)
-                an.record_event(event_type="outbound_booking_click", visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:04:00Z", outbound_target="ELAL_BOOKING")
+                an.record_event(event_type="open_proposal", request_headers=b_hdrs, visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:02:00Z", proposal_id="p1")
+                an.record_event(event_type="gmail_signin", request_headers=b_hdrs, visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:03:00Z", user_id=reg_sess["user"]["id"], is_authenticated=True)
+                an.record_event(event_type="outbound_booking_click", request_headers=b_hdrs, visitor_day_hash_override=v_hash, event_date_override=today, created_at_override=f"{today}T08:04:00Z", outbound_target="ELAL_BOOKING")
 
                 # Owner accesses /admin/analytics & all 4 API endpoints
                 owner = VacationPlannerTestClient(db_path=db_path)
@@ -250,6 +315,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 # Formula injection neutralization in CSV export
                 an.record_event(
                     event_type="search_executed",
+                    request_headers=b_hdrs,
                     visitor_day_hash_override="2" * 32,
                     event_date_override=today,
                     holiday_code="=CMD|'/C calc'!A0",
@@ -483,8 +549,679 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v5", r_sw.text)
+            self.assertIn("family-vacation-planner-v6", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
+
+    # ------------------------------------------------------------------
+    # R1–R5 Comprehensive Automated Acceptance Tests
+    # ------------------------------------------------------------------
+    def test_r1_beacon_browser_header_verification_and_referer_support(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r1_headers.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+
+            # Valid via Origin + Sec-Fetch-Site: same-origin
+            r_ok_origin = client.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "page_visit", "metadata": {"path": "/", "source": "client_js"}},
+                headers=_same_origin_beacon_headers(),
+            )
+            self.assertEqual(r_ok_origin.status_code, 204)
+
+            # Valid via Referer only (without Origin) + Sec-Fetch-Site: same-origin
+            r_ok_ref = client.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "open_proposal", "proposal_id": "p-ref"},
+                headers={
+                    "Host": "breezyflights.com",
+                    "Referer": "https://breezyflights.com/?view=search",
+                    "Sec-Fetch-Site": "same-origin",
+                    "User-Agent": _BROWSER_UA,
+                },
+            )
+            self.assertEqual(r_ok_ref.status_code, 204)
+
+            # Invalid header combinations -> 403
+            bad_header_cases = [
+                ("missing_sec_fetch", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "User-Agent": _BROWSER_UA}),
+                ("cross_site_sec_fetch", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "Sec-Fetch-Site": "cross-site", "User-Agent": _BROWSER_UA}),
+                ("none_sec_fetch", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "Sec-Fetch-Site": "none", "User-Agent": _BROWSER_UA}),
+                ("missing_origin_and_referer", {"Host": "breezyflights.com", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("null_origin", {"Host": "breezyflights.com", "Origin": "null", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("mismatched_origin", {"Host": "breezyflights.com", "Origin": "https://attacker.test", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("mismatched_referer_with_valid_origin", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "Referer": "https://attacker.test/phish", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("malformed_origin_scheme", {"Host": "breezyflights.com", "Origin": "javascript:alert(1)", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+            ]
+            for label, hdrs in bad_header_cases:
+                resp = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "metadata": {"source": "client_js"}},
+                    headers=hdrs,
+                )
+                self.assertEqual(resp.status_code, 403, f"Case {label} expected 403, got {resp.status_code}")
+
+            with client.router.repository.connection() as conn:
+                cnt = conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"]
+                self.assertEqual(cnt, 2)
+
+    def test_r2_hardened_bot_short_ua_head_prefetch_and_all_23_tokens(self) -> None:
+        required_new_tokens = (
+            "go-http-client",
+            "wget",
+            "httpx",
+            "aiohttp",
+            "axios",
+            "zgrab",
+            "censys",
+            "shodan",
+            "nuclei",
+            "nmap",
+            "whatsapp",
+            "telegram",
+            "facebookexternalhit",
+            "applebot",
+            "gptbot",
+            "claudebot",
+            "bytespider",
+            "semrush",
+            "ahrefs",
+            "lighthouse",
+            "playwright",
+            "puppeteer",
+            "selenium",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r2_bots.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            an = client.router.analytics_service
+
+            # 1. Empty / short (<12 chars) User-Agent rejected by default across ALL event types
+            for ev_type in ("page_visit", "search_executed", "open_proposal", "proposal_saved", "alert_created"):
+                self.assertIsNone(an.record_event(event_type=ev_type, request_headers={}))
+                self.assertIsNone(an.record_event(event_type=ev_type, request_headers={"User-Agent": "   "}))
+                self.assertIsNone(an.record_event(event_type=ev_type, request_headers={"User-Agent": "Mozilla/5.0"}))  # 11 chars
+
+            # 2. HEAD method rejected even with valid browser UA
+            self.assertIsNone(
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers={"User-Agent": _BROWSER_UA},
+                    http_method="HEAD",
+                )
+            )
+
+            # 3. Prefetch / prerender / preview headers rejected even with valid browser UA
+            prefetch_cases = [
+                {"User-Agent": _BROWSER_UA, "Sec-Purpose": "prefetch"},
+                {"User-Agent": _BROWSER_UA, "Sec-Purpose": "prefetch;anonymous-client-ip"},
+                {"User-Agent": _BROWSER_UA, "Sec-Purpose": "prerender"},
+                {"User-Agent": _BROWSER_UA, "Purpose": "preview"},
+                {"User-Agent": _BROWSER_UA, "Purpose": "prefetch"},
+                {"User-Agent": _BROWSER_UA, "X-Purpose": "preview"},
+            ]
+            for hdrs in prefetch_cases:
+                self.assertIsNone(
+                    an.record_event(event_type="search_executed", request_headers=hdrs),
+                    f"Expected prefetch/preview drop for {hdrs}",
+                )
+
+            # 4. ALL 23 required bot/scanner/preview/automation tokens rejected in record_event AND beacon
+            for tok in required_new_tokens:
+                bot_ua = f"Mozilla/5.0 (compatible; {tok}/1.0; +https://example.test)"
+                self.assertTrue(an.is_bot_user_agent(bot_ua), f"Token {tok!r} must be flagged as bot")
+                self.assertIsNone(
+                    an.record_event(event_type="search_executed", request_headers={"User-Agent": bot_ua}),
+                    f"record_event must drop {tok!r}",
+                )
+                r_b = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "open_proposal", "proposal_id": f"bot-{tok}"},
+                    headers=_same_origin_beacon_headers(user_agent=bot_ua),
+                )
+                self.assertEqual(r_b.status_code, 204)
+
+            with client.router.repository.connection() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"], 0)
+
+            # 5. Real browser UA (>=12 chars, no bot token) IS recorded
+            row_id = an.record_event(
+                event_type="search_executed",
+                request_headers={"User-Agent": _BROWSER_UA},
+                http_method="POST",
+            )
+            self.assertIsNotNone(row_id)
+
+    def test_r3_admin_exclusion_toggle_ignore_device_and_engaged_users_kpi(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r3_admin_engaged.db"
+            owner_email = "owner.analytics@gmail.com"
+            user_email = "real.family@gmail.com"
+
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                owner_sess = self._login_user(owner, owner_email)
+                regular = VacationPlannerTestClient(db_path=db_path)
+                reg_sess = self._login_user(regular, user_email)
+                guest = VacationPlannerTestClient(db_path=db_path)
+
+                an = owner.router.analytics_service
+                today = an.parse_date_range({"range": "1d"})[0]
+                b_hdrs = {"User-Agent": _BROWSER_UA}
+
+                # Clear any gmail_signin events from test-login before seeding clean scenario
+                with owner.router.repository.connection() as conn:
+                    conn.execute("DELETE FROM usage_events")
+
+                # Admin events (MUST be excluded by default, included with exclude_admin=0)
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    user_id=owner_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="a" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T09:00:00Z",
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    request_headers=b_hdrs,
+                    user_id=owner_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="a" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T09:01:00Z",
+                    destinations_list=["TYO"],
+                    is_zero_result=True,
+                    is_zero_bonus_seats=True,
+                )
+
+                # Visitor 1 (anonymous guest): passive page_visit ONLY -> organic, NOT engaged
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    user_id=None,
+                    is_authenticated=False,
+                    visitor_day_hash_override="1" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:00:00Z",
+                )
+
+                # Visitor 2 (anonymous guest): page_visit + autoload search -> organic, NOT engaged
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    user_id=None,
+                    is_authenticated=False,
+                    visitor_day_hash_override="2" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:05:00Z",
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    request_headers=b_hdrs,
+                    user_id=None,
+                    is_authenticated=False,
+                    visitor_day_hash_override="2" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:05:05Z",
+                    metadata={"trigger": "autoload"},
+                )
+
+                # Visitor 3 (regular user): page_visit + manual search + open_proposal -> counted ONCE as engaged
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    user_id=reg_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="3" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:10:00Z",
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    request_headers=b_hdrs,
+                    user_id=reg_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="3" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:11:00Z",
+                    destinations_list=["ROM"],
+                    is_zero_result=True,
+                    is_zero_bonus_seats=True,
+                )
+                an.record_event(
+                    event_type="open_proposal",
+                    request_headers=b_hdrs,
+                    user_id=reg_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="3" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:12:00Z",
+                    proposal_id="prop-3",
+                )
+
+                # Visitor 4 (regular user): proposal_saved -> engaged
+                an.record_event(
+                    event_type="proposal_saved",
+                    request_headers=b_hdrs,
+                    user_id=reg_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="4" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:15:00Z",
+                )
+
+                # Visitor 5 (regular user): alert_created -> engaged
+                an.record_event(
+                    event_type="alert_created",
+                    request_headers=b_hdrs,
+                    user_id=reg_sess["user"]["id"],
+                    is_authenticated=True,
+                    visitor_day_hash_override="5" * 32,
+                    event_date_override=today,
+                    created_at_override=f"{today}T10:20:00Z",
+                )
+
+                # Default summary excludes admin, preserves anonymous guests, separates organic vs engaged
+                r_def = owner.get("/api/v1/admin/analytics/summary?range=30d")
+                self.assertEqual(r_def.status_code, 200)
+                s_def = r_def.json()
+                self.assertTrue(s_def["filters"]["exclude_admin"])
+                self.assertEqual(s_def["kpis"]["organic_visits"], 3)
+                self.assertEqual(s_def["kpis"]["unique_organic_visitors"], 3)
+                self.assertEqual(s_def["kpis"]["engaged_users"], 3)  # Visitors 3, 4, 5 (NOT 1 or 2)
+                self.assertEqual(s_def["kpis"]["engaged_rate_pct"], 100.0)
+                self.assertEqual(s_def["kpis"]["total_searches"], 2)  # Visitor 2 autoload + Visitor 3 manual (NOT admin)
+                dests_def = [d["destination_iata"] for d in s_def["popular_destinations"]]
+                self.assertIn("ROM", dests_def)
+                self.assertNotIn("TYO", dests_def)
+
+                # Funnel, zero-results, and CSV also exclude admin by default
+                r_fun_def = owner.get("/api/v1/admin/analytics/funnel?range=30d")
+                self.assertEqual(r_fun_def.status_code, 200)
+                self.assertTrue(r_fun_def.json()["filters"]["exclude_admin"])
+                self.assertEqual(r_fun_def.json()["ordered_steps"][0]["count"], 3)
+
+                r_zr_def = owner.get("/api/v1/admin/analytics/zero-results?range=30d")
+                self.assertEqual(r_zr_def.status_code, 200)
+                self.assertTrue(r_zr_def.json()["filters"]["exclude_admin"])
+                self.assertNotIn("TYO", [i["destination_iata"] for i in r_zr_def.json()["items"]])
+
+                r_csv_def = owner.get("/api/v1/admin/analytics/export.csv?range=30d&dataset=zero_results")
+                self.assertEqual(r_csv_def.status_code, 200)
+                self.assertNotIn("TYO", r_csv_def.text)
+
+                # Toggle exclude_admin=0 includes admin traffic back across endpoints
+                r_inc = owner.get("/api/v1/admin/analytics/summary?range=30d&exclude_admin=0")
+                self.assertEqual(r_inc.status_code, 200)
+                s_inc = r_inc.json()
+                self.assertFalse(s_inc["filters"]["exclude_admin"])
+                self.assertEqual(s_inc["kpis"]["organic_visits"], 4)
+                self.assertEqual(s_inc["kpis"]["engaged_users"], 4)
+                self.assertEqual(s_inc["kpis"]["total_searches"], 3)
+                self.assertIn("TYO", [d["destination_iata"] for d in s_inc["popular_destinations"]])
+
+                # Alias exclude_admins=0 also works; invalid value -> 422
+                r_alias = owner.get("/api/v1/admin/analytics/summary?range=30d&exclude_admins=0")
+                self.assertEqual(r_alias.status_code, 200)
+                self.assertFalse(r_alias.json()["filters"]["exclude_admin"])
+                self.assertEqual(
+                    owner.get("/api/v1/admin/analytics/summary?range=30d&exclude_admin=maybe").status_code,
+                    422,
+                )
+
+                # X-Analytics-Ignore: 1 blocks BOTH anonymous beacons and server-side search_executed
+                with owner.router.repository.connection() as conn:
+                    before_cnt = conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"]
+
+                r_ign_b = guest.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "metadata": {"source": "client_js"}},
+                    headers=_same_origin_beacon_headers(extra={"X-Analytics-Ignore": "1"}),
+                )
+                self.assertEqual(r_ign_b.status_code, 204)
+
+                r_ign_s = guest.post(
+                    "/api/v1/vacations/search",
+                    json={
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "airline_selection_mode": "EL_AL_ONLY",
+                        "specific_departure_date": "2027-06-01",
+                        "specific_return_date": "2027-06-08",
+                        "destination_iatas": ["ROM"],
+                    },
+                    headers={"User-Agent": _BROWSER_UA, "X-Analytics-Ignore": "1"},
+                )
+                self.assertEqual(r_ign_s.status_code, 200, r_ign_s.text)
+
+                with owner.router.repository.connection() as conn:
+                    after_cnt = conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"]
+                self.assertEqual(before_cnt, after_cnt)
+
+                # X-Search-Trigger: autoload tags search_executed so it does NOT inflate engaged_users
+                r_auto_s = guest.post(
+                    "/api/v1/vacations/search",
+                    json={
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "airline_selection_mode": "EL_AL_ONLY",
+                        "specific_departure_date": "2027-06-01",
+                        "specific_return_date": "2027-06-08",
+                        "destination_iatas": ["ROM"],
+                    },
+                    headers={"User-Agent": _BROWSER_UA, "X-Search-Trigger": "autoload"},
+                )
+                self.assertEqual(r_auto_s.status_code, 200)
+                s_after_auto = owner.get("/api/v1/admin/analytics/summary?range=30d").json()
+                self.assertEqual(s_after_auto["kpis"]["engaged_users"], 3)
+
+    def test_r4_permanent_reset_before_and_all_with_admin_csrf_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r4_reset.db"
+            owner_email = "owner.reset@gmail.com"
+            other_email = "user.reset@gmail.com"
+
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email}):
+                guest = VacationPlannerTestClient(db_path=db_path)
+                regular = VacationPlannerTestClient(db_path=db_path)
+                reg_sess = self._login_user(regular, other_email)
+                owner = VacationPlannerTestClient(db_path=db_path)
+                own_sess = self._login_user(owner, owner_email)
+
+                an = owner.router.analytics_service
+                b_hdrs = {"User-Agent": _BROWSER_UA}
+                with owner.router.repository.connection() as conn:
+                    conn.execute("DELETE FROM usage_events")
+
+                # Seed 4 events across timestamps (both ISO-Z and SQLite space format)
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    event_date_override="2026-11-19",
+                    created_at_override="2026-11-19T10:00:00Z",
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    request_headers=b_hdrs,
+                    event_date_override="2026-11-20",
+                    created_at_override="2026-11-20 11:59:59",
+                )
+                an.record_event(
+                    event_type="open_proposal",
+                    request_headers=b_hdrs,
+                    event_date_override="2026-11-20",
+                    created_at_override="2026-11-20T12:00:00Z",
+                )
+                an.record_event(
+                    event_type="page_visit",
+                    request_headers=b_hdrs,
+                    event_date_override="2026-11-21",
+                    created_at_override="2026-11-21T08:00:00Z",
+                )
+
+                # Authorization & CSRF rejections (ZERO rows deleted)
+                self.assertEqual(
+                    guest.post("/api/v1/admin/analytics/reset", json={"mode": "all"}).status_code,
+                    401,
+                )
+                self.assertEqual(
+                    regular.post(
+                        "/api/v1/admin/analytics/reset",
+                        json={"mode": "all"},
+                        headers={"X-CSRF-Token": reg_sess["csrf_token"]},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    owner.post("/api/v1/admin/analytics/reset", json={"mode": "all"}).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    owner.post(
+                        "/api/v1/admin/analytics/reset",
+                        json={"mode": "all"},
+                        headers={"X-CSRF-Token": "wrong-csrf-token"},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    owner.post(
+                        "/api/v1/admin/analytics/reset",
+                        json={"mode": "all"},
+                        headers={
+                            "X-CSRF-Token": own_sess["csrf_token"],
+                            "Host": "breezyflights.com",
+                            "Origin": "https://evil.example",
+                        },
+                    ).status_code,
+                    403,
+                )
+
+                # Invalid payloads -> 422
+                csrf_hdr = {"X-CSRF-Token": own_sess["csrf_token"]}
+                for bad_payload in (
+                    {"mode": "invalid"},
+                    {"mode": "before"},
+                    {"mode": "before", "before": "not-a-timestamp"},
+                ):
+                    r_422 = owner.post("/api/v1/admin/analytics/reset", json=bad_payload, headers=csrf_hdr)
+                    self.assertEqual(r_422.status_code, 422, f"Expected 422 for {bad_payload}")
+
+                # Confirm all 4 events still exist
+                with owner.router.repository.connection() as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"], 4)
+
+                # Mode "before": permanently deletes only rows strictly older than 2026-11-20T12:00:00Z
+                r_before = owner.post(
+                    "/api/v1/admin/analytics/reset",
+                    json={"mode": "before", "before": "2026-11-20T12:00:00Z"},
+                    headers=csrf_hdr,
+                )
+                self.assertEqual(r_before.status_code, 200, r_before.text)
+                b_data = r_before.json()
+                self.assertEqual(b_data["status"], "ok")
+                self.assertEqual(b_data["mode"], "before")
+                self.assertEqual(b_data["before"], "2026-11-20T12:00:00Z")
+                self.assertEqual(b_data["deleted_count"], 2)
+                self.assertEqual(b_data["remaining_count"], 2)
+
+                with owner.router.repository.connection() as conn:
+                    rem_rows = conn.execute(
+                        "SELECT created_at FROM usage_events ORDER BY created_at ASC"
+                    ).fetchall()
+                    self.assertEqual(
+                        [r["created_at"] for r in rem_rows],
+                        ["2026-11-20T12:00:00Z", "2026-11-21T08:00:00Z"],
+                    )
+
+                # Mode "all": permanently deletes all remaining events
+                r_all = owner.post(
+                    "/api/v1/admin/analytics/reset",
+                    json={"mode": "all"},
+                    headers=csrf_hdr,
+                )
+                self.assertEqual(r_all.status_code, 200, r_all.text)
+                a_data = r_all.json()
+                self.assertEqual(a_data["status"], "ok")
+                self.assertEqual(a_data["mode"], "all")
+                self.assertIsNone(a_data["before"])
+                self.assertEqual(a_data["deleted_count"], 2)
+                self.assertEqual(a_data["remaining_count"], 0)
+
+                with owner.router.repository.connection() as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"], 0)
+
+    def test_r1_r3_r4_r5_frontend_client_gates_and_admin_ui_smoke(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r1_r5_ui.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+
+            m6_js = client.get("/src/m6_features.js").text
+            app_js = client.get("/src/app.js").text
+
+            # R1: Client-side organic page_visit gates & zero tracking cookies
+            for token in (
+                "fvp_page_visit_sent_v1",
+                "navigator.webdriver",
+                "document.visibilityState",
+                "window.innerWidth",
+                "visibilitychange",
+                "scheduleOrganicPageVisit",
+                "triggerPageVisitCheck",
+            ):
+                self.assertIn(token, m6_js, f"Missing R1 client gate token {token!r} in m6_features.js")
+            self.assertNotIn("document.cookie", m6_js, "m6_features.js must create ZERO tracking cookies")
+
+            # R3: Admin exclusion toggle, Ignore My Device (localStorage), Engaged Users KPI, Autoload header
+            for token in (
+                "fvp_ignore_analytics_v1",
+                "atc-toggle-exclude-admins",
+                "atc-toggle-ignore-device",
+                "atc-ignore-device-status",
+                "atc-kpi-organic-visits",
+                "atc-kpi-engaged-users",
+                "ביקורים אורגניים",
+                "משתמשים מעורבים",
+                "התעלם מהמכשיר שלי",
+                "exclude_admin=",
+            ):
+                self.assertIn(token, m6_js, f"Missing R3 UI/logic token {token!r} in m6_features.js")
+
+            for token in ("fvp_ignore_analytics_v1", "X-Analytics-Ignore", "X-Search-Trigger", "autoload"):
+                self.assertIn(token, app_js, f"Missing R3 token {token!r} in app.js")
+
+            # R4: Reset panel + clear in-dashboard alertdialog confirmation (NO window.confirm)
+            for token in (
+                "atc-btn-open-reset",
+                "atc-reset-panel",
+                "atc-reset-cutoff",
+                "atc-reset-request-btn",
+                "atc-reset-confirm-bar",
+                'role="alertdialog"',
+                "atc-reset-confirm-btn",
+                "atc-reset-cancel-btn",
+                "/api/v1/admin/analytics/reset",
+                "כן, מחק לצמיתות",
+                "adminRenderSeq",
+            ):
+                self.assertIn(token, m6_js, f"Missing R4 reset UI token {token!r} in m6_features.js")
+            self.assertNotIn("window.confirm(", m6_js)
+            self.assertNotIn("formatTimestampLocal(cutoffUtcPreview) : esc(", m6_js)
+
+    def test_r1_userinfo_bypass_and_xfh_public_base_url_trust_boundary(self) -> None:
+        # 1. Direct unit checks on _parse_host_only
+        self.assertEqual(_parse_host_only("https://breezyflights.com:443@evil.com"), "")
+        self.assertEqual(_parse_host_only("https://localhost:443@evil.com/path"), "")
+        self.assertEqual(_parse_host_only("localhost:443@evil.com"), "")
+        self.assertEqual(_parse_host_only("https://evil.com:443"), "evil.com")
+        self.assertEqual(_parse_host_only("breezyflights.com:443"), "breezyflights.com")
+        self.assertEqual(_parse_host_only("[::1]:8000"), "::1")
+        self.assertEqual(_parse_host_only("http://[::1]:8000/test"), "::1")
+        self.assertEqual(_parse_host_only("https://[::1"), "")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "r1_host_trust.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+
+            payloads = (
+                {"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
+                {"event_type": "open_proposal", "proposal_id": "prop-sec-1"},
+            )
+
+            # 2. Userinfo bypass via Origin and Referer MUST return 403 for both event types
+            with _EnvCtx({"PUBLIC_BASE_URL": None}):
+                for payload in payloads:
+                    r_orig_ui = client.post(
+                        "/api/v1/analytics/events",
+                        json=payload,
+                        headers={
+                            "Host": "localhost:8000",
+                            "Origin": "https://localhost:443@evil.com",
+                            "Sec-Fetch-Site": "same-origin",
+                            "User-Agent": _BROWSER_UA,
+                        },
+                        remote_addr="198.51.100.11",
+                    )
+                    self.assertEqual(r_orig_ui.status_code, 403)
+
+                    r_ref_ui = client.post(
+                        "/api/v1/analytics/events",
+                        json=payload,
+                        headers={
+                            "Host": "breezyflights.com",
+                            "Referer": "https://breezyflights.com:443@evil.com/path",
+                            "Sec-Fetch-Site": "same-origin",
+                            "User-Agent": _BROWSER_UA,
+                        },
+                        remote_addr="198.51.100.11",
+                    )
+                    self.assertEqual(r_ref_ui.status_code, 403)
+
+                    # 3a. Non-loopback X-Forwarded-Host spoof without PUBLIC_BASE_URL -> 403
+                    r_xfh_pub = client.post(
+                        "/api/v1/analytics/events",
+                        json=payload,
+                        headers={
+                            "Host": "breezyflights.com",
+                            "X-Forwarded-Host": "evil.com",
+                            "Origin": "https://evil.com",
+                            "Sec-Fetch-Site": "same-origin",
+                            "User-Agent": _BROWSER_UA,
+                        },
+                        remote_addr="203.0.113.42",
+                    )
+                    self.assertEqual(r_xfh_pub.status_code, 403)
+
+            # 3b & 4. With PUBLIC_BASE_URL configured, spoofed X-Forwarded-Host -> 403 from BOTH public IP and loopback
+            with _EnvCtx({"PUBLIC_BASE_URL": "https://breezyflights.com"}):
+                for payload in payloads:
+                    for r_addr in ("203.0.113.42", "127.0.0.1"):
+                        r_pub_override = client.post(
+                            "/api/v1/analytics/events",
+                            json=payload,
+                            headers={
+                                "Host": "breezyflights.com",
+                                "X-Forwarded-Host": "evil.com",
+                                "Origin": "https://evil.com",
+                                "Sec-Fetch-Site": "same-origin",
+                                "User-Agent": _BROWSER_UA,
+                            },
+                            remote_addr=r_addr,
+                        )
+                        self.assertEqual(
+                            r_pub_override.status_code,
+                            403,
+                            f"PUBLIC_BASE_URL override from {r_addr} must return 403",
+                        )
+
+            # Confirm ZERO rows written by any of the rejected attack requests
+            with client.router.repository.connection() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"],
+                    0,
+                )
+
+            # 5. Legitimate reverse-proxy X-Forwarded-Host from loopback succeeds (204) both without and with PUBLIC_BASE_URL
+            for pub_val in (None, "https://breezyflights.com"):
+                with _EnvCtx({"PUBLIC_BASE_URL": pub_val}):
+                    r_legit = client.post(
+                        "/api/v1/analytics/events",
+                        json={"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
+                        headers={
+                            "Host": "127.0.0.1:8000",
+                            "X-Forwarded-Host": "breezyflights.com",
+                            "Origin": "https://breezyflights.com",
+                            "Sec-Fetch-Site": "same-origin",
+                            "User-Agent": _BROWSER_UA,
+                        },
+                        remote_addr="127.0.0.1",
+                    )
+                    self.assertEqual(r_legit.status_code, 204, f"Expected 204 for PUBLIC_BASE_URL={pub_val!r}")
+
+            with client.router.repository.connection() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"],
+                    2,
+                )
 
 
 if __name__ == "__main__":

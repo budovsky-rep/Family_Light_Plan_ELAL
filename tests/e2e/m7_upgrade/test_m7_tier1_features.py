@@ -164,6 +164,11 @@ def test_f1_insights_files_deleted_and_static_codebase_clean() -> None:
 def test_f2_analytics_beacon_accepts_allowed_events() -> None:
     with M7TestEnv() as env:
         guest = env.make_guest_client()
+        beacon_hdrs = {
+            "Host": "127.0.0.1:8000",
+            "Origin": "http://127.0.0.1:8000",
+            "Sec-Fetch-Site": "same-origin",
+        }
         for payload in (
             {"event_type": "open_proposal", "destination_iata": "FCO", "viewport_bucket": "desktop"},
             {
@@ -177,8 +182,13 @@ def test_f2_analytics_beacon_accepts_allowed_events() -> None:
                 "viewport_bucket": "tablet",
                 "metadata": {"source": "sw_cache"},
             },
+            {
+                "event_type": "page_visit",
+                "viewport_bucket": "desktop",
+                "metadata": {"source": "client_js", "path": "/"},
+            },
         ):
-            resp = guest.post("/api/v1/analytics/events", json=payload)
+            resp = guest.post("/api/v1/analytics/events", json=payload, headers=beacon_hdrs)
             assert resp.status_code == 204, f"Beacon rejected for {payload}: {resp.status_code} {resp.text}"
 
 
@@ -202,6 +212,11 @@ def test_f2_admin_analytics_summary_counts_search_and_engagement() -> None:
         b_resp = user.post(
             "/api/v1/analytics/events",
             json={"event_type": "open_proposal", "destination_iata": "FCO", "viewport_bucket": "desktop"},
+            headers={
+                "Host": "127.0.0.1:8000",
+                "Origin": "http://127.0.0.1:8000",
+                "Sec-Fetch-Site": "same-origin",
+            },
         )
         assert b_resp.status_code == 204
 

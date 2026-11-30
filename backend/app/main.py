@@ -58,7 +58,7 @@ def _handle_spa_or_static_get(
     request_headers: Optional[dict[str, str]] = None,
     remote_addr: Optional[str] = None,
 ) -> tuple[int, dict[str, Any], str | bytes]:
-    """Serve SPA routes (`/admin/analytics`, `/`) with access control & page_visit telemetry."""
+    """Serve SPA routes (`/admin/analytics`, `/`) with access control (page_visit is recorded client-side via beacon)."""
     parsed = urllib.parse.urlsplit(raw_path)
     norm_path = parsed.path.rstrip("/") or "/"
     private_html_hdrs: dict[str, Any] = {
@@ -84,19 +84,6 @@ def _handle_spa_or_static_get(
             return 403, private_html_hdrs, _ADMIN_FORBIDDEN_HTML
         status, _, body = serve_static_asset("/index.html")
         return status, private_html_hdrs, body
-
-    if norm_path in ("/", "/index.html"):
-        session = router.auth_service.resolve_session(request_headers)
-        router.analytics_service.record_event(
-            event_type="page_visit",
-            remote_addr=remote_addr,
-            request_headers=request_headers,
-            user_id=session["user_id"] if session else None,
-            is_authenticated=bool(session),
-            skip_bots=True,
-            metadata={"path": "/"},
-        )
-        return serve_static_asset(raw_path)
 
     return serve_static_asset(raw_path)
 
@@ -450,7 +437,7 @@ def create_http_server(
                 )
                 self.send_header(
                     "Access-Control-Allow-Headers",
-                    "Content-Type, Authorization, X-CSRF-Token",
+                    "Content-Type, Authorization, X-CSRF-Token, X-Analytics-Ignore, X-Search-Trigger",
                 )
             self.send_header("Content-Length", str(len(payload_bytes)))
             self.end_headers()

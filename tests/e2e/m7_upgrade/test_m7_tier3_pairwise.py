@@ -150,13 +150,27 @@ def test_p03_analytics_tracks_search_open_save_alert_trigger_email_after_insight
             user.post("/api/v1/analytics/events", json={"event_type": "insights_viewed"}).status_code == 400
         )
 
-        # Full user activity sequence (including initial page_visit for sequential funnel)
+        # Full user activity sequence (including client-side page_visit beacon for sequential funnel)
+        beacon_hdrs = {
+            "Host": "127.0.0.1:8000",
+            "Origin": "http://127.0.0.1:8000",
+            "Sec-Fetch-Site": "same-origin",
+        }
         assert user.get("/").status_code == 200
+        assert (
+            user.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "page_visit", "viewport_bucket": "desktop", "metadata": {"path": "/", "source": "client_js"}},
+                headers=beacon_hdrs,
+            ).status_code
+            == 204
+        )
         prop = env.search_explicit(user, ["FCO"], CLEAN_DEP, CLEAN_RET).json()["proposals"][0]
         assert (
             user.post(
                 "/api/v1/analytics/events",
                 json={"event_type": "open_proposal", "destination_iata": "FCO", "viewport_bucket": "desktop"},
+                headers=beacon_hdrs,
             ).status_code
             == 204
         )
@@ -583,13 +597,27 @@ def test_p12_admin_analytics_full_five_step_funnel_and_csv_consistency() -> None
         assert env.sync_roundtrip("FCO", CLEAN_DEP, CLEAN_RET, client=visitor).status_code == 200
 
         # Drive all 5 sequential funnel steps for one visitor:
-        # 1) page_visit -> 2) search_executed -> 3) open_proposal -> 4) gmail_signin -> 5) outbound_booking_click
+        # 1) page_visit (client beacon) -> 2) search_executed -> 3) open_proposal -> 4) gmail_signin -> 5) outbound_booking_click
+        beacon_hdrs = {
+            "Host": "127.0.0.1:8000",
+            "Origin": "http://127.0.0.1:8000",
+            "Sec-Fetch-Site": "same-origin",
+        }
         assert visitor.get("/").status_code == 200
+        assert (
+            visitor.post(
+                "/api/v1/analytics/events",
+                json={"event_type": "page_visit", "viewport_bucket": "desktop", "metadata": {"path": "/", "source": "client_js"}},
+                headers=beacon_hdrs,
+            ).status_code
+            == 204
+        )
         assert env.search_explicit(visitor, ["FCO"], CLEAN_DEP, CLEAN_RET).status_code == 200
         assert (
             visitor.post(
                 "/api/v1/analytics/events",
                 json={"event_type": "open_proposal", "destination_iata": "FCO", "viewport_bucket": "desktop"},
+                headers=beacon_hdrs,
             ).status_code
             == 204
         )
@@ -604,6 +632,7 @@ def test_p12_admin_analytics_full_five_step_funnel_and_csv_consistency() -> None
                     "outbound_target": "ELAL_BOOKING",
                     "viewport_bucket": "desktop",
                 },
+                headers=beacon_hdrs,
             ).status_code
             == 204
         )

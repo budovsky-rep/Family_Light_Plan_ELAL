@@ -29,6 +29,7 @@ import time
 from typing import Any, Optional
 import urllib.parse
 
+from backend.app.auth_service import GoogleOAuthService, sha256_hex
 from backend.app.storage_cache.repository import SQLiteRepository
 
 
@@ -116,6 +117,30 @@ _BOT_UA_TOKENS: tuple[str, ...] = (
     "baiduspider",
     "pingdom",
     "monitoring",
+    # R2 hardened bot, HTTP client, scanner, preview & headless browser tokens
+    "go-http-client",
+    "wget",
+    "httpx",
+    "aiohttp",
+    "axios",
+    "zgrab",
+    "censys",
+    "shodan",
+    "nuclei",
+    "nmap",
+    "whatsapp",
+    "telegram",
+    "facebookexternalhit",
+    "applebot",
+    "gptbot",
+    "claudebot",
+    "bytespider",
+    "semrush",
+    "ahrefs",
+    "lighthouse",
+    "playwright",
+    "puppeteer",
+    "selenium",
 )
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -147,14 +172,33 @@ def _normalize_headers(headers: Optional[dict[str, str]]) -> dict[str, str]:
 
 def _parse_host_only(host_or_url: str) -> str:
     raw = str(host_or_url or "").strip()
-    if not raw:
+    if not raw or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in raw):
         return ""
     if "://" in raw:
-        raw = urllib.parse.urlsplit(raw).netloc
-    raw = raw.strip().lower()
-    if raw.startswith("[") and "]" in raw:
-        return raw[1 : raw.index("]")]
-    return raw.split(":", 1)[0].strip()
+        try:
+            parsed = urllib.parse.urlsplit(raw)
+            if (
+                parsed.username is not None
+                or parsed.password is not None
+                or "@" in parsed.netloc
+            ):
+                return ""
+            return (parsed.hostname or "").strip().lower()
+        except ValueError:
+            return ""
+    if "@" in raw or "/" in raw or "?" in raw or "#" in raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(f"http://{raw}")
+        if (
+            parsed.username is not None
+            or parsed.password is not None
+            or "@" in parsed.netloc
+        ):
+            return ""
+        return (parsed.hostname or "").strip().lower()
+    except ValueError:
+        return ""
 
 
 def _csv_safe_cell(val: Any) -> Any:
@@ -286,10 +330,35 @@ class AnalyticsService:
 
     @staticmethod
     def is_bot_user_agent(user_agent: str) -> bool:
-        ua = str(user_agent or "").lower()
-        if not ua:
-            return False
+        ua = str(user_agent or "").strip().lower()
+        if len(ua) < 12:
+            return True
         return any(tok in ua for tok in _BOT_UA_TOKENS)
+
+    @staticmethod
+    def is_analytics_ignored_request(
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> bool:
+        norm_hdrs = _normalize_headers(request_headers)
+        return norm_hdrs.get("x-analytics-ignore", "").strip().lower() in ("1", "true", "yes")
+
+    @staticmethod
+    def is_bot_or_prefetch_request(
+        request_headers: Optional[dict[str, str]] = None,
+        *,
+        http_method: Optional[str] = None,
+    ) -> bool:
+        if str(http_method or "").strip().upper() == "HEAD":
+            return True
+        norm_hdrs = _normalize_headers(request_headers)
+        sec_purpose = norm_hdrs.get("sec-purpose", "").strip().lower()
+        if "prefetch" in sec_purpose or "prerender" in sec_purpose:
+            return True
+        for purpose_hdr in ("purpose", "x-purpose"):
+            p_val = norm_hdrs.get(purpose_hdr, "").strip().lower()
+            if "preview" in p_val or "prefetch" in p_val:
+                return True
+        return AnalyticsService.is_bot_user_agent(norm_hdrs.get("user-agent", ""))
 
     @staticmethod
     def extract_primary_lang(accept_language: str) -> str:
@@ -404,7 +473,8 @@ class AnalyticsService:
         locale: Optional[str] = None,
         viewport_bucket: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
-        skip_bots: bool = False,
+        skip_bots: bool = True,
+        http_method: Optional[str] = None,
         event_date_override: Optional[str] = None,
         created_at_override: Optional[str] = None,
         visitor_day_hash_override: Optional[str] = None,
@@ -415,7 +485,9 @@ class AnalyticsService:
             if event_type not in _ALL_VALID_EVENTS:
                 raise AnalyticsError(400, f"Invalid event_type: {event_type!r}")
             norm_hdrs = _normalize_headers(request_headers)
-            if skip_bots and self.is_bot_user_agent(norm_hdrs.get("user-agent", "")):
+            if self.is_analytics_ignored_request(norm_hdrs):
+                return None
+            if skip_bots and self.is_bot_or_prefetch_request(norm_hdrs, http_method=http_method):
                 return None
 
             ev_date = (
@@ -531,32 +603,16 @@ class AnalyticsService:
         request_headers: Optional[dict[str, str]] = None,
         remote_addr: Optional[str] = None,
         session: Optional[dict[str, Any]] = None,
+        http_method: Optional[str] = None,
     ) -> Optional[int]:
         """Validate and persist a strict allowlisted first-party client beacon."""
         if not isinstance(body, dict):
             raise AnalyticsError(400, "Beacon body must be a JSON object.", error_code="invalid_body")
 
-        # Reject top-level PII keys immediately
+        # 1. Payload structure, PII keys, allowlist, metadata & enum checks (400) FIRST
         for k in body.keys():
             if str(k).strip().lower() in _PII_FORBIDDEN_KEYS:
                 raise AnalyticsError(400, f"Forbidden PII field: {k}", error_code="pii_forbidden")
-
-        norm_hdrs = _normalize_headers(request_headers)
-        # Same-host Origin / Referer validation when present
-        expected_host = _parse_host_only(
-            norm_hdrs.get("x-forwarded-host") or norm_hdrs.get("host", "")
-        )
-        if expected_host:
-            for hdr_name in ("origin", "referer"):
-                hdr_val = norm_hdrs.get(hdr_name, "").strip()
-                if hdr_val and hdr_val.lower() != "null":
-                    src_host = _parse_host_only(hdr_val)
-                    if src_host and src_host != expected_host:
-                        raise AnalyticsError(
-                            403,
-                            "Cross-origin analytics beacon rejected.",
-                            error_code="cross_origin_forbidden",
-                        )
 
         ev_type = str(body.get("event_type") or "").strip()
         if ev_type not in _ALLOWED_BEACON_EVENTS:
@@ -567,15 +623,6 @@ class AnalyticsService:
             )
 
         raw_meta = body.get("metadata") if "metadata" in body else {}
-        if ev_type == "page_visit":
-            if not isinstance(raw_meta, dict) or str(raw_meta.get("source") or "") != "sw_cache":
-                raise AnalyticsError(
-                    400,
-                    "Client page_visit beacon is allowed only for offline PWA fallback (metadata.source == 'sw_cache').",
-                    error_code="event_type_not_allowed",
-                )
-
-        # Validate metadata strictly before recording
         self._sanitize_metadata(raw_meta, strict_reject_pii=True)
 
         outbound_target = body.get("outbound_target")
@@ -596,6 +643,112 @@ class AnalyticsService:
             if vp not in _VALID_VIEWPORTS:
                 raise AnalyticsError(400, f"Invalid viewport_bucket: {vp!r}", error_code="invalid_viewport")
 
+        # 2. Server-side browser header verification (403): Sec-Fetch-Site + matching Origin/Referer
+        norm_hdrs = _normalize_headers(request_headers)
+        sec_fetch_site = norm_hdrs.get("sec-fetch-site", "").strip().lower()
+        if sec_fetch_site != "same-origin":
+            raise AnalyticsError(
+                403,
+                "Analytics beacon requires Sec-Fetch-Site: same-origin.",
+                error_code="invalid_sec_fetch_site",
+            )
+
+        public_base_url = GoogleOAuthService.get_public_base_url()
+        public_base_host = _parse_host_only(public_base_url) if public_base_url else ""
+        r_addr = str(remote_addr or "").strip()
+        is_trusted_proxy = r_addr in _LOOPBACK_ADDRS
+        raw_xf_host = norm_hdrs.get("x-forwarded-host", "").split(",", 1)[0].strip()
+        raw_host = norm_hdrs.get("host", "").split(",", 1)[0].strip()
+        has_host_authority = bool(
+            public_base_url or raw_host or (is_trusted_proxy and raw_xf_host)
+        )
+        if public_base_host:
+            expected_host = public_base_host
+        elif is_trusted_proxy and raw_xf_host:
+            expected_host = _parse_host_only(raw_xf_host) or _parse_host_only(raw_host)
+        elif raw_host:
+            expected_host = _parse_host_only(raw_host)
+        else:
+            expected_host = ""
+        allowed_loopback = _LOOPBACK_ADDRS | {"testserver"}
+
+        checked_origin_or_ref = False
+        for hdr_name in ("origin", "referer"):
+            hdr_val = norm_hdrs.get(hdr_name, "").strip()
+            if not hdr_val:
+                continue
+            if hdr_val.lower() == "null" or any(
+                ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in hdr_val
+            ):
+                raise AnalyticsError(
+                    403,
+                    f"Null {hdr_name} header rejected.",
+                    error_code="cross_origin_forbidden",
+                )
+            try:
+                parsed_u = urllib.parse.urlsplit(hdr_val)
+                parsed_username = parsed_u.username
+                parsed_password = parsed_u.password
+            except ValueError as exc:
+                raise AnalyticsError(
+                    403,
+                    f"Malformed {hdr_name} header rejected.",
+                    error_code="cross_origin_forbidden",
+                ) from exc
+            if (
+                parsed_u.scheme.lower() not in ("http", "https")
+                or not parsed_u.netloc
+                or parsed_username is not None
+                or parsed_password is not None
+                or "@" in parsed_u.netloc
+            ):
+                raise AnalyticsError(
+                    403,
+                    f"Malformed {hdr_name} header rejected.",
+                    error_code="cross_origin_forbidden",
+                )
+            src_host = _parse_host_only(hdr_val)
+            if not src_host:
+                raise AnalyticsError(
+                    403,
+                    f"Invalid {hdr_name} host.",
+                    error_code="cross_origin_forbidden",
+                )
+            if expected_host:
+                if src_host != expected_host:
+                    raise AnalyticsError(
+                        403,
+                        "Cross-origin analytics beacon rejected.",
+                        error_code="cross_origin_forbidden",
+                    )
+            elif has_host_authority:
+                raise AnalyticsError(
+                    403,
+                    "Cross-origin analytics beacon rejected.",
+                    error_code="cross_origin_forbidden",
+                )
+            else:
+                if src_host not in allowed_loopback:
+                    raise AnalyticsError(
+                        403,
+                        "Cross-origin analytics beacon rejected.",
+                        error_code="cross_origin_forbidden",
+                    )
+            checked_origin_or_ref = True
+
+        if not checked_origin_or_ref:
+            raise AnalyticsError(
+                403,
+                "Analytics beacon requires a matching same-origin Origin or Referer header.",
+                error_code="missing_origin_or_referer",
+            )
+
+        # 3. Ignore-device & bot/prefetch filtering across ALL beacon event types -> silent 204, zero DB writes
+        if self.is_analytics_ignored_request(norm_hdrs):
+            return None
+        if self.is_bot_or_prefetch_request(norm_hdrs, http_method=http_method):
+            return None
+
         ev_date = _today_utc()
         v_hash = self.compute_visitor_day_hash(
             remote_addr=remote_addr,
@@ -604,13 +757,11 @@ class AnalyticsService:
         )
         self._check_beacon_rate_limit(v_hash)
 
-        if ev_type == "page_visit" and self.is_bot_user_agent(norm_hdrs.get("user-agent", "")):
-            return None
-
         return self.record_event(
             event_type=ev_type,
             remote_addr=remote_addr,
             request_headers=norm_hdrs,
+            http_method=http_method,
             user_id=session["user_id"] if session else None,
             is_authenticated=bool(session),
             holiday_code=body.get("holiday_code"),
@@ -621,6 +772,7 @@ class AnalyticsService:
             locale=body.get("locale"),
             viewport_bucket=vp,
             metadata=raw_meta if isinstance(raw_meta, dict) else {},
+            skip_bots=True,
             visitor_day_hash_override=v_hash,
             raise_on_error=True,
         )
@@ -657,17 +809,181 @@ class AnalyticsService:
         s_d = today - timedelta(days=days - 1)
         return s_d.isoformat(), today.isoformat(), days
 
+    @staticmethod
+    def parse_exclude_admin(query_params: Optional[dict[str, str]] = None) -> bool:
+        """Parse `exclude_admin` (or alias `exclude_admins`) query flag; defaults to True."""
+        params = query_params or {}
+        raw: Optional[str] = None
+        if "exclude_admin" in params and str(params.get("exclude_admin") or "").strip() != "":
+            raw = str(params["exclude_admin"]).strip().lower()
+        elif "exclude_admins" in params and str(params.get("exclude_admins") or "").strip() != "":
+            raw = str(params["exclude_admins"]).strip().lower()
+        if raw is None:
+            return True
+        if raw in ("1", "true", "yes", "on"):
+            return True
+        if raw in ("0", "false", "no", "off"):
+            return False
+        raise AnalyticsError(
+            422,
+            f"Invalid exclude_admin value {raw!r}. Allowed: 1, 0, true, false.",
+            error_code="invalid_exclude_admin",
+        )
+
+    @staticmethod
+    def _resolve_admin_user_ids(conn: Any) -> list[str]:
+        """Resolve `users.id` values belonging to configured admin accounts via SHA-256 email hashes."""
+        admin_hashes = GoogleOAuthService.get_admin_email_hashes()
+        if not admin_hashes:
+            return []
+        rows = conn.execute(
+            "SELECT id, email FROM users WHERE email IS NOT NULL AND TRIM(email) != ''"
+        ).fetchall()
+        matched: list[str] = []
+        for r in rows:
+            email_norm = str(r["email"] or "").strip().lower()
+            if email_norm and sha256_hex(email_norm) in admin_hashes:
+                matched.append(str(r["id"]))
+        return matched
+
+    @staticmethod
+    def _build_admin_exclusion_sql(
+        admin_ids: list[str], *, table_alias: str = ""
+    ) -> tuple[str, dict[str, str]]:
+        """Build a SQL predicate excluding admin `user_id`s while preserving anonymous (`user_id IS NULL`) rows."""
+        if not admin_ids:
+            return "", {}
+        col = f"{table_alias}.user_id" if table_alias else "user_id"
+        params: dict[str, str] = {}
+        placeholders: list[str] = []
+        for idx, uid in enumerate(admin_ids):
+            key = f"adm_uid_{idx}"
+            params[key] = uid
+            placeholders.append(f":{key}")
+        clause = f" AND ({col} IS NULL OR {col} NOT IN ({', '.join(placeholders)}))"
+        return clause, params
+
+    @staticmethod
+    def _parse_utc_iso_cutoff(raw_before: Any) -> str:
+        """Validate an ISO-8601 date or datetime cutoff and normalize to UTC `YYYY-MM-DDTHH:MM:SSZ`."""
+        if not isinstance(raw_before, str):
+            raise AnalyticsError(
+                422,
+                "'before' must be a valid ISO-8601 date or timestamp string.",
+                error_code="invalid_before_timestamp",
+            )
+        cleaned = raw_before.strip()
+        if not cleaned:
+            raise AnalyticsError(
+                422,
+                "'before' timestamp is required when mode is 'before'.",
+                error_code="invalid_before_timestamp",
+            )
+        if _ISO_DATE_RE.match(cleaned):
+            try:
+                d_val = date.fromisoformat(cleaned)
+            except ValueError as exc:
+                raise AnalyticsError(
+                    422,
+                    "Invalid ISO-8601 date for 'before'.",
+                    error_code="invalid_before_timestamp",
+                ) from exc
+            return f"{d_val.isoformat()}T00:00:00Z"
+
+        iso_candidate = cleaned
+        if iso_candidate.endswith(("Z", "z")):
+            iso_candidate = iso_candidate[:-1] + "+00:00"
+        try:
+            dt_val = datetime.fromisoformat(iso_candidate)
+        except ValueError as exc:
+            raise AnalyticsError(
+                422,
+                "Invalid ISO-8601 timestamp for 'before'.",
+                error_code="invalid_before_timestamp",
+            ) from exc
+        if dt_val.tzinfo is None:
+            dt_utc = dt_val.replace(tzinfo=UTC)
+        else:
+            dt_utc = dt_val.astimezone(UTC)
+        return dt_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+    def reset_events(self, body: Any) -> dict[str, Any]:
+        """Permanently delete `usage_events` either before a UTC ISO cutoff (`mode='before'`) or all (`mode='all'`)."""
+        if not isinstance(body, dict):
+            raise AnalyticsError(
+                422,
+                "Reset request body must be a JSON object.",
+                error_code="invalid_reset_body",
+            )
+        mode = str(body.get("mode") or "").strip().lower()
+        if mode not in ("before", "all"):
+            raise AnalyticsError(
+                422,
+                "Reset mode must be 'before' or 'all'.",
+                error_code="invalid_reset_mode",
+            )
+
+        before_iso: Optional[str] = None
+        if mode == "before":
+            raw_before = body.get("before") if body.get("before") is not None else body.get("before_utc")
+            before_iso = self._parse_utc_iso_cutoff(raw_before)
+
+        with self.repository.connection() as conn:
+            if mode == "before":
+                cur = conn.execute(
+                    "DELETE FROM usage_events WHERE datetime(created_at) < datetime(?)",
+                    (before_iso,),
+                )
+            else:
+                cur = conn.execute("DELETE FROM usage_events")
+            deleted_count = int(cur.rowcount or 0)
+            rem_row = conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()
+            remaining_count = int((rem_row["c"] if rem_row else 0) or 0)
+
+        return {
+            "status": "ok",
+            "mode": mode,
+            "before": before_iso,
+            "deleted_count": deleted_count,
+            "remaining_count": remaining_count,
+        }
+
     def get_summary(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Run verified Metrics 1, 2a, 2b, 3 and aggregate KPIs for the private admin dashboard."""
         start_date, end_date, days = self.parse_date_range(query_params)
-        q_args = {"start_date": start_date, "end_date": end_date}
+        exclude_admin = self.parse_exclude_admin(query_params)
 
         with self.repository.connection() as conn:
+            admin_ids = self._resolve_admin_user_ids(conn) if exclude_admin else []
+            adm_sql, adm_params = self._build_admin_exclusion_sql(admin_ids)
+            adm_sql_ue, _ = self._build_admin_exclusion_sql(admin_ids, table_alias="ue")
+            q_args: dict[str, Any] = {
+                "start_date": start_date,
+                "end_date": end_date,
+                **adm_params,
+            }
+
             # KPIs
             kpi_row = conn.execute(
-                """
+                f"""
                 SELECT
                     COUNT(DISTINCT event_date || ':' || visitor_day_hash) AS unique_visitor_days,
+                    SUM(CASE WHEN event_type = 'page_visit' THEN 1 ELSE 0 END) AS organic_visits,
+                    COUNT(DISTINCT CASE WHEN event_type = 'page_visit'
+                        THEN event_date || ':' || visitor_day_hash END) AS unique_organic_visitors,
+                    COUNT(DISTINCT CASE
+                        WHEN event_type IN ('open_proposal', 'proposal_saved', 'alert_created')
+                          OR (
+                              event_type = 'search_executed'
+                              AND COALESCE(
+                                  CASE WHEN json_valid(metadata_json)
+                                       THEN json_extract(metadata_json, '$.trigger')
+                                       ELSE '' END,
+                                  ''
+                              ) != 'autoload'
+                          )
+                        THEN event_date || ':' || visitor_day_hash
+                    END) AS engaged_users,
                     SUM(CASE WHEN event_type = 'search_executed' THEN 1 ELSE 0 END) AS total_searches,
                     SUM(CASE WHEN event_type = 'search_executed' AND is_authenticated = 0 THEN 1 ELSE 0 END) AS guest_searches,
                     SUM(CASE WHEN event_type = 'search_executed' AND is_authenticated = 1 THEN 1 ELSE 0 END) AS signed_in_searches,
@@ -678,13 +994,14 @@ class AnalyticsService:
                     SUM(CASE WHEN event_type = 'alert_triggered' THEN 1 ELSE 0 END) AS alerts_triggered
                 FROM usage_events
                 WHERE event_date BETWEEN :start_date AND :end_date
+                  {adm_sql}
                 """,
                 q_args,
             ).fetchone()
 
             # Metric 1 — Daily searches
             daily_rows = conn.execute(
-                """
+                f"""
                 SELECT
                     event_date,
                     COUNT(*) AS total_searches,
@@ -696,6 +1013,7 @@ class AnalyticsService:
                 FROM usage_events
                 WHERE event_type = 'search_executed'
                   AND event_date BETWEEN :start_date AND :end_date
+                  {adm_sql}
                 GROUP BY event_date
                 ORDER BY event_date ASC
                 """,
@@ -704,7 +1022,7 @@ class AnalyticsService:
 
             # Metric 2a — Popular holidays
             holiday_rows = conn.execute(
-                """
+                f"""
                 WITH normalized AS (
                     SELECT
                         COALESCE(NULLIF(UPPER(TRIM(holiday_code)), ''), 'SPECIFIC_DATES') AS holiday_bucket,
@@ -714,6 +1032,7 @@ class AnalyticsService:
                     FROM usage_events
                     WHERE event_type = 'search_executed'
                       AND event_date BETWEEN :start_date AND :end_date
+                      {adm_sql}
                 )
                 SELECT
                     holiday_bucket,
@@ -731,7 +1050,7 @@ class AnalyticsService:
 
             # Metric 2b — Popular destinations
             dest_rows = conn.execute(
-                """
+                f"""
                 WITH expanded_dests AS (
                     SELECT DISTINCT
                         ue.id AS event_id,
@@ -753,12 +1072,14 @@ class AnalyticsService:
                          ) je
                     WHERE ue.event_type = 'search_executed'
                       AND ue.event_date BETWEEN :start_date AND :end_date
+                      {adm_sql_ue}
                 ),
                 totals AS (
                     SELECT COUNT(*) AS total_searches
                     FROM usage_events
                     WHERE event_type = 'search_executed'
                       AND event_date BETWEEN :start_date AND :end_date
+                      {adm_sql}
                 )
                 SELECT
                     ed.dest_code AS destination_iata,
@@ -777,7 +1098,7 @@ class AnalyticsService:
 
             # Metric 3 — Airline mode split
             mode_rows = conn.execute(
-                """
+                f"""
                 WITH mode_counts AS (
                     SELECT
                         COALESCE(airline_selection_mode, 'EL_AL_ONLY') AS airline_selection_mode,
@@ -787,6 +1108,7 @@ class AnalyticsService:
                     FROM usage_events
                     WHERE event_type = 'search_executed'
                       AND event_date BETWEEN :start_date AND :end_date
+                      {adm_sql}
                     GROUP BY COALESCE(airline_selection_mode, 'EL_AL_ONLY')
                 ),
                 grand_total AS (
@@ -805,6 +1127,14 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
+        organic_visits = int((kpi_row["organic_visits"] if kpi_row else 0) or 0)
+        unique_organic_visitors = int((kpi_row["unique_organic_visitors"] if kpi_row else 0) or 0)
+        engaged_users = int((kpi_row["engaged_users"] if kpi_row else 0) or 0)
+        engaged_rate_pct = (
+            min(100.0, round(100.0 * engaged_users / unique_organic_visitors, 1))
+            if unique_organic_visitors > 0
+            else 0.0
+        )
         total_searches = int((kpi_row["total_searches"] if kpi_row else 0) or 0)
         guest_searches = int((kpi_row["guest_searches"] if kpi_row else 0) or 0)
         signed_in_searches = int((kpi_row["signed_in_searches"] if kpi_row else 0) or 0)
@@ -837,6 +1167,7 @@ class AnalyticsService:
 
         return {
             "range": {"start_date": start_date, "end_date": end_date, "days": days},
+            "filters": {"exclude_admin": exclude_admin},
             "privacy_guarantees": {
                 "raw_ip_stored": False,
                 "external_scripts": False,
@@ -845,6 +1176,10 @@ class AnalyticsService:
             },
             "kpis": {
                 "unique_visitor_days": int((kpi_row["unique_visitor_days"] if kpi_row else 0) or 0),
+                "organic_visits": organic_visits,
+                "unique_organic_visitors": unique_organic_visitors,
+                "engaged_users": engaged_users,
+                "engaged_rate_pct": engaged_rate_pct,
                 "total_searches": total_searches,
                 "guest_searches": guest_searches,
                 "signed_in_searches": signed_in_searches,
@@ -901,15 +1236,24 @@ class AnalyticsService:
     def get_funnel(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Run verified Metric 5 (ordered chronological + raw 5-step funnel & outbound target breakdown)."""
         start_date, end_date, days = self.parse_date_range(query_params)
-        q_args = {"start_date": start_date, "end_date": end_date}
+        exclude_admin = self.parse_exclude_admin(query_params)
 
         with self.repository.connection() as conn:
+            admin_ids = self._resolve_admin_user_ids(conn) if exclude_admin else []
+            adm_sql, adm_params = self._build_admin_exclusion_sql(admin_ids)
+            q_args: dict[str, Any] = {
+                "start_date": start_date,
+                "end_date": end_date,
+                **adm_params,
+            }
+
             row = conn.execute(
-                """
+                f"""
                 WITH funnel_events AS (
                     SELECT event_date, visitor_day_hash, event_type, created_at
                     FROM usage_events
                     WHERE event_date BETWEEN :start_date AND :end_date
+                      {adm_sql}
                       AND event_type IN (
                           'page_visit',
                           'search_executed',
@@ -993,7 +1337,7 @@ class AnalyticsService:
             ).fetchone()
 
             outbound_rows = conn.execute(
-                """
+                f"""
                 SELECT
                     COALESCE(outbound_target, 'ELAL_BOOKING') AS outbound_target,
                     COUNT(*) AS click_count,
@@ -1001,6 +1345,7 @@ class AnalyticsService:
                 FROM usage_events
                 WHERE event_type = 'outbound_booking_click'
                   AND event_date BETWEEN :start_date AND :end_date
+                  {adm_sql}
                 GROUP BY COALESCE(outbound_target, 'ELAL_BOOKING')
                 ORDER BY click_count DESC
                 """,
@@ -1058,6 +1403,7 @@ class AnalyticsService:
 
         return {
             "range": {"start_date": start_date, "end_date": end_date, "days": days},
+            "filters": {"exclude_admin": exclude_admin},
             "overall_conversion_pct": overall_conv,
             "ordered_steps": ordered_steps,
             "raw_steps": raw_steps,
@@ -1074,6 +1420,7 @@ class AnalyticsService:
     def get_zero_results(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Run verified Metric 4 (zero-result and zero-bonus-seat searches ranked for sync prioritization)."""
         start_date, end_date, days = self.parse_date_range(query_params)
+        exclude_admin = self.parse_exclude_admin(query_params)
         raw_limit = str((query_params or {}).get("limit") or "25").strip()
         try:
             limit = max(1, min(100, int(raw_limit)))
@@ -1081,8 +1428,17 @@ class AnalyticsService:
             raise AnalyticsError(422, "limit must be an integer between 1 and 100.") from exc
 
         with self.repository.connection() as conn:
+            admin_ids = self._resolve_admin_user_ids(conn) if exclude_admin else []
+            adm_sql_ue, adm_params = self._build_admin_exclusion_sql(admin_ids, table_alias="ue")
+            q_args: dict[str, Any] = {
+                "start_date": start_date,
+                "end_date": end_date,
+                "limit": limit,
+                **adm_params,
+            }
+
             rows = conn.execute(
-                """
+                f"""
                 WITH normalized_zero AS (
                     SELECT DISTINCT
                         ue.id AS event_id,
@@ -1111,6 +1467,7 @@ class AnalyticsService:
                     WHERE ue.event_type = 'search_executed'
                       AND ue.event_date BETWEEN :start_date AND :end_date
                       AND (ue.is_zero_result = 1 OR ue.is_zero_bonus_seats = 1)
+                      {adm_sql_ue}
                 )
                 SELECT
                     destination_iata,
@@ -1128,7 +1485,7 @@ class AnalyticsService:
                 ORDER BY zero_searches_count DESC, last_seen_at DESC
                 LIMIT :limit
                 """,
-                {"start_date": start_date, "end_date": end_date, "limit": limit},
+                q_args,
             ).fetchall()
 
         items = [
@@ -1148,6 +1505,7 @@ class AnalyticsService:
         ]
         return {
             "range": {"start_date": start_date, "end_date": end_date, "days": days},
+            "filters": {"exclude_admin": exclude_admin},
             "count": len(items),
             "items": items,
         }

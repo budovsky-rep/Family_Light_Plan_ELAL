@@ -209,6 +209,7 @@ def test_f2_b_csv_export_neutralizes_formula_injection() -> None:
             holiday_code="=CMD|'/C calc'!A0",
             is_zero_result=True,
             is_zero_bonus_seats=True,
+            skip_bots=False,
         )
         csv_resp = admin.get(
             "/api/v1/admin/analytics/export.csv",

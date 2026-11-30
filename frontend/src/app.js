@@ -2254,10 +2254,24 @@
     return resp.json();
   }
 
-  async function apiSend(method, path, bodyObj) {
+  async function apiSend(method, path, bodyObj, extraHeaders) {
     const hdrs = { 'Content-Type': 'application/json' };
     if (state.auth && state.auth.csrfToken) {
       hdrs['X-CSRF-Token'] = state.auth.csrfToken;
+    }
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem('fvp_ignore_analytics_v1') === '1') {
+        hdrs['X-Analytics-Ignore'] = '1';
+      }
+    } catch (_ignoreStorageErr) {
+      // Ignore storage access errors in restricted contexts
+    }
+    if (extraHeaders && typeof extraHeaders === 'object') {
+      Object.keys(extraHeaders).forEach((k) => {
+        if (extraHeaders[k] !== undefined && extraHeaders[k] !== null) {
+          hdrs[k] = String(extraHeaders[k]);
+        }
+      });
     }
     const resp = await fetch(path, {
       method,
@@ -7267,7 +7281,13 @@
       // Ignore storage access errors in restricted contexts
     }
     try {
+      const keepIgnoreAnalytics =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem('fvp_ignore_analytics_v1') === '1';
       localStorage.clear();
+      if (keepIgnoreAnalytics) {
+        localStorage.setItem('fvp_ignore_analytics_v1', '1');
+      }
     } catch (_e2) {
       // Ignore storage access errors in restricted contexts
     }
@@ -7391,7 +7411,7 @@
     renderProposals();
     await refreshUpcomingHolidaysFromServer(true);
     await loadCalendarForSchoolYear();
-    await runVacationSearch();
+    await runVacationSearch({ isAutoLoad: true });
   }
 
   async function handleDeleteSavedProfile() {
@@ -7659,13 +7679,17 @@
         window.FVP_M6.onAuthLoaded();
       }
       await loadCalendarForSchoolYear(refIso);
-      await runVacationSearch();
+      const currPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+      if (currPath !== '/admin/analytics') {
+        await runVacationSearch({ isAutoLoad: true });
+      }
     } catch (err) {
       console.error('Initialization error:', err);
     }
   }
 
-  async function runVacationSearch() {
+  async function runVacationSearch(opts) {
+    const isAutoLoad = Boolean(opts && opts.isAutoLoad === true);
     const mySearchSeq = ++latestSearchSeq;
     syncProfileStateFromDom();
     const destCodes = getSelectedDestinationCodes();
@@ -7764,7 +7788,8 @@
     state.workdaysBudgetExceeded = false;
 
     try {
-      const res = await apiSend('POST', '/api/v1/vacations/search', payload);
+      const searchHeaders = isAutoLoad ? { 'X-Search-Trigger': 'autoload' } : undefined;
+      const res = await apiSend('POST', '/api/v1/vacations/search', payload, searchHeaders);
       if (mySearchSeq !== latestSearchSeq) return;
       applyPublicInventoryFreshness(res);
       state.lastSearchQuery = res.query || payload || null;

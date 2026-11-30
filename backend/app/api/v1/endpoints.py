@@ -1593,6 +1593,7 @@ class VacationPlannerAPIRouter:
                     event_type="proposal_emailed",
                     remote_addr=remote_addr,
                     request_headers=request_headers,
+                    http_method=method_u,
                     user_id=session["user_id"],
                     is_authenticated=True,
                     metadata={"channel": "email", "items_count": 1},
@@ -1611,6 +1612,7 @@ class VacationPlannerAPIRouter:
                     request_headers=request_headers,
                     remote_addr=remote_addr,
                     session=session,
+                    http_method=method_u,
                 )
                 return 204, {"Cache-Control": "no-store, private", "Vary": "Cookie"}, ""
 
@@ -1639,6 +1641,12 @@ class VacationPlannerAPIRouter:
                     "Vary": "Cookie",
                 }
                 return 200, csv_headers, csv_text
+
+            if method_u == "POST" and path == "/api/v1/admin/analytics/reset":
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                reset_res = self.analytics_service.reset_events(json_body)
+                return 200, private_json_headers, json.dumps(reset_res, ensure_ascii=False)
 
             # 1d. M6 Saved Favorite Vacations (Always-Live Full-Card Rehydration)
             if method_u == "GET" and path == "/api/v1/favorites":
@@ -2567,10 +2575,14 @@ class VacationPlannerAPIRouter:
                 seated_pax_cnt = int(profile.adults_count) + sum(
                     1 for c in (profile.children or []) if int(c.child_age_years or 0) >= 2
                 )
+                search_hdrs_l = {str(k).lower(): str(v) for k, v in (request_headers or {}).items()}
+                search_trigger_val = search_hdrs_l.get("x-search-trigger", "").strip().lower()
+                search_meta = {"trigger": "autoload"} if search_trigger_val == "autoload" else None
                 self.analytics_service.record_event(
                     event_type="search_executed",
                     remote_addr=remote_addr,
                     request_headers=request_headers,
+                    http_method=method_u,
                     user_id=session["user_id"] if session else None,
                     is_authenticated=bool(session),
                     calendar_mode=calendar_mode,
@@ -2586,6 +2598,7 @@ class VacationPlannerAPIRouter:
                     bonus_results_count=bonus_results_count,
                     is_zero_result=(len(proposals) == 0),
                     is_zero_bonus_seats=(bonus_results_count == 0),
+                    metadata=search_meta,
                 )
                 freshness = self.repository.get_public_inventory_freshness()
                 resp_payload = {

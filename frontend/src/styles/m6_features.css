@@ -353,9 +353,187 @@ body.m6-dedicated-active #dashboard-shell {
   color: #FFFFFF;
 }
 
+.atc-filter-bar {
+  background: var(--m6-atc-panel);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 12px;
+  padding: 0.78rem 1.05rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.atc-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #E2E8F0;
+  cursor: pointer;
+}
+
+.atc-switch-label input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--m6-brass-sun);
+  cursor: pointer;
+}
+
+.atc-device-ignore-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.atc-ignore-btn.is-ignored {
+  background: rgba(124, 227, 230, 0.16);
+  border-color: var(--m6-guest-cyan);
+  color: var(--m6-guest-cyan);
+}
+
+.atc-ignore-status {
+  font-size: 0.76rem;
+  color: #94A3B8;
+}
+
+.atc-btn-danger-outline {
+  border-color: rgba(242, 125, 101, 0.65);
+  color: #FCA5A5;
+  background: rgba(127, 29, 29, 0.22);
+}
+
+.atc-btn-danger-outline:hover {
+  background: rgba(153, 27, 27, 0.42);
+  color: #FFFFFF;
+}
+
+.atc-btn-danger-solid {
+  background: #DC2626;
+  border-color: #F87171;
+  color: #FFFFFF;
+}
+
+.atc-btn-danger-solid:hover:not(:disabled) {
+  background: #B91C1C;
+}
+
+.atc-reset-panel {
+  border-color: rgba(242, 125, 101, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.atc-reset-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.atc-reset-sub {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #CBD5E1;
+}
+
+.atc-reset-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.atc-reset-radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  background: var(--m6-atc-strip);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  cursor: pointer;
+  font-size: 0.84rem;
+  color: #F1F5F9;
+}
+
+.atc-reset-radio-card.is-selected {
+  border-color: var(--m6-coral-scarcity);
+  background: rgba(127, 29, 29, 0.2);
+}
+
+.atc-reset-radio-desc {
+  margin-top: 0.2rem;
+  font-size: 0.76rem;
+  color: #CBD5E1;
+}
+
+.atc-reset-cutoff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.atc-reset-cutoff-label {
+  font-size: 0.82rem;
+  color: #E2E8F0;
+  font-weight: 600;
+}
+
+.atc-datetime-input {
+  min-height: 38px;
+  padding: 0.35rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  background: #0B1F3A;
+  color: #FFFFFF;
+  font-size: 0.86rem;
+}
+
+.atc-reset-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.atc-reset-confirm-bar {
+  background: rgba(127, 29, 29, 0.34);
+  border: 1px solid rgba(248, 113, 113, 0.75);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.atc-reset-confirm-copy {
+  flex: 1 1 320px;
+  font-size: 0.84rem;
+  color: #FEE2E2;
+}
+
+.atc-reset-confirm-copy p {
+  margin: 0.3rem 0 0;
+  line-height: 1.45;
+}
+
+.atc-reset-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .atc-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.85rem;
 }
 
@@ -364,6 +542,11 @@ body.m6-dedicated-active #dashboard-shell {
   border: 1px solid rgba(148, 163, 184, 0.2);
   border-radius: 12px;
   padding: 0.95rem 1.05rem;
+}
+
+.atc-kpi-card.is-engaged {
+  border-color: rgba(124, 227, 230, 0.45);
+  background: linear-gradient(160deg, rgba(22, 54, 97, 0.95) 0%, rgba(16, 40, 73, 0.98) 100%);
 }
 
 .atc-kpi-label {
@@ -2239,12 +2422,27 @@ body.m6-dedicated-active #dashboard-shell {
   }
 }
 
+@media (max-width: 1180px) {
+  .atc-kpi-strip {
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  }
+}
+
 @media (max-width: 960px) {
   .atc-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .atc-reset-modes {
+    grid-template-columns: 1fr;
+  }
   .atc-grid-2,
   .atc-grid-equal {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .atc-kpi-strip {
     grid-template-columns: 1fr;
   }
 }

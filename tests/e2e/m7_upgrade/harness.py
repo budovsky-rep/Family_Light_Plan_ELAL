@@ -270,6 +270,10 @@ class M7TestEnv:
     # ---- Clients & Authentication -----------------------------------------
     def make_guest_client(self) -> VacationPlannerTestClient:
         cli = VacationPlannerTestClient(db_path=self.db_path)
+        cli.default_headers["User-Agent"] = (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+        )
         self._clients.append(cli)
         return cli
 
