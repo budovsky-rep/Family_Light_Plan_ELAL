@@ -22,16 +22,19 @@ from tests.e2e.prod_improvements.helpers import (
     assert_no_admin_leakage,
     cdp_enable_clipboard,
     cdp_settle_and_assert_clean,
+    click_card_more_item,
     find_proposal_by_dest,
     has_zero_of_100,
     open_booking_modal,
     open_favorites_view,
     open_hunter_view,
+    open_search_filters_drawer,
     proposal_dedup_key,
     run_specific_search_in_browser,
     seed_uncatalogued_roundtrip,
     set_bonus_inventory_timestamps,
     sync_dest_roundtrip,
+    toggle_locale_via_ui,
     wait_spa_boot,
 )
 
@@ -275,6 +278,7 @@ def test_t3_p07_f3_x_f4_style_mismatch_interactive_ctos_tooltip_and_share_modal(
         with ChromeCDPSession(width=1440, height=900) as browser:
             browser.navigate(f"{base_url}/")
             wait_spa_boot(browser)
+            open_search_filters_drawer(browser)
             browser.real_click('[data-vacation-type="SNOW_AND_SKI"]', after_ms=250)
             browser.eval(
                 f"""
@@ -305,8 +309,14 @@ def test_t3_p07_f3_x_f4_style_mismatch_interactive_ctos_tooltip_and_share_modal(
             assert browser.vis(f"{badge_sel} .kpi-tooltip")
             browser.real_key("Escape", after_ms=200)
 
-            # Open Share modal and ensure zero "0/100"
-            browser.real_click("#proposals-container .proposal-card .btn-share-plan", after_ms=300)
+            # Open Share modal (via card `⋯` overflow menu) and ensure zero "0/100"
+            click_card_more_item(
+                browser,
+                ".btn-share-plan",
+                card_selector="#proposals-container .proposal-card",
+                card_index=0,
+                after_ms=300,
+            )
             browser.wait_until("window.__fvpTest.vis('#share-plan-modal')", "share modal", timeout_ms=8000)
             assert not has_zero_of_100(browser.text("#share-plan-modal"))
             cdp_settle_and_assert_clean(browser, expected_dir="rtl", context="t3_p07_mismatch_tooltip_share")
@@ -382,7 +392,7 @@ def test_t3_p10_f5_x_f6_english_ltr_back_to_search_modal_copied_and_tooltip() ->
             wait_spa_boot(browser, "p10.ltr@gmail.com")
 
             # Switch to English LTR
-            browser.real_click("#btn-toggle-locale", after_ms=350)
+            toggle_locale_via_ui(browser, after_ms=350)
             cdp_settle_and_assert_clean(browser, expected_dir="ltr", expected_lang="en", context="p10 ltr boot")
             run_specific_search_in_browser(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ROM")
 

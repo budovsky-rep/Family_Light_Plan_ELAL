@@ -26,7 +26,13 @@ from tests.e2e.m7_upgrade.harness import (
     EnvGuard,
     M7TestEnv,
     alert_status,
+    click_card_more_item,
     is_matched_status,
+    open_desktop_menu,
+    open_mobile_more_sheet,
+    open_search_filters_drawer,
+    toggle_calendar_via_ui,
+    toggle_locale_via_ui,
     unwrap_alert,
     unwrap_favorite,
 )
@@ -59,13 +65,17 @@ __all__ = [
     "cdp_move_mouse",
     "cdp_press_space",
     "cdp_settle_and_assert_clean",
+    "click_card_more_item",
     "find_proposal_by_dest",
     "has_zero_of_100",
     "http_get_text",
     "is_matched_status",
     "open_booking_modal",
+    "open_desktop_menu",
     "open_favorites_view",
     "open_hunter_view",
+    "open_mobile_more_sheet",
+    "open_search_filters_drawer",
     "proposal_dedup_key",
     "proposal_requires_verify",
     "proposal_strategy",
@@ -73,6 +83,8 @@ __all__ = [
     "seed_uncatalogued_roundtrip",
     "set_bonus_inventory_timestamps",
     "sync_dest_roundtrip",
+    "toggle_calendar_via_ui",
+    "toggle_locale_via_ui",
     "unwrap_alert",
     "unwrap_favorite",
     "wait_spa_boot",
@@ -148,7 +160,7 @@ SCREENSHOT_STEMS: tuple[str, ...] = (
 
 _FIND_FAVORITES_NAV_JS = r"""
 (() => {
-  const byId = document.querySelector('#btn-open-favorites, #btn-nav-favorites, #btn-open-dossier');
+  const byId = document.querySelector('#btn-open-favorites, #btn-nav-favorites, #btn-open-dossier, #btn-mobile-dock-saved');
   if (byId && window.__fvpTest.vis(byId)) return byId;
   const btns = Array.from(document.querySelectorAll('#app-header button, #app-header a, #mobile-thumb-dock button'))
     .filter((el) => !el.matches('#btn-header-auth, #btn-header-account, #btn-header-signout, #header-brand'));
@@ -774,7 +786,7 @@ def open_favorites_view(browser: ChromeCDPSession) -> None:
 
 
 def open_hunter_view(browser: ChromeCDPSession) -> None:
-    """Open `/?view=hunter` via the signed-in account dropdown (or mobile dock) and wait for workspace shell."""
+    """Open `/?view=hunter` via the signed-in account dropdown (or mobile More sheet) and wait for workspace shell."""
     if not browser.eval(f"Boolean(({_FIND_HUNTER_NAV_JS}))"):
         if browser.vis("#btn-header-account"):
             browser.real_click("#btn-header-account", after_ms=220)
@@ -783,6 +795,21 @@ def open_hunter_view(browser: ChromeCDPSession) -> None:
                 "account dropdown Seat Hunter item visible",
                 timeout_ms=6000,
             )
+        elif browser.vis("#btn-mobile-dock-more"):
+            open_mobile_more_sheet(browser)
+            browser.wait_until(
+                "window.__fvpTest.vis('#btn-mobile-more-alerts')",
+                "#btn-mobile-more-alerts visible inside mobile More sheet",
+                timeout_ms=6000,
+            )
+            browser.real_click("#btn-mobile-more-alerts", after_ms=450)
+            browser.wait_until(
+                f"Boolean(({_FIND_WORKSPACE_JS}))",
+                "Bonus-Seat Hunter dedicated workspace visible",
+                timeout_ms=10000,
+            )
+            browser.pump(350)
+            return
     browser.real_click_element_js(_FIND_HUNTER_NAV_JS, what="Bonus-Seat Hunter nav button", after_ms=450)
     browser.eval(
         r"""

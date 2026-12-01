@@ -61,18 +61,35 @@
           <h1 id="header-title">
             <span class="brand-wordmark" dir="ltr">breezy<span class="brand-wordmark-accent">flights</span></span>
             <span class="brand-title-sep" aria-hidden="true">·</span>
-            <span class="brand-title-local" id="header-title-local">מתכנן חופשות משפחתיות חכם</span>
+            <span class="brand-title-local" id="header-title-local">מוצאים חופשות וכרטיסי בונוס באל על</span>
           </h1>
         </div>
-        <p class="brand-subtitle" id="header-subtitle">תכנון חופשות לפי לוח משרד החינוך, קייטנות ניצנים וכרטיסי בונוס באל על</p>
+        <p class="brand-subtitle" id="header-subtitle">מינימום ימי חופש. מקסימום כרטיסי בונוס.</p>
       </div>
     </div>
     <nav class="desktop-zone-nav" aria-label="ניווט אזורי שולחן עבודה" data-aria-he="ניווט אזורי שולחן עבודה" data-aria-en="Workspace zone navigation">
-      <button type="button" class="desktop-nav-btn" id="btn-toggle-calendar" data-desktop-zone="zone-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">📅 לוח חופשות</button>
+      <div class="desktop-menu-wrap" id="desktop-menu-wrap">
+        <button type="button" class="desktop-nav-btn desktop-menu-trigger" id="btn-desktop-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="desktop-menu-dropdown" data-he="☰ תפריט ▾" data-en="☰ Menu ▾">☰ תפריט ▾</button>
+        <div class="desktop-menu-dropdown" id="desktop-menu-dropdown" role="menu" aria-labelledby="btn-desktop-menu">
+          <button type="button" class="desktop-menu-item desktop-nav-btn" id="btn-toggle-calendar" role="menuitem" data-desktop-zone="zone-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">
+            <span aria-hidden="true">📅</span>
+            <span id="label-menu-calendar" data-he="לוח חגים וחופשות" data-en="Calendar &amp; Holidays">לוח חגים וחופשות</span>
+          </button>
+          <button type="button" class="desktop-menu-item" id="btn-menu-alerts" role="menuitem">
+            <span aria-hidden="true">🔔</span>
+            <span data-he="התראות על מושבי בונוס" data-en="Bonus Seat Alerts">התראות על מושבי בונוס</span>
+            <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-menu-alerts-badge" hidden>0</span>
+          </button>
+          <button type="button" class="desktop-menu-item btn-locale-toggle" id="btn-toggle-locale" role="menuitem" aria-label="החלף שפה וכיוון טקסט" data-aria-he="החלף שפה וכיוון טקסט" data-aria-en="Toggle language and text direction">
+            <span aria-hidden="true">🌐</span>
+            <span id="locale-toggle-label" data-he="English (EN)" data-en="עברית (עב)">English (EN)</span>
+          </button>
+        </div>
+      </div>
     </nav>
     <div class="header-summary-pills">
       <div class="header-auth-wrap" id="header-auth-wrap">
-        <button type="button" class="btn-header-auth" id="btn-header-auth" aria-expanded="false" aria-controls="header-auth-popover">
+        <button type="button" class="btn-header-auth" id="btn-header-auth">
           <svg class="google-mark-svg header-auth-mark" viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
             <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z" />
             <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.83.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18Z" />
@@ -80,7 +97,6 @@
             <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z" />
           </svg>
           <span id="header-auth-label" data-he="כניסה" data-en="Sign in">כניסה</span>
-          <span class="hh-caret" aria-hidden="true">▾</span>
         </button>
         <button type="button" class="btn-header-auth btn-header-account" id="btn-header-account" hidden style="display: none;" aria-expanded="false" aria-controls="header-auth-popover">
           <span class="header-account-dot" aria-hidden="true"></span>
@@ -141,9 +157,9 @@
                 </button>
                 <button type="button" class="auth-account-menu-item" id="btn-open-hunter">
                   <span class="auth-account-item-main">
-                    <span class="auth-account-item-icon auth-account-item-icon-hunter" aria-hidden="true">🎯</span>
+                    <span class="auth-account-item-icon auth-account-item-icon-hunter" aria-hidden="true">🔔</span>
                     <span class="auth-account-item-text">
-                      <span class="desktop-nav-label auth-account-item-title" data-he="צייד בונוסים" data-en="Seat Hunter">צייד בונוסים</span>
+                      <span class="desktop-nav-label auth-account-item-title" data-he="התראות על מושבי בונוס" data-en="Bonus Seat Alerts">התראות על מושבי בונוס</span>
                       <span class="auth-account-item-sub" data-he="התראות חיות על מושבי בונוס" data-en="Live bonus-seat alerts">התראות חיות על מושבי בונוס</span>
                     </span>
                   </span>
@@ -155,7 +171,7 @@
               </div>
               <label class="auth-notif-toggle-label" for="input-notifications-opt-in">
                 <input type="checkbox" id="input-notifications-opt-in" />
-                <span id="auth-notif-label-short" data-he="🔔 שלחו לי גם מייל כשצייד הבונוסים מוצא מושבים" data-en="🔔 Also email me when Bonus-Seat Hunter finds seats">🔔 שלחו לי גם מייל כשצייד הבונוסים מוצא מושבים</span>
+                <span id="auth-notif-label-short" data-he="🔔 שלחו לי גם מייל כשנמצאים מושבי בונוס" data-en="🔔 Also email me when bonus seats are found">🔔 שלחו לי גם מייל כשנמצאים מושבי בונוס</span>
               </label>
               <div id="auth-admin-sync-mini" class="auth-admin-sync-mini" hidden style="display: none;"></div>
               <p id="auth-save-feedback" class="auth-save-feedback" hidden style="display: none;"></p>
@@ -164,31 +180,15 @@
           </div>
         </div>
       </div>
-      <button type="button" class="btn-locale-toggle" id="btn-toggle-locale" aria-label="החלף שפה וכיוון טקסט" data-aria-he="החלף שפה וכיוון טקסט" data-aria-en="Toggle language and text direction">
-        EN
-      </button>
     </div>
   </header>
 
   <!-- Wide-Desktop Flight-Deck Workspace -->
-  <main class="dashboard-shell" id="dashboard-shell">
-    <!-- Full-Width Departure Overview Masthead (Scoped Thailand Andaman & Longtail Branding) -->
-    <section class="vacation-hero-card" id="vacation-hero" aria-label="פתיח breezyflights לתכנון חופשות משפחתיות" data-aria-he="פתיח breezyflights לתכנון חופשות משפחתיות" data-aria-en="breezyflights family vacation planner overview">
-      <div class="hero-main-grid">
-        <div class="hero-copy-col">
-          <div class="hero-masthead-top">
-            <span class="hero-eyebrow" id="hero-eyebrow">🏝️ <span class="hero-eyebrow-short">חופשות חכמות</span><span class="hero-eyebrow-sub">תכנון חכם לחופשה המשפחתית הבאה</span></span>
-          </div>
-          <div class="hero-title-band">
-            <h2 class="hero-headline" id="hero-headline">הפכו כל חופשת בית ספר לחופשה משפחתית חלומית</h2>
-            <p class="hero-lead" id="hero-lead">
-              הצלבה חכמה בין לוח החופשות של משרד החינוך, קייטנות ניצנים ומושבי בונוס מנתב״ג לכל היעדים הפתוחים.
-            </p>
-          </div>
-        </div>
-        <div class="hero-art-col" aria-hidden="true">
-          <!-- Wide CinemaScope Panorama for Desktop (>=1024px): Full-Width Andaman Karst Bay, Sunset Flight Arc & Longtail -->
-          <svg class="hero-scenic-svg hero-scenic-wide" viewBox="0 0 1600 104" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
+  <main class="dashboard-shell" id="dashboard-shell" data-mobile-tab="search">
+    <!-- Full-Width Slim Scenic Departure Masthead -->
+    <section class="vacation-hero-card" id="vacation-hero" aria-label="פתיח breezyflights לתכנון חופשות" data-aria-he="פתיח breezyflights לתכנון חופשות" data-aria-en="breezyflights vacation planner overview">
+      <div class="hero-art-col" aria-hidden="true">
+        <svg class="hero-scenic-svg hero-scenic-wide" viewBox="0 0 1600 104" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
             <defs>
               <linearGradient id="thaiWideSky" x1="0" y1="0" x2="1600" y2="70" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#052532" />
@@ -288,87 +288,10 @@
             <path d="M172 39C183 27 201 25 216 33C200 31 185 34 173 41Z" fill="#041B24" />
             <path d="M172 39C189 35 205 40 217 51C203 44 187 42 172 42Z" fill="#041B24" />
           </svg>
-
-          <!-- Compact Mobile Scenic Thumbnail (<1024px — Unchanged) -->
-          <svg class="hero-scenic-svg hero-scenic-mobile" viewBox="0 0 720 156" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
-            <defs>
-              <linearGradient id="thaiSkyGrad" x1="0" y1="0" x2="720" y2="108" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#052633" />
-                <stop offset="50%" stop-color="#0B5D69" />
-                <stop offset="100%" stop-color="#15939D" />
-              </linearGradient>
-              <linearGradient id="thaiHorizonGlow" x1="360" y1="36" x2="360" y2="104" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#F5B841" stop-opacity="0.0" />
-                <stop offset="100%" stop-color="#F5B841" stop-opacity="0.3" />
-              </linearGradient>
-              <linearGradient id="thaiSunGrad" x1="418" y1="24" x2="418" y2="68" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#FFF6E5" />
-                <stop offset="62%" stop-color="#F5B841" />
-                <stop offset="100%" stop-color="#F27D65" />
-              </linearGradient>
-              <linearGradient id="thaiSeaGrad" x1="0" y1="102" x2="0" y2="156" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#179CA6" />
-                <stop offset="54%" stop-color="#0A5561" />
-                <stop offset="100%" stop-color="#05232E" />
-              </linearGradient>
-            </defs>
-            <rect width="720" height="156" rx="13" fill="url(#thaiSkyGrad)" />
-            <rect y="36" width="720" height="68" fill="url(#thaiHorizonGlow)" />
-            <!-- Warm Golden Sun & Panoramic Tropical Clouds -->
-            <circle cx="418" cy="46" r="35" fill="#F5B841" opacity="0.18" />
-            <circle cx="418" cy="46" r="20" fill="url(#thaiSunGrad)" />
-            <path d="M138 38C152 33 174 33 188 38M334 40C345 36 361 36 372 40M466 34C480 29 500 29 514 34M612 42C626 37 648 37 662 42" stroke="#FFF6E5" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round" />
-            <!-- Panoramic Flight Breeze Arc Descending Across the Bay -->
-            <path d="M652 58C576 22 492 17 444 35" stroke="#FFF6E5" stroke-opacity="0.62" stroke-width="1.6" stroke-dasharray="4 5" stroke-linecap="round" />
-            <path d="M449 30.5L437 36.8L448.2 39.6L445.6 35.3L449 30.5Z" fill="#FFF6E5" />
-            <!-- Panoramic Limestone Karst Sea-Stacks Across the Horizon -->
-            <path d="M604 104C612 76 623 62 636 64C648 66 656 84 666 104H604Z" fill="#084550" opacity="0.62" />
-            <path d="M532 104C539 74 549 58 561 60C572 62 580 82 590 104H532Z" fill="#094D58" opacity="0.76" />
-            <path d="M556 104C560 80 566 66 573 69C579 72 584 87 590 104H556Z" fill="#148690" opacity="0.38" />
-            <path d="M446 104C454 70 465 55 477 58C489 61 496 81 506 104H446Z" fill="#073A44" opacity="0.92" />
-            <path d="M472 104C476 74 482 62 489 65C495 69 500 85 506 104H472Z" fill="#138D97" opacity="0.36" />
-            <path d="M342 104C348 76 356 61 367 63C376 65 383 82 390 104H342Z" fill="#094A55" opacity="0.82" />
-            <path d="M362 104C365 80 370 67 376 69C381 71 385 86 390 104H362Z" fill="#137C86" opacity="0.46" />
-            <path d="M268 104C276 62 288 41 304 43C318 45 327 69 338 104H268Z" fill="#062C3A" />
-            <path d="M300 104C305 64 312 48 320 51C327 55 332 76 338 104H300Z" fill="#0E6B78" opacity="0.54" />
-            <path d="M286 52C293 42 306 40 315 47C306 46 294 48 286 52Z" fill="#0C7A60" opacity="0.74" />
-            <path d="M116 104C126 60 142 36 161 39C178 42 190 69 204 104H116Z" fill="#063140" opacity="0.9" />
-            <path d="M154 104C160 64 169 46 179 50C188 54 195 77 204 104H154Z" fill="#107380" opacity="0.48" />
-            <path d="M188 104C194 79 202 66 212 68C221 70 227 85 234 104H188Z" fill="#094B56" opacity="0.78" />
-            <!-- Emerald-Turquoise Lagoon, Sun Shimmer & Distant Boat -->
-            <rect y="102" width="720" height="54" fill="url(#thaiSeaGrad)" />
-            <path d="M392 109H444M382 117H454M396 125H438M406 133H428" stroke="#FFF6E5" stroke-opacity="0.58" stroke-width="1.6" stroke-linecap="round" />
-            <path d="M28 134C118 127 214 137 312 130C412 123 514 135 612 128C652 125 682 129 704 127" stroke="#7CE3E6" stroke-opacity="0.38" stroke-width="1.4" stroke-linecap="round" />
-            <path d="M84 145C176 140 278 148 384 142C486 136 584 146 678 140" stroke="#7CE3E6" stroke-opacity="0.24" stroke-width="1.2" stroke-linecap="round" />
-            <!-- Distant Companion Boat Silhouette on the Horizon -->
-            <path d="M552 114C564 117 581 116 593 111L597 103L595 103L590 110C579 114 565 114 554 112L552 114Z" fill="#05232E" opacity="0.82" />
-            <!-- Main Traditional Longtail Boat (Rua Hang Yao) with Canopy & Ribbons -->
-            <path d="M290 128L315 119" stroke="#041B24" stroke-width="1.8" stroke-linecap="round" />
-            <path d="M273 130C281 129 289 129 296 130" stroke="#FFF6E5" stroke-opacity="0.64" stroke-width="1.4" stroke-linecap="round" />
-            <path d="M311 120C342 129 386 128 417 114L429 91L425 90L412 110C384 121 344 122 316 116L311 120Z" fill="#041B24" />
-            <path d="M319 118C346 123 383 122 410 112" stroke="#FFF6E5" stroke-opacity="0.72" stroke-width="1.1" stroke-linecap="round" />
-            <path d="M342 117H382L377 107H347L342 117Z" fill="#09434F" />
-            <path d="M345 107.5H379" stroke="#F5B841" stroke-opacity="0.86" stroke-width="1.4" stroke-linecap="round" />
-            <path d="M428 92C435 96 440 101 444 106" stroke="#F27D65" stroke-width="2" stroke-linecap="round" />
-            <path d="M427 95C433 99 437 105 440 110" stroke="#F5B841" stroke-width="1.8" stroke-linecap="round" />
-            <path d="M426 98C431 102 434 107 436 111" stroke="#FFF6E5" stroke-opacity="0.85" stroke-width="1.2" stroke-linecap="round" />
-            <!-- Central-Cove Palm Silhouette (Visible on Both Phone & Desktop) -->
-            <path d="M234 156C238 124 245 94 257 65L261 67C250 96 244 124 241 156H234Z" fill="#041B24" />
-            <path d="M259 66C244 57 229 61 220 74C232 68 246 67 259 69Z" fill="#041B24" />
-            <path d="M259 66C250 51 235 47 223 53C236 53 248 58 259 68Z" fill="#041B24" />
-            <path d="M259 66C269 50 286 48 300 57C285 55 271 59 260 68Z" fill="#041B24" />
-            <path d="M259 66C275 61 290 67 301 80C288 72 273 69 259 69Z" fill="#041B24" />
-            <!-- Panoramic Foreground Coconut Palm Grove & Sandy Cove -->
-            <path d="M0 144C36 138 78 143 118 156H0V144Z" fill="#041B24" />
-            <path d="M36 150C41 112 52 74 70 40L75 42C58 76 48 112 44 150H36Z" fill="#041B24" />
-            <path d="M72 41C51 29 31 35 16 52C34 43 53 42 72 45Z" fill="#041B24" />
-            <path d="M72 41C60 21 39 15 22 24C40 24 58 31 72 44Z" fill="#041B24" />
-            <path d="M72 41C86 20 110 17 129 29C109 27 89 33 74 44Z" fill="#041B24" />
-            <path d="M72 41C94 34 116 42 130 60C112 49 92 45 72 45Z" fill="#041B24" />
-            <path d="M72 42C83 49 94 61 100 76C90 64 81 53 71 45Z" fill="#041B24" />
-          </svg>
         </div>
-      </div>
+        <div class="hero-slim-overlay">
+          <span class="hero-eyebrow" id="hero-eyebrow" data-he="🌴 מינימום ימי חופש. מקסימום כרטיסי בונוס." data-en="🌴 Minimum days off. Maximum bonus tickets.">🌴 מינימום ימי חופש. מקסימום כרטיסי בונוס.</span>
+        </div>
     </section>
 
     <!-- El Al Tuesday 50% Points Deal Gate Strip (Shown ONLY when feature enabled + Tuesday + synced) -->
@@ -395,299 +318,338 @@
           <span class="tuesday-stamp-day" id="tuesday-stamp-day" data-he="שלישי" data-en="TUE">שלישי</span>
         </span>
         <span class="tuesday-deal-copy">
-          <span class="tuesday-deal-headline" id="tuesday-deal-headline" data-he="מבצע ימי שלישי של אל על — בודק שעון ישראל..." data-en="EL AL Tuesday points deal — Checking Israel time...">מבצע ימי שלישי של אל על — בודק שעון ישראל...</span>
-          <span class="tuesday-deal-subcopy" id="tuesday-deal-subcopy" data-he="50% הנחה על הנקודות ליעדים נבחרים במחלקת תיירים" data-en="50% off points on selected Economy destinations">50% הנחה על הנקודות ליעדים נבחרים במחלקת תיירים</span>
+          <span class="tuesday-deal-headline" id="tuesday-deal-headline" data-he="היום יום שלישי! 50% הנחה בנקודות על יעדי אל על" data-en="It's Tuesday! 50% off points on EL AL destinations">היום יום שלישי! 50% הנחה בנקודות על יעדי אל על</span>
+          <span class="tuesday-deal-subcopy" id="tuesday-deal-subcopy" data-he="מחלקת תיירים · לחיצה על יעד מציגה מיד את טיסות המבצע" data-en="Economy Class · Click any destination to search deal flights">מחלקת תיירים · לחיצה על יעד מציגה מיד את טיסות המבצע</span>
         </span>
-        <span class="tuesday-deal-cue" id="tuesday-deal-cue" data-he="טוען..." data-en="Loading...">טוען...</span>
+        <span class="tuesday-deal-cue" id="tuesday-deal-cue" data-he="ליעדי המבצע ◂" data-en="View Destinations ▸">ליעדי המבצע ◂</span>
       </button>
     </section>
 
-    <!-- Inline-Start Control Rail: Closed Travelers Summary Above Search + Search Panel -->
+    <!-- Inline-Start Control Rail: Simplified 3-Step Search Panel + Travelers Sheet -->
     <div class="sidebar-column">
 
-      <!-- Closed Travelers & Matmid Summary Bar Above Search (Mobile & Desktop) -->
-      <div class="household-summary-bar" id="household-summary-bar">
-        <div class="household-summary-text" id="household-summary-text">👨‍👩‍👧‍👦 <span class="num">2</span> מבוגרים · <span class="num">0</span> ילדים · 💳 <span class="num">0</span> מתמיד</div>
-        <button type="button" class="btn-secondary btn-compact-action" id="btn-open-profile-sheet" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-profile" aria-label="עריכת הרכב הנוסעים" data-aria-he="עריכת הרכב הנוסעים" data-aria-en="Edit travelers" data-he="עריכה" data-en="Edit">עריכה</button>
-      </div>
-
-      <!-- Zone 2: Search & Mode Control Panel -->
+      <!-- Zone 2: Simplified 3-Step Search & Mode Control Panel -->
       <section class="zone-card" id="zone-search" aria-labelledby="zone-search-title">
         <div class="zone-header">
           <div class="zone-title-wrap">
-            <h2 id="zone-search-title">חיפוש חופשה וכרטיסי בונוס</h2>
-          </div>
-          <span class="badge-vacation" id="active-mode-badge">תאריכים ידניים (±גמישות)</span>
-        </div>
-
-        <!-- Manual Date Entry (Default, Right in RTL) vs Rolling 1-Year Holiday (Left in RTL) -->
-        <div class="mode-tabs" role="tablist" aria-label="מצבי בחירת חופשה ותאריכים" data-aria-he="מצבי בחירת חופשה ותאריכים" data-aria-en="Date selection modes">
-          <button type="button" class="mode-tab-btn active" data-mode="SPECIFIC_DATES" id="tab-mode-specific" data-he="📅 תאריכים ידניים" data-en="📅 Manual Dates">
-            📅 תאריכים ידניים
-          </button>
-          <button type="button" class="mode-tab-btn" data-mode="HOLIDAY_DIRECT_INTENT" id="tab-mode-holiday" data-he="✨ לפי חג וחופשה" data-en="✨ By Holiday">
-            ✨ לפי חג וחופשה
-          </button>
-        </div>
-
-        <!-- Mode-Specific Controls -->
-        <div id="controls-specific-dates" class="form-grid form-grid-dates-flex">
-          <div class="form-field">
-            <label for="input-dep-date" data-he="המראה:" data-en="Departure:">המראה:</label>
-            <input type="date" id="input-dep-date" value="2026-12-10" dir="ltr" />
-          </div>
-          <div class="form-field">
-            <label for="input-ret-date" data-he="חזרה:" data-en="Return:">חזרה:</label>
-            <input type="date" id="input-ret-date" value="2026-12-17" dir="ltr" />
-          </div>
-          <div class="form-field">
-            <label for="input-flex-days" title="גמישות בתאריכים (0 עד ±7 ימים)" data-he="גמישות:" data-en="Flex:">גמישות:</label>
-            <select id="input-flex-days">
-              <option value="0" data-he="0 ימים" data-en="0 days">0 ימים</option>
-              <option value="1" data-he="1 יום" data-en="1 day">1 יום</option>
-              <option value="2" selected data-he="2 ימים" data-en="2 days">2 ימים</option>
-              <option value="3" data-he="3 ימים" data-en="3 days">3 ימים</option>
-              <option value="4" data-he="4 ימים" data-en="4 days">4 ימים</option>
-              <option value="5" data-he="5 ימים" data-en="5 days">5 ימים</option>
-              <option value="6" data-he="6 ימים" data-en="6 days">6 ימים</option>
-              <option value="7" data-he="7 ימים" data-en="7 days">7 ימים</option>
-            </select>
+            <h2 id="zone-search-title" data-he="חיפוש חופשה וכרטיסי בונוס" data-en="Search Vacations &amp; Bonus Seats">חיפוש חופשה וכרטיסי בונוס</h2>
           </div>
         </div>
 
-        <div id="controls-holiday-direct" class="form-grid" style="display: none;">
-          <div class="form-field">
-            <div class="holiday-label-row">
-              <label id="label-direct-holiday" for="select-direct-holiday" data-he="חג / חופשה בשנה הקרובה:" data-en="Upcoming Holiday (Next 12 Months):">חג / חופשה בשנה הקרובה:</label>
-              <button type="button" id="btn-best-year-quick" class="btn-best-year-quick" hidden style="display: none;" data-he="✨ מיקסום שנתי" data-en="✨ Best Year">✨ מיקסום שנתי</button>
+        <!-- Step 1: Who's Flying? -->
+        <div class="search-step-block" data-search-step="1">
+          <span class="search-step-label" data-he="1. מי טס?" data-en="1. Who's flying?">1. מי טס?</span>
+          <div class="household-summary-bar" id="household-summary-bar">
+            <div class="household-summary-text" id="household-summary-text">👥 <span class="num">2</span> מבוגרים</div>
+            <button type="button" class="btn-secondary btn-compact-action" id="btn-open-profile-sheet" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-profile" aria-label="עריכת הרכב הנוסעים" data-aria-he="עריכת הרכב הנוסעים" data-aria-en="Edit travelers" data-he="שינוי" data-en="Change">שינוי</button>
+          </div>
+        </div>
+
+        <!-- Step 2: When? -->
+        <div class="search-step-block" data-search-step="2">
+          <span class="search-step-label" data-he="2. מתי?" data-en="2. When?">2. מתי?</span>
+          <div class="mode-tabs" role="tablist" aria-label="מצבי בחירת חופשה ותאריכים" data-aria-he="מצבי בחירת חופשה ותאריכים" data-aria-en="Date selection modes">
+            <button type="button" class="mode-tab-btn active" data-mode="SPECIFIC_DATES" id="tab-mode-specific" data-he="📅 תאריכים מסוימים" data-en="📅 Specific Dates">
+              📅 תאריכים מסוימים
+            </button>
+            <button type="button" class="mode-tab-btn" data-mode="HOLIDAY_DIRECT_INTENT" id="tab-mode-holiday" data-he="✨ לפי חג וחופשה" data-en="✨ By Holiday">
+              ✨ לפי חג וחופשה
+            </button>
+          </div>
+
+          <!-- Mode-Specific Controls (2 spacious columns: Departure & Return) -->
+          <div id="controls-specific-dates" class="form-grid form-grid-dates-flex">
+            <div class="form-field">
+              <label for="input-dep-date" data-he="יציאה:" data-en="Departure:">יציאה:</label>
+              <input type="date" id="input-dep-date" value="2026-12-10" dir="ltr" />
             </div>
-            <select id="select-direct-holiday">
-              <option value="HANUKKAH" selected data-year="2026" data-days="7" data-he="חופשת חנוכה 2026 (7 ימים)" data-en="Hanukkah Break 2026 (7 days)">חופשת חנוכה 2026 (7 ימים)</option>
-              <option value="PURIM" data-year="2027" data-days="2" data-he="חופשת פורים 2027 (2 ימים)" data-en="Purim Break 2027 (2 days)">חופשת פורים 2027 (2 ימים)</option>
-              <option value="PESACH" data-year="2027" data-days="16" data-he="חופשת פסח 2027 (16 ימים)" data-en="Passover Break 2027 (16 days)">חופשת פסח 2027 (16 ימים)</option>
-              <option value="YOM_HAATZMAUT" data-year="2027" data-days="1" data-he="יום העצמאות 2027 (1 יום)" data-en="Independence Day 2027 (1 day)">יום העצמאות 2027 (1 יום)</option>
-              <option value="SHAVUOT" data-year="2027" data-days="2" data-he="חופשת שבועות 2027 (2 ימים)" data-en="Shavuot Break 2027 (2 days)">חופשת שבועות 2027 (2 ימים)</option>
-              <option value="SUMMER_JUNE_20_30" data-year="2027" data-days="10" data-he="החופש הגדול — 20–30 ביוני 2027 (10 ימים)" data-en="Summer Break — June 20–30 2027 (10 days)">החופש הגדול — 20–30 ביוני 2027 (10 ימים)</option>
-              <option value="SUMMER_JULY" data-year="2027" data-days="31" data-he="החופש הגדול — יולי 2027 (31 ימים)" data-en="Summer Break — July 2027 (31 days)">החופש הגדול — יולי 2027 (31 ימים)</option>
-              <option value="SUMMER_AUGUST" data-year="2027" data-days="31" data-he="החופש הגדול — אוגוסט 2027 (31 ימים)" data-en="Summer Break — August 2027 (31 days)">החופש הגדול — אוגוסט 2027 (31 ימים)</option>
-              <option value="ROSH_HASHANAH" data-year="2027" data-days="3" data-he="ראש השנה 2027 (3 ימים)" data-en="Rosh Hashanah 2027 (3 days)">ראש השנה 2027 (3 ימים)</option>
-              <option value="YOM_KIPPUR_SUKKOT_BRIDGE" data-year="2027" data-days="14" data-he="גשר יום כיפור–סוכות 2027 (14 ימים)" data-en="Yom Kippur–Sukkot Bridge 2027 (14 days)">גשר יום כיפור–סוכות 2027 (14 ימים)</option>
-              <option value="SUKKOT" data-year="2027" data-days="9" data-he="חופשת סוכות 2027 (9 ימים)" data-en="Sukkot Break 2027 (9 days)">חופשת סוכות 2027 (9 ימים)</option>
-            </select>
-            <div id="workplace-holiday-brief" class="workplace-holiday-brief" hidden style="display: none;" aria-live="polite"></div>
-          </div>
-          <div class="form-field workday-budget-field" id="controls-workday-budget" hidden style="display: none;">
-            <div class="workday-budget-head">
-              <label id="label-max-workdays-budget" for="input-max-workdays-off" data-he="תקציב מקס׳ ימי חופש מהעבודה (אופציונלי):" data-en="Max Workdays Off Budget (Optional):">תקציב מקס׳ ימי חופש מהעבודה (אופציונלי):</label>
-              <button type="button" id="btn-clear-workdays-budget" class="btn-budget-clear" hidden style="display: none;" data-he="נקה" data-en="Clear">נקה</button>
+            <div class="form-field">
+              <label for="input-ret-date" data-he="חזרה:" data-en="Return:">חזרה:</label>
+              <input type="date" id="input-ret-date" value="2026-12-17" dir="ltr" />
             </div>
-            <div class="workday-budget-control-row">
-              <div class="workday-budget-presets" id="workday-budget-presets" role="group" aria-label="תקציב מהיר של ימי חופש מהעבודה" data-aria-he="תקציב מהיר של ימי חופש מהעבודה" data-aria-en="Quick max workdays off budget presets">
-                <button type="button" class="budget-preset-pill active" data-budget-preset="" data-he="ללא הגבלה" data-en="Any">ללא הגבלה</button>
-                <button type="button" class="budget-preset-pill" data-budget-preset="0" dir="ltr" data-he="0" data-en="0">0</button>
-                <button type="button" class="budget-preset-pill" data-budget-preset="2" dir="ltr" data-he="≤2" data-en="≤2">≤2</button>
-                <button type="button" class="budget-preset-pill" data-budget-preset="4" dir="ltr" data-he="≤4" data-en="≤4">≤4</button>
-                <button type="button" class="budget-preset-pill" data-budget-preset="6" dir="ltr" data-he="≤6" data-en="≤6">≤6</button>
+            <p id="dates-flex-helper-line" class="dates-flex-helper-line" data-he="כולל גמישות של ±2 ימים (ניתן לשנות בסינון נוסף)" data-en="Includes ±2 days flexibility (adjustable in More Filters)">כולל גמישות של ±2 ימים (ניתן לשנות בסינון נוסף)</p>
+          </div>
+
+          <div id="controls-holiday-direct" class="form-grid" style="display: none;">
+            <div class="form-field">
+              <div class="holiday-label-row">
+                <label id="label-direct-holiday" for="select-direct-holiday" data-he="בחרו חג או תנו לנו למצוא את המשתלמת ביותר:" data-en="Pick a holiday or let us find the best value:">בחרו חג או תנו לנו למצוא את המשתלמת ביותר:</label>
               </div>
-              <input type="number" id="input-max-workdays-off" class="workday-budget-input" min="0" max="45" step="0.5" placeholder="∞" dir="ltr" aria-label="תקציב מקסימלי לימי חופש מהעבודה" data-aria-he="תקציב מקסימלי לימי חופש מהעבודה" data-aria-en="Maximum workdays off budget" />
+              <select id="select-direct-holiday">
+                <option value="BEST_YEAR_MAXIMIZER" data-he="✨ החופשה הכי משתלמת בשנה הקרובה" data-en="✨ Best Value Vacation This Year">✨ החופשה הכי משתלמת בשנה הקרובה</option>
+                <option value="HANUKKAH" selected data-year="2026" data-days="7" data-he="חופשת חנוכה 2026 (7 ימים)" data-en="Hanukkah Break 2026 (7 days)">חופשת חנוכה 2026 (7 ימים)</option>
+                <option value="PURIM" data-year="2027" data-days="2" data-he="חופשת פורים 2027 (2 ימים)" data-en="Purim Break 2027 (2 days)">חופשת פורים 2027 (2 ימים)</option>
+                <option value="PESACH" data-year="2027" data-days="16" data-he="חופשת פסח 2027 (16 ימים)" data-en="Passover Break 2027 (16 days)">חופשת פסח 2027 (16 ימים)</option>
+                <option value="YOM_HAATZMAUT" data-year="2027" data-days="1" data-he="יום העצמאות 2027 (1 יום)" data-en="Independence Day 2027 (1 day)">יום העצמאות 2027 (1 יום)</option>
+                <option value="SHAVUOT" data-year="2027" data-days="2" data-he="חופשת שבועות 2027 (2 ימים)" data-en="Shavuot Break 2027 (2 days)">חופשת שבועות 2027 (2 ימים)</option>
+                <option value="SUMMER_JUNE_20_30" data-year="2027" data-days="10" data-he="החופש הגדול — 20–30 ביוני 2027 (10 ימים)" data-en="Summer Break — June 20–30 2027 (10 days)">החופש הגדול — 20–30 ביוני 2027 (10 ימים)</option>
+                <option value="SUMMER_JULY" data-year="2027" data-days="31" data-he="החופש הגדול — יולי 2027 (31 ימים)" data-en="Summer Break — July 2027 (31 days)">החופש הגדול — יולי 2027 (31 ימים)</option>
+                <option value="SUMMER_AUGUST" data-year="2027" data-days="31" data-he="החופש הגדול — אוגוסט 2027 (31 ימים)" data-en="Summer Break — August 2027 (31 days)">החופש הגדול — אוגוסט 2027 (31 ימים)</option>
+                <option value="ROSH_HASHANAH" data-year="2027" data-days="3" data-he="ראש השנה 2027 (3 ימים)" data-en="Rosh Hashanah 2027 (3 days)">ראש השנה 2027 (3 ימים)</option>
+                <option value="YOM_KIPPUR_SUKKOT_BRIDGE" data-year="2027" data-days="14" data-he="גשר יום כיפור–סוכות 2027 (14 ימים)" data-en="Yom Kippur–Sukkot Bridge 2027 (14 days)">גשר יום כיפור–סוכות 2027 (14 ימים)</option>
+                <option value="SUKKOT" data-year="2027" data-days="9" data-he="חופשת סוכות 2027 (9 ימים)" data-en="Sukkot Break 2027 (9 days)">חופשת סוכות 2027 (9 ימים)</option>
+              </select>
+              <div id="workplace-holiday-brief" class="workplace-holiday-brief" hidden style="display: none;" aria-live="polite"></div>
             </div>
           </div>
         </div>
 
-        <!-- Destination Multi-Select Pre-Filtering (Defaults to All Open Destinations / ANYWHERE) -->
-        <div class="form-grid">
+        <!-- Step 3: Where to? -->
+        <div class="search-step-block form-grid" data-search-step="3">
           <div class="form-field">
-            <label id="label-select-destination" for="btn-dest-picker-toggle" data-he="יעדי חופשה (בחירה מרובה או כל היעדים הפתוחים):" data-en="Destinations (Multi-Select or All Open):">יעדי חופשה (בחירה מרובה או כל היעדים הפתוחים):</label>
+            <label id="label-select-destination" class="search-step-label" for="btn-dest-picker-toggle" data-he="3. לאן טסים?" data-en="3. Where to?">3. לאן טסים?</label>
             <div class="dest-multiselect" id="destination-multiselect">
               <button type="button" class="dest-picker-trigger" id="btn-dest-picker-toggle" aria-haspopup="listbox" aria-expanded="false" aria-controls="dest-picker-popover" aria-labelledby="label-select-destination dest-picker-summary">
-                <span class="dest-picker-summary" id="dest-picker-summary">🌍 כל היעדים הפתוחים בבונוס (ANYWHERE)</span>
+                <span class="dest-picker-summary" id="dest-picker-summary">🌍 כל היעדים הפתוחים</span>
                 <span class="hh-caret" aria-hidden="true">▾</span>
               </button>
               <div class="dest-selected-chips" id="dest-selected-chips" hidden style="display: none;"></div>
               <div class="dest-picker-popover" id="dest-picker-popover" hidden style="display: none;">
                 <div class="dest-filter-wrap">
-                  <input type="text" id="input-dest-filter" class="dest-filter-input" autocomplete="off" placeholder="סינון יעד או קוד שדה (למשל BKK, ROM, אתונה)..." aria-label="סינון יעדים" data-aria-he="סינון יעדים" data-aria-en="Filter destinations" />
+                  <input type="text" id="input-dest-filter" class="dest-filter-input" autocomplete="off" placeholder="חפשו עיר או מדינה (למשל רומא, יוון)..." aria-label="סינון יעדים" data-aria-he="סינון יעדים" data-aria-en="Filter destinations" />
+                </div>
+                <div class="dest-quick-section">
+                  <span class="dest-quick-heading" data-he="יעדים פופולריים:" data-en="Popular destinations:">יעדים פופולריים:</span>
+                  <div class="dest-quick-chips" id="dest-quick-chips" role="group" aria-label="יעדים פופולריים לבחירה מהירה" data-aria-he="יעדים פופולריים לבחירה מהירה" data-aria-en="Quick popular destinations">
+                    <button type="button" class="dest-quick-chip active" data-dest-quick="ANYWHERE" data-he="🌍 כל היעדים" data-en="🌍 All Destinations">🌍 כל היעדים</button>
+                    <button type="button" class="dest-quick-chip" data-dest-quick="ROM" data-he="🇮🇹 רומא" data-en="🇮🇹 Rome">🇮🇹 רומא</button>
+                    <button type="button" class="dest-quick-chip" data-dest-quick="ATH" data-he="🇬🇷 אתונה" data-en="🇬🇷 Athens">🇬🇷 אתונה</button>
+                    <button type="button" class="dest-quick-chip" data-dest-quick="LCA" data-he="🇨🇾 לרנקה" data-en="🇨🇾 Larnaca">🇨🇾 לרנקה</button>
+                    <button type="button" class="dest-quick-chip" data-dest-quick="BCN" data-he="🇪🇸 ברצלונה" data-en="🇪🇸 Barcelona">🇪🇸 ברצלונה</button>
+                    <button type="button" class="dest-quick-chip" data-dest-quick="BKK" data-he="🇹🇭 בנגקוק" data-en="🇹🇭 Bangkok">🇹🇭 בנגקוק</button>
+                  </div>
                 </div>
                 <div class="dest-options-list" id="dest-options-list" role="listbox" aria-multiselectable="true" aria-label="רשימת יעדים לבחירה מרובה" data-aria-he="רשימת יעדים לבחירה מרובה" data-aria-en="Multi-select destinations list"></div>
                 <div class="dest-picker-footer">
-                  <button type="button" class="btn-secondary btn-compact-action" id="btn-dest-popover-reset" data-he="נקה הכל (ANYWHERE)" data-en="Reset (ANYWHERE)">נקה הכל (ANYWHERE)</button>
+                  <button type="button" class="btn-secondary btn-compact-action" id="btn-dest-popover-reset" data-he="נקה הכל" data-en="Reset All">נקה הכל</button>
                   <button type="button" class="btn-primary btn-dest-popover-done" id="btn-dest-popover-done" data-he="✓ סיום בחירה" data-en="✓ Done">✓ סיום בחירה</button>
                 </div>
               </div>
             </div>
             <select id="select-destination" multiple class="sr-only-select" tabindex="-1" aria-hidden="true">
-              <option value="ANYWHERE" selected data-he="🌍 כל היעדים הפתוחים בבונוס (ANYWHERE)" data-en="🌍 All Open Award Destinations (ANYWHERE)">🌍 כל היעדים הפתוחים בבונוס (ANYWHERE)</option>
-              <option value="ROM" data-he="רומא, איטליה (ROM / FCO)" data-en="Rome, Italy (ROM / FCO)">רומא, איטליה (ROM / FCO)</option>
-              <option value="MXP" data-he="מילאנו / דולומיטים, איטליה (MXP)" data-en="Milan / Dolomites, Italy (MXP)">מילאנו / דולומיטים, איטליה (MXP)</option>
-              <option value="VCE" data-he="ונציה / אגם גארדה, איטליה (VCE)" data-en="Venice / Lake Garda, Italy (VCE)">ונציה / אגם גארדה, איטליה (VCE)</option>
-              <option value="VRN" data-he="ורונה / אגם גארדה והדולומיטים, איטליה (VRN)" data-en="Verona / Lake Garda, Italy (VRN)">ורונה / אגם גארדה והדולומיטים, איטליה (VRN)</option>
-              <option value="NAP" data-he="נאפולי / חוף אמלפי וקאפרי, איטליה (NAP)" data-en="Naples / Amalfi Coast, Italy (NAP)">נאפולי / חוף אמלפי וקאפרי, איטליה (NAP)</option>
-              <option value="ATH" data-he="אתונה, יוון (ATH)" data-en="Athens, Greece (ATH)">אתונה, יוון (ATH)</option>
-              <option value="RHO" data-he="רודוס, יוון (RHO)" data-en="Rhodes, Greece (RHO)">רודוס, יוון (RHO)</option>
-              <option value="HER" data-he="כרתים — הרקליון, יוון (HER)" data-en="Crete — Heraklion, Greece (HER)">כרתים — הרקליון, יוון (HER)</option>
-              <option value="SKG" data-he="סלוניקי / חלקידיקי, יוון (SKG)" data-en="Thessaloniki, Greece (SKG)">סלוניקי / חלקידיקי, יוון (SKG)</option>
-              <option value="CFU" data-he="קורפו, יוון (CFU)" data-en="Corfu, Greece (CFU)">קורפו, יוון (CFU)</option>
-              <option value="EFL" data-he="קפלוניה, יוון (EFL)" data-en="Kefalonia, Greece (EFL)">קפלוניה, יוון (EFL)</option>
-              <option value="PVK" data-he="לפקדה / פרבזה, יוון (PVK)" data-en="Lefkada / Preveza, Greece (PVK)">לפקדה / פרבזה, יוון (PVK)</option>
-              <option value="JMK" data-he="מיקונוס, יוון (JMK)" data-en="Mykonos, Greece (JMK)">מיקונוס, יוון (JMK)</option>
-              <option value="JTR" data-he="סנטוריני, יוון (JTR)" data-en="Santorini, Greece (JTR)">סנטוריני, יוון (JTR)</option>
-              <option value="LCA" data-he="לרנקה, קפריסין (LCA)" data-en="Larnaca, Cyprus (LCA)">לרנקה, קפריסין (LCA)</option>
-              <option value="PFO" data-he="פאפוס, קפריסין (PFO)" data-en="Paphos, Cyprus (PFO)">פאפוס, קפריסין (PFO)</option>
-              <option value="TBS" data-he="טביליסי / גודאורי, גאורגיה (TBS)" data-en="Tbilisi / Gudauri, Georgia (TBS)">טביליסי / גודאורי, גאורגיה (TBS)</option>
-              <option value="BUS" data-he="באטומי, גאורגיה (BUS)" data-en="Batumi, Georgia (BUS)">באטומי, גאורגיה (BUS)</option>
-              <option value="TIV" data-he="טיווט / קוטור, מונטנגרו (TIV)" data-en="Tivat / Kotor, Montenegro (TIV)">טיווט / קוטור, מונטנגרו (TIV)</option>
-              <option value="TIA" data-he="טירנה / הריביירה האלבנית, אלבניה (TIA)" data-en="Tirana / Albanian Riviera, Albania (TIA)">טירנה / הריביירה האלבנית, אלבניה (TIA)</option>
-              <option value="DBV" data-he="דוברובניק, קרואטיה (DBV)" data-en="Dubrovnik, Croatia (DBV)">דוברובניק, קרואטיה (DBV)</option>
-              <option value="ZAG" data-he="זאגרב / אגמי פליטביצה, קרואטיה (ZAG)" data-en="Zagreb / Plitvice Lakes, Croatia (ZAG)">זאגרב / אגמי פליטביצה, קרואטיה (ZAG)</option>
-              <option value="LJU" data-he="לובליאנה / אגם בלד, סלובניה (LJU)" data-en="Ljubljana / Lake Bled, Slovenia (LJU)">לובליאנה / אגם בלד, סלובניה (LJU)</option>
-              <option value="BEG" data-he="בלגרד, סרביה (BEG)" data-en="Belgrade, Serbia (BEG)">בלגרד, סרביה (BEG)</option>
-              <option value="OTP" data-he="בוקרשט / הרי הקרפטים, רומניה (OTP)" data-en="Bucharest / Carpathians, Romania (OTP)">בוקרשט / הרי הקרפטים, רומניה (OTP)</option>
-              <option value="SOF" data-he="סופיה / בנסקו ורילה, בולגריה (SOF)" data-en="Sofia / Bansko, Bulgaria (SOF)">סופיה / בנסקו ורילה, בולגריה (SOF)</option>
-              <option value="RMO" data-he="קישינב, מולדובה (RMO)" data-en="Chisinau, Moldova (RMO)">קישינב, מולדובה (RMO)</option>
-              <option value="LON" data-he="לונדון, בריטניה (LON / LHR / LTN)" data-en="London, UK (LON / LHR / LTN)">לונדון, בריטניה (LON / LHR / LTN)</option>
-              <option value="PAR" data-he="פריז, צרפת (PAR / CDG)" data-en="Paris, France (PAR / CDG)">פריז, צרפת (PAR / CDG)</option>
-              <option value="LYS" data-he="ליון / האלפים הצרפתיים, צרפת (LYS)" data-en="Lyon / French Alps, France (LYS)">ליון / האלפים הצרפתיים, צרפת (LYS)</option>
-              <option value="NCE" data-he="ניס / הריביירה הצרפתית (NCE)" data-en="Nice / French Riviera (NCE)">ניס / הריביירה הצרפתית (NCE)</option>
-              <option value="ZRH" data-he="ציריך / האלפים, שווייץ (ZRH)" data-en="Zurich / Alps, Switzerland (ZRH)">ציריך / האלפים, שווייץ (ZRH)</option>
-              <option value="GVA" data-he="ז׳נבה / האלפים, שווייץ (GVA)" data-en="Geneva / Alps, Switzerland (GVA)">ז׳נבה / האלפים, שווייץ (GVA)</option>
-              <option value="BSL" data-he="באזל / היער השחור ופארק אירופה, שווייץ (BSL)" data-en="Basel / Black Forest &amp; Europa-Park, Switzerland (BSL)">באזל / היער השחור ופארק אירופה, שווייץ (BSL)</option>
-              <option value="MAD" data-he="מדריד, ספרד (MAD)" data-en="Madrid, Spain (MAD)">מדריד, ספרד (MAD)</option>
-              <option value="BCN" data-he="ברצלונה, ספרד (BCN)" data-en="Barcelona, Spain (BCN)">ברצלונה, ספרד (BCN)</option>
-              <option value="LIS" data-he="ליסבון, פורטוגל (LIS)" data-en="Lisbon, Portugal (LIS)">ליסבון, פורטוגל (LIS)</option>
-              <option value="OPO" data-he="פורטו / עמק הדורו, פורטוגל (OPO)" data-en="Porto / Douro Valley, Portugal (OPO)">פורטו / עמק הדורו, פורטוגל (OPO)</option>
-              <option value="MUC" data-he="מינכן / טירול והאלפים, גרמניה (MUC)" data-en="Munich / Alps, Germany (MUC)">מינכן / טירול והאלפים, גרמניה (MUC)</option>
-              <option value="FRA" data-he="פרנקפורט / היער השחור, גרמניה (FRA)" data-en="Frankfurt / Black Forest, Germany (FRA)">פרנקפורט / היער השחור, גרמניה (FRA)</option>
-              <option value="BER" data-he="ברלין, גרמניה (BER)" data-en="Berlin, Germany (BER)">ברלין, גרמניה (BER)</option>
-              <option value="VIE" data-he="וינה, אוסטריה (VIE)" data-en="Vienna, Austria (VIE)">וינה, אוסטריה (VIE)</option>
-              <option value="SZG" data-he="זלצבורג / האלפים ואזור האגמים, אוסטריה (SZG)" data-en="Salzburg / Alps &amp; Lakes, Austria (SZG)">זלצבורג / האלפים ואזור האגמים, אוסטריה (SZG)</option>
-              <option value="PRG" data-he="פראג, צ׳כיה (PRG)" data-en="Prague, Czechia (PRG)">פראג, צ׳כיה (PRG)</option>
-              <option value="BUD" data-he="בודפשט, הונגריה (BUD)" data-en="Budapest, Hungary (BUD)">בודפשט, הונגריה (BUD)</option>
-              <option value="WAW" data-he="ורשה / פארק Suntago, פולין (WAW)" data-en="Warsaw, Poland (WAW)">ורשה / פארק Suntago, פולין (WAW)</option>
-              <option value="KRK" data-he="קרקוב / זקופנה ו-Energylandia, פולין (KRK)" data-en="Krakow / Zakopane, Poland (KRK)">קרקוב / זקופנה ו-Energylandia, פולין (KRK)</option>
-              <option value="AMS" data-he="אמסטרדם, הולנד (AMS)" data-en="Amsterdam, Netherlands (AMS)">אמסטרדם, הולנד (AMS)</option>
-              <option value="DXB" data-he="דובאי, איחוד האמירויות (DXB)" data-en="Dubai, UAE (DXB)">דובאי, איחוד האמירויות (DXB)</option>
-              <option value="SEZ" data-he="איי סיישל (SEZ)" data-en="Seychelles (SEZ)">איי סיישל (SEZ)</option>
-              <option value="NYC" data-he="ניו יורק, ארה״ב (NYC / JFK / EWR)" data-en="New York, USA (NYC / JFK / EWR)">ניו יורק, ארה״ב (NYC / JFK / EWR)</option>
-              <option value="BOS" data-he="בוסטון / ניו אינגלנד, ארה״ב (BOS)" data-en="Boston / New England, USA (BOS)">בוסטון / ניו אינגלנד, ארה״ב (BOS)</option>
-              <option value="MIA" data-he="מיאמי / פלורידה, ארה״ב (MIA)" data-en="Miami / Florida, USA (MIA)">מיאמי / פלורידה, ארה״ב (MIA)</option>
-              <option value="FLL" data-he="פורט לודרדייל / פלורידה, ארה״ב (FLL)" data-en="Fort Lauderdale, USA (FLL)">פורט לודרדייל / פלורידה, ארה״ב (FLL)</option>
-              <option value="LAX" data-he="לוס אנג׳לס / קליפורניה, ארה״ב (LAX)" data-en="Los Angeles / California, USA (LAX)">לוס אנג׳לס / קליפורניה, ארה״ב (LAX)</option>
-              <option value="BKK" data-he="בנגקוק, תאילנד (BKK)" data-en="Bangkok, Thailand (BKK)">בנגקוק, תאילנד (BKK)</option>
-              <option value="HKT" data-he="פוקט, תאילנד (HKT)" data-en="Phuket, Thailand (HKT)">פוקט, תאילנד (HKT)</option>
-              <option value="TYO" data-he="טוקיו, יפן (TYO / NRT)" data-en="Tokyo, Japan (TYO / NRT)">טוקיו, יפן (TYO / NRT)</option>
+              <option value="ANYWHERE" selected data-he="🌍 כל היעדים הפתוחים" data-en="🌍 All Open Destinations">🌍 כל היעדים הפתוחים</option>
+              <option value="ROM" data-he="רומא, איטליה" data-en="Rome, Italy">רומא, איטליה</option>
+              <option value="MXP" data-he="מילאנו / דולומיטים, איטליה" data-en="Milan / Dolomites, Italy">מילאנו / דולומיטים, איטליה</option>
+              <option value="VCE" data-he="ונציה / אגם גארדה, איטליה" data-en="Venice / Lake Garda, Italy">ונציה / אגם גארדה, איטליה</option>
+              <option value="VRN" data-he="ורונה / אגם גארדה והדולומיטים, איטליה" data-en="Verona / Lake Garda, Italy">ורונה / אגם גארדה והדולומיטים, איטליה</option>
+              <option value="NAP" data-he="נאפולי / חוף אמלפי וקאפרי, איטליה" data-en="Naples / Amalfi Coast, Italy">נאפולי / חוף אמלפי וקאפרי, איטליה</option>
+              <option value="ATH" data-he="אתונה, יוון" data-en="Athens, Greece">אתונה, יוון</option>
+              <option value="RHO" data-he="רודוס, יוון" data-en="Rhodes, Greece">רודוס, יוון</option>
+              <option value="HER" data-he="כרתים — הרקליון, יוון" data-en="Crete — Heraklion, Greece">כרתים — הרקליון, יוון</option>
+              <option value="SKG" data-he="סלוניקי / חלקידיקי, יוון" data-en="Thessaloniki, Greece">סלוניקי / חלקידיקי, יוון</option>
+              <option value="CFU" data-he="קורפו, יוון" data-en="Corfu, Greece">קורפו, יוון</option>
+              <option value="EFL" data-he="קפלוניה, יוון" data-en="Kefalonia, Greece">קפלוניה, יוון</option>
+              <option value="PVK" data-he="לפקדה / פרבזה, יוון" data-en="Lefkada / Preveza, Greece">לפקדה / פרבזה, יוון</option>
+              <option value="JMK" data-he="מיקונוס, יוון" data-en="Mykonos, Greece">מיקונוס, יוון</option>
+              <option value="JTR" data-he="סנטוריני, יוון" data-en="Santorini, Greece">סנטוריני, יוון</option>
+              <option value="LCA" data-he="לרנקה, קפריסין" data-en="Larnaca, Cyprus">לרנקה, קפריסין</option>
+              <option value="PFO" data-he="פאפוס, קפריסין" data-en="Paphos, Cyprus">פאפוס, קפריסין</option>
+              <option value="TBS" data-he="טביליסי / גודאורי, גאורגיה" data-en="Tbilisi / Gudauri, Georgia">טביליסי / גודאורי, גאורגיה</option>
+              <option value="BUS" data-he="באטומי, גאורגיה" data-en="Batumi, Georgia">באטומי, גאורגיה</option>
+              <option value="TIV" data-he="טיווט / קוטור, מונטנגרו" data-en="Tivat / Kotor, Montenegro">טיווט / קוטור, מונטנגרו</option>
+              <option value="TIA" data-he="טירנה / הריביירה האלבנית, אלבניה" data-en="Tirana / Albanian Riviera, Albania">טירנה / הריביירה האלבנית, אלבניה</option>
+              <option value="DBV" data-he="דוברובניק, קרואטיה" data-en="Dubrovnik, Croatia">דוברובניק, קרואטיה</option>
+              <option value="ZAG" data-he="זאגרב / אגמי פליטביצה, קרואטיה" data-en="Zagreb / Plitvice Lakes, Croatia">זאגרב / אגמי פליטביצה, קרואטיה</option>
+              <option value="LJU" data-he="לובליאנה / אגם בלד, סלובניה" data-en="Ljubljana / Lake Bled, Slovenia">לובליאנה / אגם בלד, סלובניה</option>
+              <option value="BEG" data-he="בלגרד, סרביה" data-en="Belgrade, Serbia">בלגרד, סרביה</option>
+              <option value="OTP" data-he="בוקרשט / הרי הקרפטים, רומניה" data-en="Bucharest / Carpathians, Romania">בוקרשט / הרי הקרפטים, רומניה</option>
+              <option value="SOF" data-he="סופיה / בנסקו ורילה, בולגריה" data-en="Sofia / Bansko, Bulgaria">סופיה / בנסקו ורילה, בולגריה</option>
+              <option value="RMO" data-he="קישינב, מולדובה" data-en="Chisinau, Moldova">קישינב, מולדובה</option>
+              <option value="LON" data-he="לונדון, בריטניה" data-en="London, UK">לונדון, בריטניה</option>
+              <option value="PAR" data-he="פריז, צרפת" data-en="Paris, France">פריז, צרפת</option>
+              <option value="LYS" data-he="ליון / האלפים הצרפתיים, צרפת" data-en="Lyon / French Alps, France">ליון / האלפים הצרפתיים, צרפת</option>
+              <option value="NCE" data-he="ניס / הריביירה הצרפתית" data-en="Nice / French Riviera">ניס / הריביירה הצרפתית</option>
+              <option value="ZRH" data-he="ציריך / האלפים, שווייץ" data-en="Zurich / Alps, Switzerland">ציריך / האלפים, שווייץ</option>
+              <option value="GVA" data-he="ז׳נבה / האלפים, שווייץ" data-en="Geneva / Alps, Switzerland">ז׳נבה / האלפים, שווייץ</option>
+              <option value="BSL" data-he="באזל / היער השחור ופארק אירופה, שווייץ" data-en="Basel / Black Forest &amp; Europa-Park, Switzerland">באזל / היער השחור ופארק אירופה, שווייץ</option>
+              <option value="MAD" data-he="מדריד, ספרד" data-en="Madrid, Spain">מדריד, ספרד</option>
+              <option value="BCN" data-he="ברצלונה, ספרד" data-en="Barcelona, Spain">ברצלונה, ספרד</option>
+              <option value="LIS" data-he="ליסבון, פורטוגל" data-en="Lisbon, Portugal">ליסבון, פורטוגל</option>
+              <option value="OPO" data-he="פורטו / עמק הדורו, פורטוגל" data-en="Porto / Douro Valley, Portugal">פורטו / עמק הדורו, פורטוגל</option>
+              <option value="MUC" data-he="מינכן / טירול והאלפים, גרמניה" data-en="Munich / Alps, Germany">מינכן / טירול והאלפים, גרמניה</option>
+              <option value="FRA" data-he="פרנקפורט / היער השחור, גרמניה" data-en="Frankfurt / Black Forest, Germany">פרנקפורט / היער השחור, גרמניה</option>
+              <option value="BER" data-he="ברלין, גרמניה" data-en="Berlin, Germany">ברלין, גרמניה</option>
+              <option value="VIE" data-he="וינה, אוסטריה" data-en="Vienna, Austria">וינה, אוסטריה</option>
+              <option value="SZG" data-he="זלצבורג / האלפים ואזור האגמים, אוסטריה" data-en="Salzburg / Alps &amp; Lakes, Austria">זלצבורג / האלפים ואזור האגמים, אוסטריה</option>
+              <option value="PRG" data-he="פראג, צ׳כיה" data-en="Prague, Czechia">פראג, צ׳כיה</option>
+              <option value="BUD" data-he="בודפשט, הונגריה" data-en="Budapest, Hungary">בודפשט, הונגריה</option>
+              <option value="WAW" data-he="ורשה / פארק Suntago, פולין" data-en="Warsaw, Poland">ורשה / פארק Suntago, פולין</option>
+              <option value="KRK" data-he="קרקוב / זקופנה ו-Energylandia, פולין" data-en="Krakow / Zakopane, Poland">קרקוב / זקופנה ו-Energylandia, פולין</option>
+              <option value="AMS" data-he="אמסטרדם, הולנד" data-en="Amsterdam, Netherlands">אמסטרדם, הולנד</option>
+              <option value="DXB" data-he="דובאי, איחוד האמירויות" data-en="Dubai, UAE">דובאי, איחוד האמירויות</option>
+              <option value="SEZ" data-he="איי סיישל" data-en="Seychelles">איי סיישל</option>
+              <option value="NYC" data-he="ניו יורק, ארה״ב" data-en="New York, USA">ניו יורק, ארה״ב</option>
+              <option value="BOS" data-he="בוסטון / ניו אינגלנד, ארה״ב" data-en="Boston / New England, USA">בוסטון / ניו אינגלנד, ארה״ב</option>
+              <option value="MIA" data-he="מיאמי / פלורידה, ארה״ב" data-en="Miami / Florida, USA">מיאמי / פלורידה, ארה״ב</option>
+              <option value="FLL" data-he="פורט לודרדייל / פלורידה, ארה״ב" data-en="Fort Lauderdale, USA">פורט לודרדייל / פלורידה, ארה״ב</option>
+              <option value="LAX" data-he="לוס אנג׳לס / קליפורניה, ארה״ב" data-en="Los Angeles / California, USA">לוס אנג׳לס / קליפורניה, ארה״ב</option>
+              <option value="BKK" data-he="בנגקוק, תאילנד" data-en="Bangkok, Thailand">בנגקוק, תאילנד</option>
+              <option value="HKT" data-he="פוקט, תאילנד" data-en="Phuket, Thailand">פוקט, תאילנד</option>
+              <option value="TYO" data-he="טוקיו, יפן" data-en="Tokyo, Japan">טוקיו, יפן</option>
             </select>
           </div>
         </div>
 
-        <!-- Weather & Duration Progressive Disclosure (<768px) -->
-        <button type="button" class="btn-secondary search-filters-toggle-btn" id="btn-toggle-search-filters" aria-expanded="false" aria-controls="search-secondary-drawer">
-          <span id="search-filters-summary-text">🌤️ סגנון: הכל</span>
-          <span class="hh-caret" aria-hidden="true">▾</span>
-        </button>
-
-        <div class="search-secondary-drawer" id="search-secondary-drawer">
-          <!-- Weather & Vacation Style Prioritization Bar -->
-          <div class="vacation-type-filter-box" id="vacation-type-filter-panel">
-            <div class="vacation-type-filter-header">
-              <div>
-                <strong id="vacation-type-title">🌤️ סגנון חופשה ותיעדוף מזג אוויר ביעד:</strong>
-                <span class="vacation-type-hint" id="vacation-type-hint">בחרו סגנון חופשה אחד או יותר לתיעדוף מזג אוויר אידיאלי</span>
-              </div>
-              <div class="weather-mode-select-wrap">
-                <label for="select-weather-filter-mode" id="label-weather-filter-mode" data-he="סינון:" data-en="Filter:">סינון:</label>
-                <select id="select-weather-filter-mode">
-                  <option value="SOFT_PRIORITIZE" selected data-he="⭐ תעדוף חכם בציון" data-en="⭐ Smart Priority">⭐ תעדוף חכם בציון</option>
-                  <option value="HARD_THRESHOLD" data-he="🔒 סינון קשיח" data-en="🔒 Strict Filter">🔒 סינון קשיח</option>
-                </select>
-              </div>
-            </div>
-            <div class="vacation-type-pills" id="vacation-type-selector" role="group" aria-label="בחירת סגנון חופשה לתיעדוף מזג אוויר" data-aria-he="בחירת סגנון חופשה לתיעדוף מזג אוויר" data-aria-en="Select vacation style for weather prioritization">
-              <button type="button" class="vacation-type-pill active" data-vacation-type="ANY" data-he="🌍 הכל" data-en="🌍 All Styles">
-                🌍 הכל
-              </button>
-              <button type="button" class="vacation-type-pill" data-vacation-type="BEACH_AND_POOL" data-he="🏖️ חוף ובריכה" data-en="🏖️ Beach &amp; Pool">
-                🏖️ חוף ובריכה
-              </button>
-              <button type="button" class="vacation-type-pill" data-vacation-type="NATURE_TRIP" data-he="🥾 טבע ונופים" data-en="🥾 Nature &amp; Hiking">
-                🥾 טבע ונופים
-              </button>
-              <button type="button" class="vacation-type-pill" data-vacation-type="URBAN_CULTURE" data-he="🏛️ עיר ותרבות" data-en="🏛️ Urban &amp; Culture">
-                🏛️ עיר ותרבות
-              </button>
-              <button type="button" class="vacation-type-pill" data-vacation-type="FAMILY_ATTRACTIONS_PARKS" data-he="🎢 פארקים" data-en="🎢 Theme Parks">
-                🎢 פארקים
-              </button>
-              <button type="button" class="vacation-type-pill" data-vacation-type="SNOW_AND_SKI" data-he="⛷️ שלג וסקי" data-en="⛷️ Snow &amp; Ski">
-                ⛷️ שלג וסקי
-              </button>
-              <button type="button" class="vacation-type-pill" data-vacation-type="WINTER_FESTIVE" data-he="🎄 שווקי חורף" data-en="🎄 Winter Markets">
-                🎄 שווקי חורף
-              </button>
-            </div>
-          </div>
-
-          <div class="form-grid form-grid-3 compact-num-trio" id="controls-holiday-duration" style="display: none;">
-            <div class="form-field">
-              <label for="input-min-nights" data-he="מינ׳ לילות:" data-en="Min Nights:">מינ׳ לילות:</label>
-              <input type="number" id="input-min-nights" min="1" max="45" value="4" dir="ltr" />
-            </div>
-            <div class="form-field">
-              <label for="input-max-nights" data-he="מקס׳ לילות:" data-en="Max Nights:">מקס׳ לילות:</label>
-              <input type="number" id="input-max-nights" min="1" max="45" value="7" dir="ltr" />
-            </div>
-            <div class="form-field">
-              <label for="input-bridge-days" data-he="גמישות סביב החג (±0..5):" data-en="Holiday Flex (±0..5):">גמישות סביב החג (±0..5):</label>
-              <input type="number" id="input-bridge-days" min="0" max="5" value="3" dir="ltr" />
-            </div>
-          </div>
-        </div>
-
+        <!-- Primary Search CTA (Always Above the Fold on Desktop & Mobile!) -->
         <div class="search-actions-bar">
-          <button type="button" class="btn-primary" id="btn-run-search" data-he="✈️ חפש אפשרויות חופשה וכרטיסי בונוס" data-en="✈️ Search Family Award Vacations">
-            ✈️ חפש אפשרויות חופשה וכרטיסי בונוס
+          <button type="button" class="btn-primary" id="btn-run-search" data-he="✈️ מצא לי חופשות" data-en="✈️ Find My Vacations">
+            ✈️ מצא לי חופשות
           </button>
           <button type="button" class="btn-secondary" id="btn-sync-elal" title="סנכרון מול מאגר כרטיסי הבונוס של אל על" hidden style="display: none;" data-he="🔄 סנכרון מאגר כרטיסי הבונוס של אל על" data-en="🔄 Sync EL AL Award Seat Database">
             🔄 סנכרון מאגר כרטיסי הבונוס של אל על
           </button>
         </div>
+
+        <!-- Collapsible Optional Filters (Closed by default on Desktop & Mobile; Bottom Sheet on Mobile) -->
+        <div class="search-filters-disclosure-wrap">
+          <button type="button" class="btn-secondary search-filters-toggle-btn" id="btn-toggle-search-filters" aria-expanded="false" aria-controls="search-secondary-drawer">
+            <span id="search-filters-summary-text" data-he="⚙️ סינון נוסף (אופציונלי)" data-en="⚙️ More Filters (Optional)">⚙️ סינון נוסף (אופציונלי)</span>
+            <span class="search-filters-active-badge" id="search-filters-active-badge" hidden>0</span>
+            <span class="hh-caret" aria-hidden="true">▾</span>
+          </button>
+
+          <div class="search-secondary-drawer" id="search-secondary-drawer" hidden>
+            <div class="search-filters-sheet-handle" aria-hidden="true"></div>
+            <div class="search-filters-sheet-header">
+              <strong data-he="⚙️ סינון נוסף (אופציונלי)" data-en="⚙️ More Filters (Optional)">⚙️ סינון נוסף (אופציונלי)</strong>
+              <button type="button" class="profile-sheet-close-btn" id="btn-close-search-filters" aria-label="סגירת סינון נוסף" data-aria-he="סגירת סינון נוסף" data-aria-en="Close more filters">✕</button>
+            </div>
+
+            <!-- Vacation Style Filter -->
+            <div class="vacation-type-filter-box" id="vacation-type-filter-panel">
+              <div class="vacation-type-filter-header">
+                <div>
+                  <strong id="vacation-type-title" data-he="🌤️ סגנון חופשה ומזג אוויר:" data-en="🌤️ Vacation Style &amp; Weather:">🌤️ סגנון חופשה ומזג אוויר:</strong>
+                  <span class="vacation-type-hint" id="vacation-type-hint" data-he="בחרו סגנון אחד או יותר ונדרג למעלה את היעדים הכי מתאימים" data-en="Pick one or more styles to rank best-fit destinations higher">בחרו סגנון אחד או יותר ונדרג למעלה את היעדים הכי מתאימים</span>
+                </div>
+              </div>
+              <div class="vacation-type-pills" id="vacation-type-selector" role="group" aria-label="בחירת סגנון חופשה" data-aria-he="בחירת סגנון חופשה" data-aria-en="Select vacation style">
+                <button type="button" class="vacation-type-pill active" data-vacation-type="ANY" data-he="🌍 הכל" data-en="🌍 All Styles">🌍 הכל</button>
+                <button type="button" class="vacation-type-pill" data-vacation-type="BEACH_AND_POOL" data-he="🏖️ חוף ובריכה" data-en="🏖️ Beach &amp; Pool">🏖️ חוף ובריכה</button>
+                <button type="button" class="vacation-type-pill" data-vacation-type="NATURE_TRIP" data-he="🥾 טבע ונופים" data-en="🥾 Nature &amp; Hiking">🥾 טבע ונופים</button>
+                <button type="button" class="vacation-type-pill" data-vacation-type="URBAN_CULTURE" data-he="🏛️ עיר ותרבות" data-en="🏛️ Urban &amp; Culture">🏛️ עיר ותרבות</button>
+                <button type="button" class="vacation-type-pill" data-vacation-type="FAMILY_ATTRACTIONS_PARKS" data-he="🎢 פארקים" data-en="🎢 Theme Parks">🎢 פארקים</button>
+                <button type="button" class="vacation-type-pill" data-vacation-type="SNOW_AND_SKI" data-he="⛷️ שלג וסקי" data-en="⛷️ Snow &amp; Ski">⛷️ שלג וסקי</button>
+                <button type="button" class="vacation-type-pill" data-vacation-type="WINTER_FESTIVE" data-he="🎄 שווקי חורף" data-en="🎄 Winter Markets">🎄 שווקי חורף</button>
+              </div>
+            </div>
+
+            <!-- Max Workdays Off (Simple Hebrew/English Pills, zero <= or infinity) -->
+            <div class="form-field workday-budget-field" id="controls-workday-budget" hidden style="display: none;">
+              <div class="workday-budget-head">
+                <label id="label-max-workdays-budget" for="input-max-workdays-off" data-he="מקסימום ימי חופש מהעבודה:" data-en="Maximum Workdays Off:">מקסימום ימי חופש מהעבודה:</label>
+                <button type="button" id="btn-clear-workdays-budget" class="btn-budget-clear" hidden style="display: none;" data-he="נקה" data-en="Clear">נקה</button>
+              </div>
+              <div class="workday-budget-control-row">
+                <div class="workday-budget-presets" id="workday-budget-presets" role="group" aria-label="מגבלת ימי חופש מהעבודה" data-aria-he="מגבלת ימי חופש מהעבודה" data-aria-en="Maximum workdays off limit">
+                  <button type="button" class="budget-preset-pill active" data-budget-preset="" data-he="לא משנה" data-en="Any">לא משנה</button>
+                  <button type="button" class="budget-preset-pill" data-budget-preset="0" data-he="0 ימים" data-en="0 days">0 ימים</button>
+                  <button type="button" class="budget-preset-pill" data-budget-preset="2" data-he="עד יומיים" data-en="Up to 2 days">עד יומיים</button>
+                  <button type="button" class="budget-preset-pill" data-budget-preset="4" data-he="עד 4 ימים" data-en="Up to 4 days">עד 4 ימים</button>
+                </div>
+                <input type="number" id="input-max-workdays-off" class="sr-only-select" min="0" max="45" step="0.5" tabindex="-1" aria-hidden="true" dir="ltr" />
+              </div>
+            </div>
+
+            <!-- Date Flexibility (Shown in SPECIFIC_DATES mode) -->
+            <div class="form-field search-flex-field" id="controls-date-flex-drawer">
+              <label for="input-flex-days" data-he="גמישות בתאריכים:" data-en="Date Flexibility:">גמישות בתאריכים:</label>
+              <div class="filter-presets-grid" id="date-flex-presets" role="group" aria-label="גמישות בתאריכים" data-aria-he="גמישות בתאריכים" data-aria-en="Date flexibility presets">
+                <button type="button" class="filter-preset-pill" data-flex-preset="0" data-he="תאריך מדויק" data-en="Exact dates">תאריך מדויק</button>
+                <button type="button" class="filter-preset-pill active" data-flex-preset="2" data-he="±2 ימים" data-en="±2 days">±2 ימים</button>
+                <button type="button" class="filter-preset-pill" data-flex-preset="4" data-he="±4 ימים" data-en="±4 days">±4 ימים</button>
+              </div>
+              <select id="input-flex-days" class="sr-only-select" tabindex="-1" aria-hidden="true">
+                <option value="0" data-he="0 ימים" data-en="0 days">0 ימים</option>
+                <option value="1" data-he="1 יום" data-en="1 day">1 יום</option>
+                <option value="2" selected data-he="2 ימים" data-en="2 days">2 ימים</option>
+                <option value="3" data-he="3 ימים" data-en="3 days">3 ימים</option>
+                <option value="4" data-he="4 ימים" data-en="4 days">4 ימים</option>
+                <option value="5" data-he="5 ימים" data-en="5 days">5 ימים</option>
+                <option value="6" data-he="6 ימים" data-en="6 days">6 ימים</option>
+                <option value="7" data-he="7 ימים" data-en="7 days">7 ימים</option>
+              </select>
+            </div>
+
+            <!-- Holiday Duration Presets (Shown in HOLIDAY_DIRECT_INTENT mode) -->
+            <div class="form-field search-duration-field" id="controls-holiday-duration" style="display: none;">
+              <label for="input-min-nights" data-he="משך חופשה מועדף:" data-en="Preferred Trip Length:">משך חופשה מועדף:</label>
+              <div class="filter-presets-grid filter-presets-duration" id="duration-presets" role="group" aria-label="משך חופשה מועדף" data-aria-he="משך חופשה מועדף" data-aria-en="Preferred trip length presets">
+                <button type="button" class="filter-preset-pill" data-duration-preset="SHORT" data-min-nights="3" data-max-nights="4" data-he="קצרה (3–4 לילות)" data-en="Short (3–4 nights)">קצרה (3–4 לילות)</button>
+                <button type="button" class="filter-preset-pill active" data-duration-preset="WEEK" data-min-nights="5" data-max-nights="7" data-he="שבוע (5–7 לילות)" data-en="Week (5–7 nights)">שבוע (5–7 לילות)</button>
+                <button type="button" class="filter-preset-pill" data-duration-preset="LONG" data-min-nights="8" data-max-nights="16" data-he="ארוכה (8+ לילות)" data-en="Long (8+ nights)">ארוכה (8+ לילות)</button>
+              </div>
+              <div class="sr-only-select" aria-hidden="true">
+                <input type="number" id="input-min-nights" min="1" max="45" value="4" tabindex="-1" dir="ltr" />
+                <input type="number" id="input-max-nights" min="1" max="45" value="7" tabindex="-1" dir="ltr" />
+                <input type="number" id="input-bridge-days" min="0" max="5" value="3" tabindex="-1" dir="ltr" />
+              </div>
+            </div>
+
+            <div class="search-filters-sheet-footer">
+              <button type="button" class="btn-primary" id="btn-apply-search-filters" data-he="✓ החל סינון והצג תוצאות" data-en="✓ Apply Filters &amp; Show Results">✓ החל סינון והצג תוצאות</button>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <!-- Zone 1: Family Profile, Children Ages & Optional Frameworks, Household Matmid Balance -->
+      <!-- Zone 1: Travelers & Optional Matmid Sheet -->
       <section class="zone-card" id="zone-profile" aria-labelledby="zone-profile-title">
         <div class="zone-header">
           <div class="zone-title-wrap">
-            <h2 id="zone-profile-title">פרופיל משפחה, גילאי ילדים ויתרת מתמיד</h2>
+            <h2 id="zone-profile-title" data-he="מי טס איתך?" data-en="Who's flying with you?">מי טס איתך?</h2>
           </div>
           <div class="zone-actions-row">
-            <button type="button" class="btn-secondary btn-compact-action profile-sheet-close-btn" id="btn-close-profile-sheet" aria-label="סגור" data-he="✕ סגור" data-en="✕ Close">✕ סגור</button>
+            <button type="button" class="profile-sheet-close-btn" id="btn-close-profile-sheet" aria-label="סגירת חלון הנוסעים" data-aria-he="סגירת חלון הנוסעים" data-aria-en="Close travelers dialog">✕</button>
           </div>
         </div>
 
         <p class="profile-save-error" id="profile-save-error" role="alert" hidden></p>
         <p class="auth-save-feedback profile-save-feedback" id="profile-save-feedback" hidden style="display: none;"></p>
 
-        <div class="form-grid form-grid-2 compact-num-duo">
-          <div class="form-field">
-            <label for="prof-adults-count" data-he="מבוגרים (1–6):" data-en="Adults (1–6):">מבוגרים (1–6):</label>
-            <input type="number" id="prof-adults-count" min="1" max="6" value="2" dir="ltr" />
+        <!-- Large Touch-Friendly Steppers (44px+) -->
+        <div class="traveler-steppers-card">
+          <div class="traveler-stepper-row">
+            <div class="traveler-stepper-info">
+              <label class="traveler-stepper-label" for="prof-adults-count" data-he="מבוגרים" data-en="Adults">מבוגרים</label>
+              <span class="traveler-stepper-sub" data-he="גיל 18 ומעלה (1–6)" data-en="Ages 18+ (1–6)">גיל 18 ומעלה (1–6)</span>
+            </div>
+            <div class="traveler-stepper-controls">
+              <button type="button" class="btn-traveler-stepper btn-stepper-adults-minus" aria-label="הפחת מבוגר" data-aria-he="הפחת מבוגר" data-aria-en="Decrease adults">−</button>
+              <span class="traveler-stepper-val" id="prof-adults-display" dir="ltr">2</span>
+              <button type="button" class="btn-traveler-stepper btn-stepper-adults-plus" aria-label="הוסף מבוגר" data-aria-he="הוסף מבוגר" data-aria-en="Increase adults">+</button>
+            </div>
+            <input type="number" id="prof-adults-count" class="sr-only-select" min="1" max="6" value="2" tabindex="-1" aria-hidden="true" dir="ltr" />
           </div>
-          <div class="form-field">
-            <label for="prof-matmid-points" data-he="יתרת מתמיד:" data-en="Matmid Balance:">יתרת מתמיד:</label>
-            <input type="number" id="prof-matmid-points" min="0" step="1000" value="0" dir="ltr" />
+
+          <div class="traveler-stepper-row traveler-stepper-row-last">
+            <div class="traveler-stepper-info">
+              <strong id="profile-children-summary-title" class="traveler-stepper-label" data-he="ילדים" data-en="Children">ילדים</strong>
+              <span class="traveler-stepper-sub" data-he="אם תוסיפו ילדים, נתחשב גם בחופשות בתי הספר" data-en="Add children to also factor in school breaks">אם תוסיפו ילדים, נתחשב גם בחופשות בתי הספר</span>
+            </div>
+            <div class="traveler-stepper-controls">
+              <button type="button" class="btn-traveler-stepper btn-stepper-children-minus" aria-label="הסר ילד" data-aria-he="הסר ילד" data-aria-en="Remove child" disabled>−</button>
+              <span class="traveler-stepper-val" id="prof-children-display" dir="ltr">0</span>
+              <button type="button" class="btn-traveler-stepper btn-stepper-children-plus" aria-label="הוסף ילד" data-aria-he="הוסף ילד" data-aria-en="Add child">+</button>
+            </div>
           </div>
+          <button type="button" class="sr-only-select" id="btn-add-child" tabindex="-1" aria-hidden="true" data-he="+ הוסף ילד" data-en="+ Add Child">+ הוסף ילד</button>
+          <div id="children-list-container" class="compact-profile-list"></div>
         </div>
 
-        <!-- Children Ages & Optional Frameworks List -->
-        <details class="sub-panel-section profile-collapsible" open>
+        <!-- Collapsible Optional Matmid Points -->
+        <details class="sub-panel-section profile-collapsible profile-matmid-details" id="profile-matmid-details">
           <summary class="sub-panel-header">
-            <strong id="profile-children-summary-title" class="sub-panel-title-text" data-he="👶 ילדים ומסגרות חינוך (אופציונלי בתאריכים ידניים)" data-en="👶 Children &amp; MoE Frameworks (Optional in Manual Dates)">👶 ילדים ומסגרות חינוך (אופציונלי בתאריכים ידניים)</strong>
-            <button type="button" class="btn-secondary btn-compact-action" id="btn-add-child" data-he="+ ילד/ה" data-en="+ Add Child">+ ילד/ה</button>
+            <span class="sub-panel-title-text" data-he="💳 יש לי נקודות מתמיד (אופציונלי)" data-en="💳 I have Matmid points (Optional)">💳 יש לי נקודות מתמיד (אופציונלי)</span>
           </summary>
-          <div id="children-list-container" class="compact-profile-list"></div>
+          <div class="form-field profile-matmid-field">
+            <label for="prof-matmid-points" data-he="יתרת נקודות מתמיד:" data-en="Matmid Points Balance:">יתרת נקודות מתמיד:</label>
+            <input type="number" id="prof-matmid-points" min="0" step="1000" value="0" dir="ltr" />
+          </div>
         </details>
 
         <div class="profile-sheet-footer">
-          <button type="button" class="btn-primary" id="btn-apply-profile-sheet" data-he="✓ עדכן הרכב משפחה והצג חופשות" data-en="✓ Apply Family &amp; Show Vacations">✓ עדכן הרכב משפחה והצג חופשות</button>
+          <button type="button" class="btn-primary" id="btn-apply-profile-sheet" data-he="✓ שמור ועדכן חופשות" data-en="✓ Save &amp; Update Vacations">✓ שמור ועדכן חופשות</button>
         </div>
       </section>
     </div>
@@ -725,11 +687,12 @@
     </div>
   </footer>
 
-  <!-- Mobile Bottom-Sheet Backdrop (<1180px) & Shared Calendar Modal Backdrop + Popup -->
+  <!-- Mobile Bottom-Sheet Backdrops & Shared Calendar Modal Backdrop + Popup -->
   <div class="profile-sheet-backdrop" id="profile-sheet-backdrop" hidden style="display: none;"></div>
+  <div class="search-filters-backdrop" id="search-filters-backdrop" hidden style="display: none;"></div>
   <div class="calendar-modal-backdrop" id="calendar-modal-backdrop" hidden style="display: none;"></div>
 
-  <!-- Zone 3 (Popup Dialog): Shared MoE School Vacations & Public/Workplace Holidays Ledger (top-level so it opens over Search, Favorites & Seat Hunter) -->
+  <!-- Zone 3 (Popup Dialog): Shared MoE School Vacations & Public/Workplace Holidays Ledger (top-level so it opens over Search, Favorites & Alerts) -->
   <section class="zone-card calendar-popup-modal" id="zone-calendar" aria-labelledby="zone-calendar-title" hidden style="display: none;">
     <div class="zone-header calendar-popup-header">
       <div class="zone-title-wrap">
@@ -762,10 +725,11 @@
                 <th data-he="חזרה ללימודים" data-en="School Resumes">חזרה ללימודים</th>
                 <th data-he="ימים" data-en="Days">ימים</th>
                 <th data-he="קייטנת ניצנים" data-en="Nitzanim Camp">קייטנת ניצנים</th>
+                <th data-he="חיפוש" data-en="Search">חיפוש</th>
               </tr>
             </thead>
             <tbody id="moe-calendar-tbody">
-              <tr><td colspan="7" data-he="טוען נתוני לוח חופשות משרד החינוך..." data-en="Loading official MoE calendar data...">טוען נתוני לוח חופשות משרד החינוך...</td></tr>
+              <tr><td colspan="8" data-he="טוען נתוני לוח חופשות משרד החינוך..." data-en="Loading official MoE calendar data...">טוען נתוני לוח חופשות משרד החינוך...</td></tr>
             </tbody>
           </table>
         </div>
@@ -784,10 +748,11 @@
                 <th data-he="תאריכים" data-en="Dates">תאריכים</th>
                 <th data-he="ימים" data-en="Days">ימים</th>
                 <th data-he="חופשת עבודה" data-en="Workday Cost">חופשת עבודה</th>
+                <th data-he="חיפוש" data-en="Search">חיפוש</th>
               </tr>
             </thead>
             <tbody id="workplace-calendar-tbody">
-              <tr><td colspan="4" data-he="טוען לוח חגים ומועדים במשק..." data-en="Loading public &amp; workplace holidays...">טוען לוח חגים ומועדים במשק...</td></tr>
+              <tr><td colspan="5" data-he="טוען לוח חגים ומועדים במשק..." data-en="Loading public &amp; workplace holidays...">טוען לוח חגים ומועדים במשק...</td></tr>
             </tbody>
           </table>
         </div>
@@ -879,7 +844,7 @@
     <div class="tuesday-deal-sheet-handle" aria-hidden="true"></div>
     <header class="tuesday-deal-modal-header">
       <div class="tuesday-deal-modal-title-wrap">
-        <span class="tuesday-deal-modal-eyebrow" id="tuesday-deal-eyebrow" data-he="50% הנחה על הנקודות · מחלקת תיירים" data-en="50% Off Points · Economy Class">50% הנחה על הנקודות · מחלקת תיירים</span>
+        <span class="tuesday-deal-modal-eyebrow" id="tuesday-deal-eyebrow" data-he="50% הנחה בנקודות · מחלקת תיירים · להיום בלבד" data-en="50% Off Points · Economy Class · Today Only">50% הנחה בנקודות · מחלקת תיירים · להיום בלבד</span>
         <h2 class="tuesday-deal-modal-title" id="tuesday-deal-title" data-he="מבצע יום שלישי של אל על" data-en="EL AL Tuesday Points Deal">מבצע יום שלישי של אל על</h2>
         <p class="tuesday-deal-modal-meta" id="tuesday-deal-meta"></p>
       </div>
@@ -895,28 +860,58 @@
     <div class="tuesday-deal-modal-body" id="tuesday-deal-modal-body"></div>
   </section>
 
-  <!-- Thumb-Ergonomic Mobile Bottom Navigation Dock (Hidden on Desktop `>=1024px`) -->
+  <!-- Mobile "More" Bottom Sheet (Calendar, Bonus Seat Alerts, Language) -->
+  <div class="mobile-more-backdrop" id="mobile-more-backdrop" hidden style="display: none;"></div>
+  <section
+    class="mobile-more-sheet"
+    id="mobile-more-sheet"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="mobile-more-title"
+    data-aria-he="תפריט נוסף"
+    data-aria-en="More menu"
+    hidden
+    style="display: none;"
+  >
+    <div class="mobile-more-header">
+      <h2 class="mobile-more-title" id="mobile-more-title" data-he="עוד אפשרויות" data-en="More Options">עוד אפשרויות</h2>
+      <button type="button" class="mobile-more-close" id="btn-close-mobile-more" aria-label="סגירת תפריט נוסף" data-aria-he="סגירת תפריט נוסף" data-aria-en="Close more menu">✕</button>
+    </div>
+    <div class="mobile-more-list">
+      <button type="button" class="mobile-more-item" id="btn-mobile-more-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">
+        <span class="mobile-more-icon" aria-hidden="true">📅</span>
+        <span class="mobile-more-label" data-he="לוח חגים וחופשות" data-en="Calendar &amp; Holidays">לוח חגים וחופשות</span>
+      </button>
+      <button type="button" class="mobile-more-item" id="btn-mobile-more-alerts">
+        <span class="mobile-more-icon" aria-hidden="true">🔔</span>
+        <span class="mobile-more-label" data-he="התראות על מושבי בונוס" data-en="Bonus Seat Alerts">התראות על מושבי בונוס</span>
+        <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-mobile-more-alerts-badge" hidden>0</span>
+      </button>
+      <button type="button" class="mobile-more-item" id="btn-mobile-more-locale">
+        <span class="mobile-more-icon" aria-hidden="true">🌐</span>
+        <span class="mobile-more-label" id="mobile-more-locale-label" data-he="החלפת שפה (English)" data-en="Switch Language (עברית)">החלפת שפה (English)</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- Thumb-Ergonomic Mobile Bottom Navigation Dock (4 Tabs, Hidden on Desktop `>=1024px`) -->
   <nav class="mobile-thumb-dock" id="mobile-thumb-dock" aria-label="ניווט מהיר במובייל" data-aria-he="ניווט מהיר במובייל" data-aria-en="Mobile quick navigation">
-    <button type="button" class="mobile-dock-btn active" data-dock-zone="zone-search">
+    <button type="button" class="mobile-dock-btn active" id="btn-mobile-dock-search" data-dock-tab="search" data-dock-zone="zone-search" aria-current="page">
       <span class="mobile-dock-icon" aria-hidden="true">🔍</span>
       <span class="mobile-dock-label" data-he="חיפוש" data-en="Search">חיפוש</span>
     </button>
-    <button type="button" class="mobile-dock-btn" data-dock-zone="zone-profile">
-      <span class="mobile-dock-icon" aria-hidden="true">👥</span>
-      <span class="mobile-dock-label" data-he="הרכב טסים" data-en="Travelers">הרכב טסים</span>
-    </button>
-    <button type="button" class="mobile-dock-btn" data-dock-zone="zone-results">
+    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-results" data-dock-tab="results" data-dock-zone="zone-results">
       <span class="mobile-dock-icon" aria-hidden="true">✈️</span>
-      <span class="mobile-dock-label" data-he="חלופות" data-en="Deals">חלופות</span>
+      <span class="mobile-dock-label" data-he="תוצאות" data-en="Results">תוצאות</span>
     </button>
-    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-calendar" data-dock-zone="zone-calendar" aria-haspopup="dialog" aria-expanded="false" aria-controls="zone-calendar">
-      <span class="mobile-dock-icon" aria-hidden="true">📅</span>
-      <span class="mobile-dock-label" data-he="חופשות" data-en="Calendar">חופשות</span>
+    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-saved" data-dock-tab="saved">
+      <span class="mobile-dock-icon" aria-hidden="true">♥</span>
+      <span class="m6-nav-badge" id="m6-mobile-saved-badge" hidden>0</span>
+      <span class="mobile-dock-label" data-he="שמורים" data-en="Saved">שמורים</span>
     </button>
-    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-dossier">
-      <span class="mobile-dock-icon" aria-hidden="true">🎯</span>
-      <span class="m6-nav-badge" id="m6-mobile-dossier-badge" hidden>0</span>
-      <span class="mobile-dock-label" data-he="שמורים וצייד" data-en="Saved &amp; Hunt">שמורים וצייד</span>
+    <button type="button" class="mobile-dock-btn" id="btn-mobile-dock-more" data-dock-tab="more" aria-haspopup="dialog" aria-expanded="false" aria-controls="mobile-more-sheet">
+      <span class="mobile-dock-icon" aria-hidden="true">☰</span>
+      <span class="mobile-dock-label" data-he="עוד" data-en="More">עוד</span>
     </button>
   </nav>
 

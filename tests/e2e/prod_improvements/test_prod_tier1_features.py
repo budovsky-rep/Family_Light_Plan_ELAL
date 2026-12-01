@@ -41,6 +41,8 @@ from tests.e2e.prod_improvements.helpers import (
     seed_uncatalogued_roundtrip,
     set_bonus_inventory_timestamps,
     sync_dest_roundtrip,
+    toggle_calendar_via_ui,
+    toggle_locale_via_ui,
     wait_spa_boot,
 )
 
@@ -468,7 +470,7 @@ def test_t1_f3_honest_booking_cta_label_replaces_old_elal_label() -> None:
             for txt in cta_texts:
                 assert "להזמנת טיסת אל על" not in txt, f"Misleading old EL AL CTA label still rendered: {txt!r}"
                 assert "Google Flights" not in txt, f"CTA label must NOT mention Google Flights: {txt!r}"
-                assert "המשך להזמנת כרטיס בונוס" in txt, f"Expected clean bonus booking CTA label, got: {txt!r}"
+                assert "המשך להזמנה" in txt, f"Expected clean booking CTA label, got: {txt!r}"
             cdp_settle_and_assert_clean(browser, expected_dir="rtl", context="t1_f3_honest_cta")
 
 
@@ -873,7 +875,8 @@ def test_t1_f4_desktop_ctos_badge_interactive_kpi_tooltip_no_title() -> None:
                     role: b.getAttribute('role'),
                     tabIndex: b.getAttribute('tabindex'),
                     ariaExpanded: b.getAttribute('aria-expanded'),
-                    hasInfoIcon: (b.textContent || '').includes('ⓘ') || Boolean(b.querySelector('.stub-ctos-info-cue, .kpi-info-cue')),
+                    rating10: b.getAttribute('data-rating-10'),
+                    ratingWord: (b.querySelector('.stub-ctos-word')?.textContent || '').trim(),
                     hasTooltip: Boolean(t),
                     tooltipRole: t ? t.getAttribute('role') : null,
                   }};
@@ -883,7 +886,12 @@ def test_t1_f4_desktop_ctos_badge_interactive_kpi_tooltip_no_title() -> None:
             assert meta["hasTitleAttr"] is False, f".stub-ctos-badge must NOT have static title attribute: {meta}"
             assert meta["role"] == "button", meta
             assert meta["tabIndex"] == "0", meta
-            assert meta["hasInfoIcon"] is True, f"Missing ⓘ cue inside .stub-ctos-badge: {meta}"
+            assert meta["rating10"] is not None and 1.0 <= float(meta["rating10"]) <= 10.0, (
+                f"Expected 1-10 data-rating-10 inside .stub-ctos-badge: {meta}"
+            )
+            assert meta["ratingWord"] in ("מעולה", "טוב מאוד", "טוב", "בסיסי"), (
+                f"Expected rating tier word inside .stub-ctos-badge: {meta}"
+            )
             assert meta["hasTooltip"] is True and meta["tooltipRole"] == "tooltip", meta
 
             # 1) Hover opens tooltip and stays within viewport
@@ -952,7 +960,7 @@ def test_t1_f5_desktop_calendar_popup_left_aligned_in_rtl() -> None:
             browser.navigate(f"{base_url}/")
             wait_spa_boot(browser, "cal.moe.t1@gmail.com")
 
-            browser.real_click("#btn-toggle-calendar", after_ms=350)
+            toggle_calendar_via_ui(browser, after_ms=350)
             browser.wait_until(
                 "window.__fvpTest.vis('#zone-calendar')",
                 "#zone-calendar open",
@@ -1058,7 +1066,7 @@ def test_t1_f6_service_worker_cache_bumped_to_v5() -> None:
         base_url, _ = env.start_live_server()
         status, body = http_get_text(base_url, "/sw.js")
         assert status == 200, f"GET /sw.js returned {status}"
-        assert "family-vacation-planner-v7" in body, f"Expected CACHE_NAME 'family-vacation-planner-v7' in /sw.js:\n{body[:400]}"
+        assert "family-vacation-planner-v8" in body, f"Expected CACHE_NAME 'family-vacation-planner-v8' in /sw.js:\n{body[:400]}"
 
 
 def test_t1_f6_rtl_hebrew_default_and_locale_toggle_to_ltr_english() -> None:
@@ -1074,12 +1082,12 @@ def test_t1_f6_rtl_hebrew_default_and_locale_toggle_to_ltr_english() -> None:
             cdp_settle_and_assert_clean(browser, expected_dir="rtl", expected_lang="he", context="t1_f6_default_he")
 
             run_specific_search_in_browser(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ROM")
-            browser.real_click("#btn-toggle-locale", after_ms=350)
+            toggle_locale_via_ui(browser, after_ms=350)
             cdp_settle_and_assert_clean(browser, expected_dir="ltr", expected_lang="en", context="t1_f6_toggled_en")
 
             en_cta = browser.text("#proposals-container a.btn-elal-book")
-            assert "Continue to Bonus Booking" in en_cta and "Google Flights" not in en_cta, (
-                f"Expected clean English bonus booking CTA without Google Flights, got {en_cta!r}"
+            assert "Continue to Booking" in en_cta and "Google Flights" not in en_cta, (
+                f"Expected clean English booking CTA without Google Flights, got {en_cta!r}"
             )
 
 

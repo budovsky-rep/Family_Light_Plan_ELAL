@@ -99,10 +99,66 @@
     'ינו׳', 'פבר׳', 'מרץ', 'אפר׳', 'מאי', 'יונ׳',
     'יול׳', 'אוג׳', 'ספט׳', 'אוק׳', 'נוב׳', 'דצמ׳'
   ];
+  const SHORT_MONTHS_HE_WITH_BET = [
+    'בינו׳', 'בפבר׳', 'במרץ', 'באפר׳', 'במאי', 'ביונ׳',
+    'ביול׳', 'באוג׳', 'בספט׳', 'באוק׳', 'בנוב׳', 'בדצמ׳'
+  ];
   const SHORT_MONTHS_EN = [
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
+  const CARD_AIRPORT_TO_METRO = {
+    FCO: 'ROM',
+    CIA: 'ROM',
+    LHR: 'LON',
+    LTN: 'LON',
+    LGW: 'LON',
+    CDG: 'PAR',
+    ORY: 'PAR',
+    JFK: 'NYC',
+    EWR: 'NYC',
+    NRT: 'TYO',
+    HND: 'TYO',
+    MXP: 'MIL',
+    LIN: 'MIL',
+    BGY: 'MIL',
+    RMO: 'KIV',
+    KIV: 'RMO'
+  };
+
+  const AIRPORT_DISPLAY_LABELS_HE = {
+    LHR: "לונדון הית'רו",
+    LTN: 'לונדון לוטון',
+    LGW: 'לונדון גטוויק',
+    JFK: 'ניו יורק קנדי',
+    EWR: 'ניו יורק ניוארק',
+    CDG: 'פריז שארל דה גול',
+    ORY: 'פריז אורלי',
+    FCO: "רומא פיומיצ'ינו",
+    CIA: "רומא צ'אמפינו",
+    MXP: 'מילאנו מלפנסה',
+    LIN: 'מילאנו לינטה',
+    BGY: 'מילאנו ברגמו',
+    NRT: 'טוקיו נריטה',
+    HND: 'טוקיו הנדה'
+  };
+
+  const AIRPORT_DISPLAY_LABELS_EN = {
+    LHR: 'London Heathrow',
+    LTN: 'London Luton',
+    LGW: 'London Gatwick',
+    JFK: 'New York Kennedy',
+    EWR: 'New York Newark',
+    CDG: 'Paris Charles de Gaulle',
+    ORY: 'Paris Orly',
+    FCO: 'Rome Fiumicino',
+    CIA: 'Rome Ciampino',
+    MXP: 'Milan Malpensa',
+    LIN: 'Milan Linate',
+    BGY: 'Milan Bergamo',
+    NRT: 'Tokyo Narita',
+    HND: 'Tokyo Haneda'
+  };
 
   const ALL_8_FRAMEWORKS = [
     'DAYCARE_SUPERVISED',
@@ -841,10 +897,10 @@
       holiday_group: 'BEST_YEAR',
       is_mega_vacation: false,
       is_best_year_maximizer: true,
-      name_he: '✨ המיקסום הטוב ביותר בשנה הקרובה',
-      name_en: '✨ Best Maximization Next Year',
-      label_he: '✨ המיקסום הטוב ביותר בשנה הקרובה',
-      label_en: '✨ Best Maximization Next Year',
+      name_he: '✨ החופשה הכי משתלמת בשנה הקרובה',
+      name_en: '✨ Best Value Vacation This Year',
+      label_he: '✨ החופשה הכי משתלמת בשנה הקרובה',
+      label_en: '✨ Best Value Vacation This Year',
       subtitle_he: 'סורק את כל חגי המשק ואיחודי החגים בשנה הקרובה',
       subtitle_en: 'Scans all Israeli workplace holidays & bridges over the next 12 months',
       start_date: refIso,
@@ -1074,9 +1130,14 @@
     validationErrorEn: null,
     isCalendarVisible: false,
     isSearchFiltersOpen: false,
+    searchFiltersOpenedAsDesktop: null,
     isProfileSheetOpen: false,
     profileSheetView: null,
     isAuthPopoverOpen: false,
+    desktopMenuMode: 'closed',
+    isDesktopMenuOpen: false,
+    isMobileMoreOpen: false,
+    activeMobileTab: 'search',
     isBookingHandoffOpen: false,
     bookingHandoffProposal: null,
     bookingHandoffDirection: null,
@@ -1274,6 +1335,9 @@
   }
 
   function syncBodyScrollLock() {
+    const isMobileSearchSheet = Boolean(
+      state.isSearchFiltersOpen && typeof window !== 'undefined' && window.innerWidth < 1024
+    );
     document.body.classList.toggle(
       'is-sheet-locked',
       Boolean(
@@ -1281,9 +1345,161 @@
           state.isProfileSheetOpen ||
           state.isBookingHandoffOpen ||
           state.isSharePlanOpen ||
-          state.isTuesdayDealOpen
+          state.isTuesdayDealOpen ||
+          state.isMobileMoreOpen ||
+          isMobileSearchSheet
       )
     );
+  }
+
+  function syncMobileTabUi() {
+    const norm = state.activeMobileTab === 'results' ? 'results' : 'search';
+    const shell = document.getElementById('dashboard-shell');
+    if (shell) {
+      shell.setAttribute('data-mobile-tab', norm);
+    }
+    if (document.body) {
+      document.body.setAttribute('data-mobile-tab', norm);
+    }
+    const isDedicated = document.body && document.body.classList.contains('m6-dedicated-active');
+    const btnSearch = document.getElementById('btn-mobile-dock-search');
+    const btnResults = document.getElementById('btn-mobile-dock-results');
+    const btnSaved = document.getElementById('btn-mobile-dock-saved');
+    const btnMore = document.getElementById('btn-mobile-dock-more');
+    if (!isDedicated) {
+      if (btnSearch) {
+        const active = norm === 'search' && !state.isMobileMoreOpen;
+        btnSearch.classList.toggle('active', active);
+        if (active) btnSearch.setAttribute('aria-current', 'page');
+        else btnSearch.removeAttribute('aria-current');
+      }
+      if (btnResults) {
+        const active = norm === 'results' && !state.isMobileMoreOpen;
+        btnResults.classList.toggle('active', active);
+        if (active) btnResults.setAttribute('aria-current', 'page');
+        else btnResults.removeAttribute('aria-current');
+      }
+      if (btnSaved) {
+        btnSaved.classList.remove('active');
+        btnSaved.removeAttribute('aria-current');
+      }
+      if (btnMore) {
+        btnMore.classList.toggle('active', Boolean(state.isMobileMoreOpen));
+      }
+    }
+  }
+
+  function setMobileActiveTab(tab, opts) {
+    const options = opts || {};
+    const norm = tab === 'results' ? 'results' : 'search';
+    state.activeMobileTab = norm;
+    state.lastActiveMobileZone = norm === 'results' ? 'zone-results' : 'zone-search';
+    syncMobileTabUi();
+    if (
+      options.scrollTop !== false &&
+      typeof window !== 'undefined' &&
+      window.innerWidth < 1024
+    ) {
+      window.scrollTo({ top: 0, behavior: getScrollBehavior() });
+    }
+  }
+
+  let desktopMenuPointerDown = false;
+  let desktopMenuSuppressFocusOpen = false;
+
+  function focusDesktopMenuTriggerSilently() {
+    const triggerEl = document.getElementById('btn-desktop-menu');
+    if (!triggerEl || typeof triggerEl.focus !== 'function') return;
+    desktopMenuSuppressFocusOpen = true;
+    try {
+      triggerEl.focus();
+    } finally {
+      desktopMenuSuppressFocusOpen = false;
+    }
+  }
+
+  function setDesktopMenuMode(nextMode, opts) {
+    const options = opts || {};
+    const mode =
+      nextMode === 'hover' || nextMode === 'pinned' || nextMode === 'keyboard'
+        ? nextMode
+        : 'closed';
+    const willOpen = mode !== 'closed';
+    const wasOpen = state.desktopMenuMode !== 'closed';
+    if (willOpen && state.isAuthPopoverOpen) {
+      setAuthPopoverOpen(false, { restoreFocus: false });
+    }
+    state.desktopMenuMode = mode;
+    state.isDesktopMenuOpen = willOpen;
+    const wrapEl = document.getElementById('desktop-menu-wrap');
+    const triggerEl = document.getElementById('btn-desktop-menu');
+    if (wrapEl) {
+      wrapEl.classList.toggle('is-open', willOpen);
+      if (
+        !willOpen &&
+        wasOpen &&
+        !options.restoreFocus &&
+        wrapEl.contains(document.activeElement) &&
+        typeof document.activeElement.blur === 'function'
+      ) {
+        document.activeElement.blur();
+      }
+    }
+    if (triggerEl) {
+      triggerEl.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (!willOpen && options.restoreFocus) {
+        focusDesktopMenuTriggerSilently();
+      }
+    }
+  }
+
+  function setDesktopMenuOpen(open, opts) {
+    const options = opts || {};
+    setDesktopMenuMode(open ? (options.mode || 'pinned') : 'closed', options);
+  }
+
+  function setMobileMoreOpen(open, opts) {
+    const options = opts || {};
+    const willOpen = Boolean(open);
+    if (willOpen) {
+      if (state.isProfileSheetOpen) setProfileSheetOpen(false, { restoreFocus: false });
+      if (state.isCalendarVisible) setCalendarVisibility(false, { restoreFocus: false });
+      if (state.isSearchFiltersOpen) setSearchFiltersOpen(false);
+      if (state.isAuthPopoverOpen) setAuthPopoverOpen(false, { restoreFocus: false });
+      if (state.isDestPickerOpen) setDestPickerOpen(false);
+    }
+    state.isMobileMoreOpen = willOpen;
+    const sheetEl = document.getElementById('mobile-more-sheet');
+    const backdropEl = document.getElementById('mobile-more-backdrop');
+    const triggerEl = document.getElementById('btn-mobile-dock-more');
+    if (sheetEl) {
+      if (willOpen) {
+        sheetEl.removeAttribute('hidden');
+        sheetEl.style.display = 'flex';
+        sheetEl.classList.add('is-open');
+      } else {
+        sheetEl.setAttribute('hidden', '');
+        sheetEl.style.display = 'none';
+        sheetEl.classList.remove('is-open');
+      }
+    }
+    if (backdropEl) {
+      if (willOpen) {
+        backdropEl.removeAttribute('hidden');
+        backdropEl.style.display = 'block';
+      } else {
+        backdropEl.setAttribute('hidden', '');
+        backdropEl.style.display = 'none';
+      }
+    }
+    if (triggerEl) {
+      triggerEl.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (!willOpen && options.restoreFocus) {
+        triggerEl.focus();
+      }
+    }
+    syncMobileTabUi();
+    syncBodyScrollLock();
   }
 
   function clearOpenKpiTooltips() {
@@ -1298,6 +1514,26 @@
     });
     document.querySelectorAll('.proposal-card.has-open-tooltip').forEach((cardEl) => {
       cardEl.classList.remove('has-open-tooltip');
+    });
+  }
+
+  function closeAllCardMoreMenus(exceptWrap) {
+    document.querySelectorAll('.card-more-wrap').forEach((wrapEl) => {
+      if (exceptWrap && wrapEl === exceptWrap) return;
+      wrapEl.classList.remove('is-open');
+      const btnEl = wrapEl.querySelector('.btn-card-more');
+      if (btnEl) {
+        btnEl.setAttribute('aria-expanded', 'false');
+      }
+      const menuEl = wrapEl.querySelector('.card-more-menu');
+      if (menuEl) {
+        menuEl.hidden = true;
+      }
+    });
+    document.querySelectorAll('.proposal-card.has-open-menu').forEach((cardEl) => {
+      if (!exceptWrap || !cardEl.contains(exceptWrap)) {
+        cardEl.classList.remove('has-open-menu');
+      }
     });
   }
 
@@ -1322,6 +1558,13 @@
       }
       if (state.isAuthPopoverOpen) {
         setAuthPopoverOpen(false, { restoreFocus: false });
+      }
+      setDesktopMenuOpen(false);
+      if (state.isMobileMoreOpen) {
+        setMobileMoreOpen(false);
+      }
+      if (state.isSearchFiltersOpen) {
+        setSearchFiltersOpen(false);
       }
       if (state.isDestPickerOpen) {
         setDestPickerOpen(false);
@@ -1370,7 +1613,8 @@
       } else if (
         state.profileSheetView !== 'travelers' &&
         !state.isBookingHandoffOpen &&
-        !state.isSharePlanOpen
+        !state.isSharePlanOpen &&
+        !state.isTuesdayDealOpen
       ) {
         el.removeAttribute('inert');
       }
@@ -1380,20 +1624,21 @@
 
     const btnTop = document.getElementById('btn-toggle-calendar');
     if (btnTop) {
-      const isWpCal = isWorkplaceModeProfile(state.profile);
       btnTop.classList.toggle('active', willOpen);
       btnTop.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-      btnTop.textContent = willOpen
-        ? isHe
-          ? '📅 הסתר לוח'
-          : '📅 Hide Calendar'
-        : isWpCal
-          ? isHe
-            ? '📅 לוח חגי המשק'
-            : '📅 Workplace Holidays'
-          : isHe
-            ? '📅 לוח חופשות'
-            : '📅 MoE Calendar';
+      const calLbl = document.getElementById('label-menu-calendar');
+      const nextCalTxt = willOpen
+        ? (isHe ? 'הסתר לוח חגים' : 'Hide Calendar')
+        : (isHe ? 'לוח חגים וחופשות' : 'Calendar & Holidays');
+      if (calLbl) {
+        calLbl.textContent = nextCalTxt;
+      } else {
+        btnTop.textContent = `📅 ${nextCalTxt}`;
+      }
+    }
+    const moreCalBtn = document.getElementById('btn-mobile-more-calendar');
+    if (moreCalBtn) {
+      moreCalBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     }
     const dockCalBtn = document.getElementById('btn-mobile-dock-calendar');
     if (dockCalBtn) {
@@ -1411,10 +1656,13 @@
       }
     }
 
+    const dockMoreBtn = document.getElementById('btn-mobile-dock-more');
+    const mobileFallbackTrigger = dockMoreBtn || dockCalBtn || btnTop;
+
     if (willOpen && !wasOpen) {
       const activeEl = document.activeElement;
       const fallbackTrigger =
-        typeof window !== 'undefined' && window.innerWidth < 1024 ? dockCalBtn : btnTop;
+        typeof window !== 'undefined' && window.innerWidth < 1024 ? mobileFallbackTrigger : btnTop;
       calendarModalOpenerEl =
         options.opener ||
         (activeEl && activeEl !== document.body ? activeEl : fallbackTrigger);
@@ -1435,15 +1683,22 @@
           activeEl === document.body ||
           Boolean(calZone && calZone.contains(activeEl));
         const fallbackTrigger =
-          typeof window !== 'undefined' && window.innerWidth < 1024 ? dockCalBtn : btnTop;
-        const restoreEl =
+          typeof window !== 'undefined' && window.innerWidth < 1024 ? mobileFallbackTrigger : btnTop;
+        const openerFocusable = Boolean(
           calendarModalOpenerEl &&
-          document.contains(calendarModalOpenerEl) &&
-          !calendarModalOpenerEl.hasAttribute('hidden')
-            ? calendarModalOpenerEl
-            : fallbackTrigger;
+            document.contains(calendarModalOpenerEl) &&
+            !calendarModalOpenerEl.hasAttribute('hidden') &&
+            !calendarModalOpenerEl.closest('[hidden]') &&
+            calendarModalOpenerEl.offsetParent !== null
+        );
+        const restoreEl = openerFocusable ? calendarModalOpenerEl : fallbackTrigger;
         if (focusWasInside && restoreEl) {
-          restoreEl.focus();
+          const desktopMenuWrapEl = document.getElementById('desktop-menu-wrap');
+          if (desktopMenuWrapEl && desktopMenuWrapEl.contains(restoreEl)) {
+            focusDesktopMenuTriggerSilently();
+          } else {
+            restoreEl.focus();
+          }
         }
       }
       calendarModalOpenerEl = null;
@@ -1501,6 +1756,9 @@
     }
     if (willOpen && state.isCalendarVisible) {
       setCalendarVisibility(false, { restoreFocus: false });
+    }
+    if (willOpen) {
+      setDesktopMenuOpen(false);
     }
     if (willOpen && state.isDestPickerOpen) {
       setDestPickerOpen(false);
@@ -1613,8 +1871,24 @@
     if (willOpen && state.isAuthPopoverOpen) {
       setAuthPopoverOpen(false, { restoreFocus: false });
     }
+    if (willOpen) {
+      setDesktopMenuOpen(false);
+    }
+    if (willOpen && state.isMobileMoreOpen) {
+      setMobileMoreOpen(false);
+    }
+    if (willOpen && state.isSearchFiltersOpen) {
+      setSearchFiltersOpen(false);
+    }
     if (willOpen && state.isCalendarVisible) {
       setCalendarVisibility(false, { restoreFocus: false });
+    }
+    if (willOpen) {
+      const matmidDetails = document.getElementById('profile-matmid-details');
+      if (matmidDetails) {
+        const hasPts = Number((state.profile && state.profile.matmid_points_balance) || 0) > 0;
+        matmidDetails.open = Boolean(options.focusMatmid || hasPts);
+      }
     }
     const isSheetViewport = typeof window !== 'undefined' && window.innerWidth < 1180;
     const profZone = document.getElementById('zone-profile');
@@ -1673,9 +1947,10 @@
           profileSheetOpenerEl =
             options.opener || (activeEl && activeEl !== document.body ? activeEl : btnEditTravelers);
         }
-        const focusTarget = document.getElementById(
-          options.focusMatmid ? 'prof-matmid-points' : 'prof-adults-count'
-        );
+        const focusTarget = options.focusMatmid
+          ? document.getElementById('prof-matmid-points')
+          : document.querySelector('#zone-profile .btn-stepper-adults-plus') ||
+            document.getElementById('btn-apply-profile-sheet');
         if (focusTarget) {
           setTimeout(() => {
             if (state.profileSheetView !== 'travelers') return;
@@ -1773,44 +2048,176 @@
     }
   }
 
+  function getActiveSearchFiltersCount() {
+    let count = 0;
+    const activeStyles = (state.selectedVacationTypes || []).filter((vt) => vt && vt !== 'ANY');
+    if (activeStyles.length > 0) count += 1;
+    const isWp = isWorkplaceModeProfile(state.profile);
+    if (
+      isWp &&
+      state.maxWorkdaysOffBudget !== null &&
+      Number.isFinite(state.maxWorkdaysOffBudget)
+    ) {
+      count += 1;
+    }
+    if (state.dateSelectionMode === 'SPECIFIC_DATES') {
+      const flexEl = document.getElementById('input-flex-days');
+      const flexVal = flexEl ? Number(flexEl.value) : 2;
+      if (Number.isFinite(flexVal) && flexVal !== 2) count += 1;
+    } else if (state.userEditedMinNights || state.userEditedMaxNights) {
+      count += 1;
+    }
+    return count;
+  }
+
+  function syncDatesFlexHelperLine() {
+    const lineEl = document.getElementById('dates-flex-helper-line');
+    if (!lineEl) return;
+    const isHe = state.locale === 'he';
+    const flexEl = document.getElementById('input-flex-days');
+    const flexVal = flexEl ? Number(flexEl.value) : 2;
+    const clamped = Number.isFinite(flexVal) ? Math.max(0, Math.min(7, flexVal)) : 2;
+    if (clamped === 0) {
+      lineEl.textContent = isHe
+        ? 'תאריכים מדויקים (ניתן להוסיף גמישות בסינון נוסף)'
+        : 'Exact dates (adjust flexibility in More Filters)';
+    } else {
+      lineEl.textContent = isHe
+        ? `כולל גמישות של ±${clamped} ימים (ניתן לשנות בסינון נוסף)`
+        : `Includes ±${clamped} days flexibility (adjustable in More Filters)`;
+    }
+  }
+
+  function syncDateFlexPresetsUi() {
+    const flexEl = document.getElementById('input-flex-days');
+    const flexStr = flexEl ? String(flexEl.value) : '2';
+    document.querySelectorAll('#date-flex-presets [data-flex-preset]').forEach((btn) => {
+      const isMatch = btn.getAttribute('data-flex-preset') === flexStr;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+    syncDatesFlexHelperLine();
+  }
+
+  function syncDurationPresetsUi() {
+    const minEl = document.getElementById('input-min-nights');
+    const maxEl = document.getElementById('input-max-nights');
+    const minN = minEl ? Number(minEl.value || 4) : 4;
+    const maxN = maxEl ? Number(maxEl.value || 7) : 7;
+    let activeKey = '';
+    if (maxN <= 4) activeKey = 'SHORT';
+    else if (minN >= 8) activeKey = 'LONG';
+    else if (minN >= 4 && maxN <= 7) activeKey = 'WEEK';
+    document.querySelectorAll('#duration-presets [data-duration-preset]').forEach((btn) => {
+      const isMatch = btn.getAttribute('data-duration-preset') === activeKey;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+  }
+
+  function setSearchFiltersOpen(open, opts) {
+    const options = opts || {};
+    const willOpen = Boolean(open);
+    const wasOpen = Boolean(state.isSearchFiltersOpen);
+    const activeElBeforeClose = !willOpen ? document.activeElement : null;
+    if (willOpen) {
+      if (state.isProfileSheetOpen) setProfileSheetOpen(false, { restoreFocus: false });
+      if (state.isCalendarVisible) setCalendarVisibility(false, { restoreFocus: false });
+      setDesktopMenuOpen(false);
+      if (state.isMobileMoreOpen) setMobileMoreOpen(false);
+      if (state.isDestPickerOpen) setDestPickerOpen(false);
+    }
+    state.isSearchFiltersOpen = willOpen;
+    const isMobileSheet = Boolean(willOpen && typeof window !== 'undefined' && window.innerWidth < 1024);
+    state.searchFiltersOpenedAsDesktop = willOpen
+      ? typeof window !== 'undefined' && window.innerWidth >= 1024
+      : null;
+    const drawerEl = document.getElementById('search-secondary-drawer');
+    const toggleBtn = document.getElementById('btn-toggle-search-filters');
+    const backdropEl = document.getElementById('search-filters-backdrop');
+    const focusWasInsideBeforeClose =
+      !activeElBeforeClose ||
+      activeElBeforeClose === document.body ||
+      Boolean(drawerEl && drawerEl.contains(activeElBeforeClose));
+    if (drawerEl) {
+      drawerEl.classList.toggle('is-open', willOpen);
+      if (willOpen) {
+        drawerEl.removeAttribute('hidden');
+        if (isMobileSheet) {
+          drawerEl.setAttribute('role', 'dialog');
+          drawerEl.setAttribute('aria-modal', 'true');
+        } else {
+          drawerEl.removeAttribute('role');
+          drawerEl.removeAttribute('aria-modal');
+        }
+      } else {
+        drawerEl.setAttribute('hidden', '');
+        drawerEl.removeAttribute('role');
+        drawerEl.removeAttribute('aria-modal');
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    }
+    if (backdropEl) {
+      const showBackdrop = isMobileSheet;
+      if (showBackdrop) {
+        backdropEl.removeAttribute('hidden');
+        backdropEl.style.display = 'block';
+      } else {
+        backdropEl.setAttribute('hidden', '');
+        backdropEl.style.display = 'none';
+      }
+    }
+    syncBodyScrollLock();
+    syncSearchFiltersSummary();
+    if (!willOpen && wasOpen && options.restoreFocus && toggleBtn) {
+      if (
+        focusWasInsideBeforeClose &&
+        document.contains(toggleBtn) &&
+        !toggleBtn.closest('[hidden]')
+      ) {
+        toggleBtn.focus();
+      }
+    }
+  }
+
+  // A filters sheet opened below 1024px must not survive at desktop width, and an inline desktop drawer must not morph into a modal sheet below 1024px
+  function closeSearchFiltersOnBreakpointCross() {
+    if (typeof window === 'undefined' || !state.isSearchFiltersOpen) return;
+    const nowDesktop = window.innerWidth >= 1024;
+    if (
+      state.searchFiltersOpenedAsDesktop !== null &&
+      nowDesktop !== state.searchFiltersOpenedAsDesktop
+    ) {
+      setSearchFiltersOpen(false);
+    }
+  }
+
   function syncSearchFiltersSummary() {
     const isHe = state.locale === 'he';
     const summaryEl = document.getElementById('search-filters-summary-text');
+    const badgeEl = document.getElementById('search-filters-active-badge');
     const toggleBtn = document.getElementById('btn-toggle-search-filters');
     const drawerEl = document.getElementById('search-secondary-drawer');
     if (drawerEl) {
       drawerEl.classList.toggle('is-open', Boolean(state.isSearchFiltersOpen));
+      if (state.isSearchFiltersOpen) drawerEl.removeAttribute('hidden');
+      else drawerEl.setAttribute('hidden', '');
     }
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-expanded', state.isSearchFiltersOpen ? 'true' : 'false');
     }
-    if (!summaryEl) return;
-
-    const activeStyles = (state.selectedVacationTypes || []).filter((vt) => vt && vt !== 'ANY');
-    const styleLabel =
-      activeStyles.length > 0
-        ? isHe
-          ? `🌤️ ${activeStyles.length} סגנונות פעילים`
-          : `🌤️ ${activeStyles.length} styles active`
-        : isHe
-          ? '🌤️ סגנון: הכל'
-          : '🌤️ Any style';
-
-    if (state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT') {
-      const minN = Number((document.getElementById('input-min-nights') || {}).value || 4);
-      const maxN = Number((document.getElementById('input-max-nights') || {}).value || 7);
-      const rangeLtr = `\u2066${minN}–${maxN}\u2069`;
-      const nightsLabel = isHe ? `🌙 ${rangeLtr} לילות` : `🌙 ${rangeLtr} nights`;
-      const isWp = isWorkplaceModeProfile(state.profile);
-      const budgetSuffix =
-        isWp && state.maxWorkdaysOffBudget !== null && Number.isFinite(state.maxWorkdaysOffBudget)
-          ? isHe
-            ? ` · 💼 \u2066≤${state.maxWorkdaysOffBudget}\u2069 ימי חופש`
-            : ` · 💼 \u2066≤${state.maxWorkdaysOffBudget}\u2069 workdays`
-          : '';
-      summaryEl.textContent = `${styleLabel} · ${nightsLabel}${budgetSuffix}`;
-    } else {
-      summaryEl.textContent = styleLabel;
+    if (summaryEl) {
+      summaryEl.textContent = isHe
+        ? '⚙️ סינון נוסף (אופציונלי)'
+        : '⚙️ More Filters (Optional)';
+    }
+    if (badgeEl) {
+      const cnt = getActiveSearchFiltersCount();
+      badgeEl.textContent = String(cnt);
+      if (cnt > 0) badgeEl.removeAttribute('hidden');
+      else badgeEl.setAttribute('hidden', '');
     }
   }
 
@@ -1854,22 +2261,180 @@
     syncNativeSelectFromDestState();
   }
 
-  function formatDestOptionShortName(optEl, isHe) {
+  function formatDestOptionCleanLabel(optEl, isHe) {
     if (!optEl) return '';
     const code = String(optEl.value || '').trim().toUpperCase();
+    if (code === 'ANYWHERE') {
+      return isHe ? '🌍 כל היעדים הפתוחים' : '🌍 All Open Destinations';
+    }
     const rawLabel = String(
       (isHe ? optEl.getAttribute('data-he') : optEl.getAttribute('data-en')) ||
         optEl.textContent ||
         code
     ).trim();
-    const withoutParen = rawLabel.replace(/\s*\([^)]*\)\s*$/, '').trim();
-    const primaryCity = withoutParen.split(',')[0].trim();
-    return primaryCity || withoutParen || code;
+    return rawLabel
+      .replace(/\s*\([A-Z]{3}(?:\s*\/\s*[A-Z]{3})*\)\s*$/, '')
+      .replace(/\s*\(ANYWHERE\)\s*$/i, '')
+      .trim() || code;
+  }
+
+  function formatDestOptionShortName(optEl, isHe) {
+    if (!optEl) return '';
+    const clean = formatDestOptionCleanLabel(optEl, isHe);
+    const primaryCity = clean.split(',')[0].trim();
+    return primaryCity || clean;
+  }
+
+  function formatCardShortDate(isoStr, isHe) {
+    const p = parseIsoParts(isoStr);
+    if (!p) return String(isoStr || '').trim();
+    if (isHe) {
+      return `${p.d} ${SHORT_MONTHS_HE_WITH_BET[p.m - 1] || SHORT_MONTHS_HE[p.m - 1] || p.m}`;
+    }
+    return `${SHORT_MONTHS_EN[p.m - 1] || p.m} ${p.d}`;
+  }
+
+  const NON_IATA_UPPER_TOKENS = new Set([
+    'USA', 'UAE', 'SPA', 'VIP', 'SUN', 'SEA', 'AIR', 'HOT', 'DAY',
+    'MAX', 'MIN', 'EST', 'GMT', 'UTC', 'ALL', 'NEW', 'OLD', 'TOP',
+    'ONE', 'TWO', 'BBQ', 'DIY', 'LED', 'PDF', 'URL', 'APP', 'OFF',
+    'THE', 'AND', 'FOR', 'NOT', 'BUT', 'YOU', 'OUT', 'NOW',
+    'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
+    'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'
+  ]);
+
+  function stripIataFromCityLabel(rawLabel, iataCode) {
+    const code = String(iataCode || '').trim().toUpperCase();
+    const isIataToken = (tok) =>
+      /^[A-Z]{3}$/.test(tok) && (tok === code || !NON_IATA_UPPER_TOKENS.has(tok));
+    let cleaned = String(rawLabel || '')
+      .replace(/\s*\(([A-Z]{3}(?:\s*\/\s*[A-Z]{3})*)\)\s*/g, (match, inner) => {
+        const tokens = inner.split(/\s*\/\s*/);
+        return tokens.every(isIataToken) ? ' ' : match;
+      })
+      .replace(/(^|[\s\-–—,(])([A-Z]{3}(?:\s*\/\s*[A-Z]{3})+)\b/g, (match, prefix, group) => {
+        const tokens = group.split(/\s*\/\s*/);
+        return tokens.every(isIataToken) ? prefix : match;
+      });
+    if (/^[A-Z]{3}$/.test(code)) {
+      cleaned = cleaned.replace(
+        new RegExp(`(^|[\\s\\-–—/,(])${code}\\b`, 'g'),
+        (_m, prefix) => prefix
+      );
+    }
+    cleaned = cleaned.replace(/(^|[\s\-–—/,(])([A-Z]{3})\b/g, (match, prefix, tok) =>
+      isIataToken(tok) ? prefix : match
+    );
+    return cleaned
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^\s*[-–—/,]\s*/g, '')
+      .replace(/\s*[-–—/,]\s*$/g, '')
+      .trim();
+  }
+
+  function formatNightsLabel(nightsCount, isHe) {
+    const n = Number(nightsCount);
+    if (n === 1) {
+      return isHe ? 'לילה אחד' : '1 night';
+    }
+    return isHe ? `${nightsCount} לילות` : `${nightsCount} nights`;
+  }
+
+  function resolveLocalizedCityShortName(iataCode, fallbackHe, fallbackEn, isHe) {
+    const code = String(iataCode || '').trim().toUpperCase();
+    if (code === 'TLV') {
+      return isHe ? 'תל אביב' : 'Tel Aviv';
+    }
+    const sel = document.getElementById('select-destination');
+    if (sel && code) {
+      const metroCode = CARD_AIRPORT_TO_METRO[code] || '';
+      const opts = Array.from(sel.options || []);
+      const directOpt = opts.find((o) => String(o.value || '').trim().toUpperCase() === code);
+      const metroOpt = !directOpt && metroCode
+        ? opts.find((o) => String(o.value || '').trim().toUpperCase() === metroCode)
+        : null;
+      const matchedOpt = directOpt || metroOpt;
+      if (matchedOpt) {
+        const shortName = formatDestOptionShortName(matchedOpt, isHe);
+        if (shortName && shortName.toUpperCase() !== code) {
+          return shortName;
+        }
+      }
+    }
+    const rawFallback = String((isHe ? fallbackHe : fallbackEn) || '').trim();
+    if (rawFallback) {
+      const cleaned = stripIataFromCityLabel(rawFallback.split(',')[0], code);
+      if (cleaned) return cleaned;
+    }
+    if (!isHe && code && typeof GOOGLE_FLIGHTS_PLACE_NAMES === 'object' && GOOGLE_FLIGHTS_PLACE_NAMES[code]) {
+      return stripIataFromCityLabel(String(GOOGLE_FLIGHTS_PLACE_NAMES[code]).split(',')[0], code);
+    }
+    return code || (isHe ? 'יעד' : 'Destination');
+  }
+
+  function resolveOpenJawLegLabels(destIata, retOrigIata, fallbackDestHe, fallbackDestEn, isHe) {
+    const destCode = String(destIata || '').trim().toUpperCase();
+    const retCode = String(retOrigIata || destCode).trim().toUpperCase();
+    const compactCity = (label, code) => {
+      const primary = String(label || '').split('/')[0].trim();
+      const cleaned = stripIataFromCityLabel(primary || label, code);
+      return cleaned || stripIataFromCityLabel(label, code) || String(label || '').trim();
+    };
+    const rawDest = resolveLocalizedCityShortName(destCode, fallbackDestHe, fallbackDestEn, isHe);
+    const rawRet = resolveLocalizedCityShortName(retCode, '', '', isHe);
+    let destLabel = compactCity(rawDest, destCode);
+    let retLabel = compactCity(rawRet, retCode);
+    if (destCode && retCode && destCode !== retCode && destLabel.toLowerCase() === retLabel.toLowerCase()) {
+      const airportMap = isHe ? AIRPORT_DISPLAY_LABELS_HE : AIRPORT_DISPLAY_LABELS_EN;
+      if (airportMap[destCode]) destLabel = airportMap[destCode];
+      if (airportMap[retCode]) retLabel = airportMap[retCode];
+      if (destLabel.toLowerCase() === retLabel.toLowerCase()) {
+        const fbDest = stripIataFromCityLabel(isHe ? fallbackDestHe : fallbackDestEn, destCode);
+        if (fbDest && fbDest.toLowerCase() !== retLabel.toLowerCase()) {
+          destLabel = fbDest;
+        }
+      }
+    }
+    return { destLabel, retLabel };
+  }
+
+  function computeProposalRating10(ctos100, isHe) {
+    const rawNum = Number(ctos100);
+    const score10 = Number((Math.max(10, Math.min(100, rawNum || 10)) / 10).toFixed(1));
+    const score10Str = score10.toFixed(1);
+    let tierKey = 'basic';
+    let wordHe = 'בסיסי';
+    let wordEn = 'Basic';
+    if (score10 >= 8.0) {
+      tierKey = 'excellent';
+      wordHe = 'מעולה';
+      wordEn = 'Excellent';
+    } else if (score10 >= 6.5) {
+      tierKey = 'very_good';
+      wordHe = 'טוב מאוד';
+      wordEn = 'Very Good';
+    } else if (score10 >= 5.0) {
+      tierKey = 'good';
+      wordHe = 'טוב';
+      wordEn = 'Good';
+    }
+    return {
+      score10,
+      score10Str,
+      tierKey,
+      tierCss: tierKey.replace('_', '-'),
+      word: isHe ? wordHe : wordEn,
+      subtitle: isHe ? 'דירוג משוקלל' : 'Weighted rating',
+      barPct: Math.max(10, Math.min(100, Math.round(score10 * 10)))
+    };
   }
 
   function setDestPickerOpen(open) {
-    if (open && state.isCalendarVisible) {
-      setCalendarVisibility(false, { restoreFocus: false });
+    if (open) {
+      if (state.isCalendarVisible) {
+        setCalendarVisibility(false, { restoreFocus: false });
+      }
+      setDesktopMenuOpen(false);
     }
     state.isDestPickerOpen = Boolean(open);
     const popoverEl = document.getElementById('dest-picker-popover');
@@ -1914,8 +2479,8 @@
 
     if (filterInput) {
       filterInput.placeholder = isHe
-        ? 'סינון יעד או קוד שדה (למשל BKK, ROM, אתונה)...'
-        : 'Filter city, country, or IATA (e.g. BKK, ROM, Athens)...';
+        ? 'חפשו עיר או מדינה (למשל רומא, יוון)...'
+        : 'Search city or country (e.g. Rome, Greece)...';
     }
     if (!selectEl) return;
 
@@ -1934,24 +2499,13 @@
 
     if (summaryEl) {
       if (isAnywhere) {
-        const anyOpt = optionsByCode.get('ANYWHERE');
-        summaryEl.textContent = anyOpt
-          ? String(
-              (isHe ? anyOpt.getAttribute('data-he') : anyOpt.getAttribute('data-en')) ||
-                anyOpt.textContent ||
-                ''
-            ).trim()
-          : isHe
-            ? '🌍 כל היעדים הפתוחים בבונוס (ANYWHERE)'
-            : '🌍 All Open Award Destinations (ANYWHERE)';
+        summaryEl.textContent = isHe
+          ? '🌍 כל היעדים הפתוחים'
+          : '🌍 All Open Destinations';
       } else if (selectedCodes.length === 1) {
         const oneOpt = optionsByCode.get(selectedCodes[0]);
         summaryEl.textContent = oneOpt
-          ? String(
-              (isHe ? oneOpt.getAttribute('data-he') : oneOpt.getAttribute('data-en')) ||
-                oneOpt.textContent ||
-                selectedCodes[0]
-            ).trim()
+          ? formatDestOptionCleanLabel(oneOpt, isHe)
           : selectedCodes[0];
       } else {
         const previewNames = selectedCodes
@@ -1963,6 +2517,13 @@
           : `✈️ ${selectedCodes.length} destinations: ${previewNames.join(', ')}${extra}`;
       }
     }
+
+    document.querySelectorAll('#dest-quick-chips .dest-quick-chip').forEach((chipBtn) => {
+      const qCode = String(chipBtn.getAttribute('data-dest-quick') || '').trim().toUpperCase();
+      const isMatch = qCode === 'ANYWHERE' ? isAnywhere : selectedSet.has(qCode);
+      chipBtn.classList.toggle('active', isMatch);
+      chipBtn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
 
     if (chipsEl) {
       if (isAnywhere) {
@@ -1977,7 +2538,7 @@
             const opt = optionsByCode.get(code);
             const shortName = formatDestOptionShortName(opt, isHe) || code;
             const icon = DESTINATION_ICONS[code] || '✈️';
-            return `<button type="button" class="dest-chip" data-remove-dest="${escapeHtml(code)}" title="${isHe ? 'הסר יעד' : 'Remove destination'}"><span>${icon} ${escapeHtml(shortName)} (<span dir="ltr">${escapeHtml(code)}</span>)</span><span aria-hidden="true">✕</span></button>`;
+            return `<button type="button" class="dest-chip" data-remove-dest="${escapeHtml(code)}" title="${isHe ? 'הסר יעד' : 'Remove destination'}"><span>${icon} ${escapeHtml(shortName)}</span><span aria-hidden="true">✕</span></button>`;
           })
           .join('');
         const clearBtnHtml = `<button type="button" class="dest-chip dest-chip-clear-all" id="btn-dest-clear-all">${isHe ? 'נקה הכל' : 'All open'}</button>`;
@@ -2003,11 +2564,7 @@
           .map((opt) => {
             const code = String(opt.value || '').trim().toUpperCase();
             const isOptSelected = code === 'ANYWHERE' ? isAnywhere : selectedSet.has(code);
-            const labelTxt = String(
-              (isHe ? opt.getAttribute('data-he') : opt.getAttribute('data-en')) ||
-                opt.textContent ||
-                code
-            ).trim();
+            const labelTxt = formatDestOptionCleanLabel(opt, isHe);
             const icon = code === 'ANYWHERE' ? '' : (DESTINATION_ICONS[code] ? `${DESTINATION_ICONS[code]} ` : '');
             return `
               <button type="button" class="dest-option-row${isOptSelected ? ' is-selected' : ''}" role="option" aria-selected="${isOptSelected ? 'true' : 'false'}" data-dest-option="${escapeHtml(code)}">
@@ -2015,7 +2572,6 @@
                   <span class="dest-option-check" aria-hidden="true">${isOptSelected ? '✓' : ''}</span>
                   <span class="dest-option-label">${icon}${escapeHtml(labelTxt)}</span>
                 </span>
-                <span class="dest-option-iata" dir="ltr">${escapeHtml(code)}</span>
               </button>
             `;
           })
@@ -2075,17 +2631,29 @@
       document.body.classList.remove('is-keyboard-open');
     });
     if (typeof window !== 'undefined') {
-      window.addEventListener('resize', () => {
-        if (window.innerWidth >= 1024) {
+      let lastWasDesktopViewport = window.innerWidth >= 1024;
+      const syncViewportOverlaysOnResize = () => {
+        const nowDesktop = window.innerWidth >= 1024;
+        const crossed1024 = nowDesktop !== lastWasDesktopViewport;
+        lastWasDesktopViewport = nowDesktop;
+        if (nowDesktop) {
           document.body.classList.remove('is-keyboard-open');
+          if (state.isMobileMoreOpen) {
+            setMobileMoreOpen(false);
+          }
         }
+        closeSearchFiltersOnBreakpointCross();
+        if (!nowDesktop && (crossed1024 || state.desktopMenuMode !== 'closed')) {
+          setDesktopMenuOpen(false);
+        }
+        syncBodyScrollLock();
         closeProfileSheetOnBreakpointCross();
-      });
+      };
+      window.addEventListener('resize', syncViewportOverlaysOnResize);
       if (window.visualViewport) {
         window.visualViewport.addEventListener('resize', () => {
-          closeProfileSheetOnBreakpointCross();
+          syncViewportOverlaysOnResize();
           if (window.innerWidth >= 1024) {
-            document.body.classList.remove('is-keyboard-open');
             return;
           }
           const shrunk = window.innerHeight - window.visualViewport.height > 140;
@@ -2172,24 +2740,30 @@
       .trim()
       .toUpperCase();
 
+    const openJawLabels = isOpenJaw
+      ? resolveOpenJawLegLabels(destIata, retOrigIata, it && it.destination_city_he, it && (it.destination_city_en || it.destination_city), isHe)
+      : { destLabel: destIata, retLabel: retOrigIata };
+    const destCityLbl = openJawLabels.destLabel;
+    const retOrigCityLbl = openJawLabels.retLabel;
+
     if (code === 'ONE_WAY_BONUS_ONE_WAY_CASH') {
       if (isOpenJaw && cov === 'BOTH_DIRECTIONS') {
         if (Number((it && it.cash_tickets_count) || 0) > 0) {
           return isHe
-            ? `מסלול משולב (${destIata}/${retOrigIata}) · בונוס לחלק מהנוסעים`
-            : `Open-jaw (${destIata}/${retOrigIata}) · partial-party bonus`;
+            ? `מסלול משולב (${destCityLbl}/${retOrigCityLbl}) · בונוס לחלק מהנוסעים`
+            : `Open-jaw (${destCityLbl}/${retOrigCityLbl}) · partial-party bonus`;
         }
         return isHe
-          ? `מסלול משולב (הלוך ל-${destIata}, חזור מ-${retOrigIata})`
-          : `Open-jaw bonus (out to ${destIata}, back from ${retOrigIata})`;
+          ? `מסלול משולב (הלוך ל-${destCityLbl}, חזור מ-${retOrigCityLbl})`
+          : `Open-jaw bonus (out to ${destCityLbl}, back from ${retOrigCityLbl})`;
       }
       if (cov === 'BOTH_DIRECTIONS') {
         return isHe ? 'מימוש נקודות לכיוון אחד' : 'One-direction points option';
       }
       if (isOpenJaw) {
         return isHe
-          ? `מסלול משולב (${destIata}/${retOrigIata}) · כיוון אחד בבונוס + כיוון אחד מסחרי`
-          : `Open-jaw (${destIata}/${retOrigIata}) · one way on bonus + one way commercial`;
+          ? `מסלול משולב (${destCityLbl}/${retOrigCityLbl}) · כיוון אחד בבונוס + כיוון אחד רגיל`
+          : `Open-jaw (${destCityLbl}/${retOrigCityLbl}) · one way bonus + one way regular`;
       }
     }
 
@@ -2226,11 +2800,17 @@
       .trim()
       .toUpperCase();
 
+    const openJawLabels = isOpenJaw
+      ? resolveOpenJawLegLabels(destIata, retOrigIata, it.destination_city_he, it.destination_city_en || it.destination_city, isHe)
+      : { destLabel: destIata, retLabel: retOrigIata };
+    const destCityLbl = openJawLabels.destLabel;
+    const retOrigCityLbl = openJawLabels.retLabel;
+
     if (strategyCode === 'FULL_BONUS_SAME_CABIN') {
       if (!isOpenJaw) return '';
       return isHe
-        ? `מסלול משולב (הלוך ל-${destIata}, חזור מ-${retOrigIata})`
-        : `Open-jaw bonus (out to ${destIata}, back from ${retOrigIata})`;
+        ? `מסלול משולב (הלוך ל-${destCityLbl}, חזור מ-${retOrigCityLbl})`
+        : `Open-jaw bonus (out to ${destCityLbl}, back from ${retOrigCityLbl})`;
     }
     if (strategyCode === 'ONE_WAY_BONUS_ONE_WAY_CASH') {
       if (!isOpenJaw && cov !== 'BOTH_DIRECTIONS') {
@@ -2238,8 +2818,8 @@
       }
       if (isOpenJaw && cov !== 'BOTH_DIRECTIONS') {
         return isHe
-          ? `מסלול משולב (הלוך ל-${destIata}, חזור מ-${retOrigIata})`
-          : `Open-jaw route (out to ${destIata}, back from ${retOrigIata})`;
+          ? `מסלול משולב (הלוך ל-${destCityLbl}, חזור מ-${retOrigCityLbl})`
+          : `Open-jaw route (out to ${destCityLbl}, back from ${retOrigCityLbl})`;
       }
     }
     return formatStrategyLabel(strategyCode, it, dirInfo);
@@ -2390,6 +2970,7 @@
           minInput.value = String(Math.min(targetMin, Math.max(1, effMax)));
         }
       }
+      syncDurationPresetsUi();
       syncSearchFiltersSummary();
       return;
     }
@@ -2410,6 +2991,7 @@
         minInput.value = String(daysNum);
       }
     }
+    syncDurationPresetsUi();
     syncSearchFiltersSummary();
   }
 
@@ -2434,20 +3016,6 @@
     }
     const found = (cat.catalog_items || []).find((it) => it.holiday_code === norm);
     return found || null;
-  }
-
-  function syncBestYearQuickButton() {
-    const btn = document.getElementById('btn-best-year-quick');
-    if (!btn) return;
-    const isWp = isWorkplaceModeProfile(state.profile);
-    const isHolidayMode = state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT';
-    const show = isWp && isHolidayMode;
-    btn.hidden = !show;
-    btn.style.display = show ? 'inline-flex' : 'none';
-    const selectEl = document.getElementById('select-direct-holiday');
-    const isActive = Boolean(show && selectEl && selectEl.value === 'BEST_YEAR_MAXIMIZER');
-    btn.classList.toggle('active', isActive);
-    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
   }
 
   function renderWorkplaceHolidayBrief() {
@@ -2528,8 +3096,7 @@
     const clearBtn = document.getElementById('btn-clear-workdays-budget');
     const inputEl = document.getElementById('input-max-workdays-off');
     const isWp = isWorkplaceModeProfile(state.profile);
-    const isHolidayMode = state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT';
-    const show = isWp && isHolidayMode;
+    const show = isWp;
 
     if (budgetWrap) {
       budgetWrap.hidden = !show;
@@ -2579,7 +3146,6 @@
       const inputEl = document.getElementById('input-max-workdays-off');
       if (inputEl) inputEl.value = '';
     }
-    syncBestYearQuickButton();
     renderWorkplaceHolidayBrief();
     syncWorkdaysBudgetUi();
   }
@@ -2592,10 +3158,15 @@
     const prevVal = selectEl.value;
     const isHe = state.locale === 'he';
     const fallbackCalMode = isWorkplaceModeProfile(state.profile) ? 'WORKPLACE' : 'MOE';
+    const bestLabelHe = '✨ החופשה הכי משתלמת בשנה הקרובה';
+    const bestLabelEn = '✨ Best Value Vacation This Year';
 
     if (fallbackCalMode === 'WORKPLACE') {
       const catalog = getActiveWorkplaceCatalog();
-      const bestOpt = catalog.best_year_option;
+      const rawBestOpt = catalog.best_year_option;
+      const bestOpt = rawBestOpt
+        ? { ...rawBestOpt, label_he: bestLabelHe, label_en: bestLabelEn, name_he: bestLabelHe, name_en: bestLabelEn }
+        : null;
       const groups = Array.isArray(catalog.holiday_groups) ? catalog.holiday_groups : [];
       const indGroup = groups.find((g) => g.group_id === 'INDIVIDUAL_HOLIDAYS') || { items: [] };
       const megaGroup = groups.find((g) => g.group_id === 'MEGA_BRIDGES') || { items: [] };
@@ -2648,9 +3219,7 @@
       ) {
         applyHolidayDurationDefault(chosen, { forceBoth: Boolean(options.forceBoth) });
       }
-      syncBestYearQuickButton();
       renderWorkplaceHolidayBrief();
-      updateActiveModeBadge();
       return;
     }
 
@@ -2658,29 +3227,34 @@
 
     const hasPrev =
       Boolean(options.preserveSelection) &&
-      holidaysList.some((h) => h.holiday_code === prevVal);
+      (prevVal === 'BEST_YEAR_MAXIMIZER' || holidaysList.some((h) => h.holiday_code === prevVal));
     const activeCode = hasPrev ? prevVal : holidaysList[0].holiday_code;
 
-    selectEl.innerHTML = holidaysList
-      .map((h) => {
-        const selAttr = h.holiday_code === activeCode ? ' selected' : '';
-        const text = isHe ? h.label_he : h.label_en;
-        const recDays = h.recommended_trip_days !== undefined && h.recommended_trip_days !== null
-          ? h.recommended_trip_days
-          : h.holiday_days;
-        const calMode = h.calendar_mode || fallbackCalMode;
-        const wpCostAttr = h.recommended_workdays_cost !== undefined && h.recommended_workdays_cost !== null
-          ? String(h.recommended_workdays_cost)
-          : '';
-        const wpSavedAttr = h.recommended_workdays_saved !== undefined && h.recommended_workdays_saved !== null
-          ? String(h.recommended_workdays_saved)
-          : '';
-        const wpRatioAttr = h.recommended_efficiency_ratio !== undefined && h.recommended_efficiency_ratio !== null
-          ? String(h.recommended_efficiency_ratio)
-          : '';
-        return `<option value="${escapeHtml(h.holiday_code)}"${selAttr} data-year="${escapeHtml(h.target_year)}" data-days="${escapeHtml(h.holiday_days)}" data-rec-days="${escapeHtml(recDays)}" data-workdays-cost="${escapeHtml(wpCostAttr)}" data-workdays-saved="${escapeHtml(wpSavedAttr)}" data-efficiency-ratio="${escapeHtml(wpRatioAttr)}" data-calendar-mode="${escapeHtml(calMode)}" data-start="${escapeHtml(h.start_date)}" data-end="${escapeHtml(h.end_date)}" data-he="${escapeHtml(h.label_he)}" data-en="${escapeHtml(h.label_en)}">${escapeHtml(text)}</option>`;
-      })
-      .join('');
+    const bestFamSelAttr = activeCode === 'BEST_YEAR_MAXIMIZER' ? ' selected' : '';
+    const bestFamOptionHtml = `<option value="BEST_YEAR_MAXIMIZER"${bestFamSelAttr} data-holiday-group="best_year" data-days="7" data-rec-days="7" data-calendar-mode="${escapeHtml(fallbackCalMode)}" data-he="${escapeHtml(bestLabelHe)}" data-en="${escapeHtml(bestLabelEn)}">${escapeHtml(isHe ? bestLabelHe : bestLabelEn)}</option>`;
+
+    selectEl.innerHTML =
+      bestFamOptionHtml +
+      holidaysList
+        .map((h) => {
+          const selAttr = h.holiday_code === activeCode ? ' selected' : '';
+          const text = isHe ? h.label_he : h.label_en;
+          const recDays = h.recommended_trip_days !== undefined && h.recommended_trip_days !== null
+            ? h.recommended_trip_days
+            : h.holiday_days;
+          const calMode = h.calendar_mode || fallbackCalMode;
+          const wpCostAttr = h.recommended_workdays_cost !== undefined && h.recommended_workdays_cost !== null
+            ? String(h.recommended_workdays_cost)
+            : '';
+          const wpSavedAttr = h.recommended_workdays_saved !== undefined && h.recommended_workdays_saved !== null
+            ? String(h.recommended_workdays_saved)
+            : '';
+          const wpRatioAttr = h.recommended_efficiency_ratio !== undefined && h.recommended_efficiency_ratio !== null
+            ? String(h.recommended_efficiency_ratio)
+            : '';
+          return `<option value="${escapeHtml(h.holiday_code)}"${selAttr} data-year="${escapeHtml(h.target_year)}" data-days="${escapeHtml(h.holiday_days)}" data-rec-days="${escapeHtml(recDays)}" data-workdays-cost="${escapeHtml(wpCostAttr)}" data-workdays-saved="${escapeHtml(wpSavedAttr)}" data-efficiency-ratio="${escapeHtml(wpRatioAttr)}" data-calendar-mode="${escapeHtml(calMode)}" data-start="${escapeHtml(h.start_date)}" data-end="${escapeHtml(h.end_date)}" data-he="${escapeHtml(h.label_he)}" data-en="${escapeHtml(h.label_en)}">${escapeHtml(text)}</option>`;
+        })
+        .join('');
 
     selectEl.value = activeCode;
     state.activeHolidayGroup = null;
@@ -2721,9 +3295,18 @@
       const aNum = `<span class="num">${escapeHtml(adults)}</span>`;
       const kNum = `<span class="num">${escapeHtml(kids)}</span>`;
       const pNum = `<span class="num">${escapeHtml(matmidTotal.toLocaleString())}</span>`;
-      summaryText.innerHTML = isHe
-        ? `${partyIcon} ${aNum} מבוגרים · ${kNum} ילדים · 💳 ${pNum} מתמיד`
-        : `${partyIcon} ${aNum} Adults · ${kNum} Kids · 💳 ${pNum} Matmid`;
+      const parts = [
+        isHe
+          ? `${partyIcon} ${aNum} ${adults === 1 ? 'מבוגר' : 'מבוגרים'}`
+          : `${partyIcon} ${aNum} ${adults === 1 ? 'Adult' : 'Adults'}`
+      ];
+      if (kids > 0) {
+        parts.push(isHe ? `${kNum} ${kids === 1 ? 'ילד' : 'ילדים'}` : `${kNum} ${kids === 1 ? 'Child' : 'Children'}`);
+      }
+      if (matmidTotal > 0) {
+        parts.push(isHe ? `💳 ${pNum} מתמיד` : `💳 ${pNum} Matmid`);
+      }
+      summaryText.innerHTML = parts.join(' · ');
     }
   }
 
@@ -2857,12 +3440,14 @@
   function renderInventoryFreshnessBanner() {
     const el = document.getElementById('inventory-freshness-banner');
     if (!el) return;
-    if (state.isInventoryStale === null && !state.inventoryLastSyncedAt) {
+    const hasRenderableProposals = getRenderableBonusProposals(state.proposals).length > 0;
+    if (state.isInventoryStale === null && !state.inventoryLastSyncedAt && !hasRenderableProposals) {
       el.hidden = true;
       el.style.display = 'none';
       return;
     }
 
+    const wasOpen = Boolean(el.querySelector('details.results-info-disclosure[open]'));
     const isHe = state.locale === 'he';
     const isStale = state.isInventoryStale === true;
     const syncedIso = state.inventoryLastSyncedAt ? String(state.inventoryLastSyncedAt) : '';
@@ -2885,37 +3470,47 @@
       el.setAttribute('role', 'status');
     }
 
-    if (isStale) {
-      const staleTitle = isHe ? '⚠️ נתוני המאגר ישנים' : '⚠️ Flight inventory is outdated';
-      const syncedMeta = localTimeStr
-        ? (isHe
-            ? `עודכן לאחרונה: <span class="freshness-ts num" dir="ltr">${escapeHtml(localTimeStr)}</span>${ageStr ? ` <span class="freshness-age">(${escapeHtml(ageStr)})</span>` : ''}`
-            : `Last updated: <span class="freshness-ts num" dir="ltr">${escapeHtml(localTimeStr)}</span>${ageStr ? ` <span class="freshness-age">(${escapeHtml(ageStr)})</span>` : ''}`)
-        : (isHe ? 'טרם בוצע סנכרון פעיל למאגר' : 'No active inventory sync recorded');
-      const staleHint = isHe
-        ? 'זמינות מושבי הבונוס עשויה להיות שונה באתר אל על.'
-        : 'Live award seat availability may differ on EL AL.';
-      el.innerHTML = `
-        <div class="freshness-primary">
-          <span class="freshness-dot" aria-hidden="true"></span>
-          <span class="freshness-badge-stale">${escapeHtml(staleTitle)}</span>
-          <span class="freshness-meta">${syncedMeta}</span>
+    const headlineText = isHe
+      ? 'נתוני הבונוס של אל על מתעדכנים פעם ביום'
+      : 'EL AL bonus data updates once daily';
+    const howItWorksText = isHe ? 'איך זה עובד?' : 'How it works?';
+    const staleInlineCue = isHe ? 'נתוני המאגר ישנים' : 'Inventory outdated';
+    const staleHint = isHe
+      ? 'זמינות מושבי הבונוס עשויה להיות שונה באתר אל על.'
+      : 'Live award seat availability may differ on EL AL.';
+    const syncedMetaHtml = localTimeStr
+      ? (isHe
+          ? `עודכן לאחרונה: <span class="freshness-ts num" dir="ltr">${escapeHtml(localTimeStr)}</span>${ageStr ? ` <span class="freshness-age">(${escapeHtml(ageStr)})</span>` : ''}`
+          : `Last updated: <span class="freshness-ts num" dir="ltr">${escapeHtml(localTimeStr)}</span>${ageStr ? ` <span class="freshness-age">(${escapeHtml(ageStr)})</span>` : ''}`)
+      : (isStale
+          ? (isHe ? 'טרם בוצע סנכרון פעיל למאגר' : 'No active inventory sync recorded')
+          : (isHe ? 'מאגר מושבי הבונוס עודכן לאחרונה.' : 'Bonus seat inventory was recently updated.'));
+    const twoPlusExplainHtml = isHe
+      ? 'הסימון <span dir="ltr">«2+»</span> מציין שלפחות 2 מושבי בונוס הופיעו במחשבון אל על (הזמינות החיה במנוע ההזמנות, במיוחד בסאן דור, עלולה להיות נמוכה יותר). הזמינות והנקודות הסופיות נקבעות באתר אל על בעת ההזמנה.'
+      : '“<span dir="ltr">2+</span>” means at least 2 bonus seats appeared in EL AL’s calculator (live booking availability, especially on Sun d’Or, may be lower). Final availability and points are confirmed on EL AL when booking.';
+    const nonAffilText = isHe
+      ? 'אתר breezyflights הוא כלי תכנון עצמאי ואינו שייך לאל על.'
+      : 'breezyflights is an independent planning tool and is not affiliated with EL AL.';
+
+    el.innerHTML = `
+      <details class="results-info-disclosure"${wasOpen ? ' open' : ''}>
+        <summary class="results-info-summary">
+          <span class="freshness-info-summary">
+            <span class="results-info-icon" aria-hidden="true">${isStale ? '⚠️' : 'ℹ️'}</span>
+            ${isStale ? `<span class="freshness-badge-stale">${escapeHtml(staleInlineCue)}</span><span class="results-info-sep" aria-hidden="true">·</span>` : ''}
+            <span class="results-info-headline">${escapeHtml(headlineText)}</span>
+            <span class="results-info-sep" aria-hidden="true">·</span>
+            <strong class="results-info-cta">${escapeHtml(howItWorksText)}</strong>
+          </span>
+          <span class="freshness-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <div class="freshness-info-body">
+          <p class="results-info-sync-line">${syncedMetaHtml}${isStale ? ` — ${escapeHtml(staleHint)}` : ''}</p>
+          <p class="results-info-twoplus">${twoPlusExplainHtml}</p>
+          <p class="results-info-disclaimer">${escapeHtml(nonAffilText)}</p>
         </div>
-        <span class="freshness-stale-note">${escapeHtml(staleHint)}</span>
-      `;
-    } else {
-      const freshLabel = isHe ? 'עודכן לאחרונה:' : 'Last updated:';
-      const timeHtml = localTimeStr
-        ? `<span class="freshness-ts num" dir="ltr">${escapeHtml(localTimeStr)}</span>${ageStr ? ` <span class="freshness-age">(${escapeHtml(ageStr)})</span>` : ''}`
-        : (isHe ? 'עודכן לאחרונה' : 'Recently updated');
-      el.innerHTML = `
-        <div class="freshness-primary">
-          <span class="freshness-dot" aria-hidden="true"></span>
-          <span class="freshness-label">${escapeHtml(freshLabel)}</span>
-          ${timeHtml}
-        </div>
-      `;
-    }
+      </details>
+    `;
   }
 
   const ADMIN_MONTH_SHORT_HE = [
@@ -3423,6 +4018,9 @@
     renderProfileSaveError();
     renderAdminBonusSync();
     syncApplyProfileButtonLabel();
+    if (state.isTuesdayDealOpen) {
+      renderTuesdayDealModalContent();
+    }
   }
 
   function syncApplyProfileButtonLabel() {
@@ -3452,10 +4050,28 @@
     renderAuthControls();
     const isHe = state.locale === 'he';
     syncHouseholdMatmidBalance(false);
+    const adultsCount = Math.max(1, Math.min(6, Number(state.profile.adults_count || 2)));
+    const kidsCount = Array.isArray(state.profile.children) ? state.profile.children.length : 0;
     const adultsInput = document.getElementById('prof-adults-count');
     const matmidInput = document.getElementById('prof-matmid-points');
-    if (adultsInput) adultsInput.value = state.profile.adults_count;
+    if (adultsInput) adultsInput.value = adultsCount;
     if (matmidInput) matmidInput.value = state.profile.matmid_points_balance;
+    const adultsDisplay = document.getElementById('prof-adults-display');
+    if (adultsDisplay) adultsDisplay.textContent = String(adultsCount);
+    const childrenDisplay = document.getElementById('prof-children-display');
+    if (childrenDisplay) childrenDisplay.textContent = String(kidsCount);
+    const btnAdultsMinus = document.querySelector('.btn-stepper-adults-minus');
+    const btnAdultsPlus = document.querySelector('.btn-stepper-adults-plus');
+    const btnKidsMinus = document.querySelector('.btn-stepper-children-minus');
+    const btnKidsPlus = document.querySelector('.btn-stepper-children-plus');
+    if (btnAdultsMinus) btnAdultsMinus.disabled = adultsCount <= 1;
+    if (btnAdultsPlus) btnAdultsPlus.disabled = adultsCount >= 6;
+    if (btnKidsMinus) btnKidsMinus.disabled = kidsCount <= 0;
+    if (btnKidsPlus) btnKidsPlus.disabled = kidsCount >= 6;
+    const matmidDetails = document.getElementById('profile-matmid-details');
+    if (matmidDetails && Number(state.profile.matmid_points_balance || 0) > 0) {
+      matmidDetails.open = true;
+    }
     syncHouseholdDisplaySummary();
 
     const childrenContainer = document.getElementById('children-list-container');
@@ -3463,8 +4079,8 @@
       const isOptionalMode = state.dateSelectionMode === 'SPECIFIC_DATES';
       if (!state.profile.children || state.profile.children.length === 0) {
         const emptyHint = isHe
-          ? 'ללא ילדים — פועל אוטומטית מצב חגי המשק ומיקסום אורך הטיול ביחס לימי חופש מהעבודה. לחצו "+ ילד/ה" למעבר לתכנון לפי גילאי ילדים.'
-          : '0 children — automatically optimizing around Israeli workplace holidays & workday efficiency. Click "+ Add Child" to switch to family planning.';
+          ? 'ללא ילדים — נתאים את החופשות לחגי המשק ולימי חופש מהעבודה. לחצו + למעלה כדי להוסיף ילדים ולתכנן לפי גילאי הילדים.'
+          : 'No children added — optimizing around public holidays and workdays off. Tap + above to add children and switch to family planning.';
         childrenContainer.innerHTML = `<p class="children-empty-hint">${escapeHtml(emptyHint)}</p>`;
         return;
       }
@@ -3578,6 +4194,7 @@
 
       if (!groupedMap.has(groupKey)) {
         groupedMap.set(groupKey, {
+          holiday_code: w.holiday_code || '',
           holiday_name_he: w.holiday_name_he,
           holiday_name_en: w.holiday_name_en || w.holiday_name_he,
           start_date: w.start_date,
@@ -3616,6 +4233,7 @@
         const lblResume = isHe ? 'חזרה ללימודים' : 'Resumes';
         const lblDays = isHe ? 'ימים' : 'Days';
         const lblCamp = isHe ? 'קייטנת ניצנים' : 'Nitzanim';
+        const searchBtnTxt = isHe ? 'חפש טיסות בחג זה' : 'Search flights for this holiday';
         return `
           <tr>
             <td class="sticky-col" data-label="${escapeHtml(lblHoliday)}">${escapeHtml(holidayTitle)}</td>
@@ -3625,6 +4243,15 @@
             <td dir="ltr" data-label="${escapeHtml(lblResume)}">${escapeHtml(g.resume_date)}</td>
             <td class="cal-cell-days" dir="ltr" data-label="${escapeHtml(lblDays)}">${escapeHtml(daysCount)}</td>
             <td class="cal-cell-camp" data-label="${escapeHtml(lblCamp)}">${nitzBadge}</td>
+            <td class="cal-cell-action" data-label="">
+              <button
+                type="button"
+                class="btn-holiday-direct-search"
+                data-search-holiday-code="${escapeHtml(g.holiday_code || '')}"
+                data-search-start="${escapeHtml(g.start_date || '')}"
+                data-search-end="${escapeHtml(g.end_date || '')}"
+              >${escapeHtml(searchBtnTxt)}</button>
+            </td>
           </tr>
         `;
       })
@@ -3667,12 +4294,22 @@
         const calDays =
           r.calendar_days || Math.max(1, diffDaysIso(startStr, endStr) + 1);
         const titleTxt = isHe ? (r.name_he || r.holiday_code) : (r.name_en || r.name_he || r.holiday_code);
+        const searchBtnTxt = isHe ? 'חפש טיסות בחג זה' : 'Search flights for this holiday';
         return `
           <tr data-workday-rate="${rateStr}" data-holiday-code="${escapeHtml(r.holiday_code || '')}">
             <td class="work-col-title" data-label="${escapeHtml(lblHoliday)}">${escapeHtml(titleTxt)}</td>
             <td dir="ltr" data-label="${escapeHtml(lblDates)}">${datesHtml}</td>
             <td dir="ltr" data-label="${escapeHtml(lblDays)}"><span class="work-cell-val">${escapeHtml(calDays)}</span></td>
             <td data-label="${escapeHtml(lblCost)}"><span class="${badgeCls}">${escapeHtml(badgeTxt)}</span></td>
+            <td class="cal-cell-action" data-label="">
+              <button
+                type="button"
+                class="btn-holiday-direct-search"
+                data-search-holiday-code="${escapeHtml(r.holiday_code || '')}"
+                data-search-start="${escapeHtml(startStr)}"
+                data-search-end="${escapeHtml(endStr)}"
+              >${escapeHtml(searchBtnTxt)}</button>
+            </td>
           </tr>
         `;
       })
@@ -4054,9 +4691,7 @@
     const depIso = String(it.departure_date || '');
     const retIso = String(it.return_date || '');
     const nightsNum = Math.max(1, Number(it.trip_nights || 1));
-    const nightsText = isHe
-      ? (nightsNum === 1 ? 'לילה 1' : `${nightsNum} לילות`)
-      : (nightsNum === 1 ? '1 night' : `${nightsNum} nights`);
+    const nightsText = formatNightsLabel(nightsNum, isHe);
     const cabinText = formatHandoffCabinLabel(it.primary_cabin, isHe);
 
     const routeDisplay = isOpenJaw
@@ -4265,6 +4900,13 @@
     if (state.isAuthPopoverOpen) {
       setAuthPopoverOpen(false, { restoreFocus: false });
     }
+    setDesktopMenuOpen(false);
+    if (state.isMobileMoreOpen) {
+      setMobileMoreOpen(false);
+    }
+    if (state.isSearchFiltersOpen) {
+      setSearchFiltersOpen(false);
+    }
     if (state.isDestPickerOpen) {
       setDestPickerOpen(false);
     }
@@ -4272,6 +4914,7 @@
       window.FVP_M6.closeOverlay();
     }
     clearOpenKpiTooltips();
+    closeAllCardMoreMenus(null);
 
     const wasOpen = Boolean(state.isBookingHandoffOpen);
     const pageScrollbarPx =
@@ -4558,7 +5201,7 @@
 
   function buildWhatsAppCaption(plan, personalNote, isHe) {
     const note = String(personalNote || '').trim();
-    const nightsLbl = isHe ? `${plan.trip_nights} לילות` : `${plan.trip_nights} nights`;
+    const nightsLbl = formatNightsLabel(plan.trip_nights, isHe);
     const parts = [];
     if (isHe) {
       parts.push(`✈️ תוכנית חופשה ב${plan.destination_name} (${plan.origin_iata} ⇄ ${plan.destination_iata}) · ${plan.departure_date}–${plan.return_date} (${nightsLbl})`);
@@ -4868,7 +5511,7 @@
     ctx.fillText(routeHeadline, startX, y + 70);
 
     // Date & nights pill inside header
-    const nightsLbl = isHe ? `${plan.trip_nights} לילות` : `${plan.trip_nights} nights`;
+    const nightsLbl = formatNightsLabel(plan.trip_nights, isHe);
     const datePillText = `📅  ${plan.departure_date} → ${plan.return_date}  ·  ${nightsLbl}`;
     ctx.font = `700 20px ${fontFamily}`;
     const dpW = Math.min(innerW, ctx.measureText(datePillText).width + 38);
@@ -5306,7 +5949,7 @@
       <div class="share-plan-summary-card">
         <div class="share-plan-summary-head">
           <span class="share-plan-dest-title">${escapeHtml(plan.destination_name)} · <span dir="ltr">${escapeHtml(plan.origin_iata)} ⇄ ${escapeHtml(plan.destination_iata)}</span></span>
-          <span class="share-plan-dates-pill"><span dir="ltr">${escapeHtml(plan.departure_date)} → ${escapeHtml(plan.return_date)}</span> · ${escapeHtml(plan.trip_nights)} ${isHe ? 'לילות' : 'nights'}</span>
+          <span class="share-plan-dates-pill"><span dir="ltr">${escapeHtml(plan.departure_date)} → ${escapeHtml(plan.return_date)}</span> · ${escapeHtml(formatNightsLabel(plan.trip_nights, isHe))}</span>
         </div>
         <div class="share-plan-summary-meta">
           ${summaryChips.map((chip) => `<span class="share-plan-meta-chip">${escapeHtml(chip)}</span>`).join('')}
@@ -5449,6 +6092,13 @@
     if (state.isAuthPopoverOpen) {
       setAuthPopoverOpen(false, { restoreFocus: false });
     }
+    setDesktopMenuOpen(false);
+    if (state.isMobileMoreOpen) {
+      setMobileMoreOpen(false);
+    }
+    if (state.isSearchFiltersOpen) {
+      setSearchFiltersOpen(false);
+    }
     if (state.isDestPickerOpen) {
       setDestPickerOpen(false);
     }
@@ -5456,6 +6106,7 @@
       window.FVP_M6.closeOverlay();
     }
     clearOpenKpiTooltips();
+    closeAllCardMoreMenus(null);
 
     const wasOpen = Boolean(state.isSharePlanOpen);
     const pageScrollbarPx =
@@ -5625,6 +6276,31 @@
     return `${String(p.d).padStart(2, '0')}.${String(p.m).padStart(2, '0')}.${String(p.y).slice(-2)}`;
   }
 
+  const FULL_MONTHS_HE_WITH_BET = [
+    'בינואר', 'בפברואר', 'במרץ', 'באפריל', 'במאי', 'ביוני',
+    'ביולי', 'באוגוסט', 'בספטמבר', 'באוקטובר', 'בנובמבר', 'בדצמבר'
+  ];
+
+  function formatTuesdayPeriodRange(startIso, endIso, isHe) {
+    const s = parseIsoParts(String(startIso || '').slice(0, 10));
+    const e = parseIsoParts(String(endIso || '').slice(0, 10));
+    if (!s || !e) return '';
+    if (isHe) {
+      const sMon = FULL_MONTHS_HE_WITH_BET[(s.m - 1) % 12] || '';
+      const eMon = FULL_MONTHS_HE_WITH_BET[(e.m - 1) % 12] || '';
+      if (s.y === e.y) {
+        return `${s.d} ${sMon} – ${e.d} ${eMon} ${e.y}`;
+      }
+      return `${s.d} ${sMon} ${s.y} – ${e.d} ${eMon} ${e.y}`;
+    }
+    const sMonEn = SHORT_MONTHS_EN[(s.m - 1) % 12] || '';
+    const eMonEn = SHORT_MONTHS_EN[(e.m - 1) % 12] || '';
+    if (s.y === e.y) {
+      return `${sMonEn} ${s.d} – ${eMonEn} ${e.d}, ${e.y}`;
+    }
+    return `${sMonEn} ${s.d}, ${s.y} – ${eMonEn} ${e.d}, ${e.y}`;
+  }
+
   function computeClientIsraelClockContext(overrideRaw) {
     const raw = overrideRaw ? String(overrideRaw).trim() : '';
     let israelDate = '';
@@ -5785,25 +6461,26 @@
     if (stampValEl) stampValEl.textContent = `${discountPct}%`;
     if (stampDayEl) stampDayEl.textContent = isHe ? 'שלישי' : 'TUE';
 
+    const uniq = new Set();
+    deal.periods.forEach((p) => {
+      (p.economy_destinations || []).forEach((d) => {
+        uniq.add((d && (d.search_code || d.city_he)) || '');
+      });
+    });
+    uniq.delete('');
+
     if (headlineEl) {
       headlineEl.textContent = isHe
-        ? 'היום יום שלישי — בדקו את היעדים שמשתתפים במבצע ובאילו תאריכים'
-        : "It's Tuesday — Check participating 50% off destinations & departure dates";
+        ? `היום יום שלישי! ${discountPct}% הנחה בנקודות על ${uniq.size} יעדים`
+        : `It's Tuesday! ${discountPct}% off points on ${uniq.size} destinations`;
     }
     if (subcopyEl) {
-      const uniq = new Set();
-      deal.periods.forEach((p) => {
-        (p.economy_destinations || []).forEach((d) => {
-          uniq.add((d && (d.search_code || d.city_he)) || '');
-        });
-      });
-      uniq.delete('');
       subcopyEl.textContent = isHe
-        ? `${discountPct}% הנחה על הנקודות · ${deal.periods.length} תקופות המראה · ${uniq.size} יעדי תיירים זמינים למילוי מהיר`
-        : `${discountPct}% off points · ${deal.periods.length} departure periods · ${uniq.size} Economy destinations ready for quick-fill`;
+        ? 'מחלקת תיירים · לחיצה על יעד מציגה מיד את טיסות המבצע הפנויות'
+        : 'Economy class · Click any destination to search deal flights immediately';
     }
     if (cueEl) {
-      cueEl.textContent = isHe ? 'צפה במבצע ◂' : 'View Deal ▸';
+      cueEl.textContent = isHe ? 'ליעדי המבצע ◂' : 'View Deal ▸';
     }
   }
 
@@ -5855,6 +6532,7 @@
     if (!bodyEl) return;
 
     const isHe = state.locale === 'he';
+    const isAdmin = Boolean(state.auth && state.auth.authenticated && state.auth.isAdmin);
     const info = getEffectiveTuesdayStatus();
     const deal = info && info.is_tuesday && info.deal ? info.deal : null;
     const dealUrl = (info && info.deal_url) || DEFAULT_TUESDAY_DEAL_URL;
@@ -5863,7 +6541,7 @@
 
     if (eyebrowEl) {
       eyebrowEl.textContent = isHe
-        ? `${discountPct}% הנחה על הנקודות · מחלקת תיירים`
+        ? `${discountPct}% הנחה בנקודות · מחלקת תיירים`
         : `${discountPct}% Off Points · Economy Class`;
     }
     if (titleEl) {
@@ -5874,8 +6552,8 @@
     if (metaEl) {
       if (deal) {
         metaEl.textContent = isHe
-          ? `תקף לרכישה היום ${todayFmt} · מחלקת תיירים בלבד`
-          : `Valid for purchase today ${todayFmt} · Economy class only`;
+          ? `תקף לרכישה היום ${todayFmt}`
+          : `Valid for purchase today ${todayFmt}`;
       } else {
         metaEl.textContent = isHe
           ? `יום שלישי ${todayFmt} (שעון ישראל)`
@@ -5891,21 +6569,23 @@
     if (deal && Array.isArray(deal.periods) && deal.periods.length > 0) {
       const validCodes = getAvailableSearchSelectCodes();
       const hintTxt = isHe
-        ? 'בחרו יעד מתוך תקופת המראה כדי למלא אוטומטית את היעד והתאריכים בטופס החיפוש — ללא הרצת חיפוש אוטומטית.'
-        : 'Choose any Economy destination below to pre-fill the search form (destination & dates only, without auto-searching).';
+        ? 'לחצו על כל יעד כדי לראות מיד את טיסות הבונוס הזמינות בתאריכי המבצע'
+        : 'Click any destination below to immediately search available bonus flights for the deal dates';
 
       const periodsHtml = deal.periods
         .map((period) => {
           const pStart = String(period.start_date || '').slice(0, 10);
           const pEnd = String(period.end_date || '').slice(0, 10);
           const pLabel =
-            period.label || `${formatIsoToDdMmYy(pStart)}-${formatIsoToDdMmYy(pEnd)}`;
+            formatTuesdayPeriodRange(pStart, pEnd, isHe) ||
+            period.label ||
+            `${formatIsoToDdMmYy(pStart)}-${formatIsoToDdMmYy(pEnd)}`;
           const dests = Array.isArray(period.economy_destinations)
             ? period.economy_destinations
             : [];
           const countTxt = isHe
-            ? `תיירים · ${dests.length} יעדים`
-            : `Economy · ${dests.length} destinations`;
+            ? `${dests.length} יעדים`
+            : `${dests.length} destinations`;
 
           const chipsHtml = dests
             .map((d) => {
@@ -5918,8 +6598,8 @@
 
               if (isMatched) {
                 const ariaLbl = isHe
-                  ? `מילוי טופס החיפוש עבור ${cityDisplay} בתקופה ${pLabel}`
-                  : `Fill search form for ${cityDisplay} during ${pLabel}`;
+                  ? `חיפוש טיסות מבצע אל ${cityDisplay} בתקופה ${pLabel}`
+                  : `Search deal flights to ${cityDisplay} during ${pLabel}`;
                 return `
                   <button
                     type="button"
@@ -5932,8 +6612,6 @@
                   >
                     <span aria-hidden="true">${icon}</span>
                     <span>${escapeHtml(cityDisplay)}</span>
-                    <span class="tuesday-dest-code" dir="ltr">${escapeHtml(code)}</span>
-                    <span class="tuesday-dest-action" aria-hidden="true">↵</span>
                   </button>
                 `;
               }
@@ -5954,7 +6632,7 @@
               <div class="tuesday-period-header">
                 <div class="tuesday-period-range-wrap">
                   <span class="tuesday-period-eyebrow">${escapeHtml(isHe ? 'תקופת המראה' : 'Departure period')}</span>
-                  <span class="tuesday-period-range" dir="ltr">${escapeHtml(pLabel)}</span>
+                  <span class="tuesday-period-range" dir="${isHe ? 'rtl' : 'ltr'}">${escapeHtml(pLabel)}</span>
                 </div>
                 <span class="tuesday-period-count">${escapeHtml(countTxt)}</span>
               </div>
@@ -5968,6 +6646,18 @@
         ? 'עדכון או טעינה מחדש מהדפדפן (הדבקת תוכן עמוד אל על)'
         : 'Update or reload from browser (paste EL AL page text)';
 
+      const adminRefreshBtnHtml = isAdmin
+        ? `<button type="button" class="tuesday-refresh-btn" id="btn-tuesday-refresh">${escapeHtml(refreshTxt)}</button>`
+        : '';
+      const adminPasteDetailsHtml = isAdmin
+        ? `
+          <details class="tuesday-paste-details">
+            <summary>${escapeHtml(updateSummaryTxt)}</summary>
+            ${buildTuesdayPasteFormHtml(isHe)}
+          </details>
+        `
+        : '';
+
       bodyEl.innerHTML = `
         <p class="tuesday-quickfill-hint">${escapeHtml(hintTxt)}</p>
         <div class="tuesday-periods-list">${periodsHtml}</div>
@@ -5978,12 +6668,9 @@
             target="_blank"
             rel="noopener noreferrer"
           >${escapeHtml(openElalTxt)}</a>
-          <button type="button" class="tuesday-refresh-btn" id="btn-tuesday-refresh">${escapeHtml(refreshTxt)}</button>
+          ${adminRefreshBtnHtml}
         </div>
-        <details class="tuesday-paste-details">
-          <summary>${escapeHtml(updateSummaryTxt)}</summary>
-          ${buildTuesdayPasteFormHtml(isHe)}
-        </details>
+        ${adminPasteDetailsHtml}
       `;
       return;
     }
@@ -5999,13 +6686,23 @@
       ? 'ללא התוסף (או במובייל): פתחו את העמוד, העתיקו את הטקסט (Ctrl+A, Ctrl+C) והדביקו בתיבה למטה לטעינה מיידית.'
       : 'Without the extension (or on mobile): open the page, copy its text (Ctrl+A, Ctrl+C), and paste it below to load immediately.';
 
-    bodyEl.innerHTML = `
-      <div class="tuesday-empty-state" id="tuesday-empty-state">
-        <h3 class="tuesday-empty-title">${escapeHtml(emptyTitle)}</h3>
+    const adminEmptyStepsHtml = isAdmin
+      ? `
         <ol class="tuesday-empty-steps">
           <li>${escapeHtml(step1)}</li>
           <li>${escapeHtml(step2)}</li>
         </ol>
+      `
+      : '';
+    const adminEmptyRefreshBtnHtml = isAdmin
+      ? `<button type="button" class="tuesday-refresh-btn" id="btn-tuesday-refresh">${escapeHtml(refreshTxt)}</button>`
+      : '';
+    const adminEmptyPasteHtml = isAdmin ? buildTuesdayPasteFormHtml(isHe) : '';
+
+    bodyEl.innerHTML = `
+      <div class="tuesday-empty-state" id="tuesday-empty-state">
+        <h3 class="tuesday-empty-title">${escapeHtml(emptyTitle)}</h3>
+        ${adminEmptyStepsHtml}
         <div class="tuesday-modal-actions">
           <a
             class="tuesday-link-btn"
@@ -6013,10 +6710,10 @@
             target="_blank"
             rel="noopener noreferrer"
           >${escapeHtml(openElalTxt)}</a>
-          <button type="button" class="tuesday-refresh-btn" id="btn-tuesday-refresh">${escapeHtml(refreshTxt)}</button>
+          ${adminEmptyRefreshBtnHtml}
         </div>
       </div>
-      ${buildTuesdayPasteFormHtml(isHe)}
+      ${adminEmptyPasteHtml}
     `;
   }
 
@@ -6030,11 +6727,15 @@
     if (state.isCalendarVisible) setCalendarVisibility(false, { restoreFocus: false });
     if (state.isProfileSheetOpen) setProfileSheetOpen(false, { restoreFocus: false });
     if (state.isAuthPopoverOpen) setAuthPopoverOpen(false, { restoreFocus: false });
+    setDesktopMenuOpen(false);
+    if (state.isMobileMoreOpen) setMobileMoreOpen(false);
+    if (state.isSearchFiltersOpen) setSearchFiltersOpen(false);
     if (state.isDestPickerOpen) setDestPickerOpen(false);
     if (window.FVP_M6 && typeof window.FVP_M6.closeOverlay === 'function') {
       window.FVP_M6.closeOverlay();
     }
     clearOpenKpiTooltips();
+    closeAllCardMoreMenus(null);
 
     const wasOpen = Boolean(state.isTuesdayDealOpen);
     const pageScrollbarPx =
@@ -6256,53 +6957,87 @@
     }
   }
 
+  function resolveBilingualDestinationCity(code, fallbackLabel) {
+    const cleanFallback = String(fallbackLabel || code || '').trim();
+    const normCode = String(code || '').trim().toUpperCase();
+    const sel = document.getElementById('select-destination');
+    const optEl = sel
+      ? Array.from(sel.options).find(
+          (o) => String(o.value || '').trim().toUpperCase() === normCode
+        )
+      : null;
+    if (!optEl) {
+      return { he: cleanFallback, en: cleanFallback };
+    }
+    const extractCity = (isHe) => {
+      const clean = formatDestOptionCleanLabel(optEl, isHe);
+      return clean.split(',')[0].split('/')[0].trim() || clean || cleanFallback;
+    };
+    return {
+      he: extractCity(true),
+      en: extractCity(false)
+    };
+  }
+
+  function clearTuesdayPrefillNotice() {
+    state.tuesdayPrefillNoticeHe = '';
+    state.tuesdayPrefillNoticeEn = '';
+    const noticeEl = document.getElementById('tuesday-prefilled-notice');
+    if (noticeEl) {
+      noticeEl.textContent = '';
+      noticeEl.setAttribute('hidden', '');
+    }
+  }
+
   function showTuesdayPrefillConfirmation(label, code, depIso, retIso) {
     const isHe = state.locale === 'he';
-    const depFmt = formatIsoToDdMmYyyy(depIso);
-    const retFmt = formatIsoToDdMmYyyy(retIso);
-    const msg = isHe
-      ? `מולאו פרטי החיפוש: ${label} (${code}) · ${depFmt}–${retFmt} — ניתן להתאים פרטים וללחוץ על חיפוש`
-      : `Search form filled: ${label} (${code}) · ${depFmt}–${retFmt} — adjust details and click Search`;
+    const cityNames = resolveBilingualDestinationCity(code, label);
+    const rangeHe = formatTuesdayPeriodRange(depIso, retIso, true) || `${formatIsoToDdMmYyyy(depIso)}–${formatIsoToDdMmYyyy(retIso)}`;
+    const rangeEn = formatTuesdayPeriodRange(depIso, retIso, false) || `${formatIsoToDdMmYyyy(depIso)}–${formatIsoToDdMmYyyy(retIso)}`;
+    const msgHe = `🏷️ מציג טיסות מבצע יום שלישי ל${cityNames.he} · ${rangeHe} (50% הנחה בנקודות)`;
+    const msgEn = `🏷️ Showing Tuesday Deal flights to ${cityNames.en} · ${rangeEn} (50% off points)`;
+    const msg = isHe ? msgHe : msgEn;
 
-    state.tuesdayPrefillNoticeHe = `מולאו פרטי החיפוש: ${label} (${code}) · ${depFmt}–${retFmt} — ניתן להתאים פרטים וללחוץ על חיפוש`;
-    state.tuesdayPrefillNoticeEn = `Search form filled: ${label} (${code}) · ${depFmt}–${retFmt} — adjust details and click Search`;
+    state.tuesdayPrefillNoticeHe = msgHe;
+    state.tuesdayPrefillNoticeEn = msgEn;
 
     if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
-      window.FVP_M6.showToast(msg, 'success');
+      window.FVP_M6.showToast(msg, false);
     }
 
-    const searchZone = document.getElementById('zone-search');
-    if (searchZone) {
+    const targetZone = document.getElementById('zone-results') || document.getElementById('zone-search');
+    if (targetZone) {
       let noticeEl = document.getElementById('tuesday-prefilled-notice');
       if (!noticeEl) {
         noticeEl = document.createElement('div');
         noticeEl.id = 'tuesday-prefilled-notice';
         noticeEl.className = 'tuesday-prefilled-notice';
         noticeEl.setAttribute('role', 'status');
-        const headerEl = searchZone.querySelector('.zone-header');
+      }
+      if (!targetZone.contains(noticeEl)) {
+        const headerEl = targetZone.querySelector('.zone-header');
         if (headerEl && headerEl.parentNode) {
           headerEl.insertAdjacentElement('afterend', noticeEl);
         } else {
-          searchZone.prepend(noticeEl);
+          targetZone.prepend(noticeEl);
         }
       }
       noticeEl.textContent = msg;
       noticeEl.removeAttribute('hidden');
 
-      searchZone.classList.remove('tuesday-prefilled-pulse');
-      // Force reflow to restart pulse cleanly
-      void searchZone.offsetWidth;
-      searchZone.classList.add('tuesday-prefilled-pulse');
+      targetZone.classList.remove('tuesday-prefilled-pulse');
+      void targetZone.offsetWidth;
+      targetZone.classList.add('tuesday-prefilled-pulse');
       if (tuesdayPrefillPulseTimer) clearTimeout(tuesdayPrefillPulseTimer);
       tuesdayPrefillPulseTimer = setTimeout(() => {
-        searchZone.classList.remove('tuesday-prefilled-pulse');
+        targetZone.classList.remove('tuesday-prefilled-pulse');
       }, 1500);
     }
   }
 
   /**
-   * R3 Quick-Fill: fills destination + dates in `#zone-search` ONLY.
-   * Strictly NEVER triggers `#select-destination` `change` and NEVER calls `runVacationSearch()`.
+   * R3 Quick-Search: fills destination + dates in `#zone-search`, switches mobile to results,
+   * displays confirmation banner & toast, and immediately executes `runVacationSearch()`.
    */
   function applyTuesdayDealToSearchForm(params) {
     const p = params || {};
@@ -6337,17 +7072,20 @@
     state.userEditedManualDates = true;
     syncSearchFiltersSummary();
 
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileActiveTab('results');
+    }
+
     const label = String(p.destinationLabel || code).trim();
     showTuesdayPrefillConfirmation(label, code, depIso, retIso);
 
-    const searchZone = document.getElementById('zone-search');
-    if (searchZone && typeof searchZone.scrollIntoView === 'function') {
-      searchZone.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
-    }
-    if (depEl && typeof depEl.focus === 'function') {
-      setTimeout(() => {
-        depEl.focus();
-      }, 80);
+    runVacationSearch({ preserveTuesdayNotice: true });
+
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      const resultsZone = document.getElementById('zone-results');
+      if (resultsZone && typeof resultsZone.scrollIntoView === 'function') {
+        resultsZone.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
+      }
     }
 
     return {
@@ -6542,13 +7280,13 @@
 
   function formatBonusDirectionStatement(coverage, isHe) {
     if (coverage === 'BOTH_DIRECTIONS') {
-      return isHe ? 'בונוס בשני הכיוונים' : 'Bonus seats in both directions';
+      return isHe ? 'בונוס הלוך וחזור' : 'Bonus both ways';
     }
     if (coverage === 'OUTBOUND_ONLY') {
-      return isHe ? 'בונוס בכיוון אחד בלבד — הלוך' : 'Bonus seats one way only — outbound';
+      return isHe ? 'בונוס בכיוון ההלוך בלבד' : 'Bonus outbound only';
     }
     if (coverage === 'INBOUND_ONLY') {
-      return isHe ? 'בונוס בכיוון אחד בלבד — חזור' : 'Bonus seats one way only — return';
+      return isHe ? 'בונוס בכיוון החזור בלבד' : 'Bonus return only';
     }
     return isHe ? 'אין מושבי בונוס בתאריכים האלה' : 'No bonus seats on these dates';
   }
@@ -6557,45 +7295,221 @@
     const hasBonus = Boolean(lane && lane.hasBonus);
     const seatsNum = hasBonus ? Math.max(1, Number(lane.seats || 1)) : 0;
     const twoPlus = Boolean(hasBonus && lane.twoPlus);
+    const dirIcon = directionKey === 'outbound' ? '🛫' : '🛬';
     const eyebrowText =
       directionKey === 'outbound'
         ? (isHe ? 'הלוך' : 'Outbound')
         : (isHe ? 'חזור' : 'Return');
 
-    let seatsInnerHtml = '';
+    let seatsFullHtml = '';
+    let seatsCompactHtml = '';
     if (!hasBonus) {
-      seatsInnerHtml = `<span class="bonus-lane-empty">${isHe ? 'אין בונוס' : 'No bonus seats'}</span>`;
+      seatsFullHtml = `<span class="bonus-lane-empty">${isHe ? 'טיסה רגילה (ללא בונוס)' : 'Regular flight (no bonus)'}</span>`;
+      seatsCompactHtml = `<span class="bonus-lane-empty">${isHe ? 'ללא בונוס' : 'No bonus'}</span>`;
     } else if (twoPlus) {
-      seatsInnerHtml = `<span class="bonus-lane-count" dir="ltr">2+</span> <span class="bonus-lane-unit">${isHe ? 'מושבי בונוס' : 'bonus seats'}</span>`;
+      seatsFullHtml = `<span class="bonus-lane-count" dir="ltr">2+</span> <span class="bonus-lane-unit">${isHe ? 'מושבי בונוס' : 'bonus seats'}</span>`;
+      seatsCompactHtml = `<span class="bonus-lane-count" dir="ltr">2+</span> <span class="bonus-lane-unit">${isHe ? 'בונוס' : 'bonus'}</span>`;
     } else if (seatsNum === 1) {
-      seatsInnerHtml = isHe
+      seatsFullHtml = isHe
         ? `<span class="bonus-lane-unit">מושב בונוס</span> <span class="bonus-lane-count" dir="ltr">1</span>`
         : `<span class="bonus-lane-count" dir="ltr">1</span> <span class="bonus-lane-unit">bonus seat</span>`;
+      seatsCompactHtml = `<span class="bonus-lane-count" dir="ltr">1</span> <span class="bonus-lane-unit">${isHe ? 'בונוס' : 'bonus'}</span>`;
     } else {
-      seatsInnerHtml = `<span class="bonus-lane-count" dir="ltr">${seatsNum}</span> <span class="bonus-lane-unit">${isHe ? 'מושבי בונוס' : 'bonus seats'}</span>`;
-    }
-
-    const fn = leg && leg.flight_number ? String(leg.flight_number).trim() : '';
-    let flightTagHtml = '';
-    if (!hasBonus || !fn || fn === 'LY_CASH') {
-      const commercialLabel = isHe ? 'טיסה מסחרית (אין בונוס)' : 'Commercial flight (no bonus)';
-      flightTagHtml = `<span class="bonus-lane-flight bonus-lane-flight-commercial">${escapeHtml(commercialLabel)}</span>`;
-    } else {
-      const depT = leg.departure_time_local ? String(leg.departure_time_local).slice(0, 5) : '';
-      const arrT = leg.arrival_time_local ? String(leg.arrival_time_local).slice(0, 5) : '';
-      const timeRange = depT && arrT ? `${depT}–${arrT}` : depT;
-      flightTagHtml = timeRange
-        ? `<span class="bonus-lane-flight" dir="ltr"><span class="bonus-flight-num">${escapeHtml(fn)}</span><span class="bonus-flight-sep" aria-hidden="true"> · </span><span class="bonus-flight-times">${escapeHtml(timeRange)}</span></span>`
-        : `<span class="bonus-lane-flight" dir="ltr"><span class="bonus-flight-num">${escapeHtml(fn)}</span></span>`;
+      seatsFullHtml = `<span class="bonus-lane-count" dir="ltr">${seatsNum}</span> <span class="bonus-lane-unit">${isHe ? 'מושבי בונוס' : 'bonus seats'}</span>`;
+      seatsCompactHtml = `<span class="bonus-lane-count" dir="ltr">${seatsNum}</span> <span class="bonus-lane-unit">${isHe ? 'בונוס' : 'bonus'}</span>`;
     }
 
     return `
-      <div class="bonus-lane" data-direction="${directionKey}" data-has-bonus="${hasBonus ? 'true' : 'false'}">
-        <span class="bonus-lane-eyebrow">${escapeHtml(eyebrowText)}</span>
+      <div class="bonus-lane ${hasBonus ? 'bonus-lane-has-bonus' : 'bonus-lane-no-bonus'}" data-direction="${directionKey}" data-has-bonus="${hasBonus ? 'true' : 'false'}">
+        <span class="bonus-lane-eyebrow">
+          <span class="bonus-lane-dir-icon" aria-hidden="true">${dirIcon}</span>
+          <span>${escapeHtml(eyebrowText)}</span>
+        </span>
         <div class="bonus-lane-seats" data-seats="${seatsNum}" data-two-plus="${twoPlus ? 'true' : 'false'}">
-          ${seatsInnerHtml}
+          <span class="bonus-lane-text-full">${seatsFullHtml}</span>
+          <span class="bonus-lane-text-compact">${seatsCompactHtml}</span>
         </div>
-        ${flightTagHtml}
+      </div>
+    `;
+  }
+
+  function pickWeatherShortDescriptor(wm, isHe) {
+    if (!wm) return isHe ? 'נעים' : 'Pleasant';
+    const snowIdx = Number(wm.snow_reliability_index || 0);
+    const highC = Number(wm.avg_day_high_c ?? wm.avg_max_temp_c ?? 0);
+    const rainD = Number(wm.estimated_rain_days_in_trip ?? wm.expected_rain_days_in_trip ?? 0);
+    const sunH = Number(wm.sunshine_hours_per_day || 0);
+    if (snowIdx >= 0.45 || highC <= 3) return isHe ? 'מושלג וקר' : 'Snowy & cold';
+    if (rainD >= 3.0) return isHe ? 'סיכוי לגשם' : 'Rainy spells';
+    if (highC >= 22 && sunH >= 7.0 && rainD <= 1.5) return isHe ? 'שמשי ונעים' : 'Sunny & warm';
+    if (highC <= 15) return isHe ? 'קריר ובהיר' : 'Cool & crisp';
+    return isHe ? 'נעים לטיול' : 'Pleasant';
+  }
+
+  function formatDrawerFlightValueHtml(leg, hasBonus, isHe) {
+    const fn = leg && leg.flight_number ? String(leg.flight_number).trim() : '';
+    if (!hasBonus || !fn || fn === 'LY_CASH') {
+      const fallbackText = !hasBonus
+        ? (isHe ? 'טיסה רגילה של אל על (ללא בונוס)' : 'Regular EL AL flight (no bonus)')
+        : (isHe ? 'טיסת אל על ישירה' : 'Direct EL AL flight');
+      return `<span class="bf-details-val">${escapeHtml(fallbackText)}</span>`;
+    }
+    const depT = leg.departure_time_local ? String(leg.departure_time_local).slice(0, 5) : '';
+    const arrT = leg.arrival_time_local ? String(leg.arrival_time_local).slice(0, 5) : '';
+    const timeRange = depT && arrT ? `${depT}–${arrT}` : depT;
+    const labelStr = timeRange ? `${fn} · ${timeRange}` : fn;
+    return `<span class="bf-details-flight-val" dir="ltr">${escapeHtml(labelStr)}</span>`;
+  }
+
+  function renderDetailsDrawerHtml(params) {
+    const {
+      detailsDrawerId,
+      outLeg,
+      inLeg,
+      dirInfo,
+      wm,
+      climatePres,
+      hasChildrenInSearch,
+      p,
+      cardProfile,
+      schoolMissed,
+      rating,
+      isZeroWorkday,
+      effRatioDisplay,
+      isHe
+    } = params;
+
+    const outFlightHtml = formatDrawerFlightValueHtml(outLeg, Boolean(dirInfo.outbound && dirInfo.outbound.hasBonus), isHe);
+    const inFlightHtml = formatDrawerFlightValueHtml(inLeg, Boolean(dirInfo.inbound && dirInfo.inbound.hasBonus), isHe);
+
+    let weatherDetailHtml = '';
+    if (!wm || (climatePres && climatePres.mode === 'MISSING_DATA')) {
+      weatherDetailHtml = escapeHtml(
+        isHe ? 'אין נתוני אקלים זמינים ליעד זה' : 'Climate data unavailable for this destination'
+      );
+    } else {
+      const highC = Math.round(Number(wm.avg_day_high_c ?? wm.avg_max_temp_c ?? 0));
+      const lowC = Math.round(Number(wm.avg_night_low_c ?? wm.avg_min_temp_c ?? 0));
+      const sunH = Number(wm.sunshine_hours_per_day || 0).toFixed(1);
+      const rainD = Number(wm.estimated_rain_days_in_trip ?? wm.expected_rain_days_in_trip ?? 0).toFixed(1);
+      const hasSea = wm.sea_water_temp_c !== null && wm.sea_water_temp_c !== undefined;
+      const seaC = hasSea ? Math.round(Number(wm.sea_water_temp_c)) : 0;
+      const seaPart = hasSea ? ` · ${seaC}° ${isHe ? 'מי ים' : 'sea'}` : '';
+      const mismatchPart =
+        climatePres && climatePres.mode === 'STYLE_MISMATCH' && climatePres.label
+          ? ` · ${escapeHtml(climatePres.label)}`
+          : '';
+      weatherDetailHtml = `<strong dir="ltr">${highC}° / ${lowC}°C</strong> · ${escapeHtml(sunH)} ${isHe ? 'שעות שמש' : 'sun hrs'} · ${escapeHtml(rainD)} ${isHe ? 'ימי גשם' : 'rain days'}${seaPart}${mismatchPart}`;
+    }
+
+    let schoolRowHtml = '';
+    if (hasChildrenInSearch) {
+      const schoolSummaryText =
+        schoolMissed === 0
+          ? (isHe ? '0 ימי חיסור' : '0 missed days')
+          : isHe
+            ? (schoolMissed === 1 ? 'יום חיסור 1' : `${schoolMissed} ימי חיסור`)
+            : (schoolMissed === 1 ? '1 missed day' : `${schoolMissed} missed days`);
+      const schoolCls = schoolMissed === 0 ? 'bf-details-school-ok' : 'bf-details-school-warn';
+      const hasPerChildImpact =
+        Array.isArray(p && p.per_child_impact) && p.per_child_impact.length > 0;
+      const childrenRows = hasPerChildImpact
+        ? p.per_child_impact
+        : (cardProfile && Array.isArray(cardProfile.children) ? cardProfile.children : []);
+      const perChildHtml = childrenRows
+        .map((c, ci) => {
+          const fwCode = String((c && c.framework_type) || '').trim().toUpperCase();
+          const fwLabel =
+            (isHe ? FRAMEWORK_SHORT_LABELS_HE[fwCode] : FRAMEWORK_SHORT_LABELS_EN[fwCode]) ||
+            fwCode;
+          const baseName = isHe ? `ילד/ה ${ci + 1}` : `Child ${ci + 1}`;
+          const childTitle = fwLabel ? `${baseName} · ${fwLabel}` : baseName;
+          if (!hasPerChildImpact) {
+            return `
+            <div class="bf-details-child-row">
+              <span>${escapeHtml(childTitle)}</span>
+            </div>`;
+          }
+          const cMissed = Number((c && c.bridge_school_days_missed) || 0);
+          const cNitz = Number((c && c.nitzanim_days_overlapped) || 0);
+          const childNote =
+            cMissed === 0
+              ? (cNitz > 0
+                  ? (isHe ? 'חופשה + ניצנים' : 'Break + Nitzanim')
+                  : (isHe ? 'חופשה מלאה' : 'Full school break'))
+              : isHe
+                ? (cMissed === 1 ? 'יום חיסור 1' : `${cMissed} ימי חיסור`)
+                : (cMissed === 1 ? '1 missed day' : `${cMissed} missed days`);
+          return `
+            <div class="bf-details-child-row">
+              <span>${escapeHtml(childTitle)}</span>
+              <span>${escapeHtml(childNote)}</span>
+            </div>`;
+        })
+        .join('');
+      schoolRowHtml = `
+        <div class="bf-details-row bf-details-school">
+          <div class="bf-details-line">
+            <span class="bf-details-label">🏫 ${isHe ? 'חופשת בית ספר' : 'School break'}</span>
+            <span class="${schoolCls}">${escapeHtml(schoolSummaryText)}</span>
+          </div>
+          ${perChildHtml}
+        </div>`;
+    }
+
+    const effText = isZeroWorkday
+      ? (isHe ? '0 ימי חופש' : '0d off')
+      : `×${effRatioDisplay}`;
+
+    return `
+      <div class="bf-details-section">
+        <button
+          type="button"
+          class="bf-details-toggle"
+          aria-expanded="false"
+          aria-controls="${escapeHtml(detailsDrawerId)}"
+          data-details-toggle="true"
+          data-label-closed="${escapeHtml(isHe ? 'פרטים נוספים' : 'More details')}"
+          data-label-open="${escapeHtml(isHe ? 'הסתר פרטים נוספים' : 'Hide details')}"
+        >
+          <span class="bf-details-toggle-main">
+            <span class="bf-details-toggle-label">${escapeHtml(isHe ? 'פרטים נוספים' : 'More details')}</span>
+            <span class="bf-details-toggle-hint">${escapeHtml(isHe ? '(זמני טיסה, אקלים וציון)' : '(flights, weather & score)')}</span>
+          </span>
+          <span class="bf-details-chevron" aria-hidden="true">▾</span>
+        </button>
+        <div class="bf-details-drawer" id="${escapeHtml(detailsDrawerId)}" hidden>
+          <div class="bf-details-row bf-details-flights">
+            <div class="bf-details-row-eyebrow">${isHe ? 'טיסות אל על' : 'EL AL Flights'}</div>
+            <div class="bf-details-line">
+              <span class="bf-details-label">🛫 ${isHe ? 'הלוך' : 'Outbound'}</span>
+              ${outFlightHtml}
+            </div>
+            <div class="bf-details-line">
+              <span class="bf-details-label">🛬 ${isHe ? 'חזור' : 'Return'}</span>
+              ${inFlightHtml}
+            </div>
+          </div>
+          <div class="bf-details-row bf-details-weather">
+            <div class="bf-details-line">
+              <span class="bf-details-label">🌤️ ${isHe ? 'מזג אוויר' : 'Weather'}</span>
+              <span class="bf-details-val">${weatherDetailHtml}</span>
+            </div>
+          </div>
+          ${schoolRowHtml}
+          <div class="bf-details-row bf-details-score">
+            <div class="bf-details-line">
+              <span class="bf-details-label">⭐ ${isHe ? 'דירוג משוקלל' : 'Weighted rating'}</span>
+              <span class="bf-details-val">
+                <strong class="bf-details-score-val" dir="ltr">${escapeHtml(rating.score10Str)}/10</strong>
+                <span class="bf-details-eff">(${escapeHtml(isHe ? 'יעילות' : 'efficiency')} <span dir="ltr">${escapeHtml(effText)}</span>)</span>
+              </span>
+            </div>
+            <div class="bf-details-score-track" aria-hidden="true">
+              <div class="bf-details-score-fill rating-tier-${escapeHtml(rating.tierCss)}" data-rating-tier="${escapeHtml(rating.tierKey)}" style="width: ${rating.barPct}%"></div>
+            </div>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -6754,11 +7668,32 @@
       ? (climatePres.label ? ` (${climatePres.label})` : '')
       : ` (${wssVal.toFixed(0)}/100)`;
 
-    const summaryText = isHe
-      ? (sanitizeZeroScore(wm.weather_summary_he) ||
-          `מזג אוויר צפוי: ${highC}°C ביום / ${lowC}°C בלילה${seaC ? `, טמפ׳ ים ${seaC}°C` : ''}, כ-${sunH} שעות שמש ביום וכ-${rainD} ימי גשם משוערים בטיול${scoreTailHe}.`)
-      : (sanitizeZeroScore(wm.weather_summary_en) ||
-          `Expected weather: ${highC}°C day / ${lowC}°C night${seaC ? `, sea ${seaC}°C` : ''}, about ${sunH}h daily sunshine and about ${rainD} expected rain days${scoreTailEn}.`);
+    const sanitizeWeatherIata = (txt) => {
+      const isIataTok = (tok) => /^[A-Z]{3}$/.test(tok) && !NON_IATA_UPPER_TOKENS.has(tok);
+      return String(txt || '')
+        .replace(/\s*\(([A-Z]{3}(?:\s*\/\s*[A-Z]{3})*)\)/g, (match, inner) => {
+          const tokens = inner.split(/\s*\/\s*/);
+          return tokens.every(isIataTok) ? '' : match;
+        })
+        .replace(/(^|[\s\-–—,(])([A-Z]{3}(?:\s*\/\s*[A-Z]{3})+)\b/g, (match, prefix, group) => {
+          const tokens = group.split(/\s*\/\s*/);
+          return tokens.every(isIataTok) ? prefix : match;
+        })
+        .replace(/(^|[\s\-–—/,(])([A-Z]{3})\b/g, (match, prefix, tok) =>
+          isIataTok(tok) ? prefix : match
+        )
+        .replace(/\s+([:.,;!?])/g, (_m, punct) => punct)
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    };
+
+    const summaryText = sanitizeWeatherIata(
+      isHe
+        ? (sanitizeZeroScore(wm.weather_summary_he) ||
+            `מזג אוויר צפוי: ${highC}°C ביום / ${lowC}°C בלילה${seaC ? `, טמפ׳ ים ${seaC}°C` : ''}, כ-${sunH} שעות שמש ביום וכ-${rainD} ימי גשם משוערים בטיול${scoreTailHe}.`)
+        : (sanitizeZeroScore(wm.weather_summary_en) ||
+            `Expected weather: ${highC}°C day / ${lowC}°C night${seaC ? `, sea ${seaC}°C` : ''}, about ${sunH}h daily sunshine and about ${rainD} expected rain days${scoreTailEn}.`)
+    );
 
     const fallbackMapHe = isWorkplaceMode
       ? WEATHER_STYLE_ACTIVITIES_FALLBACK_WORKPLACE_HE
@@ -6791,9 +7726,11 @@
           .join(' · ') +
         '.';
 
-    const activityText = isHe
-      ? (wm.activity_recommendations_he || fallbackRecText)
-      : (wm.activity_recommendations_en || fallbackRecText);
+    const activityText = sanitizeWeatherIata(
+      isHe
+        ? (wm.activity_recommendations_he || fallbackRecText)
+        : (wm.activity_recommendations_en || fallbackRecText)
+    );
 
     const titleText = isHe
       ? `🌤️ מזג אוויר ומה לעשות ב${cityTitle}`
@@ -7152,7 +8089,12 @@
     const wssVal = climatePres.score !== null ? Number(climatePres.score) : 0;
 
     const destIcon = DESTINATION_ICONS[it.destination_iata] || '✈️';
-    const cityTitle = isHe ? (it.destination_city_he || it.destination_iata) : (it.destination_city_en || it.destination_city || it.destination_iata);
+    const rawCityTitle = isHe
+      ? (it.destination_city_he || '')
+      : (it.destination_city_en || it.destination_city || '');
+    const cleanedCityTitle = stripIataFromCityLabel(rawCityTitle, it.destination_iata);
+    const cityTitle =
+      cleanedCityTitle || resolveLocalizedCityShortName(it.destination_iata, '', '', isHe);
 
     const cardProfile = state.lastSearchProfile || state.profile;
     const hasChildrenInSearch =
@@ -7170,7 +8112,7 @@
     if (wm && climatePres.mode !== 'MISSING_DATA') {
       const recList = wm.recommended_vacation_types || [];
       if (recList.length > 0) {
-        topStyleChipHtml = `<span class="weather-badge-tag">${formatVacationTypeBadge(recList[0])}</span>`;
+        topStyleChipHtml = `<span class="weather-badge-tag">${escapeHtml(formatVacationTypeBadge(recList[0]))}</span>`;
       }
       const wIcon = pickCompactWeatherIcon(wm);
       const highC = Math.round(Number(wm.avg_day_high_c ?? wm.avg_max_temp_c ?? 0));
@@ -7194,19 +8136,17 @@
         isWorkplaceCard,
         climatePres
       );
+      const weatherDescText = pickWeatherShortDescriptor(wm, isHe);
       const weatherScorePillHtml =
         climatePres.mode === 'STYLE_MISMATCH'
           ? `
                     <span class="stub-weather-score-mismatch">
                       <span aria-hidden="true">⚠️</span>
                       <span>${escapeHtml(climatePres.label)}</span>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
                     </span>`
           : `
                     <span class="${wssVal >= 75 ? 'stub-weather-score stub-weather-score-high' : 'stub-weather-score'}">
-                      <span>${isHe ? 'אקלים' : 'Climate'}</span>
-                      <strong class="num" dir="ltr">${wssVal.toFixed(0)}/100</strong>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
+                      <span>${escapeHtml(weatherDescText)}</span>
                     </span>`;
       const weatherDataAttr =
         climatePres.mode === 'STYLE_MISMATCH'
@@ -7343,7 +8283,6 @@
                   <div class="score-pill kpi-cell" data-kpi="workdays-cost" data-workdays="${escapeHtml(workdaysStr)}" tabindex="0" aria-describedby="${tipIdWork}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">💼 ${isHe ? 'חופשת עבודה' : 'Workdays Off'}</span>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
                       ${effPillHtml}
                     </div>
                     <strong class="kpi-cell-val"><span class="num" dir="ltr">${escapeHtml(workdaysStr)}</span> <span class="kpi-workdays-unit">${escapeHtml(workUnitTxt)}</span>${savedParenHtml}</strong>
@@ -7360,13 +8299,23 @@
         kpiInfo.schoolFit.meaning,
         isHe
       );
+      const schoolFrontText = isHe
+        ? (schoolMissed === 0
+            ? '0 חיסורים מבי״ס'
+            : schoolMissed === 1
+              ? 'יום חיסור 1 מבי״ס'
+              : `${schoolMissed} ימי חיסור מבי״ס`)
+        : (schoolMissed === 0
+            ? '0 school days missed'
+            : schoolMissed === 1
+              ? '1 school day missed'
+              : `${schoolMissed} school days missed`);
       stubKpiGridInnerHtml += `
                   <div class="score-pill kpi-cell" data-kpi="school-fit" data-school-missed="${schoolMissed}" tabindex="0" aria-describedby="${tipIdFit}">
                     <div class="kpi-cell-head">
-                      <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי"ס' : 'School Break Fit'}</span>
-                      <span class="kpi-info-cue" aria-hidden="true">ⓘ</span>
+                      <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי״ס' : 'School Break Fit'}</span>
                     </div>
-                    <strong class="kpi-cell-val"><span class="num" dir="ltr">${hasVal}/100</span> <span class="${missedParenCls}">(${escapeHtml(missedParenText)})</span></strong>
+                    <strong class="kpi-cell-val"><span class="${missedParenCls}">${escapeHtml(schoolFrontText)}</span></strong>
                     ${schoolFitTooltipHtml}
                   </div>`;
     }
@@ -7390,28 +8339,7 @@
     const outboundCouponHtml = renderBonusCouponLane('outbound', dirInfo.outbound, outLeg, isHe);
     const inboundCouponHtml = renderBonusCouponLane('inbound', dirInfo.inbound, inLeg, isHe);
 
-    const showTwoPlusNote =
-      dirInfo.outbound.twoPlus ||
-      dirInfo.inbound.twoPlus ||
-      Boolean(it.requires_two_plus_seat_verification);
-    const twoPlusTailHtml = isHe
-      ? ' = לפחות 2 מושבי בונוס לפי מחשבון אל על (הזמינות החיה בהזמנה, במיוחד בסאן דור, עלולה להיות נמוכה יותר).'
-      : ' = at least 2 bonus seats per EL AL\'s calculator (live booking inventory, especially on Sun d\'Or, may be lower).';
-    const twoPlusPartyHtml =
-      seatedCount > 2
-        ? (isHe
-            ? ` נדרשים ${escapeHtml(seatedCount)} מושבים — כדאי לבדוק הזמנה של <span class="two-plus-nowrap">2 ועוד 2\u200F.</span>`
-            : ` ${escapeHtml(seatedCount)} seats needed — try booking <span class="two-plus-nowrap">2 and 2.</span>`)
-        : '';
-    const twoPlusNoteHtml = showTwoPlusNote
-      ? `<p class="two-plus-note"><span dir="ltr">2+</span>${twoPlusTailHtml}${twoPlusPartyHtml}</p>`
-      : '';
     const altStrategiesHtml = '';
-
-    const returnOriginLabel =
-      it.return_origin_iata && it.return_origin_iata !== it.destination_iata
-        ? `${it.destination_iata}/${it.return_origin_iata}`
-        : it.destination_iata;
 
     const rawMinPts = it.min_points_per_bonus_ticket;
     const minPtsNum =
@@ -7459,20 +8387,47 @@
       effectiveBookable && isOpenJawCard
         ? resolveElAlDirectionalBookingUrl(it, 'inbound', false)
         : null;
+    const originCodeUpper = String(it.origin_iata || 'TLV').trim().toUpperCase();
     const destCodeUpper = String(it.destination_iata || '').trim().toUpperCase();
     const retOrigCodeUpper = String(it.return_origin_iata || destCodeUpper).trim().toUpperCase();
+    const originCityShort = resolveLocalizedCityShortName(originCodeUpper, 'תל אביב', 'Tel Aviv', isHe);
+    const destCityShort = resolveLocalizedCityShortName(
+      destCodeUpper,
+      it.destination_city_he || cityTitle,
+      it.destination_city_en || it.destination_city || cityTitle,
+      isHe
+    );
+    const retOrigCityShort = isOpenJawCard
+      ? resolveLocalizedCityShortName(retOrigCodeUpper, '', '', isHe)
+      : destCityShort;
+    const openJawLegLabels = isOpenJawCard
+      ? resolveOpenJawLegLabels(
+          destCodeUpper,
+          retOrigCodeUpper,
+          it.destination_city_he || cityTitle,
+          it.destination_city_en || it.destination_city || cityTitle,
+          isHe
+        )
+      : { destLabel: destCityShort, retLabel: retOrigCityShort };
+    const destLegLabel = openJawLegLabels.destLabel;
+    const retLegLabel = openJawLegLabels.retLabel;
+    const destEndpointLabel =
+      isOpenJawCard && retOrigCityShort && retOrigCityShort !== destCityShort
+        ? `${destLegLabel} / ${retLegLabel}`
+        : destCityShort;
+    const depShortDate = formatCardShortDate(it.departure_date, isHe);
+    const retShortDate = formatCardShortDate(it.return_date, isHe);
+
     const elalBookBtnHtml =
       effectiveBookable && isOpenJawCard && outboundBookUrl && inboundBookUrl
         ? `
               <div class="btn-elal-book-pair" data-open-jaw-actions="true">
-                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-outbound" href="${escapeHtml(outboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="outbound" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? `המשך להזמנת טיסת הלוך (${it.origin_iata || 'TLV'} → ${destCodeUpper})` : `Continue to outbound booking (${it.origin_iata || 'TLV'} → ${destCodeUpper})`}">
-                  <span>🛫 ${isHe ? 'הלוך' : 'Out'}</span>
-                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(destCodeUpper)}</span>
+                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-outbound" href="${escapeHtml(outboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="outbound" data-proposal-idx="${idx}"${keyAttr} title="${escapeHtml(isHe ? `המשך להזמנת טיסת הלוך (${originCityShort} → ${destLegLabel})` : `Continue to outbound booking (${originCityShort} → ${destLegLabel})`)}">
+                  <span>🛫 ${isHe ? 'הלוך' : 'Out'} · ${escapeHtml(destLegLabel)}</span>
                   <span dir="ltr" aria-hidden="true">↗</span>
                 </a>
-                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-inbound" href="${escapeHtml(inboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="inbound" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? `המשך להזמנת טיסת חזור (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'})` : `Continue to return booking (${retOrigCodeUpper} → ${it.origin_iata || 'TLV'})`}">
-                  <span>🛬 ${isHe ? 'חזור' : 'Ret'}</span>
-                  <span class="btn-elal-book-leg-iata" dir="ltr">${escapeHtml(retOrigCodeUpper)}</span>
+                <a class="btn-elal-book btn-elal-book-leg btn-elal-book-inbound" href="${escapeHtml(inboundBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-elal-book-direction="inbound" data-proposal-idx="${idx}"${keyAttr} title="${escapeHtml(isHe ? `המשך להזמנת טיסת חזור (${retLegLabel} → ${originCityShort})` : `Continue to return booking (${retLegLabel} → ${originCityShort})`)}">
+                  <span>🛬 ${isHe ? 'חזור' : 'Ret'} · ${escapeHtml(retLegLabel)}</span>
                   <span dir="ltr" aria-hidden="true">↗</span>
                 </a>
               </div>
@@ -7480,7 +8435,7 @@
         : effectiveBookable && elalBookUrl
           ? `
               <a class="btn-elal-book" href="${escapeHtml(elalBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? 'פתיחת מדריך ההזמנה ובדיקת זמינות מושבי הבונוס' : 'Open the booking guide and check bonus seat availability'}">
-                <span>✈️ ${isHe ? 'המשך להזמנת כרטיס בונוס' : 'Continue to Bonus Booking'}</span>
+                <span>✈️ ${isHe ? 'המשך להזמנה' : 'Continue to Booking'}</span>
                 <span dir="ltr" aria-hidden="true">↗</span>
               </a>
             `
@@ -7490,25 +8445,46 @@
         ? ''
         : typeof options.saveButtonHtml === 'string'
           ? options.saveButtonHtml
-          : `<button type="button" class="btn-save-favorite${options.isSaved ? ' is-saved' : ''}" data-proposal-idx="${idx}"${keyAttr} aria-label="${isHe ? 'שמירת חופשה למועדפים' : 'Save trip to shortlist'}"><span class="btn-save-favorite-icon" aria-hidden="true">${options.isSaved ? '♥' : '♡'}</span><span class="btn-save-favorite-label">${options.isSaved ? (isHe ? 'שמור' : 'Saved') : (isHe ? 'שמירה' : 'Save')}</span></button>`;
+          : `<button type="button" class="btn-save-favorite${options.isSaved ? ' is-saved' : ''}" data-proposal-idx="${idx}"${keyAttr} aria-pressed="${options.isSaved ? 'true' : 'false'}" aria-label="${options.isSaved ? (isHe ? 'הסרת חופשה מהמועדפים' : 'Remove trip from favorites') : (isHe ? 'שמירת חופשה למועדפים' : 'Save trip to favorites')}"><span class="btn-save-favorite-icon" aria-hidden="true">${options.isSaved ? '♥' : '♡'}</span><span class="btn-save-favorite-label">${options.isSaved ? (isHe ? 'שמור' : 'Saved') : (isHe ? 'שמירה' : 'Save')}</span></button>`;
     const sharePlanBtnHtml = `
-              <button type="button" class="btn-share-plan" data-share-plan-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="share-plan-modal" aria-label="${isHe ? 'שיתוף תוכנית החופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}" title="${isHe ? 'שתף תוכנית חופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}">
+              <button type="button" class="btn-share-plan" role="menuitem" data-share-plan-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="share-plan-modal" aria-label="${isHe ? 'שיתוף תוכנית החופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}">
                 <span class="btn-share-plan-icon" aria-hidden="true">📤</span>
-                <span class="btn-share-plan-label">${isHe ? 'שתף' : 'Share'}</span>
+                <span class="btn-share-plan-label">${isHe ? 'שתף בוואטסאפ/מייל' : 'Share via WhatsApp/Email'}</span>
               </button>
             `;
     const bookingGuideBtnHtml =
       effectiveBookable && elalBookUrl
         ? `
-              <button type="button" class="btn-booking-guide" data-booking-guide-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="booking-handoff-modal" aria-label="${isHe ? 'פתיחת מדריך ההזמנה ופרטי הטיסות' : 'Open booking guide and flight details'}" title="${isHe ? 'פתיחת מדריך ההזמנה ופרטי הטיסות' : 'Open booking guide and flight details'}">
-                <span class="btn-booking-guide-icon" aria-hidden="true">ⓘ</span>
-                <span class="btn-booking-guide-label">${isHe ? 'מדריך הזמנה' : 'Booking guide'}</span>
+              <button type="button" class="btn-booking-guide" role="menuitem" data-booking-guide-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="booking-handoff-modal" aria-label="${isHe ? 'פתיחת מדריך ההזמנה באל על' : 'Open EL AL booking guide'}">
+                <span class="btn-booking-guide-icon" aria-hidden="true">📖</span>
+                <span class="btn-booking-guide-label">${isHe ? 'מדריך הזמנה באל על' : 'EL AL Booking Guide'}</span>
               </button>
             `
         : '';
+    const moreMenuId = `card-more-menu-${tipKey}`;
+    const cardMoreWrapHtml = `
+              <div class="card-more-wrap">
+                <button type="button" class="btn-card-more" aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeHtml(moreMenuId)}">
+                  <span aria-hidden="true">⋯</span>
+                  <span class="btn-card-more-label">${isHe ? 'עוד' : 'More'}</span>
+                </button>
+                <div class="card-more-menu" id="${escapeHtml(moreMenuId)}" role="menu" hidden>
+                  ${sharePlanBtnHtml}
+                  ${bookingGuideBtnHtml}
+                </div>
+              </div>
+            `;
+    const secondaryActionsHtml = `
+              <div class="proposal-secondary-actions">
+                ${saveBtnHtml}
+                ${cardMoreWrapHtml}
+              </div>
+            `;
 
     const tipIdCtos = `ctos-tip-${tipKey}`;
-    const ctosStr = Number(p.combined_trip_optimization_score || 0).toFixed(1);
+    const ctosRawVal = Number(p.combined_trip_optimization_score || 0);
+    const ctosStr = ctosRawVal.toFixed(1);
+    const rating = computeProposalRating10(ctosRawVal, isHe);
     const ctosTooltipHtml = renderCtosTooltipHtml(
       tipIdCtos,
       p,
@@ -7518,6 +8494,31 @@
       isWorkplaceCard,
       isHe
     );
+    const detailsDrawerId = `bf-details-drawer-${tipKey}`;
+    const detailsSectionHtml = renderDetailsDrawerHtml({
+      detailsDrawerId,
+      outLeg,
+      inLeg,
+      dirInfo,
+      wm,
+      climatePres,
+      hasChildrenInSearch,
+      p,
+      cardProfile,
+      schoolMissed,
+      rating,
+      isZeroWorkday,
+      effRatioDisplay,
+      isHe
+    });
+    const accentCls =
+      dirInfo.coverage === 'OUTBOUND_ONLY' || dirInfo.coverage === 'INBOUND_ONLY'
+        ? ' bp-accent-amber'
+        : dirInfo.coverage === 'BOTH_DIRECTIONS' || tierCode === 'RECOMMENDED'
+          ? ' bp-accent-pine'
+          : rating.tierKey === 'basic'
+            ? ' bp-accent-slate'
+            : ' bp-accent-azure';
 
     const mergedHolidaysRaw =
       isWorkplaceCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
@@ -7558,7 +8559,7 @@
     const footerExtraHtml = options.footerExtraHtml ? String(options.footerExtraHtml) : '';
 
     return `
-          <article class="proposal-card tier-${escapeHtml(tierCode)}${extraClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-proposal-idx="${idx}"${keyAttr}>
+          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}>
             <div class="proposal-pass-grid">
               <div class="proposal-pass-main">
                 <div class="proposal-top-bar">
@@ -7566,24 +8567,18 @@
                     <span class="proposal-dest-icon" aria-hidden="true">${destIcon}</span>
                     <div class="proposal-title-group">
                       <strong class="proposal-dest-title">${escapeHtml(cityTitle)}</strong>
-                      <span class="proposal-route-pair"><span class="route-pair-origin" dir="ltr">${escapeHtml(it.origin_iata || 'TLV')}</span> <span aria-hidden="true">⇄</span> <span class="route-pair-dest" dir="ltr">${escapeHtml(it.destination_iata)}</span></span>
                       ${topStyleChipHtml}
-                    </div>
-                    <div class="proposal-header-actions">
-                      ${saveBtnHtml}
-                      ${sharePlanBtnHtml}
-                      ${bookingGuideBtnHtml}
                     </div>
                   </div>
                 </div>
 
                 <div class="boarding-route-bar">
                   <div class="route-endpoint">
-                    <span class="route-iata" dir="ltr">${escapeHtml(it.origin_iata || 'TLV')}</span>
-                    <span class="route-date" dir="ltr">${escapeHtml(it.departure_date)}</span>
+                    <span class="route-city">${escapeHtml(originCityShort)}</span>
+                    <span class="route-date" data-iso-date="${escapeHtml(it.departure_date)}">${escapeHtml(depShortDate)}</span>
                   </div>
                   <div class="route-arc-Track">
-                    <span class="route-nights-pill" dir="auto">${escapeHtml(it.trip_nights)} ${isHe ? 'לילות' : 'Nights'}</span>
+                    <span class="route-nights-pill" dir="auto">${escapeHtml(formatNightsLabel(it.trip_nights, isHe))}</span>
                     <div class="route-arc-line">
                       <span>●</span>
                       <span class="route-arc-dash"></span>
@@ -7593,8 +8588,8 @@
                     </div>
                   </div>
                   <div class="route-endpoint route-endpoint-end">
-                    <span class="route-iata" dir="ltr">${escapeHtml(returnOriginLabel)}</span>
-                    <span class="route-date" dir="ltr">${escapeHtml(it.return_date)}</span>
+                    <span class="route-city">${escapeHtml(destEndpointLabel)}</span>
+                    <span class="route-date" data-iso-date="${escapeHtml(it.return_date)}">${escapeHtml(retShortDate)}</span>
                   </div>
                   ${mergedStripHtml}
                 </div>
@@ -7614,25 +8609,29 @@
                     ${inboundCouponHtml}
                   </div>
                   ${altStrategiesHtml}
-                  ${twoPlusNoteHtml}
                 </div>
+                ${detailsSectionHtml}
                 ${topBannerHtml}
               </div>
 
               <div class="proposal-pass-stub">
                 <div class="stub-score-header">
                   <div
-                    class="stub-ctos-badge"
+                    class="stub-ctos-badge rating-tier-${escapeHtml(rating.tierCss)}"
                     role="button"
                     tabindex="0"
                     aria-expanded="false"
                     aria-describedby="${escapeHtml(tipIdCtos)}"
+                    data-rating-10="${escapeHtml(rating.score10Str)}"
+                    data-ctos-raw="${escapeHtml(ctosStr)}"
+                    data-rating-tier="${escapeHtml(rating.tierKey)}"
                   >
-                    <span class="stub-ctos-score-val" dir="ltr">
-                      <span aria-hidden="true">⭐</span>
-                      <span class="stub-ctos-num">${ctosStr}</span><span class="stub-ctos-max">/100</span>
+                    <span class="stub-ctos-score-val" dir="ltr">${escapeHtml(rating.score10Str)}</span>
+                    <span class="stub-ctos-text">
+                      <strong class="stub-ctos-word">${escapeHtml(rating.word)}</strong>
+                      <span class="stub-ctos-sub">${escapeHtml(rating.subtitle)}</span>
                     </span>
-                    <span class="kpi-info-cue stub-ctos-info-cue" aria-hidden="true">ⓘ</span>
+                    <span class="stub-ctos-info-hint" aria-hidden="true">ⓘ</span>
                     ${ctosTooltipHtml}
                   </div>
                 </div>
@@ -7641,7 +8640,10 @@
                 <div class="stub-kpi-grid"${pairedVacationAttr}>${stubKpiGridInnerHtml}
                 </div>
 
-                ${elalBookBtnHtml ? `<div class="stub-actions-stack">${elalBookBtnHtml}</div>` : ''}
+                <div class="stub-actions-stack">
+                  ${elalBookBtnHtml}
+                  ${secondaryActionsHtml}
+                </div>
               </div>
             </div>
             ${footerExtraHtml}
@@ -7701,7 +8703,7 @@
 
       const bStr = hasBudgetActive ? String(state.maxWorkdaysOffBudget) : '';
       const badgeText = isBudgetEmpty
-        ? (isHe ? `💼 תקציב ימי חופש (≤${bStr})` : `💼 Workdays Budget (≤${bStr})`)
+        ? (isHe ? `💼 תקציב ימי חופש (עד ${bStr})` : `💼 Workdays Budget (up to ${bStr})`)
         : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
       const headlineText = isBudgetEmpty
         ? (isHe ? 'אין חלונות בתקציב ימי החופש שנבחר' : 'No Windows Within Workdays Budget')
@@ -7712,8 +8714,8 @@
             : (!isHe && state.statusMessageEn
                 ? String(state.statusMessageEn)
                 : (isHe
-                    ? `לא נמצאו חלונות טיסה בתקציב של עד ${bStr} ימי חופש מהעבודה עבור הבחירה הנוכחית. ניתן להסיר את המגבלה או לבחור ב״✨ המיקסום הטוב ביותר בשנה הקרובה״.`
-                    : `No flight windows matched a budget of up to ${bStr} workdays off for this selection. Clear the budget filter or try '✨ Best Maximization Next Year'.`)))
+                    ? `לא נמצאו חלונות טיסה בתקציב של עד ${bStr} ימי חופש מהעבודה עבור הבחירה הנוכחית. ניתן להסיר את המגבלה או לבחור ב״✨ החופשה הכי משתלמת בשנה הקרובה״.`
+                    : `No flight windows matched a budget of up to ${bStr} workdays off for this selection. Clear the budget filter or try '✨ Best Value Vacation This Year'.`)))
         : isStandardUnsynced
           ? isHe
             ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
@@ -7745,56 +8747,12 @@
           </div>
         </div>
       `;
+      renderInventoryFreshnessBanner();
       if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
         window.FVP_M6.onProposalsRendered();
       }
       return;
     }
-
-    const activeMatmidPts = Number((state.profile && state.profile.matmid_points_balance) || 0);
-    const zeroPointsAlertHtml =
-      activeMatmidPts <= 0
-        ? `
-          <div class="zero-points-alert-card" id="zero-points-search-alert" role="status">
-            <div class="zero-points-alert-main">
-              <strong class="zero-points-alert-title">
-                💡 ${
-                  isHe
-                    ? 'החיפוש רץ עם יתרת מתמיד 0 — מוצגים מושבי הבונוס הפנויים ומספר הנקודות לכרטיס אחד'
-                    : 'Search ran with 0 Matmid points — showing open bonus seats and the points one ticket takes'
-                }
-              </strong>
-              <p class="zero-points-alert-body">
-                ${
-                  isHe
-                    ? 'הזינו את יתרת המתמיד כדי לראות לאילו כרטיסי בונוס יש לכם מספיק נקודות.'
-                    : 'Enter your Matmid balance to see which bonus tickets your points cover.'
-                }
-              </p>
-            </div>
-            <button type="button" class="btn-secondary btn-compact-action btn-zero-points-cta" data-focus-matmid="true">
-              ${isHe ? '✏️ הזנת יתרת מתמיד' : '✏️ Enter Matmid Balance'}
-            </button>
-          </div>
-        `
-        : '';
-
-    const awardSourceNoteHtml = `
-      <details class="award-source-note-card award-note-disclosure" id="award-source-note-banner">
-        <summary class="award-note-summary">
-          ℹ️ <strong>${
-            isHe
-              ? 'הערה על מאגר כרטיסי הבונוס של אל על:'
-              : 'About the EL AL award seat database:'
-          }</strong>
-        </summary>
-        <p class="award-note-body">${
-          isHe
-            ? '<strong>מאגר טיסות הבונוס מתעדכן פעם ביום.</strong> מספר מושבי הבונוס ומספר הנקודות לכרטיס מבוססים על מאגר כרטיסי הבונוס של אל על ואינם מחייבים. "2+" פירושו שלפחות 2 מושבי בונוס הופיעו במחשבון אל על, אך הזמינות החיה במנוע ההזמנות (במיוחד בטיסות סאן דור / חכירה) עלולה להיות נמוכה יותר. הזמינות והנקודות הסופיות נקבעות בעת ההזמנה באל על.'
-            : '<strong>The bonus flight database is updated once daily.</strong> Bonus seat counts and points per ticket come from EL AL\'s award seat database and are not binding. "2+" means at least 2 bonus seats appeared in EL AL\'s calculator, though live booking inventory (especially on Sun d\'Or / leased flights) may be lower. Final availability and points are set when you book with EL AL.'
-        }</p>
-      </details>
-    `;
 
     const fallbackBannerHtml = state.weatherFallbackMessageHe
       ? `
@@ -7834,28 +8792,10 @@
         `
         : '';
 
-    container.innerHTML = zeroPointsAlertHtml + awardSourceNoteHtml + fallbackBannerHtml + cardsHtml + toggleFeedHtml;
+    container.innerHTML = fallbackBannerHtml + cardsHtml + toggleFeedHtml;
+    renderInventoryFreshnessBanner();
     if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
       window.FVP_M6.onProposalsRendered();
-    }
-  }
-
-  function updateActiveModeBadge() {
-    const badge = document.getElementById('active-mode-badge');
-    if (!badge) return;
-    const isHe = state.locale === 'he';
-    const isWp = isWorkplaceModeProfile(state.profile);
-    const mode = state.dateSelectionMode;
-    const selectEl = document.getElementById('select-direct-holiday');
-    const selectedCode = selectEl ? selectEl.value : '';
-    if (mode === 'SPECIFIC_DATES') {
-      badge.textContent = isHe ? 'תאריכים ידניים (±גמישות)' : 'Manual Dates (±Flex)';
-    } else if (isWp && selectedCode === 'BEST_YEAR_MAXIMIZER') {
-      badge.textContent = isHe ? 'מיקסום שנתי · כל חגי המשק' : 'Best Year · All Workplace Holidays';
-    } else if (isWp) {
-      badge.textContent = isHe ? 'חגי משק · יעילות ימי חופש' : 'Workplace Holidays · Max Leverage';
-    } else {
-      badge.textContent = isHe ? 'תכנון לפי חג (שנה קדימה)' : 'Rolling 1-Year Holiday';
     }
   }
 
@@ -7868,12 +8808,15 @@
     const cHoliday = document.getElementById('controls-holiday-direct');
     const cHolidayDur = document.getElementById('controls-holiday-duration');
     const cSpec = document.getElementById('controls-specific-dates');
+    const cDateFlex = document.getElementById('controls-date-flex-drawer');
     if (cHoliday) cHoliday.style.display = normMode === 'HOLIDAY_DIRECT_INTENT' ? 'grid' : 'none';
-    if (cHolidayDur) cHolidayDur.style.display = normMode === 'HOLIDAY_DIRECT_INTENT' ? 'grid' : 'none';
+    if (cHolidayDur) cHolidayDur.style.display = normMode === 'HOLIDAY_DIRECT_INTENT' ? 'flex' : 'none';
     if (cSpec) cSpec.style.display = normMode === 'SPECIFIC_DATES' ? 'grid' : 'none';
+    if (cDateFlex) cDateFlex.style.display = normMode === 'SPECIFIC_DATES' ? 'flex' : 'none';
 
     syncWorkplaceHolidayControlsVisibility();
-    updateActiveModeBadge();
+    syncDateFlexPresetsUi();
+    syncDurationPresetsUi();
     syncSearchFiltersSummary();
     renderProfileControls();
   }
@@ -7914,100 +8857,58 @@
 
     const headerTitleLocal = document.getElementById('header-title-local');
     if (headerTitleLocal) {
-      headerTitleLocal.textContent = isWp
-        ? (isHe ? 'מתכנן חופשות חכם' : 'Smart Vacation Planner')
-        : (isHe ? 'מתכנן חופשות משפחתיות חכם' : 'Smart Family Vacation Planner');
+      headerTitleLocal.textContent = isHe
+        ? 'מוצאים חופשות וכרטיסי בונוס באל על'
+        : 'Smart Vacations & EL AL Bonus Seats';
     }
     const headerSubtitle = document.getElementById('header-subtitle');
     if (headerSubtitle) {
-      headerSubtitle.textContent = isWp
-        ? (isHe
-            ? 'תכנון חופשות לפי חגי המשק, מיקסום אורך הטיול לימי חופש וכרטיסי בונוס באל על'
-            : 'Maximize trip length per workday off around Israeli workplace holidays & EL AL award seats')
-        : (isHe
-            ? 'תכנון חופשות לפי לוח משרד החינוך, קייטנות ניצנים וכרטיסי בונוס באל על'
-            : 'Plan around official MoE school breaks, Nitzanim camps & EL AL Matmid award seats');
+      headerSubtitle.textContent = isHe
+        ? 'מינימום ימי חופש. מקסימום כרטיסי בונוס.'
+        : 'Minimum days off. Maximum bonus tickets.';
     }
 
-    const btnToggleCal = document.getElementById('btn-toggle-calendar');
-    if (btnToggleCal && !state.isCalendarVisible) {
-      btnToggleCal.textContent = isWp
-        ? (isHe ? '📅 לוח חגי המשק' : '📅 Workplace Holidays')
-        : (isHe ? '📅 לוח חופשות' : '📅 MoE Calendar');
+    const calLbl = document.getElementById('label-menu-calendar');
+    if (calLbl && !state.isCalendarVisible) {
+      calLbl.textContent = isHe ? 'לוח חגים וחופשות' : 'Calendar & Holidays';
     }
 
     const heroSection = document.getElementById('vacation-hero');
     if (heroSection) {
       heroSection.setAttribute(
         'aria-label',
-        isWp
-          ? (isHe
-              ? 'פתיח breezyflights לתכנון חופשות לפי חגי המשק'
-              : 'breezyflights Israeli workplace holiday vacation planner overview')
-          : (isHe
-              ? 'פתיח breezyflights לתכנון חופשות משפחתיות'
-              : 'breezyflights family vacation planner overview')
+        isHe
+          ? 'פתיח breezyflights לתכנון חופשות'
+          : 'breezyflights vacation planner overview'
       );
     }
     const heroEyebrow = document.getElementById('hero-eyebrow');
     if (heroEyebrow) {
-      heroEyebrow.innerHTML = isWp
-        ? (isHe
-            ? '🏝️ <span class="hero-eyebrow-short">חופשות חכמות</span><span class="hero-eyebrow-sub">חגי המשק · יותר טיול בפחות ימי חופש</span>'
-            : '🏝️ <span class="hero-eyebrow-short">Smart Escapes</span><span class="hero-eyebrow-sub">Israeli Workplace Holidays · Max Workday Leverage</span>')
-        : (isHe
-            ? '🏝️ <span class="hero-eyebrow-short">חופשות חכמות</span><span class="hero-eyebrow-sub">תכנון חכם לחופשה המשפחתית הבאה</span>'
-            : '🏝️ <span class="hero-eyebrow-short">Smart Escapes</span><span class="hero-eyebrow-sub">Smart Family Vacation Planning</span>');
-    }
-    const heroHeadline = document.getElementById('hero-headline');
-    if (heroHeadline) {
-      heroHeadline.textContent = isWp
-        ? (isHe
-            ? 'הפכו כל חג במשק לחופשה ארוכה במינימום ימי חופש'
-            : 'Turn Every Workplace Holiday Into a Longer Escape With Minimal Days Off')
-        : (isHe
-            ? 'הפכו כל חופשת בית ספר לחופשה משפחתית חלומית'
-            : 'Turn Every School Break Into a Dream Family Escape');
-    }
-    const heroLead = document.getElementById('hero-lead');
-    if (heroLead) {
-      heroLead.textContent = isWp
-        ? (isHe
-            ? 'הצלבה חכמה בין חגי המשק הישראלי, גשרי סופ״ש וחול המועד ומושבי בונוס מנתב״ג לכל היעדים הפתוחים.'
-            : 'Smart cross-matching of Israeli statutory workplace holidays, weekend & Chol HaMoed bridges, and EL AL Matmid award seats from TLV across all open destinations.')
-        : (isHe
-            ? 'הצלבה חכמה בין לוח החופשות של משרד החינוך, קייטנות ניצנים ומושבי בונוס מנתב״ג לכל היעדים הפתוחים.'
-            : 'Smart cross-matching of official MoE school breaks, Nitzanim camps, and EL AL Matmid award seats from TLV across all open destinations.');
+      heroEyebrow.textContent = isHe
+        ? '🌴 מינימום ימי חופש. מקסימום כרטיסי בונוס.'
+        : '🌴 Minimum days off. Maximum bonus tickets.';
     }
 
     const labelDirectHoliday = document.getElementById('label-direct-holiday');
     if (labelDirectHoliday) {
-      labelDirectHoliday.textContent = isWp
-        ? (isHe ? 'חג במשק בשנה הקרובה:' : 'Upcoming Workplace Holiday (Next 12 Months):')
-        : (isHe ? 'חג / חופשה בשנה הקרובה:' : 'Upcoming Holiday (Next 12 Months):');
+      labelDirectHoliday.textContent = isHe
+        ? 'בחרו חג או תנו לנו למצוא את המשתלמת ביותר:'
+        : 'Pick a holiday or let us find the best value:';
     }
 
     const btnRunSearch = document.getElementById('btn-run-search');
     if (btnRunSearch) {
-      btnRunSearch.textContent = isWp
-        ? (isHe ? '✈️ חפש אפשרויות חופשה וכרטיסי בונוס' : '✈️ Search Award Vacations')
-        : (isHe ? '✈️ חפש אפשרויות חופשה וכרטיסי בונוס' : '✈️ Search Family Award Vacations');
+      btnRunSearch.textContent = isHe ? '✈️ מצא לי חופשות' : '✈️ Find My Vacations';
     }
 
     const zProfile = document.getElementById('zone-profile-title');
     if (zProfile) {
-      zProfile.textContent = isWp
-        ? (isHe ? 'הרכב הנוסעים ויתרת מתמיד' : 'Travelers & Matmid Balance')
-        : (isHe ? 'פרופיל משפחה, גילאי ילדים ויתרת מתמיד' : 'Family Profile, Children & Matmid Balance');
+      zProfile.textContent = isHe ? 'מי טס איתך?' : "Who's flying with you?";
     }
 
     const childrenSummaryTitle = document.getElementById('profile-children-summary-title');
     if (childrenSummaryTitle) {
-      childrenSummaryTitle.textContent = isWp
-        ? (isHe ? '👶 ילדים (0 — מצב חגי משק אוטומטי)' : '👶 Children (0 — Auto Workplace Holidays Mode)')
-        : (isHe
-            ? '👶 ילדים ומסגרות חינוך (אופציונלי בתאריכים ידניים)'
-            : '👶 Children & MoE Frameworks (Optional in Manual Dates)');
+      childrenSummaryTitle.textContent = isHe ? 'ילדים' : 'Children';
     }
 
     syncApplyProfileButtonLabel();
@@ -8033,7 +8934,6 @@
     }
 
     syncWorkplaceHolidayControlsVisibility();
-    updateActiveModeBadge();
   }
 
   function applyLocaleStrings() {
@@ -8070,22 +8970,24 @@
     const vtTitle = document.getElementById('vacation-type-title');
     if (vtTitle) {
       vtTitle.textContent = isHe
-        ? '🌤️ סגנון חופשה ותיעדוף מזג אוויר ביעד:'
-        : '🌤️ Vacation Style & Destination Weather Prioritization:';
+        ? '🌤️ סגנון חופשה ומזג אוויר:'
+        : '🌤️ Vacation Style & Weather:';
     }
     const vtHint = document.getElementById('vacation-type-hint');
     if (vtHint) {
       vtHint.textContent = isHe
-        ? 'בחרו סגנון חופשה אחד או יותר לתיעדוף מזג אוויר אידיאלי'
-        : 'Select one or more styles to prioritize ideal destination weather';
+        ? 'בחרו סגנון אחד או יותר ונדרג למעלה את היעדים הכי מתאימים'
+        : 'Pick one or more styles to rank best-fit destinations higher';
     }
     const zSearch = document.getElementById('zone-search-title');
     if (zSearch) {
       zSearch.textContent = isHe
         ? 'חיפוש חופשה וכרטיסי בונוס'
-        : 'Vacation & Award Flight Search';
+        : 'Search Vacations & Bonus Seats';
     }
 
+    syncDateFlexPresetsUi();
+    syncDurationPresetsUi();
     syncSearchFiltersSummary();
     renderDestinationMultiSelect();
     setCalendarVisibility(state.isCalendarVisible, { focusContent: false, restoreFocus: false });
@@ -8105,7 +9007,12 @@
       renderTuesdayDealModalContent();
     }
     const tuesdayNoticeEl = document.getElementById('tuesday-prefilled-notice');
-    if (tuesdayNoticeEl && (state.tuesdayPrefillNoticeHe || state.tuesdayPrefillNoticeEn)) {
+    if (
+      tuesdayNoticeEl &&
+      !tuesdayNoticeEl.hidden &&
+      !tuesdayNoticeEl.hasAttribute('hidden') &&
+      (state.tuesdayPrefillNoticeHe || state.tuesdayPrefillNoticeEn)
+    ) {
       tuesdayNoticeEl.textContent = isHe
         ? state.tuesdayPrefillNoticeHe
         : state.tuesdayPrefillNoticeEn;
@@ -8418,6 +9325,7 @@
   async function loadInitialData() {
     const refIso = getReferenceToday();
     initDefaultManualDates();
+    setMobileActiveTab('search', { scrollTop: false });
     setDateMode(state.dateSelectionMode);
     state.validationErrorHe = null;
     state.validationErrorEn = null;
@@ -8563,6 +9471,9 @@
 
   async function runVacationSearch(opts) {
     const isAutoLoad = Boolean(opts && opts.isAutoLoad === true);
+    if (!(opts && opts.preserveTuesdayNotice === true)) {
+      clearTuesdayPrefillNotice();
+    }
     const mySearchSeq = ++latestSearchSeq;
     syncProfileStateFromDom();
     const destCodes = getSelectedDestinationCodes();
@@ -8587,10 +9498,7 @@
     const bridgeDays = Number((document.getElementById('input-bridge-days') || {}).value || 3);
     const matmidBalanceVal = syncHouseholdMatmidBalance(true);
 
-    const weatherModeVal =
-      (document.getElementById('select-weather-filter-mode') || {}).value ||
-      state.weatherFilterMode ||
-      'SOFT_PRIORITIZE';
+    const weatherModeVal = state.weatherFilterMode || 'SOFT_PRIORITIZE';
     state.weatherFilterMode = weatherModeVal;
 
     let effectiveMinNights = minNightsInputVal;
@@ -8777,38 +9685,7 @@
           },
           { forceBoth: true }
         );
-        syncBestYearQuickButton();
         renderWorkplaceHolidayBrief();
-        updateActiveModeBadge();
-      });
-    }
-
-    const btnBestYearQuick = document.getElementById('btn-best-year-quick');
-    if (btnBestYearQuick) {
-      btnBestYearQuick.addEventListener('click', () => {
-        if (!isWorkplaceModeProfile(state.profile)) return;
-        const sel = document.getElementById('select-direct-holiday');
-        if (!sel) return;
-        const hasBestYear = Array.from(sel.options || []).some((o) => o.value === 'BEST_YEAR_MAXIMIZER');
-        if (!hasBestYear) return;
-        sel.value = 'BEST_YEAR_MAXIMIZER';
-        state.userSelectedHoliday = true;
-        state.userEditedMinNights = false;
-        state.userEditedMaxNights = false;
-        const bestItem = findWorkplaceHolidayItem('BEST_YEAR_MAXIMIZER');
-        applyHolidayDurationDefault(
-          bestItem || {
-            holidayCode: 'BEST_YEAR_MAXIMIZER',
-            recommendedMinNights: 3,
-            recommendedMaxNights: 15,
-            calendarMode: 'WORKPLACE'
-          },
-          { forceBoth: true }
-        );
-        syncBestYearQuickButton();
-        renderWorkplaceHolidayBrief();
-        updateActiveModeBadge();
-        runVacationSearch();
       });
     }
 
@@ -8821,7 +9698,61 @@
             : null;
         if (!pill) return;
         const presetVal = pill.getAttribute('data-budget-preset');
-        setWorkdaysBudgetValue(presetVal === '' ? null : presetVal, true);
+        const isDesktop = typeof window === 'undefined' || window.innerWidth >= 1024;
+        setWorkdaysBudgetValue(presetVal === '' ? null : presetVal, isDesktop);
+      });
+    }
+
+    const dateFlexPresetsWrap = document.getElementById('date-flex-presets');
+    if (dateFlexPresetsWrap) {
+      dateFlexPresetsWrap.addEventListener('click', (ev) => {
+        const pill =
+          ev.target && typeof ev.target.closest === 'function'
+            ? ev.target.closest('[data-flex-preset]')
+            : null;
+        if (!pill) return;
+        const val = pill.getAttribute('data-flex-preset');
+        const flexEl = document.getElementById('input-flex-days');
+        if (flexEl && val !== null) {
+          flexEl.value = val;
+        }
+        syncDateFlexPresetsUi();
+        syncSearchFiltersSummary();
+        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
+          runVacationSearch();
+        }
+      });
+    }
+
+    const inputFlexDaysEl = document.getElementById('input-flex-days');
+    if (inputFlexDaysEl) {
+      inputFlexDaysEl.addEventListener('change', () => {
+        syncDateFlexPresetsUi();
+        syncSearchFiltersSummary();
+      });
+    }
+
+    const durationPresetsWrap = document.getElementById('duration-presets');
+    if (durationPresetsWrap) {
+      durationPresetsWrap.addEventListener('click', (ev) => {
+        const pill =
+          ev.target && typeof ev.target.closest === 'function'
+            ? ev.target.closest('[data-duration-preset]')
+            : null;
+        if (!pill) return;
+        const minN = pill.getAttribute('data-min-nights');
+        const maxN = pill.getAttribute('data-max-nights');
+        const minEl = document.getElementById('input-min-nights');
+        const maxEl = document.getElementById('input-max-nights');
+        if (minEl && minN) minEl.value = minN;
+        if (maxEl && maxN) maxEl.value = maxN;
+        state.userEditedMinNights = true;
+        state.userEditedMaxNights = true;
+        syncDurationPresetsUi();
+        syncSearchFiltersSummary();
+        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
+          runVacationSearch();
+        }
       });
     }
 
@@ -8857,6 +9788,7 @@
     if (inputMaxNightsEl) {
       const markMaxEdited = () => {
         state.userEditedMaxNights = true;
+        syncDurationPresetsUi();
         syncSearchFiltersSummary();
       };
       inputMaxNightsEl.addEventListener('input', markMaxEdited);
@@ -8867,6 +9799,7 @@
     if (inputMinNightsEl) {
       const markMinEdited = () => {
         state.userEditedMinNights = true;
+        syncDurationPresetsUi();
         syncSearchFiltersSummary();
       };
       inputMinNightsEl.addEventListener('input', markMinEdited);
@@ -8876,8 +9809,39 @@
     const btnToggleFilters = document.getElementById('btn-toggle-search-filters');
     if (btnToggleFilters) {
       btnToggleFilters.addEventListener('click', () => {
-        state.isSearchFiltersOpen = !state.isSearchFiltersOpen;
-        syncSearchFiltersSummary();
+        setSearchFiltersOpen(!state.isSearchFiltersOpen);
+      });
+    }
+
+    const btnCloseSearchFilters = document.getElementById('btn-close-search-filters');
+    if (btnCloseSearchFilters) {
+      btnCloseSearchFilters.addEventListener('click', () => {
+        setSearchFiltersOpen(false, { restoreFocus: true });
+      });
+    }
+
+    const searchFiltersBackdrop = document.getElementById('search-filters-backdrop');
+    if (searchFiltersBackdrop) {
+      searchFiltersBackdrop.addEventListener('click', () => {
+        setSearchFiltersOpen(false, { restoreFocus: true });
+      });
+    }
+
+    const btnApplySearchFilters = document.getElementById('btn-apply-search-filters');
+    if (btnApplySearchFilters) {
+      btnApplySearchFilters.addEventListener('click', async () => {
+        setSearchFiltersOpen(false);
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
+        if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
+          const isHe = state.locale === 'he';
+          window.FVP_M6.showToast(
+            isHe ? '✓ הסינון הוחל והתוצאות עודכנו' : '✓ Filters applied and results updated',
+            false
+          );
+        }
+        await runVacationSearch();
       });
     }
 
@@ -8921,32 +9885,26 @@
         }
         syncVacationTypePills();
         syncSearchFiltersSummary();
-        runVacationSearch();
+        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
+          runVacationSearch();
+        }
       });
     });
-
-    const selectWeatherModeEl = document.getElementById('select-weather-filter-mode');
-    if (selectWeatherModeEl) {
-      selectWeatherModeEl.addEventListener('change', () => {
-        state.weatherFilterMode = selectWeatherModeEl.value || 'SOFT_PRIORITIZE';
-        runVacationSearch();
-      });
-    }
 
     const btnRunSearch = document.getElementById('btn-run-search');
     if (btnRunSearch) {
       btnRunSearch.addEventListener('click', async () => {
         setAuthPopoverOpen(false, { restoreFocus: false });
+        setDesktopMenuOpen(false);
+        setMobileMoreOpen(false);
+        setSearchFiltersOpen(false);
         setProfileSheetOpen(false, { restoreFocus: false });
         setCalendarVisibility(false, { restoreFocus: false });
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
         await runVacationSearch();
-        if (typeof window !== 'undefined' && window.innerWidth < 1180) {
-          state.lastActiveMobileZone = 'zone-results';
-          document.querySelectorAll('.mobile-dock-btn').forEach((b) => {
-            if (b.getAttribute('data-dock-zone') !== 'zone-calendar') {
-              b.classList.toggle('active', b.getAttribute('data-dock-zone') === 'zone-results');
-            }
-          });
+        if (typeof window !== 'undefined' && window.innerWidth >= 1024 && window.innerWidth < 1180) {
           const resultsZone = document.getElementById('zone-results');
           if (resultsZone) {
             resultsZone.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
@@ -8955,23 +9913,131 @@
       });
     }
 
+    function toggleAppLocale() {
+      if (state.dir === 'rtl') {
+        state.dir = 'ltr';
+        state.locale = 'en';
+        document.documentElement.setAttribute('dir', 'ltr');
+        document.documentElement.setAttribute('lang', 'en');
+      } else {
+        state.dir = 'rtl';
+        state.locale = 'he';
+        document.documentElement.setAttribute('dir', 'rtl');
+        document.documentElement.setAttribute('lang', 'he');
+      }
+      setDesktopMenuOpen(false);
+      setMobileMoreOpen(false);
+      applyLocaleStrings();
+    }
+
     const btnToggleLocale = document.getElementById('btn-toggle-locale');
     if (btnToggleLocale) {
       btnToggleLocale.addEventListener('click', () => {
-        if (state.dir === 'rtl') {
-          state.dir = 'ltr';
-          state.locale = 'en';
-          document.documentElement.setAttribute('dir', 'ltr');
-          document.documentElement.setAttribute('lang', 'en');
-          btnToggleLocale.textContent = 'עב';
-        } else {
-          state.dir = 'rtl';
-          state.locale = 'he';
-          document.documentElement.setAttribute('dir', 'rtl');
-          document.documentElement.setAttribute('lang', 'he');
-          btnToggleLocale.textContent = 'EN';
+        toggleAppLocale();
+      });
+    }
+
+    const btnMobileMoreLocale = document.getElementById('btn-mobile-more-locale');
+    if (btnMobileMoreLocale) {
+      btnMobileMoreLocale.addEventListener('click', () => {
+        toggleAppLocale();
+      });
+    }
+
+    const desktopMenuWrap = document.getElementById('desktop-menu-wrap');
+    const btnDesktopMenu = document.getElementById('btn-desktop-menu');
+    if (desktopMenuWrap) {
+      const markPointerDown = () => {
+        desktopMenuPointerDown = true;
+      };
+      const clearPointerDown = () => {
+        desktopMenuPointerDown = false;
+      };
+      desktopMenuWrap.addEventListener('pointerdown', markPointerDown);
+      desktopMenuWrap.addEventListener('mousedown', markPointerDown);
+      document.addEventListener('pointerup', clearPointerDown);
+      document.addEventListener('pointercancel', clearPointerDown);
+      document.addEventListener('mouseup', clearPointerDown);
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Tab') {
+          desktopMenuPointerDown = false;
         }
-        applyLocaleStrings();
+      });
+      desktopMenuWrap.addEventListener('mouseenter', () => {
+        if (state.desktopMenuMode === 'closed') {
+          setDesktopMenuMode('hover');
+        }
+      });
+      desktopMenuWrap.addEventListener('mouseleave', () => {
+        if (state.desktopMenuMode === 'hover') {
+          setDesktopMenuMode('closed');
+        }
+      });
+      desktopMenuWrap.addEventListener('focusin', () => {
+        if (desktopMenuPointerDown || desktopMenuSuppressFocusOpen) return;
+        if (state.desktopMenuMode === 'closed' || state.desktopMenuMode === 'hover') {
+          setDesktopMenuMode('keyboard');
+        }
+      });
+      desktopMenuWrap.addEventListener('focusout', (ev) => {
+        if (desktopMenuPointerDown) return;
+        const nextFocus = ev.relatedTarget;
+        if (nextFocus && desktopMenuWrap.contains(nextFocus)) return;
+        if (
+          state.desktopMenuMode === 'keyboard' ||
+          (state.desktopMenuMode === 'pinned' && nextFocus)
+        ) {
+          setDesktopMenuMode('closed');
+        }
+      });
+    }
+    if (btnDesktopMenu) {
+      btnDesktopMenu.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (state.desktopMenuMode === 'pinned') {
+          setDesktopMenuMode('closed', { restoreFocus: ev.detail === 0 });
+        } else {
+          setDesktopMenuMode('pinned');
+        }
+      });
+      btnDesktopMenu.addEventListener('keydown', (ev) => {
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          setDesktopMenuMode('keyboard');
+          const firstItem = desktopMenuWrap && desktopMenuWrap.querySelector('.desktop-menu-item');
+          if (firstItem && typeof firstItem.focus === 'function') {
+            firstItem.focus();
+          }
+        }
+      });
+    }
+
+    const btnMobileDockMore = document.getElementById('btn-mobile-dock-more');
+    if (btnMobileDockMore) {
+      btnMobileDockMore.addEventListener('click', () => {
+        setMobileMoreOpen(!state.isMobileMoreOpen);
+      });
+    }
+
+    const btnCloseMobileMore = document.getElementById('btn-close-mobile-more');
+    if (btnCloseMobileMore) {
+      btnCloseMobileMore.addEventListener('click', () => {
+        setMobileMoreOpen(false, { restoreFocus: true });
+      });
+    }
+
+    const mobileMoreBackdrop = document.getElementById('mobile-more-backdrop');
+    if (mobileMoreBackdrop) {
+      mobileMoreBackdrop.addEventListener('click', () => {
+        setMobileMoreOpen(false);
+      });
+    }
+
+    const btnMobileMoreCalendar = document.getElementById('btn-mobile-more-calendar');
+    if (btnMobileMoreCalendar) {
+      btnMobileMoreCalendar.addEventListener('click', () => {
+        setMobileMoreOpen(false);
+        setCalendarVisibility(true, { opener: btnMobileMoreCalendar });
       });
     }
 
@@ -9000,8 +10066,69 @@
 
     const btnOpenProfileSheet = document.getElementById('btn-open-profile-sheet');
     if (btnOpenProfileSheet) {
-      btnOpenProfileSheet.addEventListener('click', () => {
+      btnOpenProfileSheet.addEventListener('click', (ev) => {
+        ev.stopPropagation();
         setProfileSheetOpen(true, { focusMatmid: false, opener: btnOpenProfileSheet });
+      });
+    }
+
+    const householdBar = document.getElementById('household-summary-bar');
+    if (householdBar) {
+      householdBar.addEventListener('click', () => {
+        setProfileSheetOpen(true, { focusMatmid: false, opener: btnOpenProfileSheet || householdBar });
+      });
+    }
+
+    const btnAdultsMinus = document.querySelector('.btn-stepper-adults-minus');
+    const btnAdultsPlus = document.querySelector('.btn-stepper-adults-plus');
+    const stepAdults = (delta) => {
+      if (!state.profile) state.profile = createCleanGuestProfile();
+      const nextVal = Math.max(1, Math.min(6, Number(state.profile.adults_count || 2) + delta));
+      state.profile.adults_count = nextVal;
+      state.profileDirty = true;
+      renderProfileControls();
+    };
+    if (btnAdultsMinus) btnAdultsMinus.addEventListener('click', () => stepAdults(-1));
+    if (btnAdultsPlus) btnAdultsPlus.addEventListener('click', () => stepAdults(1));
+
+    const btnKidsMinus = document.querySelector('.btn-stepper-children-minus');
+    const btnKidsPlus = document.querySelector('.btn-stepper-children-plus');
+    if (btnKidsPlus) {
+      btnKidsPlus.addEventListener('click', () => {
+        if (!state.profile) state.profile = createCleanGuestProfile();
+        if (!Array.isArray(state.profile.children)) state.profile.children = [];
+        if (state.profile.children.length >= 6) return;
+        const defaultAge = 7;
+        state.profile.children.push({
+          id: generateClientChildId(),
+          child_name: 'ילד/ה',
+          birth_date: null,
+          child_age_years: defaultAge,
+          passenger_Current_type: 'CHILD',
+          framework_type: suggestFrameworkByAge(defaultAge),
+          school_week_days: 5,
+          holiday_extension_mode: 'NITZANIM_FULL_WITH_JULY',
+          treat_camp_as_vacation: true,
+          bagrut_blackout_dates: []
+        });
+        state.profileDirty = true;
+        syncPlanningModeUi();
+        renderProfileControls();
+        refreshClientHolidaysOnProfileEdit();
+        renderCalendarTable();
+        renderWorkplaceCalendarTable();
+      });
+    }
+    if (btnKidsMinus) {
+      btnKidsMinus.addEventListener('click', () => {
+        if (!state.profile || !Array.isArray(state.profile.children) || state.profile.children.length === 0) return;
+        state.profile.children.pop();
+        state.profileDirty = true;
+        syncPlanningModeUi();
+        renderProfileControls();
+        refreshClientHolidaysOnProfileEdit();
+        renderCalendarTable();
+        renderWorkplaceCalendarTable();
       });
     }
 
@@ -9081,18 +10208,15 @@
         renderCalendarTable();
         renderWorkplaceCalendarTable();
         setProfileSheetOpen(false);
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
         await refreshUpcomingHolidaysFromServer(!state.userEditedMaxNights);
         if (state.auth && state.auth.authenticated) {
           await loadCalendarForSchoolYear();
         }
         await runVacationSearch();
-        if (typeof window !== 'undefined' && window.innerWidth < 1180) {
-          state.lastActiveMobileZone = 'zone-results';
-          document.querySelectorAll('.mobile-dock-btn').forEach((b) => {
-            if (b.getAttribute('data-dock-zone') !== 'zone-calendar') {
-              b.classList.toggle('active', b.getAttribute('data-dock-zone') === 'zone-results');
-            }
-          });
+        if (typeof window !== 'undefined' && window.innerWidth >= 1024 && window.innerWidth < 1180) {
           const resultsZone = document.getElementById('zone-results');
           if (resultsZone) {
             resultsZone.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
@@ -9105,16 +10229,95 @@
       if (!cellEl || !cellEl.classList || typeof window === 'undefined') {
         return;
       }
-      if (cellEl.classList.contains('stub-ctos-badge')) {
-        const clampTip = () => {
-          const tip = cellEl.querySelector('.kpi-tooltip');
-          if (!tip) return;
+      const isBadge = cellEl.classList.contains('stub-ctos-badge');
+      const isCellOrWeather =
+        cellEl.classList.contains('kpi-cell') || cellEl.classList.contains('stub-weather-card');
+      if (!isBadge && !isCellOrWeather) {
+        return;
+      }
+      const positionTip = (allowHiddenProbe) => {
+        const tip = cellEl.querySelector('.kpi-tooltip');
+        if (!tip) return;
+        tip.style.removeProperty('--kpi-tip-max-h');
+        tip.style.setProperty('--kpi-tip-shift-x', '0px');
+        if (isBadge) {
           tip.style.setProperty('--ctos-tip-shift-x', '0px');
-          cellEl.classList.remove('is-tooltip-up');
-          const tr = tip.getBoundingClientRect();
-          if (tr.width <= 0 || tr.height <= 0) return;
-          const pad = 12;
-          const vw = window.innerWidth;
+        }
+
+        let probeApplied = false;
+        let prevDisplay = '';
+        let prevVisibility = '';
+        if (tip.getBoundingClientRect().height <= 0) {
+          if (!allowHiddenProbe) return;
+          prevDisplay = tip.style.display;
+          prevVisibility = tip.style.visibility;
+          tip.style.visibility = 'hidden';
+          tip.style.display = 'flex';
+          probeApplied = true;
+        }
+
+        const r = cellEl.getBoundingClientRect();
+        const hdr = document.getElementById('app-header');
+        let topFloor = hdr ? Math.max(0, hdr.getBoundingClientRect().bottom) : 56;
+        const m6View = document.getElementById('m6-dedicated-view');
+        if (m6View && !m6View.hidden) {
+          const topbar = m6View.querySelector('.m6-workspace-topbar');
+          if (topbar) {
+            const tbRect = topbar.getBoundingClientRect();
+            const tbStyle = window.getComputedStyle(topbar);
+            if (
+              tbRect.height > 0 &&
+              tbStyle.display !== 'none' &&
+              tbStyle.visibility !== 'hidden' &&
+              tbRect.bottom > topFloor &&
+              tbRect.bottom < r.top
+            ) {
+              topFloor = Math.max(topFloor, tbRect.bottom);
+            }
+          }
+        }
+
+        let bottomCeiling = window.innerHeight;
+        const mobileDock = document.getElementById('mobile-thumb-dock');
+        if (mobileDock) {
+          const dockStyle = window.getComputedStyle(mobileDock);
+          const dockRect = mobileDock.getBoundingClientRect();
+          if (
+            dockRect.height > 0 &&
+            dockStyle.display !== 'none' &&
+            dockStyle.visibility !== 'hidden' &&
+            dockRect.top > topFloor &&
+            dockRect.top < bottomCeiling
+          ) {
+            bottomCeiling = dockRect.top;
+          }
+        }
+
+        const tipRect0 = tip.getBoundingClientRect();
+        const tipH = Math.max(tip.scrollHeight || 0, tip.offsetHeight || 0, tipRect0.height || 0);
+        const spaceAbove = Math.max(0, r.top - topFloor - 10);
+        const spaceBelow = Math.max(0, bottomCeiling - r.bottom - 10);
+
+        let chosenSpace = spaceAbove;
+        if (isBadge) {
+          const shouldOpenUp = spaceBelow < tipH + 4 && spaceAbove > spaceBelow;
+          cellEl.classList.toggle('is-tooltip-up', shouldOpenUp);
+          chosenSpace = shouldOpenUp ? spaceAbove : spaceBelow;
+        } else {
+          const shouldOpenDown = spaceAbove < tipH + 4 && spaceBelow >= spaceAbove;
+          cellEl.classList.toggle('is-tooltip-down', shouldOpenDown);
+          chosenSpace = shouldOpenDown ? spaceBelow : spaceAbove;
+        }
+
+        if (tipH > chosenSpace && chosenSpace > 0) {
+          const clampedMaxH = Math.max(48, Math.floor(chosenSpace - 4));
+          tip.style.setProperty('--kpi-tip-max-h', `${Math.min(clampedMaxH, Math.floor(chosenSpace))}px`);
+        }
+
+        const tr = tip.getBoundingClientRect();
+        const pad = 8;
+        const vw = window.innerWidth;
+        if (tr.width > 0) {
           let shiftX = 0;
           if (tr.left < pad) {
             shiftX = Math.ceil(pad - tr.left);
@@ -9122,25 +10325,20 @@
             shiftX = -Math.ceil(tr.right - (vw - pad));
           }
           if (shiftX !== 0) {
-            tip.style.setProperty('--ctos-tip-shift-x', `${shiftX}px`);
+            tip.style.setProperty('--kpi-tip-shift-x', `${shiftX}px`);
+            if (isBadge) {
+              tip.style.setProperty('--ctos-tip-shift-x', `${shiftX}px`);
+            }
           }
-          const cellR = cellEl.getBoundingClientRect();
-          if (tr.bottom > window.innerHeight - 10 && cellR.top > tr.height + 68) {
-            cellEl.classList.add('is-tooltip-up');
-          }
-        };
-        clampTip();
-        requestAnimationFrame(clampTip);
-        return;
-      }
-      if (!cellEl.classList.contains('kpi-cell')) {
-        return;
-      }
-      const hdr = document.getElementById('app-header');
-      const hdrBottom = hdr ? Math.max(0, hdr.getBoundingClientRect().bottom) : 56;
-      const r = cellEl.getBoundingClientRect();
-      const shouldOpenDown = r.top < hdrBottom + 255 && window.innerHeight - r.bottom > 220;
-      cellEl.classList.toggle('is-tooltip-down', shouldOpenDown);
+        }
+
+        if (probeApplied) {
+          tip.style.display = prevDisplay;
+          tip.style.visibility = prevVisibility;
+        }
+      };
+      positionTip(true);
+      requestAnimationFrame(() => positionTip(false));
     }
 
     function closeAllKpiTooltips(exceptCell) {
@@ -9211,6 +10409,21 @@
         if (state.isDestPickerOpen) {
           setDestPickerOpen(false);
         }
+        if (state.desktopMenuMode !== 'closed') {
+          const desktopMenuWrapEl = document.getElementById('desktop-menu-wrap');
+          const shouldRestoreFocus = Boolean(
+            state.desktopMenuMode === 'pinned' ||
+              state.desktopMenuMode === 'keyboard' ||
+              (desktopMenuWrapEl && desktopMenuWrapEl.contains(document.activeElement))
+          );
+          setDesktopMenuMode('closed', { restoreFocus: shouldRestoreFocus });
+        }
+        if (state.isMobileMoreOpen) {
+          setMobileMoreOpen(false, { restoreFocus: true });
+        }
+        if (state.isSearchFiltersOpen) {
+          setSearchFiltersOpen(false, { restoreFocus: true });
+        }
         if (state.isAuthPopoverOpen) {
           setAuthPopoverOpen(false);
         }
@@ -9219,6 +10432,16 @@
         }
         if (state.isCalendarVisible) {
           setCalendarVisibility(false);
+        }
+        const openCardMoreWrap = document.querySelector('.card-more-wrap.is-open');
+        if (openCardMoreWrap) {
+          const triggerBtn = openCardMoreWrap.querySelector('.btn-card-more');
+          const hadFocusInside = openCardMoreWrap.contains(document.activeElement);
+          closeAllCardMoreMenus(null);
+          if (hadFocusInside && triggerBtn) {
+            triggerBtn.focus();
+          }
+          return;
         }
         closeAllKpiTooltips(null);
         if (
@@ -9303,11 +10526,13 @@
         }
 
         if (t.closest('#btn-tuesday-refresh')) {
+          if (!(state.auth && state.auth.authenticated && state.auth.isAdmin)) return;
           await loadTuesdayDealStatus({ forceFeedback: true });
           return;
         }
 
         if (t.closest('#btn-tuesday-paste-submit')) {
+          if (!(state.auth && state.auth.authenticated && state.auth.isAdmin)) return;
           const pasteEl = document.getElementById('input-tuesday-paste');
           const rawVal = pasteEl ? pasteEl.value : state.tuesdayDealPasteDraft;
           await submitTuesdayDealPaste(rawVal);
@@ -9397,6 +10622,10 @@
     const btnHeaderAuth = document.getElementById('btn-header-auth');
     if (btnHeaderAuth) {
       btnHeaderAuth.addEventListener('click', () => {
+        if (!(state.auth && state.auth.authenticated)) {
+          startGoogleSignIn();
+          return;
+        }
         setAuthPopoverOpen(!state.isAuthPopoverOpen, { opener: btnHeaderAuth });
       });
     }
@@ -9471,11 +10700,11 @@
               state.auth.user = res.user;
             }
             state.saveFeedbackHe = state.notificationsOptIn
-              ? '✓ התראות המייל של צייד הבונוסים הופעלו בחשבון.'
-              : '✓ התראות המייל של צייד הבונוסים כובו (המעקב בתוך האתר ממשיך לפעול).';
+              ? '✓ התראות המייל על מושבי בונוס הופעלו בחשבון.'
+              : '✓ התראות המייל על מושבי בונוס כובו (המעקב בתוך האתר ממשיך לפעול).';
             state.saveFeedbackEn = state.notificationsOptIn
-              ? '✓ Bonus-Seat Hunter email alerts enabled.'
-              : '✓ Bonus-Seat Hunter email alerts disabled (in-app tracking stays active).';
+              ? '✓ Bonus seat email alerts enabled.'
+              : '✓ Bonus seat email alerts disabled (in-app tracking stays active).';
             renderAuthControls();
             if (window.FVP_M6 && typeof window.FVP_M6.onNotificationsChanged === 'function') {
               window.FVP_M6.onNotificationsChanged(state.notificationsOptIn);
@@ -9566,17 +10795,69 @@
     document.body.addEventListener('click', (ev) => {
       const target = ev.target;
       if (!target) return;
+      const detailsToggleBtn =
+        typeof target.closest === 'function'
+          ? target.closest('.bf-details-toggle')
+          : null;
+      if (detailsToggleBtn) {
+        const drawerId = detailsToggleBtn.getAttribute('aria-controls');
+        const drawerEl = drawerId
+          ? document.getElementById(drawerId)
+          : (detailsToggleBtn.parentElement && detailsToggleBtn.parentElement.querySelector('.bf-details-drawer'));
+        if (drawerEl) {
+          const willOpen = drawerEl.hidden;
+          drawerEl.hidden = !willOpen;
+          detailsToggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+          detailsToggleBtn.classList.toggle('is-open', willOpen);
+          const lblEl = detailsToggleBtn.querySelector('.bf-details-toggle-label');
+          if (lblEl) {
+            const nextLabel = detailsToggleBtn.getAttribute(willOpen ? 'data-label-open' : 'data-label-closed');
+            if (nextLabel) lblEl.textContent = nextLabel;
+          }
+          const hintEl = detailsToggleBtn.querySelector('.bf-details-toggle-hint');
+          if (hintEl) {
+            hintEl.hidden = willOpen;
+          }
+        }
+        closeAllCardMoreMenus(null);
+        return;
+      }
+      const cardMoreBtn =
+        typeof target.closest === 'function'
+          ? target.closest('.btn-card-more')
+          : null;
+      if (cardMoreBtn) {
+        const wrapEl = cardMoreBtn.closest('.card-more-wrap');
+        const menuEl = wrapEl ? wrapEl.querySelector('.card-more-menu') : null;
+        if (wrapEl && menuEl) {
+          const willOpen = menuEl.hidden;
+          closeAllCardMoreMenus(willOpen ? wrapEl : null);
+          closeAllKpiTooltips(null);
+          menuEl.hidden = !willOpen;
+          cardMoreBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+          wrapEl.classList.toggle('is-open', willOpen);
+          const parentCard = wrapEl.closest('.proposal-card');
+          if (parentCard) {
+            parentCard.classList.toggle('has-open-menu', willOpen);
+          }
+        }
+        return;
+      }
       const shareTriggerBtn =
         typeof target.closest === 'function'
           ? target.closest('[data-share-plan-trigger="true"]')
           : null;
       if (shareTriggerBtn) {
+        const moreWrap = shareTriggerBtn.closest('.card-more-wrap');
+        const moreTrigger =
+          (moreWrap && moreWrap.querySelector('.btn-card-more')) || shareTriggerBtn;
+        closeAllCardMoreMenus(null);
         const proposal = resolveProposalFromTrigger(shareTriggerBtn);
         if (proposal) {
           if (window.FVP_M6 && typeof window.FVP_M6.onOpenProposal === 'function') {
             window.FVP_M6.onOpenProposal(proposal, 'share_modal');
           }
-          openSharePlanModal(proposal, { opener: shareTriggerBtn });
+          openSharePlanModal(proposal, { opener: moreTrigger });
         }
         return;
       }
@@ -9585,14 +10866,21 @@
           ? target.closest('[data-booking-guide-trigger="true"]')
           : null;
       if (guideTriggerBtn) {
+        const moreWrap = guideTriggerBtn.closest('.card-more-wrap');
+        const moreTrigger =
+          (moreWrap && moreWrap.querySelector('.btn-card-more')) || guideTriggerBtn;
+        closeAllCardMoreMenus(null);
         const proposal = resolveProposalFromTrigger(guideTriggerBtn);
         if (proposal) {
           if (window.FVP_M6 && typeof window.FVP_M6.onOpenProposal === 'function') {
             window.FVP_M6.onOpenProposal(proposal, 'booking_guide');
           }
-          openBookingHandoffModal(proposal, { opener: guideTriggerBtn });
+          openBookingHandoffModal(proposal, { opener: moreTrigger });
         }
         return;
+      }
+      if (typeof target.closest !== 'function' || !target.closest('.card-more-wrap')) {
+        closeAllCardMoreMenus(null);
       }
       const elalBookLink =
         typeof target.closest === 'function'
@@ -9637,6 +10925,144 @@
         }
         return;
       }
+      const destQuickBtn = target.closest('[data-dest-quick]');
+      if (destQuickBtn) {
+        const qCode = String(destQuickBtn.getAttribute('data-dest-quick') || '').trim().toUpperCase();
+        if (qCode === 'ANYWHERE') {
+          toggleDestinationSelection('ANYWHERE', true);
+          setDestPickerOpen(false);
+        } else if (qCode) {
+          toggleDestinationSelection(qCode, true);
+        }
+        return;
+      }
+      const holidayDirectBtn = target.closest('.btn-holiday-direct-search');
+      if (holidayDirectBtn) {
+        const rawCode = String(holidayDirectBtn.getAttribute('data-search-holiday-code') || '').trim().toUpperCase();
+        const startIso = String(holidayDirectBtn.getAttribute('data-search-start') || '').trim().slice(0, 10);
+        const endIso = String(holidayDirectBtn.getAttribute('data-search-end') || '').trim().slice(0, 10);
+        const normCode = rawCode === 'YOM_KIPPUR_SUKKOT' ? 'YOM_KIPPUR_SUKKOT_BRIDGE' : rawCode;
+        const selectEl = document.getElementById('select-direct-holiday');
+        const optVals = selectEl ? Array.from(selectEl.options || []).map((o) => String(o.value || '').toUpperCase()) : [];
+        let matchedCode = '';
+        if (optVals.includes(rawCode)) matchedCode = rawCode;
+        else if (optVals.includes(normCode)) matchedCode = normCode;
+        else if (rawCode.includes('SUKKOT') && optVals.includes('SUKKOT')) matchedCode = 'SUKKOT';
+
+        const refTodayDirect = getAsOfOverrideIso() || getReferenceToday();
+        if (matchedCode && selectEl && startIso && startIso >= refTodayDirect) {
+          const matchedOpt = Array.from(selectEl.options || []).find(
+            (o) => String(o.value || '').toUpperCase() === matchedCode
+          );
+          const optYear = Number((matchedOpt && matchedOpt.dataset && matchedOpt.dataset.year) || 0);
+          const rowYear = Number(startIso.slice(0, 4) || 0);
+          if (optYear > 0 && rowYear > 0 && rowYear !== optYear) {
+            matchedCode = '';
+          }
+        }
+
+        if (matchedCode && selectEl) {
+          setDateMode('HOLIDAY_DIRECT_INTENT');
+          selectEl.value = matchedCode;
+          state.userSelectedHoliday = true;
+          state.userEditedMinNights = false;
+          state.userEditedMaxNights = false;
+          const opt = selectEl.selectedOptions && selectEl.selectedOptions[0];
+          const days = Number((opt && opt.dataset && opt.dataset.days) || 7);
+          const recDays = opt && opt.dataset && opt.dataset.recDays ? Number(opt.dataset.recDays) : days;
+          const recMin = opt && opt.dataset && opt.dataset.recMinNights ? Number(opt.dataset.recMinNights) : undefined;
+          const recMax = opt && opt.dataset && opt.dataset.recMaxNights ? Number(opt.dataset.recMaxNights) : undefined;
+          const calMode =
+            (opt && opt.dataset && opt.dataset.calendarMode) ||
+            (isWorkplaceModeProfile(state.profile) ? 'WORKPLACE' : 'MOE');
+          applyHolidayDurationDefault(
+            {
+              holidayCode: matchedCode,
+              holidayDays: days,
+              recommendedTripDays: recDays,
+              recommendedMinNights: recMin,
+              recommendedMaxNights: recMax,
+              calendarMode: calMode
+            },
+            { forceBoth: true }
+          );
+          renderWorkplaceHolidayBrief();
+        } else if (startIso) {
+          const refToday = getAsOfOverrideIso() || getReferenceToday();
+          const resolvedWindow = (() => {
+            if (startIso >= refToday) {
+              return {
+                start: startIso,
+                end: endIso && endIso > startIso ? endIso : addDaysIso(startIso, 4)
+              };
+            }
+            const curSy = inferSchoolYearForIso(refToday);
+            const baseY1 = Number(curSy.split('-')[0]) || Number(refToday.slice(0, 4));
+            if (rawCode) {
+              for (let i = 0; i < 3; i += 1) {
+                const sy = `${baseY1 + i}-${baseY1 + i + 1}`;
+                const wpRows = projectWorkplaceHolidaysClient(sy);
+                const wpHit = wpRows.find(
+                  (r) => String(r.holiday_code || '').toUpperCase() === rawCode && r.start_date >= refToday
+                );
+                if (wpHit) {
+                  const s = String(wpHit.start_date).slice(0, 10);
+                  const e = String(wpHit.end_date || '').slice(0, 10);
+                  return { start: s, end: e && e > s ? e : addDaysIso(s, 4) };
+                }
+                const moeRows = projectSchoolYearPeriods(sy);
+                const moeHit = moeRows.find(
+                  (r) => String(r.code || '').toUpperCase() === rawCode && r.start >= refToday
+                );
+                if (moeHit) {
+                  const s = String(moeHit.start).slice(0, 10);
+                  const e = String(moeHit.end || '').slice(0, 10);
+                  return { start: s, end: e && e > s ? e : addDaysIso(s, 4) };
+                }
+              }
+            }
+            const origSpan = endIso && endIso > startIso ? diffDaysIso(startIso, endIso) : 4;
+            const p = parseIsoParts(startIso);
+            if (p) {
+              let yr = p.y;
+              let cand = startIso;
+              let guard = 0;
+              while (cand < refToday && guard < 5) {
+                yr += 1;
+                const maxDay = new Date(Date.UTC(yr, p.m, 0)).getUTCDate();
+                const d = Math.min(p.d, maxDay);
+                cand = `${yr}-${String(p.m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                guard += 1;
+              }
+              return { start: cand, end: addDaysIso(cand, Math.max(1, origSpan)) };
+            }
+            return { start: refToday, end: addDaysIso(refToday, 4) };
+          })();
+          setDateMode('SPECIFIC_DATES');
+          const depEl = document.getElementById('input-dep-date');
+          const retEl = document.getElementById('input-ret-date');
+          if (depEl) depEl.value = resolvedWindow.start;
+          if (retEl) retEl.value = resolvedWindow.end;
+          state.userEditedManualDates = true;
+          syncSearchFiltersSummary();
+        }
+        setCalendarVisibility(false, { restoreFocus: false });
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
+        }
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
+        runVacationSearch();
+        if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
+          const isHe = state.locale === 'he';
+          window.FVP_M6.showToast(
+            isHe ? '✈️ מציג טיסות לחג שנבחר' : '✈️ Showing flights for selected holiday',
+            false
+          );
+        }
+        return;
+      }
       const destOptBtn = target.closest('[data-dest-option]');
       if (destOptBtn) {
         const optCode = destOptBtn.getAttribute('data-dest-option');
@@ -9658,6 +11084,9 @@
       }
       if (state.isDestPickerOpen && !target.closest('#destination-multiselect')) {
         setDestPickerOpen(false);
+      }
+      if (state.desktopMenuMode !== 'closed' && !target.closest('#desktop-menu-wrap')) {
+        setDesktopMenuMode('closed');
       }
       if (state.isAuthPopoverOpen && !target.closest('#header-auth-wrap')) {
         setAuthPopoverOpen(false, { restoreFocus: false });
@@ -9822,6 +11251,7 @@
     }
 
     document.querySelectorAll('.desktop-nav-btn').forEach((btn) => {
+      if (btn.id === 'btn-desktop-menu') return;
       btn.addEventListener('click', () => {
         const zoneId = btn.getAttribute('data-desktop-zone');
         if (!zoneId) {
@@ -9829,6 +11259,7 @@
           return;
         }
         if (zoneId === 'zone-calendar') {
+          setDesktopMenuOpen(false);
           setCalendarVisibility(!state.isCalendarVisible, { opener: btn });
           return;
         }
@@ -9849,6 +11280,18 @@
 
     document.querySelectorAll('.mobile-dock-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
+        const dockTab = btn.getAttribute('data-dock-tab');
+        if (dockTab === 'search' || dockTab === 'results') {
+          if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+            window.FVP_M6.closeDedicatedWorkspace();
+          }
+          setMobileMoreOpen(false);
+          setCalendarVisibility(false, { restoreFocus: false });
+          setProfileSheetOpen(false, { restoreFocus: false });
+          setSearchFiltersOpen(false);
+          setMobileActiveTab(dockTab);
+          return;
+        }
         const zoneId = btn.getAttribute('data-dock-zone');
         if (!zoneId) return;
         if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
@@ -9898,14 +11341,23 @@
       apiSend,
       setDateMode,
       setAuthPopoverOpen,
+      setDesktopMenuOpen,
+      setMobileMoreOpen,
+      setSearchFiltersOpen,
+      setMobileActiveTab,
+      syncMobileTabUi,
       closeAllOverlaysForHome: () => {
         if (state.isAuthPopoverOpen) setAuthPopoverOpen(false, { restoreFocus: false });
+        setDesktopMenuOpen(false);
+        if (state.isMobileMoreOpen) setMobileMoreOpen(false);
+        if (state.isSearchFiltersOpen) setSearchFiltersOpen(false);
         if (state.isCalendarVisible) setCalendarVisibility(false, { restoreFocus: false });
         if (state.isProfileSheetOpen) setProfileSheetOpen(false, { restoreFocus: false });
         if (state.isBookingHandoffOpen) closeBookingHandoffModal({ restoreFocus: false });
         if (state.isSharePlanOpen) closeSharePlanModal({ restoreFocus: false });
         if (state.isTuesdayDealOpen) closeTuesdayDealModal({ restoreFocus: false });
         if (state.isDestPickerOpen) setDestPickerOpen(false);
+        closeAllCardMoreMenus(null);
       },
       applyTuesdayDealToSearchForm,
       openTuesdayDealModal,

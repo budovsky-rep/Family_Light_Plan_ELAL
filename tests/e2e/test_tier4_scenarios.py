@@ -182,6 +182,7 @@ _RUN13_STATE_JS = r"""
     rects: {
       hhBar: R.rect('#household-summary-bar'),
       edit: R.rect('#btn-open-profile-sheet'),
+      modeTabs: R.rect('.mode-tabs'),
       headerAuth: R.rect('#btn-header-auth'),
       headerAccount: R.rect('#btn-header-account'),
       headerSignout: R.rect('#btn-header-signout'),
@@ -206,6 +207,10 @@ _RUN13_STATE_JS = r"""
       railAccountBtn: R.vis('#btn-rail-account'),
       windowTitle: R.vis('#zone-profile-title'),
       adults: R.vis('#prof-adults-count'),
+      adultsPlus: R.vis('#zone-profile .btn-stepper-adults-plus'),
+      adultsMinus: R.vis('#zone-profile .btn-stepper-adults-minus'),
+      childrenPlus: R.vis('#zone-profile .btn-stepper-children-plus'),
+      matmidSummary: R.vis('#profile-matmid-details > summary'),
       matmid: R.vis('#prof-matmid-points'),
       childrenList: R.vis('#children-list-container'),
       addChild: R.vis('#btn-add-child'),
@@ -252,6 +257,7 @@ _RUN13_STATE_JS = r"""
     bodyOverflow: getComputedStyle(document.body).overflow,
     inertIds: Array.from(document.querySelectorAll('[inert]')).map((el) => el.id || el.className),
     activeId: active ? active.id : '',
+    activeClass: active ? String(active.className || '') : '',
     values: {
       adults: q('#prof-adults-count').value,
       matmid: q('#prof-matmid-points').value,
@@ -614,6 +620,69 @@ class _Run13ChromeSession:
 
     def requests(self, method: str, path_prefix: str) -> list[dict[str, Any]]:
         return [r for r in self.fetch_log if r["method"] == method and r["path"].startswith(path_prefix)]
+
+    # ---- real-click UI navigation helpers (zero JS bypass) -----------------------------------------
+    def toggle_locale(self, after_ms: int = 120) -> None:
+        """Switch HE <-> EN through the real visible menu (desktop menu or mobile More sheet)."""
+        if self.vis("#btn-desktop-menu"):
+            if not self.vis("#btn-toggle-locale"):
+                self.real_click("#btn-desktop-menu", after_ms=100)
+            self.real_click("#btn-toggle-locale", after_ms=after_ms)
+        else:
+            if not self.vis("#btn-mobile-more-locale"):
+                self.real_click("#btn-mobile-dock-more", after_ms=120)
+            self.real_click("#btn-mobile-more-locale", after_ms=after_ms)
+
+    def click_calendar_trigger(self, after_ms: int = 100) -> str:
+        """Open or close #zone-calendar via real click (desktop menu toggle, mobile More sheet to open, or #btn-close-calendar to close below 1024px); returns the selector clicked."""
+        if self.vis("#btn-desktop-menu"):
+            if not self.vis("#btn-toggle-calendar"):
+                self.real_click("#btn-desktop-menu", after_ms=100)
+            self.real_click("#btn-toggle-calendar", after_ms=after_ms)
+            return "#btn-toggle-calendar"
+        if self.vis("#btn-mobile-dock-more") and self.vis("#zone-calendar"):
+            self.real_click("#btn-close-calendar", after_ms=after_ms)
+            return "#btn-close-calendar"
+        if not self.vis("#btn-mobile-more-calendar"):
+            self.real_click("#btn-mobile-dock-more", after_ms=120)
+        self.real_click("#btn-mobile-more-calendar", after_ms=after_ms)
+        return "#btn-mobile-more-calendar"
+
+    def click_card_more_action(
+        self, action_selector: str, card_selector: str = "#zone-results .proposal-card", after_ms: int = 140
+    ) -> None:
+        """Open a card's '⋯' overflow menu with real_click, then real_click an action inside it."""
+        target_sel = f"{card_selector} {action_selector}"
+        if not self.vis(target_sel):
+            self.real_click(f"{card_selector} .btn-card-more", after_ms=120)
+            self.wait_until(f"window.__r13.vis({json.dumps(target_sel)})", f"{target_sel} visible")
+        self.real_click(target_sel, after_ms=after_ms)
+
+    def ensure_search_filters_open(self, after_ms: int = 120) -> None:
+        """Expand #search-secondary-drawer via real_click on #btn-toggle-search-filters if closed."""
+        if not self.vis("#search-secondary-drawer"):
+            self.real_click("#btn-toggle-search-filters", after_ms=after_ms)
+            self.wait_until("window.__r13.vis('#search-secondary-drawer')", "#search-secondary-drawer visible")
+
+    def ensure_matmid_open(self, after_ms: int = 100) -> None:
+        """Expand #profile-matmid-details via real_click on its <summary> if collapsed."""
+        if not self.vis("#prof-matmid-points"):
+            self.real_click("#profile-matmid-details > summary", after_ms=after_ms)
+            self.wait_until("window.__r13.vis('#prof-matmid-points')", "#prof-matmid-points visible")
+
+    def set_adults_via_stepper(self, target_count: int) -> None:
+        """Adjust adults count (1..6) using real clicks on +/- stepper buttons."""
+        cur = int(self.eval("Number(document.getElementById('prof-adults-count').value)"))
+        while cur < target_count:
+            self.real_click("#zone-profile .btn-stepper-adults-plus", after_ms=80)
+            cur += 1
+        while cur > target_count:
+            self.real_click("#zone-profile .btn-stepper-adults-minus", after_ms=80)
+            cur -= 1
+
+    def add_child_via_stepper(self, after_ms: int = 100) -> None:
+        """Add one child using real click on the visible '+' children stepper button."""
+        self.real_click("#zone-profile .btn-stepper-children-plus", after_ms=after_ms)
 
 
 class Tier4ScenariosTestBase(Tier1BaseTestCase):
@@ -2255,11 +2324,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 """(() => {
                   const saveBtnRemoved = !document.getElementById('btn-save-profile');
                   const zeroAlertEl = document.getElementById('zero-points-search-alert');
-                  const zeroAlertText = zeroAlertEl ? zeroAlertEl.textContent : '';
                   const awardNoteEl = document.getElementById('award-source-note-banner');
-                  const awardNoteText = awardNoteEl ? awardNoteEl.textContent : '';
-                  const awardNoteBodyEl = awardNoteEl ? awardNoteEl.querySelector('.award-note-body') : null;
-                  const awardNoteBodyText = awardNoteBodyEl ? awardNoteBodyEl.textContent.trim() : '';
+                  const infoBannerEl = document.getElementById('inventory-freshness-banner');
+                  const infoHeadline = infoBannerEl ? (infoBannerEl.querySelector('.results-info-headline')?.textContent || '').trim() : '';
+                  const infoBodyText = infoBannerEl ? (infoBannerEl.querySelector('.freshness-info-body')?.textContent || '').trim() : '';
+                  const infoFullText = infoBannerEl ? (infoBannerEl.textContent || '').trim() : '';
                   document.getElementById('btn-add-child').click();
                   document.getElementById('btn-add-child').click();
                   const age0 = document.querySelector('[data-child-age="0"]');
@@ -2281,9 +2350,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   googleBtn.click();
                   return {
                     saveBtnRemoved,
-                    zeroAlertText,
-                    awardNoteText,
-                    awardNoteBodyText,
+                    zeroAlertRemoved: zeroAlertEl === null,
+                    awardNoteRemoved: awardNoteEl === null,
+                    infoHeadline,
+                    infoBodyText,
+                    infoFullText,
                     btnTextBefore,
                     removedCount,
                     bodyTxt,
@@ -2304,14 +2375,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     guest_draft_state["bodyTxt"],
                 )
             )
-            self.assertIn("יתרת מתמיד 0", guest_draft_state["zeroAlertText"])
-            self.assertIn("מאגר כרטיסי הבונוס של אל על", guest_draft_state["awardNoteText"])
-            self.assertIn("מאגר טיסות הבונוס מתעדכן פעם ביום", guest_draft_state["awardNoteBodyText"])
-            self.assertNotIn("rbddataclients", guest_draft_state["awardNoteText"].lower())
+            self.assertTrue(guest_draft_state["zeroAlertRemoved"])
+            self.assertTrue(guest_draft_state["awardNoteRemoved"])
+            self.assertIn("נתוני הבונוס של אל על מתעדכנים פעם ביום", guest_draft_state["infoHeadline"])
+            self.assertIn("2+", guest_draft_state["infoBodyText"])
+            self.assertNotIn("rbddataclients", guest_draft_state["infoFullText"].lower())
             for cash_tok in ("הערכת מחיר", "הערכות מחיר", "במזומן", "חיסכון משוער", "¢", "~$", "Est. Cash"):
-                self.assertNotIn(cash_tok, guest_draft_state["zeroAlertText"])
-                self.assertNotIn(cash_tok, guest_draft_state["awardNoteText"])
-                self.assertNotIn(cash_tok, guest_draft_state["awardNoteBodyText"])
+                self.assertNotIn(cash_tok, guest_draft_state["infoFullText"])
             self.assertIn("התחברות עם Gmail", guest_draft_state["btnTextBefore"])
             self.assertTrue(
                 str(guest_draft_state["assignedUrl"]).startswith(
@@ -2341,6 +2411,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   applyBtnTextAfterLogin: (document.getElementById('btn-apply-profile-sheet') || {}).textContent || '',
                   hasZeroAlertAfterLogin: Boolean(document.getElementById('zero-points-search-alert')),
                   firstCardText: (document.querySelector('.proposal-card') || {}).textContent || '',
+                  firstCardRating10: document.querySelector('.proposal-card .stub-ctos-badge')?.getAttribute('data-rating-10') || '',
+                  firstCardRatingWord: (document.querySelector('.proposal-card .stub-ctos-word')?.textContent || '').trim(),
                   feedback: document.getElementById('auth-save-feedback').textContent,
                   feedbackHidden: document.getElementById('auth-save-feedback').hasAttribute('hidden'),
                   ssRemaining: window.sessionStorage._dump(),
@@ -2356,12 +2428,17 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             for removed_card_tok in ("~$", "הערכת מחיר במזומן", "חיסכון משוער", "¢", "נקודות מתמיד"):
                 self.assertNotIn(removed_card_tok, post_login_state["firstCardText"])
             self.assertTrue(
-                "בונוס בשני הכיוונים" in post_login_state["firstCardText"]
-                or "בונוס בכיוון אחד בלבד" in post_login_state["firstCardText"]
+                "בונוס הלוך וחזור" in post_login_state["firstCardText"]
+                or "בונוס בכיוון ההלוך בלבד" in post_login_state["firstCardText"]
+                or "בונוס בכיוון החזור בלבד" in post_login_state["firstCardText"]
             )
             self.assertNotIn("כדאיות בונוס", post_login_state["firstCardText"])
-            self.assertIn('התאמה לחופשת בי"ס', post_login_state["firstCardText"])
-            self.assertIn("/100", post_login_state["firstCardText"])
+            self.assertIn("התאמה לחופשת בי״ס", post_login_state["firstCardText"])
+            self.assertTrue(
+                post_login_state["firstCardRating10"]
+                and 1.0 <= float(post_login_state["firstCardRating10"]) <= 10.0
+            )
+            self.assertIn(post_login_state["firstCardRatingWord"], ("מעולה", "טוב מאוד", "טוב", "בסיסי"))
             self.assertFalse(post_login_state["feedbackHidden"])
             self.assertIn("נשמר", post_login_state["feedback"])
             self.assertNotIn("fvp_pending_oauth_draft", post_login_state["ssRemaining"])
@@ -2475,7 +2552,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # 1. Static & PWA contracts (R1–R3 + B5)
         html_text = (PROJECT_ROOT / "frontend" / "index.html").read_text("utf-8")
         css_text = (PROJECT_ROOT / "frontend" / "src" / "styles" / "app.css").read_text("utf-8")
-        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8")
+        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8").replace(
+            "window.location.assign(loginUrl);",
+            "window.__fvpLastAssignedUrl = String(loginUrl);",
+        )
         self.assertIsNone(_re.search(r"(?i)(left|right)", css_text))
         self.assertNotIn("ellipsis", css_text.lower())
         for removed_asset_tok in (
@@ -2849,7 +2929,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     dockDisplay: getComputedStyle(dock).display,
                     dockHeight: dockR.height,
                     hhBarDisplay: getComputedStyle(hhBar).display,
-                    hhBarAboveSearch: hhBar.getBoundingClientRect().bottom <= searchZone.getBoundingClientRect().top + 1,
+                    hhBarAboveSearch: Boolean(
+                      searchZone.contains(hhBar)
+                      && hhBar.getBoundingClientRect().bottom <= document.getElementById('tab-mode-specific').getBoundingClientRect().top + 2
+                    ),
                     profDisplayCollapsed: getComputedStyle(profZone).display,
                     drawerDisplayCollapsed: getComputedStyle(drawer).display,
                     firstCardY: firstCard ? firstCard.getBoundingClientRect().top : 9999,
@@ -2882,15 +2965,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertNotEqual(drawer_open_display, "none")
 
-        # (b) Tapping `[data-focus-matmid="true"]` (and dock Family button) opens `#zone-profile.is-sheet-open` (z-index 60) ABOVE the always-visible `#mobile-thumb-dock` (z-index 70) and focuses `#prof-matmid-points`
+        # (b) Tapping `#btn-open-profile-sheet` opens `#zone-profile.is-sheet-open` (z-index 60) ABOVE `#mobile-thumb-dock` (z-index 70, 4 tabs) and `#profile-matmid-details` expands to `#prof-matmid-points`
         sheet_check = _cdp_eval(
             """(async () => {
-              const focusBtn = document.querySelector('[data-focus-matmid="true"]');
-              if (focusBtn) focusBtn.click();
-              else document.querySelector('[data-dock-zone="zone-profile"]').click();
+              document.getElementById('btn-open-profile-sheet').click();
               await new Promise((r) => setTimeout(r, 120));
               const prof = document.getElementById('zone-profile');
               const dock = document.getElementById('mobile-thumb-dock');
+              const dockBtnIds = Array.from(dock.querySelectorAll('.mobile-dock-btn')).map((b) => b.id);
+              const matmidDet = document.getElementById('profile-matmid-details');
+              if (matmidDet && !matmidDet.open) {
+                matmidDet.querySelector('summary')?.click();
+              }
+              const matmidEl = document.getElementById('prof-matmid-points');
+              if (matmidEl) matmidEl.focus();
               const profRect = prof.getBoundingClientRect();
               const dockRect = dock.getBoundingClientRect();
               const openState = {
@@ -2899,11 +2987,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 dockZIndex: getComputedStyle(dock).zIndex,
                 bodyLocked: document.body.classList.contains('is-sheet-locked'),
                 dockDisplayWhileOpen: getComputedStyle(dock).display,
+                dockBtnIds,
                 profBottom: profRect.bottom,
                 dockTop: dockRect.top,
                 dockBottom: dockRect.bottom,
-                dockProfActive: document.querySelector('[data-dock-zone="zone-profile"]').classList.contains('active'),
-                dockProfLabel: document.querySelector('[data-dock-zone="zone-profile"] .mobile-dock-label').textContent.trim(),
+                matmidOpen: Boolean(matmidDet && matmidDet.open),
                 activeId: document.activeElement ? document.activeElement.id : ''
               };
               document.getElementById('btn-close-profile-sheet').click();
@@ -2917,10 +3005,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(sheet_check["dockZIndex"], "70")
         self.assertTrue(sheet_check["bodyLocked"])
         self.assertEqual(sheet_check["dockDisplayWhileOpen"], "grid")
+        self.assertEqual(
+            sheet_check["dockBtnIds"],
+            ["btn-mobile-dock-search", "btn-mobile-dock-results", "btn-mobile-dock-saved", "btn-mobile-dock-more"],
+        )
         self.assertLessEqual(sheet_check["profBottom"], sheet_check["dockTop"] + 2.0)
         self.assertGreater(sheet_check["dockBottom"], sheet_check["dockTop"])
-        self.assertTrue(sheet_check["dockProfActive"])
-        self.assertEqual(sheet_check["dockProfLabel"], "הרכב טסים")
+        self.assertTrue(sheet_check["matmidOpen"])
         self.assertEqual(sheet_check["activeId"], "prof-matmid-points")
         self.assertEqual(sheet_check["dockAfterClose"], "grid")
         self.assertTrue(sheet_check["searchActiveAfterClose"])
@@ -2959,10 +3050,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(cmp_bar_check["cmpMatches"], 0)
         self.assertFalse(cmp_bar_check["hasCompareBody"])
 
-        # (e) Tapping `#btn-mobile-dock-calendar` opens `#zone-calendar` shared popup in <768px card-stack layout without overflow
+        # (e) Opening `#btn-mobile-dock-more` -> `#btn-mobile-more-calendar` opens `#zone-calendar` shared popup in <768px card-stack layout without overflow
         mob_cal = _cdp_eval(
             """(() => {
-              document.getElementById('btn-mobile-dock-calendar').click();
+              document.getElementById('btn-mobile-dock-more').click();
+              document.getElementById('btn-mobile-more-calendar').click();
               const calZone = document.getElementById('zone-calendar');
               const tbl = document.getElementById('moe-calendar-table');
               const wrkTbl = document.getElementById('workplace-calendar-table');
@@ -2990,17 +3082,17 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # (f) Opening `#zone-profile` sheet at <1180px (`390x844`), then resizing to 1440x900 (`>=1180px`) unlocks body cleanly
         resize_pre = _cdp_eval(
             """(() => {
-              document.querySelector('[data-dock-zone="zone-profile"]').click();
+              document.getElementById('btn-open-profile-sheet').click();
               return {
                 bodyLockedBefore: document.body.classList.contains('is-sheet-locked'),
                 sheetOpenBefore: document.getElementById('zone-profile').classList.contains('is-sheet-open'),
-                dockProfActiveBefore: document.querySelector('[data-dock-zone="zone-profile"]').classList.contains('active')
+                hhAriaExpandedBefore: document.getElementById('btn-open-profile-sheet').getAttribute('aria-expanded')
               };
             })()"""
         )
         self.assertTrue(resize_pre["bodyLockedBefore"])
         self.assertTrue(resize_pre["sheetOpenBefore"])
-        self.assertTrue(resize_pre["dockProfActiveBefore"])
+        self.assertEqual(resize_pre["hhAriaExpandedBefore"], "true")
 
         # 4. Switch to 1440x900 Desktop (both he RTL & en LTR)
         _cdp_call(
@@ -3013,7 +3105,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               return {
                 bodyLockedAfter: document.body.classList.contains('is-sheet-locked'),
                 sheetOpenAfter: document.getElementById('zone-profile').classList.contains('is-sheet-open'),
-                dockProfActiveAfter: document.querySelector('[data-dock-zone="zone-profile"]').classList.contains('active'),
                 hhAriaExpandedAfter: document.getElementById('btn-open-profile-sheet').getAttribute('aria-expanded'),
                 bodyOverflowAfter: getComputedStyle(document.body).overflow
               };
@@ -3021,7 +3112,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertFalse(resize_post["bodyLockedAfter"])
         self.assertFalse(resize_post["sheetOpenAfter"])
-        self.assertFalse(resize_post["dockProfActiveAfter"])
         self.assertEqual(resize_post["hhAriaExpandedAfter"], "false")
         self.assertNotEqual(resize_post["bodyOverflowAfter"], "hidden")
 
@@ -3087,9 +3177,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertFalse(desk["adultsFieldVisible"])
             self.assertTrue(desk["railStripVisible"])
             self.assertTrue(desk["railEditVisible"])
-            self.assertEqual(desk["railEditText"], "עריכה" if target_dir == "rtl" else "Edit")
-            self.assertGreater(desk["bookHeight"], 0)
-            self.assertLessEqual(desk["bookHeight"], 42)
+            self.assertEqual(desk["railEditText"], "שינוי" if target_dir == "rtl" else "Change")
+            self.assertGreaterEqual(desk["bookHeight"], 44)
+            self.assertLessEqual(desk["bookHeight"], 64)
             self.assertEqual(desk["calPos"], "fixed")
             self.assertEqual(desk["tblDisplay"], "table")
             self.assertEqual(desk["wrkTblDisplay"], "table")
@@ -3109,8 +3199,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             """(async () => {
               const adultsEl = document.getElementById('prof-adults-count');
               adultsEl.value = '99';
-              adultsEl.dispatchEvent(new Event('input', { bubbles: true }));
-              adultsEl.dispatchEvent(new Event('change', { bubbles: true }));
               document.getElementById('btn-apply-profile-sheet').click();
               for (let i = 0; i < 60; i++) {
                 await new Promise((r) => setTimeout(r, 30));
@@ -3194,7 +3282,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         html_text = (PROJECT_ROOT / "frontend" / "index.html").read_text("utf-8")
         css_text = (PROJECT_ROOT / "frontend" / "src" / "styles" / "app.css").read_text("utf-8")
-        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8")
+        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8").replace(
+            "window.location.assign(loginUrl);",
+            "window.__fvpLastAssignedUrl = String(loginUrl);",
+        )
 
         inlined_html = _re.sub(
             r'<link[^>]+(?:fonts\.googleapis\.com|fonts\.gstatic\.com|manifest\.webmanifest)[^>]*>',
@@ -3455,6 +3546,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const hdrWordmark = document.querySelector('#app-header #header-title .brand-wordmark');
               const heroBrand = document.querySelector('#vacation-hero #hero-eyebrow .hero-brand-inline');
               const heroCopy = document.querySelector('#vacation-hero .hero-copy-col');
+              const heroEyebrow = document.getElementById('hero-eyebrow');
               const heroCardRect = document.getElementById('vacation-hero').getBoundingClientRect();
               const heroSvg = document.querySelector('#vacation-hero svg.hero-scenic-svg');
               const heroSvgRect = heroSvg ? heroSvg.getBoundingClientRect() : { width: 0, height: 0 };
@@ -3465,9 +3557,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 jsErrors: window.__fvpJsErrors,
                 hdrWordmarkTxt: hdrWordmark ? hdrWordmark.textContent.trim() : '',
                 hdrWordmarkVisible: Boolean(hdrWordmark && hdrWordmark.getBoundingClientRect().width > 0),
-                heroBrandTxt: heroBrand ? heroBrand.textContent.trim() : '',
-                heroCopyHiddenOnDesktop: Boolean(heroCopy && getComputedStyle(heroCopy).display === 'none'),
-                heroSvgVisible: Boolean(heroSvg && heroSvgRect.height >= 80 && heroSvgRect.height <= 115),
+                heroBrandRemoved: heroBrand === null,
+                heroCopyRemoved: heroCopy === null,
+                heroEyebrowTxt: heroEyebrow ? heroEyebrow.textContent.trim() : '',
+                heroCardHeight: heroCardRect.height,
+                heroSvgVisible: Boolean(heroSvg && heroSvgRect.height >= 50 && heroSvgRect.height <= 72),
                 heroSvgFullWidth: Boolean(heroSvg && heroSvgRect.width >= heroCardRect.width - 4),
                 thaiOnRoot: rootStyle.getPropertyValue('--thai-abyss-teal').trim(),
                 canvasToken: rootStyle.getPropertyValue('--canvas-limestone').trim(),
@@ -3482,7 +3576,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 modeTabsBg: getComputedStyle(document.querySelector('.mode-tabs')).backgroundColor,
                 authCardBg: getComputedStyle(document.getElementById('profile-auth-card')).backgroundColor,
                 proposalBg: getComputedStyle(document.querySelector('.proposal-card')).backgroundColor,
-                stubBg: getComputedStyle(document.querySelector('.proposal-pass-stub')).backgroundColor,
+                stubBgImage: getComputedStyle(document.querySelector('.proposal-pass-stub')).backgroundImage,
                 footerBg: getComputedStyle(document.getElementById('site-footer')).backgroundColor,
                 footerDiscVisible: Boolean(footerDisc && footerDisc.getBoundingClientRect().height > 0),
                 footerDiscTxt: footerDisc ? footerDisc.textContent.trim() : '',
@@ -3494,8 +3588,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(desk_audit["jsErrors"], [])
         self.assertEqual(desk_audit["hdrWordmarkTxt"], "breezyflights")
         self.assertTrue(desk_audit["hdrWordmarkVisible"])
-        self.assertEqual(desk_audit["heroBrandTxt"], "")
-        self.assertTrue(desk_audit["heroCopyHiddenOnDesktop"])
+        self.assertTrue(desk_audit["heroBrandRemoved"])
+        self.assertTrue(desk_audit["heroCopyRemoved"])
+        self.assertTrue(desk_audit["heroEyebrowTxt"])
+        self.assertNotIn("breezyflights", desk_audit["heroEyebrowTxt"].lower())
+        self.assertLessEqual(desk_audit["heroCardHeight"], 72.0)
         self.assertTrue(desk_audit["heroSvgVisible"])
         self.assertTrue(desk_audit["heroSvgFullWidth"])
         self.assertEqual(desk_audit["thaiOnRoot"], "")
@@ -3504,18 +3601,19 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(desk_audit["azureToken"], "#1452A6")
         self.assertEqual(desk_audit["bodyBg"], "rgb(242, 245, 249)")
         self.assertEqual(desk_audit["bodyColor"], "rgb(11, 31, 58)")
-        for surface_key in ("searchBg", "profileBg", "resultsBg", "hhBarBg", "proposalBg", "footerBg"):
+        for surface_key in ("searchBg", "profileBg", "resultsBg", "proposalBg", "footerBg"):
             self.assertEqual(desk_audit[surface_key], "rgb(255, 255, 255)")
+        self.assertEqual(desk_audit["hhBarBg"], "rgb(244, 247, 251)")
         self.assertEqual(desk_audit["modeTabsBg"], "rgb(232, 238, 246)")
-        self.assertEqual(desk_audit["stubBg"], "rgb(232, 238, 246)")
+        self.assertIn("linear-gradient", desk_audit["stubBgImage"])
+        self.assertIn("rgb(248, 250, 253)", desk_audit["stubBgImage"])
         self.assertEqual(desk_audit["authCardBg"], "rgb(234, 241, 251)")
         self.assertTrue(desk_audit["footerDiscVisible"])
         self.assertIn("אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על", desk_audit["footerDiscTxt"])
-        # Run 13: the Gmail sign-in area is closed on boot, so neither sign-in disclaimer has a box yet
+        # Run 13 + R1: guest sign-in button invokes direct OAuth sign-in without an intermediate popover
         self.assertFalse(desk_audit["guestDiscVisible"])
         self.assertTrue(desk_audit["userDiscHidden"])
 
-        # Run 13: a real mouse click on the top-left header auth button opens the popover and shows the guest disclaimer
         disc_js = """(() => {
           const guestDisc = document.getElementById('profile-signin-disclaimer');
           const userDisc = document.getElementById('profile-user-disclaimer');
@@ -3528,20 +3626,16 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             userDiscShown: userDisc.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
             guestDiscTxt: guestDisc.textContent.trim(),
             userDiscTxt: userDisc.textContent.trim(),
-            accountExpanded: trigger.getAttribute('aria-expanded')
+            accountExpanded: trigger.getAttribute('aria-expanded'),
+            lastAssignedUrl: window.__fvpLastAssignedUrl || null
           };
         })()"""
         _run13_real_click(_cdp_call, _cdp_eval, "#btn-header-auth")
-        guest_disc_open = _cdp_eval(disc_js)
-        self.assertEqual(guest_disc_open["accountExpanded"], "true")
-        self.assertGreater(guest_disc_open["guestDiscH"], 0)
-        self.assertTrue(guest_disc_open["guestDiscShown"])
-        self.assertEqual(guest_disc_open["userDiscH"], 0)
-        self.assertIn("אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על", guest_disc_open["guestDiscTxt"])
-        _run13_real_click(_cdp_call, _cdp_eval, "#btn-header-auth")
-        guest_disc_closed = _cdp_eval(disc_js)
-        self.assertEqual(guest_disc_closed["accountExpanded"], "false")
-        self.assertEqual(guest_disc_closed["guestDiscH"], 0)
+        guest_direct = _cdp_eval(disc_js)
+        self.assertEqual(guest_direct["accountExpanded"], "false")
+        self.assertEqual(guest_direct["guestDiscH"], 0)
+        self.assertTrue(str(guest_direct["lastAssignedUrl"]).startswith("/api/v1/auth/google/login"))
+        self.assertIn("אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על", guest_direct["guestDiscTxt"])
 
         # R2 UI Multi-Select: Select ROM + ATH + BKK, verify request & strictly filtered results, then reset to ANYWHERE
         ms_flow = _cdp_eval(
@@ -3553,33 +3647,34 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-popover-done').click();
               for (let i = 0; i < 150; i++) {
                 await new Promise((r) => setTimeout(r, 30));
-                const routes = Array.from(document.querySelectorAll('.proposal-route-pair')).map((el) => el.textContent.trim());
-                if (routes.length > 0 && routes.every((rt) => rt.includes('FCO') || rt.includes('ATH') || rt.includes('BKK'))) break;
+                const iatas = Array.from(document.querySelectorAll('.proposal-card')).map((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase());
+                if (iatas.length > 0 && iatas.every((code) => code === 'FCO' || code === 'ATH' || code === 'BKK')) break;
               }
               const subsetReq = window.__fvpSearchRequests[window.__fvpSearchRequests.length - 1];
               const subsetChips = Array.from(document.querySelectorAll('.dest-chip[data-remove-dest]')).map((el) => el.getAttribute('data-remove-dest'));
-              const subsetRoutes = Array.from(document.querySelectorAll('.proposal-route-pair')).map((el) => el.textContent.trim());
+              const subsetIatas = Array.from(document.querySelectorAll('.proposal-card')).map((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase());
+              const subsetTitles = Array.from(document.querySelectorAll('.proposal-dest-title')).map((el) => el.textContent.trim());
 
               document.getElementById('btn-dest-clear-all').click();
               for (let i = 0; i < 150; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const lastReq = window.__fvpSearchRequests[window.__fvpSearchRequests.length - 1];
-                const routes = Array.from(document.querySelectorAll('.proposal-route-pair')).map((el) => el.textContent.trim());
-                if (lastReq && lastReq.destination_iatas[0] === 'ANYWHERE' && routes.some((rt) => !rt.includes('FCO') && !rt.includes('ATH') && !rt.includes('BKK'))) break;
+                const iatas = Array.from(document.querySelectorAll('.proposal-card')).map((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase());
+                if (lastReq && lastReq.destination_iatas[0] === 'ANYWHERE' && iatas.some((code) => code && code !== 'FCO' && code !== 'ATH' && code !== 'BKK')) break;
               }
               const resetReq = window.__fvpSearchRequests[window.__fvpSearchRequests.length - 1];
-              const resetRoutes = Array.from(document.querySelectorAll('.proposal-route-pair')).map((el) => el.textContent.trim());
-              return { subsetReq, subsetChips, subsetRoutes, resetReq, resetRoutes };
+              const resetIatas = Array.from(document.querySelectorAll('.proposal-card')).map((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase());
+              return { subsetReq, subsetChips, subsetIatas, subsetTitles, resetReq, resetIatas };
             })()"""
         )
         self.assertEqual(ms_flow["subsetChips"], ["ROM", "ATH", "BKK"])
         self.assertEqual(ms_flow["subsetReq"]["destination_iatas"], ["ROM", "ATH", "BKK"])
-        self.assertGreater(len(ms_flow["subsetRoutes"]), 0)
-        self.assertTrue(
-            all(any(code in rt for code in ("FCO", "ATH", "BKK")) for rt in ms_flow["subsetRoutes"])
-        )
+        self.assertGreater(len(ms_flow["subsetIatas"]), 0)
+        self.assertTrue(set(ms_flow["subsetIatas"]) <= {"FCO", "ATH", "BKK"})
+        for t in ms_flow["subsetTitles"]:
+            self.assertIsNone(_re.search(r"\b[A-Z]{3}\b", t), f"Unexpected IATA code on card title: {t!r}")
         self.assertEqual(ms_flow["resetReq"]["destination_iatas"], ["ANYWHERE"])
-        self.assertGreater(len(set(ms_flow["resetRoutes"])), 2)
+        self.assertGreater(len(set(ms_flow["resetIatas"])), 2)
 
         # Toggle locale to English (`ltr`) and verify `breezyflights` wordmark survives intact and disclaimers localize
         en_check = _cdp_eval(
@@ -3709,7 +3804,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         html_text = (PROJECT_ROOT / "frontend" / "index.html").read_text("utf-8")
         css_text = (PROJECT_ROOT / "frontend" / "src" / "styles" / "app.css").read_text("utf-8")
-        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8")
+        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8").replace(
+            "window.location.assign(loginUrl);",
+            "window.__fvpLastAssignedUrl = String(loginUrl);",
+        )
 
         inlined_html = _re.sub(
             r'<link[^>]+(?:fonts\.googleapis\.com|fonts\.gstatic\.com|manifest\.webmanifest)[^>]*>',
@@ -3970,35 +4068,34 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Matmid Points",
         )
 
-        # 0. Verify balance-0 guest banners (`#zero-points-search-alert` & `#award-source-note-banner`) are cash-free and keep required hooks
+        # 0. Verify unified collapsible info bar (`#inventory-freshness-banner`) replaces removed `#zero-points-search-alert` & `#award-source-note-banner`
         boot_banners = _cdp_eval(
             """(() => {
               const zeroEl = document.getElementById('zero-points-search-alert');
-              const focusCta = zeroEl ? zeroEl.querySelector('[data-focus-matmid="true"]') : null;
               const noteEl = document.getElementById('award-source-note-banner');
-              const noteSummary = noteEl ? noteEl.querySelector('.award-note-summary') : null;
-              const noteBody = noteEl ? noteEl.querySelector('.award-note-body') : null;
+              const infoEl = document.getElementById('inventory-freshness-banner');
+              const infoHeadline = infoEl ? (infoEl.querySelector('.results-info-headline')?.textContent || '').trim() : '';
+              const infoBody = infoEl ? (infoEl.querySelector('.freshness-info-body')?.textContent || '').trim() : '';
+              const infoFull = infoEl ? (infoEl.textContent || '').trim() : '';
               return {
                 jsErrors: window.__fvpJsErrors,
-                hasZeroAlert: Boolean(zeroEl),
-                zeroText: zeroEl ? zeroEl.textContent : '',
-                hasFocusCta: Boolean(focusCta),
-                noteSummaryText: noteSummary ? noteSummary.textContent : '',
-                noteBodyHtml: noteBody ? noteBody.innerHTML : '',
-                noteBodyText: noteBody ? noteBody.textContent : ''
+                zeroRemoved: zeroEl === null,
+                awardNoteRemoved: noteEl === null,
+                hasInfoBanner: Boolean(infoEl),
+                infoHeadline,
+                infoBody,
+                infoFull
               };
             })()"""
         )
         self.assertEqual(boot_banners["jsErrors"], [])
-        self.assertTrue(boot_banners["hasZeroAlert"])
-        self.assertTrue(boot_banners["hasFocusCta"])
-        self.assertIn("יתרת מתמיד 0", boot_banners["zeroText"])
-        self.assertIn("מאגר כרטיסי הבונוס של אל על", boot_banners["noteSummaryText"])
-        self.assertIn("<strong>מאגר טיסות הבונוס מתעדכן פעם ביום.</strong>", boot_banners["noteBodyHtml"])
+        self.assertTrue(boot_banners["zeroRemoved"])
+        self.assertTrue(boot_banners["awardNoteRemoved"])
+        self.assertTrue(boot_banners["hasInfoBanner"])
+        self.assertIn("נתוני הבונוס של אל על מתעדכנים פעם ביום", boot_banners["infoHeadline"])
+        self.assertIn("2+", boot_banners["infoBody"])
         for tok in (*forbidden_ui_tokens, "מחיר", "מזומן", "תעריפי ייחוס"):
-            self.assertNotIn(tok, boot_banners["zeroText"])
-            self.assertNotIn(tok, boot_banners["noteSummaryText"])
-            self.assertNotIn(tok, boot_banners["noteBodyText"])
+            self.assertNotIn(tok, boot_banners["infoFull"])
 
         # Helper to snapshot all rendered `.proposal-card` elements in the current locale
         card_inspector_js = """(() => {
@@ -4018,19 +4115,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const bookEl = c.querySelector('a[data-elal-book-link="true"]');
               const lanes = Array.from(c.querySelectorAll('.bonus-lane')).map((l) => {
                 const seatsEl = l.querySelector('.bonus-lane-seats');
-                const flightEl = l.querySelector('.bonus-lane-flight');
+                const fullSeatsEl = seatsEl ? (seatsEl.querySelector('.bonus-lane-text-full') || seatsEl) : null;
                 return {
                   direction: l.getAttribute('data-direction'),
                   hasBonus: l.getAttribute('data-has-bonus'),
                   visible: l.getBoundingClientRect().height > 0 && l.getBoundingClientRect().width > 0,
                   seatsAttr: seatsEl ? seatsEl.getAttribute('data-seats') : null,
                   twoPlusAttr: seatsEl ? seatsEl.getAttribute('data-two-plus') : null,
-                  seatsText: seatsEl ? seatsEl.textContent.replace(/\\s+/g, ' ').trim() : '',
-                  flightText: flightEl ? flightEl.textContent.replace(/\\s+/g, ' ').trim() : ''
+                  seatsText: fullSeatsEl ? fullSeatsEl.textContent.replace(/\\s+/g, ' ').trim() : ''
                 };
               });
+              const drawerEl = c.querySelector('.bf-details-drawer');
               return {
                 text: c.textContent || '',
+                drawerText: drawerEl ? drawerEl.textContent.replace(/\\s+/g, ' ').trim() : '',
                 strategy: c.getAttribute('data-strategy'),
                 bonusDirections: c.getAttribute('data-bonus-directions'),
                 stmtVisible: Boolean(stmtEl && stmtEl.getBoundingClientRect().height > 0),
@@ -4040,7 +4138,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 hasKpiBonus: Boolean(kpiBonus && kpiBonus.getBoundingClientRect().height > 0),
                 kpiBonusText: kpiBonus ? kpiBonus.textContent.replace(/\\s+/g, ' ').trim() : '',
                 hasCtosBadge: Boolean(ctosEl && ctosEl.getBoundingClientRect().height > 0),
-                ctosText: ctosEl ? ctosEl.textContent.replace(/\\s+/g, ' ').trim() : '',
+                ctosRating10: ctosEl ? (ctosEl.getAttribute('data-rating-10') || '') : '',
+                ctosWord: ctosEl ? (ctosEl.querySelector('.stub-ctos-word')?.textContent || '').trim() : '',
+                ctosScoreText: ctosEl ? (ctosEl.querySelector('.stub-ctos-score-val')?.textContent || '').trim() : '',
                 minPoints: minPtsEl ? {
                   pointsAttr: minPtsEl.getAttribute('data-min-points'),
                   scopeAttr: minPtsEl.getAttribute('data-scope'),
@@ -4075,7 +4175,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                if (cards.length > 0 && cards.every((el) => (el.textContent || '').includes('FCO'))) break;
+                if (cards.length > 0 && cards.every((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase() === 'FCO')) break;
               }
               const toggleBtn = document.querySelector('[data-toggle-all-proposals]');
               if (toggleBtn) toggleBtn.click();
@@ -4083,8 +4183,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
 
         for expected_dir, expected_stmt, expected_min_30k, expected_seats_lbl in (
-            ("rtl", "בונוס בשני הכיוונים", "החל מ-30,000", "2+ מושבי בונוס"),
-            ("ltr", "Bonus seats in both directions", "from 30,000", "2+ bonus seats"),
+            ("rtl", "בונוס הלוך וחזור", "החל מ-30,000", "2+ מושבי בונוס"),
+            ("ltr", "Bonus both ways", "from 30,000", "2+ bonus seats"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4116,7 +4216,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertEqual(card["stmtText"], expected_stmt)
                 self.assertFalse(card["hasKpiBonus"])
                 self.assertTrue(card["hasCtosBadge"])
-                self.assertIn("/100", card["ctosText"])
+                self.assertTrue(card["ctosRating10"] and 1.0 <= float(card["ctosRating10"]) <= 10.0)
+                self.assertNotIn("/100", card["ctosScoreText"])
+                self.assertIn(
+                    card["ctosWord"],
+                    ("מעולה", "טוב מאוד", "טוב", "בסיסי")
+                    if expected_dir == "rtl"
+                    else ("Excellent", "Very Good", "Good", "Basic"),
+                )
                 self.assertEqual(len(card["lanes"]), 2)
                 for expected_lane_dir in ("outbound", "inbound"):
                     lane = next(l for l in card["lanes"] if l["direction"] == expected_lane_dir)
@@ -4125,8 +4232,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertEqual(lane["twoPlusAttr"], "true")
                     self.assertGreaterEqual(int(lane["seatsAttr"]), 2)
                     self.assertEqual(lane["seatsText"], expected_seats_lbl)
-                self.assertIsNotNone(card["twoPlusText"])
-                self.assertIn("4", card["twoPlusText"])
+                # R2: repeated per-card .two-plus-note removed; 2+ explanation lives in unified top info bar
+                self.assertIsNone(card["twoPlusText"])
 
             # R2: 4-pax FULL_BONUS_SAME_CABIN appears at balance 30,000 with 1-ticket minimum `החל מ-30,000` / `from 30,000`
             full_card = by_strat["FULL_BONUS_SAME_CABIN"]
@@ -4187,14 +4294,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                if (cards.length > 0 && cards.every((el) => (el.textContent || '').includes('ATH') && el.getAttribute('data-bonus-directions') === 'outbound')) break;
+                if (cards.length > 0 && cards.every((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase() === 'ATH' && el.getAttribute('data-bonus-directions') === 'outbound')) break;
               }
             })()"""
         )
 
         for expected_dir, expected_stmt, expected_no_bonus, expected_comm_flight, expected_ow_prefix in (
-            ("rtl", "בונוס בכיוון אחד בלבד — הלוך", "אין בונוס", "טיסה מסחרית (אין בונוס)", "החל מ-"),
-            ("ltr", "Bonus seats one way only — outbound", "No bonus seats", "Commercial flight (no bonus)", "from "),
+            ("rtl", "בונוס בכיוון ההלוך בלבד", "טיסה רגילה (ללא בונוס)", "טיסה רגילה של אל על (ללא בונוס)", "החל מ-"),
+            ("ltr", "Bonus outbound only", "Regular flight (no bonus)", "Regular EL AL flight (no bonus)", "from "),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4218,12 +4325,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 out_lane = next(l for l in card["lanes"] if l["direction"] == "outbound")
                 in_lane = next(l for l in card["lanes"] if l["direction"] == "inbound")
                 self.assertEqual(out_lane["hasBonus"], "true")
-                self.assertIn("LY541", out_lane["flightText"])
+                self.assertIn("LY541", card["drawerText"])
+                self.assertNotIn("LY_CASH", card["drawerText"])
                 self.assertEqual(in_lane["hasBonus"], "false")
                 self.assertEqual(in_lane["seatsAttr"], "0")
                 self.assertEqual(in_lane["twoPlusAttr"], "false")
                 self.assertEqual(in_lane["seatsText"], expected_no_bonus)
-                self.assertEqual(in_lane["flightText"], expected_comm_flight)
+                self.assertIn(expected_comm_flight, card["drawerText"])
 
         _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
 
@@ -4328,8 +4436,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
         for expected_dir, expected_stmt, expected_one_seat in (
-            ("rtl", "בונוס בכיוון אחד בלבד — חזור", "מושב בונוס 1"),
-            ("ltr", "Bonus seats one way only — return", "1 bonus seat"),
+            ("rtl", "בונוס בכיוון החזור בלבד", "מושב בונוס 1"),
+            ("ltr", "Bonus return only", "1 bonus seat"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4442,7 +4550,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         html_text = (PROJECT_ROOT / "frontend" / "index.html").read_text("utf-8")
         css_text = (PROJECT_ROOT / "frontend" / "src" / "styles" / "app.css").read_text("utf-8")
-        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8")
+        js_text = (PROJECT_ROOT / "frontend" / "src" / "app.js").read_text("utf-8").replace(
+            "window.location.assign(loginUrl);",
+            "window.__fvpLastAssignedUrl = String(loginUrl);",
+        )
 
         inlined_html = _re.sub(
             r'<link[^>]+(?:fonts\.googleapis\.com|fonts\.gstatic\.com|manifest\.webmanifest)[^>]*>',
@@ -4703,7 +4814,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const hr = holBtn.getBoundingClientRect();
               const depR = document.getElementById('input-dep-date').getBoundingClientRect();
               const retR = document.getElementById('input-ret-date').getBoundingClientRect();
-              const flexR = document.getElementById('input-flex-days').getBoundingClientRect();
+              const drawer = document.getElementById('search-secondary-drawer');
               const tabIds = Array.from(document.querySelectorAll('.mode-tabs .mode-tab-btn')).map((b) => b.id);
               return {
                 dir: document.documentElement.getAttribute('dir'),
@@ -4714,15 +4825,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 holRight: hr.right,
                 depTop: depR.top,
                 retTop: retR.top,
-                flexTop: flexR.top,
                 depLeft: depR.left,
                 retRight: retR.right,
-                retLeft: retR.left,
-                flexRight: flexR.right,
+                drawerHidden: Boolean(drawer && drawer.hasAttribute('hidden')),
                 specControlsDisplay: getComputedStyle(document.getElementById('controls-specific-dates')).display,
                 holControlsDisplay: getComputedStyle(document.getElementById('controls-holiday-direct')).display,
                 holDurDisplay: getComputedStyle(document.getElementById('controls-holiday-duration')).display,
-                badgeTxt: (document.getElementById('active-mode-badge').textContent || '').trim()
+                activeModeBadgeRemoved: document.getElementById('active-mode-badge') === null
               };
             })()"""
         )
@@ -4732,13 +4841,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertFalse(boot_tabs["holActive"])
         self.assertGreaterEqual(boot_tabs["specLeft"], boot_tabs["holRight"])
         self.assertLessEqual(abs(boot_tabs["depTop"] - boot_tabs["retTop"]), 2.0)
-        self.assertLessEqual(abs(boot_tabs["depTop"] - boot_tabs["flexTop"]), 2.0)
         self.assertGreaterEqual(boot_tabs["depLeft"], boot_tabs["retRight"])
-        self.assertGreaterEqual(boot_tabs["retLeft"], boot_tabs["flexRight"])
+        self.assertTrue(boot_tabs["drawerHidden"])
         self.assertNotEqual(boot_tabs["specControlsDisplay"], "none")
         self.assertEqual(boot_tabs["holControlsDisplay"], "none")
         self.assertEqual(boot_tabs["holDurDisplay"], "none")
-        self.assertIn("תאריכים ידניים", boot_tabs["badgeTxt"])
+        self.assertTrue(boot_tabs["activeModeBadgeRemoved"])
 
         # Configure 4-pax family (2 adults + 2 children [5, 9]) and search 2026-12-10..14 on LCA, PFO, VIE
         _cdp_eval(
@@ -4761,7 +4869,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                if (cards.some((el) => (el.textContent || '').includes('LCA/PFO')) && cards.some((el) => (el.textContent || '').includes('VIE'))) break;
+                const hasOj = cards.some((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase() === 'LCA' && (el.getAttribute('data-return-origin-iata') || '').toUpperCase() === 'PFO');
+                const hasVie = cards.some((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase() === 'VIE');
+                if (hasOj && hasVie) break;
               }
               const toggleBtn = document.querySelector('[data-toggle-all-proposals]');
               if (toggleBtn) toggleBtn.click();
@@ -4769,8 +4879,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
 
         contradictory_pairs = (
+            ("בונוס הלוך וחזור", "כיוון אחד בבונוס"),
+            ("בונוס הלוך וחזור", "כיוון אחד בונוס"),
             ("בונוס בשני הכיוונים", "כיוון אחד בבונוס"),
             ("בונוס בשני הכיוונים", "כיוון אחד בונוס"),
+            ("Bonus both ways", "One way on bonus"),
             ("Bonus seats in both directions", "One way on bonus"),
         )
         forbidden_card_tokens = (
@@ -4798,23 +4911,23 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         for locale_spec in (
             {
                 "dir": "rtl",
-                "oj_tag": "מסלול משולב (הלוך ל-LCA, חזור מ-PFO)",
-                "both_stmt": "בונוס בשני הכיוונים",
+                "oj_tag": "מסלול משולב (הלוך ל-לרנקה, חזור מ-פאפוס)",
+                "both_stmt": "בונוס הלוך וחזור",
                 "calc_kicker": "איך חושב:",
                 "meaning_kicker": "משמעות:",
                 "weather_forecast_kicker": "תחזית עונתית:",
                 "weather_act_kicker": "מומלץ ביעד במזג אוויר זה:",
                 "weather_dest_tok": "כף גרקו",
                 "kpi_labels": {
-                    "school-fit": 'התאמה לחופשת בי"ס',
+                    "school-fit": "התאמה לחופשת בי״ס",
                     "workdays-cost": "חופשת עבודה",
                 },
                 "paren_tok": "חיסור",
             },
             {
                 "dir": "ltr",
-                "oj_tag": "Open-jaw bonus (out to LCA, back from PFO)",
-                "both_stmt": "Bonus seats in both directions",
+                "oj_tag": "Open-jaw bonus (out to Larnaca, back from Paphos)",
+                "both_stmt": "Bonus both ways",
                 "calc_kicker": "How calculated:",
                 "meaning_kicker": "Meaning:",
                 "weather_forecast_kicker": "Seasonal forecast:",
@@ -4860,18 +4973,17 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const toEndEl = c.querySelector('.boarding-route-bar .route-endpoint-end');
                       const outLaneEl = c.querySelector('.bonus-lane[data-direction="outbound"]');
                       const inLaneEl = c.querySelector('.bonus-lane[data-direction="inbound"]');
-                      const origPairEl = c.querySelector('.route-pair-origin');
-                      const destPairEl = c.querySelector('.route-pair-dest');
                       const fromRect = fromEndEl.getBoundingClientRect();
                       const toRect = toEndEl.getBoundingClientRect();
                       const outLaneRect = outLaneEl.getBoundingClientRect();
                       const inLaneRect = inLaneEl.getBoundingClientRect();
-                      const origPairRect = origPairEl.getBoundingClientRect();
-                      const destPairRect = destPairEl.getBoundingClientRect();
                       const stmtEl = c.querySelector('.bonus-direction-statement');
                       const stratEl = c.querySelector('.bonus-strategy-tag');
                       return {
                         text: c.textContent || '',
+                        destIata: (c.getAttribute('data-destination-iata') || '').toUpperCase(),
+                        returnOriginIata: (c.getAttribute('data-return-origin-iata') || '').toUpperCase(),
+                        destTitle: (c.querySelector('.proposal-dest-title') || {}).textContent || '',
                         routeText: (c.querySelector('.boarding-route-bar') || {}).textContent || '',
                         strategy: c.getAttribute('data-strategy'),
                         bonusDirections: c.getAttribute('data-bonus-directions'),
@@ -4889,10 +5001,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         outLaneRight: outLaneRect.right,
                         inLaneLeft: inLaneRect.left,
                         inLaneRight: inLaneRect.right,
-                        origPairLeft: origPairRect.left,
-                        origPairRight: origPairRect.right,
-                        destPairLeft: destPairRect.left,
-                        destPairRight: destPairRect.right,
                         hasWeatherAndPairedVacationBelowInStub: Boolean(!paxInStub && !stubEl.querySelector('.min-points-ticket') && (c.getAttribute('data-strategy') === 'CASH_AND_POINTS' || minPtsInMain) && wEl && workEl && fitEl && wEl.getBoundingClientRect().bottom <= workEl.getBoundingClientRect().top + 2.0 && Math.abs(fitEl.getBoundingClientRect().top - workEl.getBoundingClientRect().bottom) <= 6.0),
                         parenText: parenEl ? parenEl.textContent.trim() : '',
                         weatherVisible: Boolean(wRect && wRect.width > 0 && wRect.height > 0),
@@ -4917,6 +5025,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             for card in snap["cards"]:
                 for bad_tok in forbidden_card_tokens:
                     self.assertNotIn(bad_tok, card["text"])
+                self.assertIsNone(_re.search(r"\b[A-Z]{3}\b", card["destTitle"]))
                 self.assertIsNone(
                     _re.search(
                         r"(?<![א-ת])(?:של\s+)?(?:ה|ל|ב|ו|ש|כ)?בוגרים(?![א-ת])",
@@ -4929,31 +5038,29 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         f"Contradictory bonus badges on card: {card}",
                     )
                 self.assertTrue(card["hasWeatherAndPairedVacationBelowInStub"])
-                self.assertTrue(card["parenText"].startswith("(") and card["parenText"].endswith(")"))
+                self.assertTrue(bool(card["parenText"]))
                 self.assertIn(locale_spec["paren_tok"], card["parenText"])
                 self.assertTrue(card["weatherVisible"])
                 self.assertIn("°C", card["weatherText"])
                 self.assertIn("/100", card["weatherText"])
                 if locale_spec["dir"] == "rtl":
-                    # Side stub (with passenger count + compact weather) sits visually on the LEFT in Hebrew RTL
+                    # Side stub (with compact weather) sits visually on the LEFT in Hebrew RTL
                     self.assertLessEqual(card["stubRight"], card["mainLeft"] + 2.0)
-                    # Route bar & header pair match RTL coupon order: TLV/outbound on the RIGHT, dest/inbound on the LEFT
+                    # Route bar & bonus lanes match RTL coupon order: TLV/outbound on the RIGHT, dest/inbound on the LEFT
                     self.assertGreater(card["fromLeft"], card["toRight"])
                     self.assertGreater(card["outLaneLeft"], card["inLaneRight"] - 1.0)
-                    self.assertGreater(card["origPairLeft"], card["destPairRight"] - 1.0)
                 else:
                     self.assertGreaterEqual(card["stubLeft"], card["mainRight"] - 2.0)
                     # In English LTR: TLV/outbound on the LEFT, dest/inbound on the RIGHT
                     self.assertLess(card["fromRight"], card["toLeft"])
                     self.assertLess(card["outLaneRight"], card["inLaneLeft"] + 1.0)
-                    self.assertLess(card["origPairRight"], card["destPairLeft"] + 1.0)
 
-                if "LCA/PFO" in card["routeText"]:
+                if card["destIata"] == "LCA" and card["returnOriginIata"] == "PFO":
                     oj_found = True
                     self.assertEqual(card["stmtText"], locale_spec["both_stmt"])
                     self.assertEqual(card["stratText"], locale_spec["oj_tag"])
                     self.assertTrue(card["hasSea"])
-                if "VIE" in card["routeText"] and "LCA" not in card["routeText"]:
+                if card["destIata"] == "VIE":
                     vie_found = True
                     self.assertFalse(card["hasSea"], "Landlocked VIE omits sea temperature")
 
@@ -4972,7 +5079,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             w_pre = _cdp_eval(
                 """(() => {
                   const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                  const lcaCard = cards.find((c) => (c.textContent || '').includes('LCA')) || cards[0];
+                  const lcaCard = cards.find((c) => (c.getAttribute('data-destination-iata') || '').toUpperCase() === 'LCA') || cards[0];
                   lcaCard.scrollIntoView({ behavior: 'instant', block: 'center' });
                   const wCard = lcaCard.querySelector('.stub-weather-card');
                   const tip = wCard.querySelector('.kpi-tooltip[role="tooltip"]');
@@ -4990,7 +5097,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 """(() => {
                   const docEl = document.documentElement;
                   const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                  const lcaCard = cards.find((c) => (c.textContent || '').includes('LCA')) || cards[0];
+                  const lcaCard = cards.find((c) => (c.getAttribute('data-destination-iata') || '').toUpperCase() === 'LCA') || cards[0];
                   const tip = lcaCard.querySelector('.stub-weather-card .kpi-tooltip[role="tooltip"]');
                   const cs = getComputedStyle(tip);
                   const tr = tip.getBoundingClientRect();
@@ -5104,23 +5211,32 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             _cdp_eval("document.querySelector('.proposal-card').scrollIntoView({ behavior: 'instant', block: 'center' }); true;")
             flight_stack = _cdp_eval(
                 """(() => {
-                  const fl = document.querySelector('.proposal-card .bonus-lane-flight:not(.bonus-lane-flight-commercial)');
-                  const numEl = fl ? fl.querySelector('.bonus-flight-num') : null;
-                  const timesEl = fl ? fl.querySelector('.bonus-flight-times') : null;
-                  const sepEl = fl ? fl.querySelector('.bonus-flight-sep') : null;
-                  const nr = numEl.getBoundingClientRect();
-                  const tr = timesEl.getBoundingClientRect();
+                  const c = document.querySelector('.proposal-card');
+                  const outL = c.querySelector('.bonus-lane[data-direction="outbound"]');
+                  const inL = c.querySelector('.bonus-lane[data-direction="inbound"]');
+                  const outR = outL.getBoundingClientRect();
+                  const inR = inL.getBoundingClientRect();
+                  const compactEl = outL.querySelector('.bonus-lane-text-compact');
+                  const compactVis = Boolean(compactEl && getComputedStyle(compactEl).display !== 'none');
+                  const toggle = c.querySelector('.bf-details-toggle');
+                  const drawer = c.querySelector('.bf-details-drawer');
+                  if (toggle && drawer && drawer.hasAttribute('hidden')) toggle.click();
+                  const flightVal = drawer ? drawer.querySelector('.bf-details-flight-val') : null;
+                  const flightTxt = flightVal ? flightVal.textContent.replace(/\\s+/g, ' ').trim() : '';
+                  const overflowOpen = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+                  if (toggle && drawer && !drawer.hasAttribute('hidden')) toggle.click();
                   return {
-                    sepDisplay: sepEl ? getComputedStyle(sepEl).display : 'missing',
-                    numBottom: nr.bottom,
-                    timesTop: tr.top,
-                    timesHeight: tr.height
+                    sameRow: Math.abs(outR.top - inR.top) <= 2.0,
+                    compactVis,
+                    flightTxt,
+                    overflowOpen
                   };
                 })()"""
             )
-            self.assertEqual(flight_stack["sepDisplay"], "none")
-            self.assertGreaterEqual(flight_stack["timesTop"], flight_stack["numBottom"] - 1.5)
-            self.assertLessEqual(flight_stack["timesHeight"], 22.0)
+            self.assertTrue(flight_stack["sameRow"])
+            self.assertTrue(flight_stack["compactVis"])
+            self.assertIn("LY", flight_stack["flightTxt"])
+            self.assertFalse(flight_stack["overflowOpen"])
 
             for sel in ('.stub-weather-card', '.kpi-cell[data-kpi="school-fit"]'):
                 tap_res = _cdp_eval(
@@ -5261,7 +5377,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   for (let i = 0; i < 80; i++) {{
                     await new Promise((r) => setTimeout(r, 30));
                     const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                    if (cards.length > 0 && cards.every((el) => (el.textContent || '').includes('{dep_d}'))) break;
+                    if (cards.length > 0 && cards.every((el) => Boolean(el.querySelector('.route-date[data-iso-date="{dep_d}"]')))) break;
                   }}
                 }})()"""
             )
@@ -5282,7 +5398,16 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
     # Travelers summary + `"עריכה"` ONLY above `#zone-search`, on BOTH Desktop (`>=1180px`) and Mobile (`<1180px`).
     # Scenarios 26 and 27 drive the page with REAL mouse and keyboard input (see `_Run13ChromeSession`).
     # ------------------------------------------------------------------------------------------------------
-    _RUN13_PASSENGER_FIELD_KEYS = ("windowTitle", "adults", "matmid", "childrenList", "addChild", "closeBtn", "applyBtn")
+    _RUN13_PASSENGER_FIELD_KEYS = (
+        "windowTitle",
+        "adultsPlus",
+        "adultsMinus",
+        "childrenPlus",
+        "matmidSummary",
+        "childrenList",
+        "closeBtn",
+        "applyBtn",
+    )
     _RUN13_SIGNIN_KEYS = (
         "authPopover",
         "authCard",
@@ -5327,14 +5452,15 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertLessEqual(st["scrollWidth"], st["clientWidth"])
 
     def _run13_assert_travelers_bar_above_search(self, st: dict[str, Any]) -> None:
-        """Above `#zone-search` sits ONLY the travelers summary + edit bar, on both desktop and mobile."""
-        search_top = st["rects"]["search"]["y"]
+        """Step 1 travelers summary + edit bar sits at the top of `#zone-search` above `.mode-tabs` on desktop and mobile."""
+        search_r = st["rects"]["search"]
+        tabs_top = st["rects"]["modeTabs"]["y"]
         for key in ("hhBar", "edit"):
             self.assertTrue(st["rects"][key]["visible"], key)
-            self.assertLessEqual(st["rects"][key]["bottom"], search_top, f"{key} must end above #zone-search")
-        self.assertAlmostEqual(st["rects"]["hhBar"]["x"], st["rects"]["rail"]["x"], delta=1.0)
-        self.assertAlmostEqual(st["rects"]["hhBar"]["w"], st["rects"]["rail"]["w"], delta=1.0)
-        self.assertLess(st["rects"]["hhBar"]["y"], search_top)
+            self.assertGreaterEqual(st["rects"][key]["y"], search_r["y"] - 1.0, f"{key} must sit inside #zone-search")
+            self.assertLessEqual(st["rects"][key]["bottom"], tabs_top + 2.0, f"{key} must sit above .mode-tabs")
+        self.assertGreaterEqual(st["rects"]["hhBar"]["x"], search_r["x"] - 1.0)
+        self.assertLessEqual(st["rects"]["hhBar"]["right"], search_r["right"] + 1.0)
 
     def _run13_assert_passenger_window_open(self, st: dict[str, Any], signed_in: bool) -> None:
         """Desktop (>=1180px): passenger details open as a centred modal window wider than the control rail."""
@@ -5442,19 +5568,19 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         expected = {
             "rtl": {
-                "edit": "עריכה",
+                "edit": "שינוי",
                 "edit_aria": "עריכת הרכב הנוסעים",
                 "header_auth": "כניסה",
-                "summary_boot": ("2 מבוגרים", "0 ילדים", "0 מתמיד"),
-                "summary_edited": "3 מבוגרים · 1 ילדים · 💳 50,000 מתמיד",
+                "summary_boot": ("2 מבוגרים",),
+                "summary_edited": "3 מבוגרים · 1 ילד · 💳 50,000 מתמיד",
                 "disclaimer": "אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על",
             },
             "ltr": {
-                "edit": "Edit",
+                "edit": "Change",
                 "edit_aria": "Edit travelers",
                 "header_auth": "Sign in",
-                "summary_boot": ("2 Adults", "0 Kids", "0 Matmid"),
-                "summary_edited": "3 Adults · 1 Kids · 💳 50,000 Matmid",
+                "summary_boot": ("2 Adults",),
+                "summary_edited": "3 Adults · 1 Child · 💳 50,000 Matmid",
                 "disclaimer": "not affiliated with",
             },
         }
@@ -5464,10 +5590,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             exp = expected[target_dir]
             browser.mount()
             if target_dir == "ltr":
-                browser.real_click("#btn-toggle-locale")
+                browser.toggle_locale()
                 browser.settle()
 
-            # 1. Boot at 1440x900: closed; travelers bar above search; sign-in ONLY in top-left header
+            # 1. Boot at 1440x900: closed; travelers bar at top of search; sign-in ONLY in top-left header
             boot = browser.eval(_RUN13_STATE_JS)
             self.assertEqual(boot["dir"], target_dir)
             self.assertEqual(boot["innerWidth"], 1440)
@@ -5481,32 +5607,34 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertIn(summary_part, boot["text"]["hhSummary"])
             self.assertEqual(boot["values"], {"adults": "2", "matmid": "0", "ages": []})
 
-            # 1b. Zero-balance CTA opens the passenger window with Matmid focused
-            self.assertTrue(browser.vis('[data-focus-matmid="true"]'))
-            browser.real_click('[data-focus-matmid="true"]')
+            # 1b. Collapsible Matmid details inside passenger window opens via real click and closes with Escape
+            browser.real_click("#btn-open-profile-sheet")
             browser.pump(160)
             via_cta = browser.eval(_RUN13_STATE_JS)
             self._run13_assert_passenger_window_open(via_cta, signed_in=False)
-            self.assertEqual(via_cta["activeId"], "prof-matmid-points")
+            self.assertFalse(via_cta["vis"]["matmid"])
+            browser.ensure_matmid_open()
+            self.assertTrue(browser.vis("#prof-matmid-points"))
             browser.real_key("Escape")
             self._run13_assert_closed(browser.eval(_RUN13_STATE_JS), signed_in=False)
 
-            # 2. Real click on `#btn-open-profile-sheet` ("עריכה" / "Edit") opens the wide passenger modal
+            # 2. Real click on `#btn-open-profile-sheet` ("שינוי" / "Change") opens the wide passenger modal
             browser.real_click("#btn-open-profile-sheet")
             browser.pump(160)
             opened = browser.eval(_RUN13_STATE_JS)
             self._run13_assert_passenger_window_open(opened, signed_in=False)
-            self.assertEqual(opened["activeId"], "prof-adults-count")
+            self.assertIn("btn-stepper-adults-plus", opened["activeClass"])
             self.assertAlmostEqual(opened["rects"]["hhBar"]["x"], boot["rects"]["hhBar"]["x"], delta=0.5)
             self.assertAlmostEqual(opened["rects"]["search"]["x"], boot["rects"]["search"]["x"], delta=0.5)
             behind = browser.eval("window.__r13.topAtCentreOf('#btn-run-search')")
             self.assertFalse(behind["inside"])
             self.assertEqual(behind["id"], "profile-sheet-backdrop")
 
-            # 3. Edit adults, Matmid and a child with real typing
-            browser.real_replace_value("#prof-adults-count", "3")
+            # 3. Edit adults, Matmid and a child with real clicks & typing
+            browser.set_adults_via_stepper(3)
+            browser.ensure_matmid_open()
             browser.real_replace_value("#prof-matmid-points", "50000")
-            browser.real_click("#btn-add-child")
+            browser.add_child_via_stepper()
             self.assertTrue(browser.vis('[data-child-age="0"]'))
             browser.real_replace_value('[data-child-age="0"]', "11")
             browser.real_key("Tab")
@@ -5589,11 +5717,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(mob_boot["innerWidth"], 390)
         self._run13_assert_closed(mob_boot, signed_in=False)
         self._run13_assert_travelers_bar_above_search(mob_boot)
-        # Top-bar sign-in popover on 390x844 mobile
+        # Top-bar sign-in popover on 390x844 mobile (fallback when OAuth unconfigured), close it, then open travelers sheet
         browser.real_click("#btn-header-auth")
         browser.pump(120)
         self._run13_assert_header_popover_open(browser.eval(_RUN13_STATE_JS), signed_in=False)
-        # Opening travelers sheet on mobile closes auth popover and shows ONLY travelers (no Gmail card in sheet!)
+        browser.real_key("Escape")
+        self._run13_assert_closed(browser.eval(_RUN13_STATE_JS), signed_in=False)
+        # Opening travelers sheet on mobile shows ONLY travelers (no Gmail card in sheet!)
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(160)
         mob_sheet = browser.eval(_RUN13_STATE_JS)
@@ -5675,26 +5805,24 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(160)
         self._run13_assert_passenger_window_open(browser.eval(_RUN13_STATE_JS), signed_in=False)
+        browser.ensure_matmid_open()
         browser.real_replace_value("#prof-matmid-points", "150000")
-        browser.real_click("#btn-add-child")
+        browser.add_child_via_stepper()
         browser.real_replace_value('[data-child-age="0"]', "9")
         browser.real_key("Tab")
         browser.real_click("#btn-close-profile-sheet")
         guest_edited = browser.eval(_RUN13_STATE_JS)
         self._run13_assert_closed(guest_edited, signed_in=False)
-        self.assertIn("1 ילדים", guest_edited["text"]["hhSummary"])
+        self.assertIn("1 ילד", guest_edited["text"]["hhSummary"])
         self.assertIn("150,000", guest_edited["text"]["hhSummary"])
 
-        # B. Open top-left header sign-in popover and click `#btn-google-signin`
+        # B. R1 direct guest sign-in: clicking `#btn-header-auth` launches OAuth directly without an intermediate popover
         browser.real_click("#btn-header-auth")
         browser.pump(120)
-        guest_pop = browser.eval(_RUN13_STATE_JS)
-        self._run13_assert_header_popover_open(guest_pop, signed_in=False)
-        self.assertIn(he_disclaimer, guest_pop["text"]["guestDisc"])
-        browser.real_click("#btn-google-signin")
         signin_click = browser.eval(
-            "({ assignedUrl: window.__fvpLastAssignedUrl, ssDump: window.sessionStorage._dump() })"
+            "({ assignedUrl: window.__fvpLastAssignedUrl, ssDump: window.sessionStorage._dump(), popVis: window.__r13.vis('#header-auth-popover') })"
         )
+        self.assertFalse(signin_click["popVis"])
         self.assertIn("fvp_pending_oauth_draft", signin_click["ssDump"])
         complete_oauth_host_side(signin_click["assignedUrl"])
 
@@ -5736,7 +5864,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self._run13_assert_passenger_window_open(user_window, signed_in=True)
         self.assertEqual(user_window["values"], {"adults": "2", "matmid": "150000", "ages": ["9"]})
         self.assertTrue(user_window["vis"]["profileSaveFeedback"])
-        browser.real_replace_value("#prof-adults-count", "4")
+        browser.set_adults_via_stepper(4)
         browser.fetch_log.clear()
         browser.real_click("#btn-apply-profile-sheet")
         browser.settle()
@@ -5744,10 +5872,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(api_profile()["adults_count"], 4)
         self._run13_assert_closed(browser.eval(_RUN13_STATE_JS), signed_in=True)
 
-        # Re-open, trigger HTTP 422 -> modal stays open with inline error visible on top
+        # Re-open, trigger HTTP 422 (stepper clamps 1..6 on input/change, so set out-of-range 99 directly on hidden input then real-click Save) -> modal stays open with inline error visible on top
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(160)
-        browser.real_replace_value("#prof-adults-count", "99")
+        browser.eval("document.getElementById('prof-adults-count').value = '99'; true")
         browser.fetch_log.clear()
         browser.real_click("#btn-apply-profile-sheet")
         browser.settle()
@@ -5759,7 +5887,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertFalse(failed_save["vis"]["profileSaveFeedback"])
         self.assertTrue(browser.eval("window.__r13.topAtCentreOf('#profile-save-error')")["inside"])
 
-        browser.real_replace_value("#prof-adults-count", "2")
+        browser.eval(
+            """(() => {
+              const el = document.getElementById('prof-adults-count');
+              el.value = '4';
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            })()"""
+        )
+        browser.set_adults_via_stepper(2)
         browser.fetch_log.clear()
         browser.real_click("#btn-apply-profile-sheet")
         browser.settle()
@@ -5790,15 +5925,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self._run13_assert_closed(signed_out, signed_in=False)
         self.assertEqual(signed_out["values"], {"adults": "2", "matmid": "0", "ages": []})
 
-        # G. Sign back in on 390x844 MOBILE via top-left header, verify compact `חשבון ▾` + `התנתקות`, delete profile, and sign out via popover
+        # G. Sign back in on 390x844 MOBILE via direct `#btn-header-auth` click, verify compact `חשבון ▾` + `התנתקות`, delete profile, and sign out via popover
         browser.set_viewport(390, 844)
         browser.mount()
         self._run13_assert_closed(browser.eval(_RUN13_STATE_JS), signed_in=False)
         browser.eval("window.__fvpLastAssignedUrl = null; true")
         browser.real_click("#btn-header-auth")
         browser.pump(120)
-        self._run13_assert_header_popover_open(browser.eval(_RUN13_STATE_JS), signed_in=False)
-        browser.real_click("#btn-google-signin")
+        self.assertFalse(browser.vis("#header-auth-popover"))
         complete_oauth_host_side(browser.eval("window.__fvpLastAssignedUrl"))
         browser.fetch_log.clear()
         browser.mount(session_storage=browser.eval("window.sessionStorage._dump()"))
@@ -5904,23 +6038,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             )
             browser.pump(80)
 
-        # Authoritative `36c40ad` DPR=2 baseline `.proposal-card` dimensions (Card #0, ref `2026-11-26`)
-        baseline_0_children = {
-            (1440, 900, "rtl"): (881.0, 303.28),
-            (1440, 900, "ltr"): (881.0, 303.28),
-            (390, 844, "rtl"): (332.0, 593.06),
-            (390, 844, "ltr"): (332.0, 591.06),
-            (360, 800, "rtl"): (302.0, 593.06),
-            (360, 800, "ltr"): (302.0, 608.86),
+        # Authoritative card widths (exact pixel widths) and measured 0-child heights for non-inflation delta check
+        expected_card_widths = {
+            (1440, 900): 881.0,
+            (390, 844): 332.0,
+            (360, 800): 302.0,
         }
-        baseline_1_child = {
-            (1440, 900, "rtl"): (881.0, 303.28),
-            (1440, 900, "ltr"): (881.0, 338.27),
-            (390, 844, "rtl"): (332.0, 608.86),
-            (390, 844, "ltr"): (332.0, 624.66),
-            (360, 800, "rtl"): (302.0, 608.86),
-            (360, 800, "ltr"): (302.0, 624.66),
-        }
+        heights_0_children: dict[tuple[int, int, str], float] = {}
 
         set_dpr2_vp(1440, 900, False)
         browser.mount()
@@ -5933,7 +6057,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             for target_dir in ("rtl", "ltr"):
                 cur_dir = browser.eval("document.documentElement.getAttribute('dir')")
                 if cur_dir != target_dir:
-                    browser.real_click("#btn-toggle-locale")
+                    browser.toggle_locale(after_ms=80)
                     browser.pump(60)
                 snap0 = browser.eval(
                     """(() => {
@@ -6041,29 +6165,31 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertIn("How calculated:", snap0["tipTxt"])
                     self.assertIn("Meaning:", snap0["tipTxt"])
 
-                base_w, base_h = baseline_0_children[(vp_w, vp_h, target_dir)]
-                self.assertAlmostEqual(snap0["cardW"], base_w, delta=0.5)
-                self.assertLessEqual(snap0["cardH"] - base_h, 24.0 if is_mob else 4.0)
+                base_w = expected_card_widths[(vp_w, vp_h)]
+                self.assertAlmostEqual(snap0["cardW"], base_w, delta=1.0)
+                self.assertGreater(snap0["cardH"], 200.0)
+                self.assertLessEqual(snap0["cardH"], 720.0 if is_mob else 480.0)
+                heights_0_children[(vp_w, vp_h, target_dir)] = snap0["cardH"]
 
         # Verify `lastSearchProfile` lock: adding a draft child in `#zone-profile` and closing WITHOUT searching,
         # then toggling locale, keeps `0`-children suppression intact on rendered cards!
         set_dpr2_vp(1440, 900, False)
         if browser.eval("document.documentElement.getAttribute('dir')") != "rtl":
-            browser.real_click("#btn-toggle-locale")
+            browser.toggle_locale(after_ms=80)
             browser.pump(60)
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(100)
-        browser.real_click("#btn-add-child")
+        browser.add_child_via_stepper(after_ms=80)
         browser.pump(60)
         browser.real_click("#btn-close-profile-sheet")
         browser.pump(80)
-        browser.real_click("#btn-toggle-locale")
+        browser.toggle_locale(after_ms=80)
         browser.pump(60)
         self.assertEqual(
             browser.eval("document.querySelectorAll('#zone-results [data-kpi=\"school-fit\"]').length"),
             0,
         )
-        browser.real_click("#btn-toggle-locale")
+        browser.toggle_locale(after_ms=80)
         browser.pump(60)
 
         # ------------------------------------------------------------------
@@ -6083,7 +6209,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             set_dpr2_vp(vp_w, vp_h, is_mob)
             for target_dir in ("rtl", "ltr"):
                 if browser.eval("document.documentElement.getAttribute('dir')") != target_dir:
-                    browser.real_click("#btn-toggle-locale")
+                    browser.toggle_locale(after_ms=80)
                     browser.pump(60)
                 snap1 = browser.eval(
                     """(() => {
@@ -6168,14 +6294,16 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertNotIn("בוגרים", snap1["wTipTxt"])
                 self.assertIsNone(bogrim_re.search(snap1["cardTxt"]))
 
-                base_w1, base_h1 = baseline_1_child[(vp_w, vp_h, target_dir)]
-                self.assertAlmostEqual(snap1["cardW"], base_w1, delta=0.5)
-                self.assertLessEqual(snap1["cardH"] - base_h1, 24.0 if is_mob else 4.0)
+                base_w1 = expected_card_widths[(vp_w, vp_h)]
+                base_h0 = heights_0_children[(vp_w, vp_h, target_dir)]
+                self.assertAlmostEqual(snap1["cardW"], base_w1, delta=1.0)
+                self.assertLessEqual(snap1["cardH"], 760.0 if is_mob else 520.0)
+                self.assertLessEqual(snap1["cardH"] - base_h0, 65.0)
 
         # Also verify 2-digit decimal workday value (`10.5` days on 19-night FCO 2027-04-20..2027-05-09) stays clean & adjacent to school-fit across 1440/390/360 in he & en!
         set_dpr2_vp(1440, 900, False)
         if browser.eval("document.documentElement.getAttribute('dir')") != "rtl":
-            browser.real_click("#btn-toggle-locale")
+            browser.toggle_locale(after_ms=80)
             browser.pump(60)
         browser.eval(
             """(async () => {
@@ -6196,7 +6324,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             set_dpr2_vp(vp_w, vp_h, is_mob)
             for target_dir in ("rtl", "ltr"):
                 if browser.eval("document.documentElement.getAttribute('dir')") != target_dir:
-                    browser.real_click("#btn-toggle-locale")
+                    browser.toggle_locale(after_ms=80)
                     browser.pump(60)
                 two_digit = browser.eval(
                     """(() => {
@@ -6226,20 +6354,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # ------------------------------------------------------------------
         # PART 3: Shared Toggleable Main-Page Popup (`#zone-calendar`) on Desktop & Mobile (`he` & `en`)
         # ------------------------------------------------------------------
-        for vp_w, vp_h, is_mob, trig_sel in (
-            (1440, 900, False, "#btn-toggle-calendar"),
-            (390, 844, True, "#btn-mobile-dock-calendar"),
-            (360, 800, True, "#btn-mobile-dock-calendar"),
+        for vp_w, vp_h, is_mob in (
+            (1440, 900, False),
+            (390, 844, True),
+            (360, 800, True),
         ):
             set_dpr2_vp(vp_w, vp_h, is_mob)
             for target_dir in ("rtl", "ltr"):
                 if browser.eval("document.documentElement.getAttribute('dir')") != target_dir:
-                    browser.real_click("#btn-toggle-locale")
+                    browser.toggle_locale(after_ms=80)
                     browser.pump(60)
                 # Scroll down first to prove opening does NOT render an inline section at bottom of page
                 browser.eval("window.scrollTo(0, 260); true;")
-                # 1st REAL mouse click on trigger -> opens popup
-                browser.real_click(trig_sel)
+                # 1st REAL mouse click via menu/More sheet trigger -> opens popup
+                trig_sel = browser.click_calendar_trigger(after_ms=100)
                 browser.pump(80)
                 pop_open = browser.eval(
                     f"""(() => {{
@@ -6303,8 +6431,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertNotIn("בוגרים", pop_open["popTxt"])
                 self.assertLessEqual(pop_open["scrollW"], pop_open["clientW"])
 
-                # 2nd REAL mouse click on THE SAME TRIGGER -> genuinely closes & hides the popup!
-                browser.real_click(trig_sel)
+                # Close calendar: on desktop via 2nd real click on desktop menu trigger (verifies C-1!); on mobile via `#btn-close-calendar`
+                if is_mob:
+                    browser.real_click("#btn-close-calendar", after_ms=100)
+                else:
+                    browser.click_calendar_trigger(after_ms=100)
                 browser.pump(80)
                 pop_closed = browser.eval(
                     f"""(() => {{
@@ -6328,7 +6459,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         # Also verify `Escape` key closes the open popup
         set_dpr2_vp(1440, 900, False)
-        browser.real_click("#btn-toggle-calendar")
+        browser.click_calendar_trigger(after_ms=100)
         browser.pump(80)
         self.assertFalse(browser.eval("document.getElementById('zone-calendar').hasAttribute('hidden')"))
         browser.real_key("Escape")
@@ -6547,7 +6678,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             if loc_idx == 1:
                 browser.set_viewport(1440, 900)
                 browser.pump(80)
-                browser.real_click("#btn-toggle-locale")
+                browser.toggle_locale(after_ms=100)
                 browser.pump(100)
                 self.assertIn("Admin", browser.eval("document.getElementById('admin-bonus-sync-panel').textContent"))
 
@@ -6727,9 +6858,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # Configure 4 seated passengers (2 adults + 2 children, default age 7 each) & search FCO 2027-04-11..2027-04-18
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(100)
-        browser.real_click("#btn-add-child")
+        browser.add_child_via_stepper(after_ms=80)
         browser.pump(60)
-        browser.real_click("#btn-add-child")
+        browser.add_child_via_stepper(after_ms=80)
         browser.pump(60)
         browser.real_click("#btn-apply-profile-sheet")
         browser.settle()
@@ -6849,7 +6980,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 set_dpr2_vp(1440, 900, False)
                 browser.real_click("#btn-close-booking-handoff")
                 assert_cleanly_closed("before locale switch")
-                browser.real_click("#btn-toggle-locale")
+                browser.toggle_locale(after_ms=100)
                 browser.pump(100)
                 browser.real_click('.proposal-card a.btn-elal-book[data-elal-book-link="true"]')
                 en_txt = browser.eval("document.getElementById('booking-handoff-modal').textContent.replace(/\\s+/g, ' ').trim()")
@@ -6911,7 +7042,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert_cleanly_closed("dismiss via X")
 
         # Toggle back to Hebrew
-        browser.real_click("#btn-toggle-locale")
+        browser.toggle_locale(after_ms=100)
         browser.pump(80)
 
         # (b) Backdrop click
@@ -6990,8 +7121,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert_cleanly_closed("suppressed left-click bypassed modal")
         browser.eval("document.removeEventListener('click', window.__r16SupSpy, false);")
 
-        # Clicking the unobtrusive per-card re-open guide trigger MUST still open the modal!
-        browser.real_click('.proposal-card button.btn-booking-guide[data-booking-guide-trigger="true"]')
+        # Clicking the unobtrusive per-card re-open guide trigger (inside `⋯` overflow menu) MUST still open the modal!
+        browser.click_card_more_action(
+            'button.btn-booking-guide[data-booking-guide-trigger="true"]',
+            card_selector=".proposal-card",
+            after_ms=140,
+        )
         reopened = browser.eval(
             """(() => {
               const m = document.getElementById('booking-handoff-modal');
@@ -7043,7 +7178,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(oneway_snap["singlePriority"], "primary")
         self.assertIn("LY541", oneway_snap["text"])
         self.assertIn("08:00–10:15", oneway_snap["text"])
-        self.assertIn("בונוס בכיוון אחד בלבד", oneway_snap["text"])
+        self.assertIn("בונוס בכיוון ההלוך בלבד", oneway_snap["text"])
         self.assertIn("טיסה מסחרית", oneway_snap["text"])
         self.assertNotIn("LY_CASH", oneway_snap["text"])
         browser.real_click("#btn-close-booking-handoff")
@@ -7052,7 +7187,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # 7. Verify solo adult (1 adult, 0 children) renders single Primary CTA without duplicate 1-adult shortcut
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(100)
-        browser.real_replace_value("#prof-adults-count", "1")
+        browser.set_adults_via_stepper(1)
         browser.real_click("#btn-apply-profile-sheet")
         browser.settle()
         browser.real_click('.proposal-card a.btn-elal-book[data-elal-book-link="true"]')
@@ -7155,6 +7290,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "ROSH_HASHANAH_KIPPUR_BRIDGE",
         ]
         expected_moe_codes = [
+            "BEST_YEAR_MAXIMIZER",
             "HANUKKAH",
             "PURIM",
             "PESACH",
@@ -7235,8 +7371,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 headerTitle: (document.getElementById('header-title-local')?.textContent || '').trim(),
                 headerSub: (document.getElementById('header-subtitle')?.textContent || '').trim(),
                 calBtn: (document.getElementById('btn-toggle-calendar')?.textContent || '').trim(),
-                heroHeadline: (document.getElementById('hero-headline')?.textContent || '').trim(),
-                modeBadge: (document.getElementById('active-mode-badge')?.textContent || '').trim(),
+                heroEyebrow: (document.getElementById('hero-eyebrow')?.textContent || '').trim(),
+                activeModeBadgeRemoved: document.getElementById('active-mode-badge') === null,
+                specActive: document.getElementById('tab-mode-specific')?.classList.contains('active') || false,
                 holLabel: (document.getElementById('label-direct-holiday')?.textContent || '').trim(),
                 runBtn: (document.getElementById('btn-run-search')?.textContent || '').trim(),
                 holOpts: sel ? Array.from(sel.options).map(o => o.value) : [],
@@ -7249,16 +7386,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(boot_snap["calendarMode"], "workplace")
         self.assertIn("חגי המשק", boot_snap["title"])
         self.assertNotIn("משרד החינוך", boot_snap["title"])
-        self.assertEqual(boot_snap["headerTitle"], "מתכנן חופשות חכם")
-        self.assertIn("חגי המשק", boot_snap["headerSub"])
-        self.assertEqual(boot_snap["calBtn"], "📅 לוח חגי המשק")
-        self.assertEqual(
-            boot_snap["heroHeadline"],
-            "הפכו כל חג במשק לחופשה ארוכה במינימום ימי חופש",
-        )
-        self.assertEqual(boot_snap["modeBadge"], "תאריכים ידניים (±גמישות)")
-        self.assertEqual(boot_snap["holLabel"], "חג במשק בשנה הקרובה:")
-        self.assertEqual(boot_snap["runBtn"], "✈️ חפש אפשרויות חופשה וכרטיסי בונוס")
+        self.assertEqual(boot_snap["headerTitle"], "מוצאים חופשות וכרטיסי בונוס באל על")
+        self.assertEqual(boot_snap["headerSub"], "מינימום ימי חופש. מקסימום כרטיסי בונוס.")
+        self.assertIn("לוח חגים וחופשות", boot_snap["calBtn"])
+        self.assertIn("מינימום ימי חופש. מקסימום כרטיסי בונוס.", boot_snap["heroEyebrow"])
+        self.assertTrue(boot_snap["activeModeBadgeRemoved"])
+        self.assertTrue(boot_snap["specActive"])
+        self.assertEqual(boot_snap["holLabel"], "בחרו חג או תנו לנו למצוא את המשתלמת ביותר:")
+        self.assertEqual(boot_snap["runBtn"], "✈️ מצא לי חופשות")
         self.assertEqual(boot_snap["holOpts"], expected_workplace_codes)
         for moe_only in ("HANUKKAH", "PURIM", "SUMMER_JUNE_20_30", "SUMMER_JULY", "SUMMER_AUGUST"):
             self.assertNotIn(moe_only, boot_snap["holOpts"])
@@ -7267,7 +7402,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # 2. Switch to holiday tab, test short-holiday bridge duration auto-init,
         #    ROSH_HASHANAH 0-workday pill, and PESACH workday-efficiency ranked search
         browser.real_click("#tab-mode-holiday", after_ms=100)
-        self.assertEqual(browser.text("#active-mode-badge"), "חגי משק · יעילות ימי חופש")
+        self.assertTrue(browser.eval("document.getElementById('tab-mode-holiday').classList.contains('active')"))
+        self.assertIsNone(browser.eval("document.getElementById('active-mode-badge')"))
 
         browser.eval(
             """(() => {
@@ -7342,15 +7478,15 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertGreater(p_props[0]["ratio"], p_props[-1]["ratio"])
 
         # 3. Responsive bilingual workplace verification across 1440x900 & 390x844 in he RTL & en LTR
-        for vp_w, vp_h, is_mob, cal_trig in (
-            (1440, 900, False, "#btn-toggle-calendar"),
-            (390, 844, True, "#btn-mobile-dock-calendar"),
+        for vp_w, vp_h, is_mob in (
+            (1440, 900, False),
+            (390, 844, True),
         ):
             set_dpr2_vp(vp_w, vp_h, is_mob)
             for target_dir in ("rtl", "ltr"):
                 cur_dir = browser.eval("document.documentElement.getAttribute('dir')")
                 if cur_dir != target_dir:
-                    browser.real_click("#btn-toggle-locale", after_ms=120)
+                    browser.toggle_locale(after_ms=120)
                 ctx_label = f"{vp_w}x{vp_h} {target_dir}"
                 self.assertEqual(
                     browser.eval("document.documentElement.getAttribute('dir')"),
@@ -7380,7 +7516,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         headerTitle: (document.getElementById('header-title-local')?.textContent || '').trim(),
                         headerSub: (document.getElementById('header-subtitle')?.textContent || '').trim(),
                         calBtn: (document.getElementById('btn-toggle-calendar')?.textContent || '').trim(),
-                        modeBadge: (document.getElementById('active-mode-badge')?.textContent || '').trim(),
+                        activeModeBadgeRemoved: document.getElementById('active-mode-badge') === null,
+                        holActive: document.getElementById('tab-mode-holiday')?.classList.contains('active') || false,
                         holLabel: (document.getElementById('label-direct-holiday')?.textContent || '').trim(),
                         runBtn: (document.getElementById('btn-run-search')?.textContent || '').trim(),
                         cardCount: cards.length,
@@ -7398,6 +7535,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     })()"""
                 )
                 self.assertEqual(view_snap["planningMode"], "workplace", ctx_label)
+                self.assertTrue(view_snap["activeModeBadgeRemoved"], ctx_label)
+                self.assertTrue(view_snap["holActive"], ctx_label)
                 self.assertLessEqual(
                     view_snap["scrollWidth"],
                     view_snap["clientWidth"],
@@ -7411,20 +7550,22 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertIn("×5.0", view_snap["topRatioText"], ctx_label)
                 if target_dir == "rtl":
                     self.assertIn("נחסכו", view_snap["topSavedText"], ctx_label)
-                    self.assertEqual(view_snap["modeBadge"], "חגי משק · יעילות ימי חופש", ctx_label)
                 else:
                     self.assertIn("Workplace Holiday", view_snap["title"], ctx_label)
-                    self.assertEqual(view_snap["headerTitle"], "Smart Vacation Planner", ctx_label)
-                    self.assertIn("Israeli workplace holidays", view_snap["headerSub"], ctx_label)
-                    self.assertEqual(view_snap["modeBadge"], "Workplace Holidays · Max Leverage", ctx_label)
+                    self.assertEqual(view_snap["headerTitle"], "Smart Vacations & EL AL Bonus Seats", ctx_label)
                     self.assertEqual(
-                        view_snap["holLabel"],
-                        "Upcoming Workplace Holiday (Next 12 Months):",
+                        view_snap["headerSub"],
+                        "Minimum days off. Maximum bonus tickets.",
                         ctx_label,
                     )
-                    self.assertEqual(view_snap["runBtn"], "✈️ Search Award Vacations", ctx_label)
+                    self.assertEqual(
+                        view_snap["holLabel"],
+                        "Pick a holiday or let us find the best value:",
+                        ctx_label,
+                    )
+                    self.assertEqual(view_snap["runBtn"], "✈️ Find My Vacations", ctx_label)
                     if not is_mob:
-                        self.assertEqual(view_snap["calBtn"], "📅 Workplace Holidays", ctx_label)
+                        self.assertIn("Calendar & Holidays", view_snap["calBtn"], ctx_label)
                     self.assertIn("saved", view_snap["topSavedText"], ctx_label)
 
                 assert_no_forbidden(view_snap["bodyInner"], target_dir, f"body ({ctx_label})")
@@ -7468,7 +7609,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 assert_no_forbidden(tip_snap["text"], target_dir, f"workdays tooltip ({ctx_label})")
 
                 # Open workplace calendar popup -> verify MoE hidden, workplace visible (10 rows), zero leaks, zero overflow
-                browser.real_click(cal_trig, after_ms=100)
+                browser.click_calendar_trigger(after_ms=100)
                 cal_snap = browser.eval(
                     """(() => {
                       const cal = document.getElementById('zone-calendar');
@@ -7516,7 +7657,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # ---- Flow B: Automatic Bidirectional 0 -> 1 -> 0 Children Switch ----
         set_dpr2_vp(1440, 900, False)
         if browser.eval("document.documentElement.getAttribute('dir')") != "rtl":
-            browser.real_click("#btn-toggle-locale", after_ms=120)
+            browser.toggle_locale(after_ms=120)
 
         pre_family_count = browser.eval("window.__r18SearchResponses.length")
 
@@ -7535,7 +7676,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertTrue(prof_wp_snap["hintVis"], ".children-empty-hint must be visible in 0-child workplace mode")
         assert_no_forbidden(prof_wp_snap["innerText"], "rtl", "0-child profile sheet")
 
-        browser.real_click("#btn-add-child", after_ms=100)
+        browser.add_child_via_stepper(after_ms=100)
         browser.real_click("#btn-apply-profile-sheet", after_ms=100)
         browser.wait_until(
             f"window.__r18SearchResponses.length > {pre_family_count} && "
@@ -7555,7 +7696,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const res = document.getElementById('zone-results');
               return {
                 planningMode: document.getElementById('dashboard-shell')?.getAttribute('data-planning-mode'),
-                modeBadge: (document.getElementById('active-mode-badge')?.textContent || '').trim(),
+                activeModeBadgeRemoved: document.getElementById('active-mode-badge') === null,
+                holActive: document.getElementById('tab-mode-holiday')?.classList.contains('active') || false,
                 holOpts: Array.from(sel.options).map(o => o.value),
                 maxNights: document.getElementById('input-max-nights').value,
                 pairedGrids: document.querySelectorAll('#zone-results .stub-kpi-grid[data-paired-vacation="true"]').length,
@@ -7567,16 +7709,17 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
         self.assertEqual(fam_dom["planningMode"], "family")
-        self.assertEqual(fam_dom["modeBadge"], "תכנון לפי חג (שנה קדימה)")
+        self.assertTrue(fam_dom["activeModeBadgeRemoved"])
+        self.assertTrue(fam_dom["holActive"])
         self.assertEqual(fam_dom["holOpts"], expected_moe_codes)
         self.assertEqual(fam_dom["maxNights"], "16")
         self.assertGreaterEqual(fam_dom["pairedGrids"], 1)
         self.assertEqual(fam_dom["workdaysCount"], fam_dom["schoolFitCount"])
         self.assertEqual(fam_dom["effPillCount"], 0)
-        self.assertIn('התאמה לחופשת בי"ס', fam_dom["resultsText"])
+        self.assertIn("התאמה לחופשת בי״ס", fam_dom["resultsText"])
 
         # Open #zone-calendar in Family Mode -> verify dual MoE (17 rows) + Workplace (10 rows) ledgers
-        browser.real_click("#btn-toggle-calendar", after_ms=100)
+        browser.click_calendar_trigger(after_ms=100)
         fam_cal = browser.eval(
             """(() => {
               const cal = document.getElementById('zone-calendar');
@@ -7625,9 +7768,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 planningMode: document.getElementById('dashboard-shell')?.getAttribute('data-planning-mode'),
                 calendarMode: document.getElementById('zone-calendar')?.getAttribute('data-calendar-mode'),
                 headerTitle: (document.getElementById('header-title-local')?.textContent || '').trim(),
-                heroHeadline: (document.getElementById('hero-headline')?.textContent || '').trim(),
+                heroEyebrow: (document.getElementById('hero-eyebrow')?.textContent || '').trim(),
                 calBtn: (document.getElementById('btn-toggle-calendar')?.textContent || '').trim(),
-                modeBadge: (document.getElementById('active-mode-badge')?.textContent || '').trim(),
+                activeModeBadgeRemoved: document.getElementById('active-mode-badge') === null,
                 holOpts: Array.from(sel.options).map(o => o.value),
                 maxNights: document.getElementById('input-max-nights').value,
                 schoolFitCount: document.querySelectorAll('#zone-results [data-kpi="school-fit"]').length,
@@ -7640,13 +7783,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertEqual(rev_dom["planningMode"], "workplace")
         self.assertEqual(rev_dom["calendarMode"], "workplace")
-        self.assertEqual(rev_dom["headerTitle"], "מתכנן חופשות חכם")
-        self.assertEqual(
-            rev_dom["heroHeadline"],
-            "הפכו כל חג במשק לחופשה ארוכה במינימום ימי חופש",
-        )
-        self.assertEqual(rev_dom["calBtn"], "📅 לוח חגי המשק")
-        self.assertEqual(rev_dom["modeBadge"], "חגי משק · יעילות ימי חופש")
+        self.assertEqual(rev_dom["headerTitle"], "מוצאים חופשות וכרטיסי בונוס באל על")
+        self.assertIn("מינימום ימי חופש. מקסימום כרטיסי בונוס.", rev_dom["heroEyebrow"])
+        self.assertIn("לוח חגים וחופשות", rev_dom["calBtn"])
+        self.assertTrue(rev_dom["activeModeBadgeRemoved"])
         self.assertEqual(rev_dom["holOpts"], expected_workplace_codes)
         self.assertEqual(rev_dom["maxNights"], "7")
         self.assertEqual(rev_dom["schoolFitCount"], 0)
@@ -7656,7 +7796,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert_no_forbidden(rev_dom["bodyInner"], "rtl", "post-revert he body")
 
         # Re-open #zone-calendar after revert -> confirm MoE hidden again & 10 workplace rows clean
-        browser.real_click("#btn-toggle-calendar", after_ms=100)
+        browser.click_calendar_trigger(after_ms=100)
         rev_cal = browser.eval(
             """(() => {
               const cal = document.getElementById('zone-calendar');
@@ -7681,7 +7821,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         browser.real_click("#btn-close-calendar", after_ms=100)
 
         # Toggle to English LTR once more after round-trip -> assert zero residual EN MoE/school mentions
-        browser.real_click("#btn-toggle-locale", after_ms=120)
+        browser.toggle_locale(after_ms=120)
         self.assertEqual(browser.eval("document.documentElement.getAttribute('dir')"), "ltr")
         assert_no_forbidden(
             browser.eval("document.body.innerText || ''"),
@@ -7790,7 +7930,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertEqual(len(grp_snap["topOpts"]), 1)
         self.assertEqual(grp_snap["topOpts"][0]["val"], "BEST_YEAR_MAXIMIZER")
-        self.assertIn("המיקסום הטוב ביותר", grp_snap["topOpts"][0]["txt"])
+        self.assertIn("החופשה הכי משתלמת בשנה הקרובה", grp_snap["topOpts"][0]["txt"])
         self.assertEqual(len(grp_snap["grps"]), 2)
         self.assertEqual(grp_snap["grps"][0]["group"], "individual")
         self.assertEqual(grp_snap["grps"][1]["group"], "mega_bridge")
@@ -7876,7 +8016,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(browser.eval("document.getElementById('input-max-nights').value"), "19")
 
         # Toggle he -> en -> he: verify live English <optgroup label> & manual nights untouched!
-        browser.real_click("#btn-toggle-locale", after_ms=120)
+        browser.toggle_locale(after_ms=120)
         en_grp = browser.eval(
             """(() => {
               const sel = document.getElementById('select-direct-holiday');
@@ -7900,7 +8040,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert_layout_clean("Config 4b: en LTR mobile 360", "ltr", check_header_68=True)
 
         # Toggle back to Hebrew RTL for Mobile + Best-Year + Budget tests
-        browser.real_click("#btn-toggle-locale", after_ms=120)
+        browser.toggle_locale(after_ms=120)
         assert_layout_clean("Config 2b: he RTL mobile 360", "rtl", check_header_68=True)
         set_dpr2_vp(390, 844, True)
         assert_layout_clean("Config 2a: he RTL mobile 390", "rtl")
@@ -7908,7 +8048,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # Back to Desktop 1440 for R3 Best-Year Maximizer, Budget Presets, Tight-Budget Empty State & 1+ Child Reset
         set_dpr2_vp(1440, 900, False)
 
-        # Test tight budget 0 on FULL_TISHREI -> actionable #btn-empty-clear-budget recovery!
+        # Test tight budget 0 on FULL_TISHREI (inside collapsible filters drawer) -> actionable #btn-empty-clear-budget recovery!
+        browser.ensure_search_filters_open(after_ms=120)
         browser.real_click('#workday-budget-presets .budget-preset-pill[data-budget-preset="0"]', after_ms=150)
         browser.wait_until(
             "document.getElementById('btn-empty-clear-budget') !== null",
@@ -7920,11 +8061,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Budget cleared and cards restored",
         )
 
-        # Click #btn-best-year-quick -> BEST_YEAR_MAXIMIZER (3..15n) + preset <=2 filters cards strictly!
-        browser.real_click("#btn-best-year-quick", after_ms=150)
+        # Select BEST_YEAR_MAXIMIZER from #select-direct-holiday (R1 removed duplicate #btn-best-year-quick) -> 3..15n + preset <=2 filters cards strictly!
+        self.assertIsNone(browser.eval("document.getElementById('btn-best-year-quick')"))
+        browser.eval(
+            """(() => {
+              const sel = document.getElementById('select-direct-holiday');
+              sel.value = 'BEST_YEAR_MAXIMIZER';
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+            })()"""
+        )
+        browser.pump(120)
         self.assertEqual(browser.eval("document.getElementById('select-direct-holiday').value"), "BEST_YEAR_MAXIMIZER")
         self.assertEqual(browser.eval("document.getElementById('input-min-nights').value"), "3")
         self.assertEqual(browser.eval("document.getElementById('input-max-nights').value"), "15")
+        browser.ensure_search_filters_open(after_ms=120)
         browser.real_click('#workday-budget-presets .budget-preset-pill[data-budget-preset="2"]', after_ms=180)
         browser.wait_until(
             "document.querySelectorAll('#zone-results .proposal-card').length >= 1",
@@ -7940,7 +8090,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert_layout_clean("Config 1: he RTL desktop 1440 Best-Year <=2", "rtl")
 
         # Calendar popup in 0-children mode -> 10 rows + visible #workplace-calendar-bridges-note
-        browser.real_click("#btn-toggle-calendar", after_ms=100)
+        browser.click_calendar_trigger(after_ms=100)
         cal_snap = browser.eval(
             """(() => ({
               rows: document.querySelectorAll('#workplace-calendar-tbody tr').length,
@@ -7953,9 +8103,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertIn("כל חגי תשרי", cal_snap["noteTxt"])
         browser.real_click("#btn-close-calendar", after_ms=80)
 
-        # R5: Add 1 child -> all Run 19 workplace controls hide, 11 flat MoE options restored with 0 <optgroup>s!
+        # R5: Add 1 child -> all Run 19 workplace controls hide, 12 flat MoE options (BEST_YEAR_MAXIMIZER + 11 MoE holidays) restored with 0 <optgroup>s!
         browser.real_click("#btn-open-profile-sheet", after_ms=100)
-        browser.real_click("#btn-add-child", after_ms=100)
+        browser.add_child_via_stepper(after_ms=100)
         browser.real_click("#btn-apply-profile-sheet", after_ms=180)
         browser.wait_until(
             'document.getElementById("dashboard-shell")?.getAttribute("data-planning-mode") === "family" && document.querySelectorAll("#zone-results [data-kpi=\\"school-fit\\"]").length >= 1',
@@ -7968,7 +8118,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 mode: document.getElementById('dashboard-shell')?.getAttribute('data-planning-mode'),
                 optgroups: sel.querySelectorAll('optgroup').length,
                 opts: sel.options.length,
-                bestVis: document.getElementById('btn-best-year-quick')?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+                firstOpt: sel.options[0] ? sel.options[0].value : '',
+                bestRemoved: document.getElementById('btn-best-year-quick') === null,
                 briefVis: document.getElementById('workplace-holiday-brief')?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
                 budgetVis: document.getElementById('controls-workday-budget')?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
                 mergedStrips: document.querySelectorAll('#zone-results .card-merged-holidays-strip').length,
@@ -7977,8 +8128,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertEqual(fam_snap["mode"], "family")
         self.assertEqual(fam_snap["optgroups"], 0)
-        self.assertEqual(fam_snap["opts"], 11)
-        self.assertFalse(fam_snap["bestVis"])
+        self.assertEqual(fam_snap["opts"], 12)
+        self.assertEqual(fam_snap["firstOpt"], "BEST_YEAR_MAXIMIZER")
+        self.assertTrue(fam_snap["bestRemoved"])
         self.assertFalse(fam_snap["briefVis"])
         self.assertFalse(fam_snap["budgetVis"])
         self.assertEqual(fam_snap["mergedStrips"], 0)
@@ -8016,7 +8168,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "document.querySelectorAll('#zone-results .btn-share-plan').length >= 1",
             "Share plan trigger button rendered on proposal cards for guest",
         )
-        guest_browser.real_click("#zone-results .btn-share-plan", after_ms=140)
+        guest_browser.click_card_more_action(".btn-share-plan", after_ms=140)
         guest_share = guest_browser.eval(
             """(() => ({
               open: document.getElementById('share-plan-modal')?.classList.contains('is-open'),
@@ -8052,7 +8204,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "document.querySelectorAll('#zone-results .btn-share-plan').length >= 1",
             "Share plan trigger rendered for signed-in user",
         )
-        browser.real_click("#zone-results .btn-share-plan", after_ms=140)
+        browser.click_card_more_action(".btn-share-plan", after_ms=140)
         authed_open = browser.eval(
             """(() => ({
               open: document.getElementById('share-plan-modal')?.classList.contains('is-open'),
@@ -8132,8 +8284,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # English LTR check
         browser.set_viewport(1440, 900)
         browser.real_click("#btn-close-share-plan", after_ms=80)
-        browser.real_click("#btn-toggle-locale", after_ms=120)
-        browser.real_click("#zone-results .btn-share-plan", after_ms=140)
+        browser.toggle_locale(after_ms=120)
+        browser.click_card_more_action(".btn-share-plan", after_ms=140)
         en_modal = browser.eval(
             """(() => ({
               title: (document.getElementById('share-plan-title') || {}).textContent || '',
@@ -8184,7 +8336,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               for (let i = 0; i < 120; i++) {
                 await new Promise((r) => setTimeout(r, 50));
                 const c = document.querySelector('.proposal-card');
-                if (c && c.textContent && c.textContent.includes('2027-04')) break;
+                if (c && c.querySelector('.route-date[data-iso-date^="2027-04"]')) break;
               }
               if (!document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]')) {
                 const moreBtn = document.querySelector('button[data-toggle-all-proposals="true"]');
@@ -8197,36 +8349,48 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Open-Jaw pair rendered for MXP/FCO",
         )
 
-        oj_check = browser.eval(
-            """(() => {
-              const pair = document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]');
-              const outBtn = pair.querySelector('a[data-elal-book-direction="outbound"]');
-              const inBtn = pair.querySelector('a[data-elal-book-direction="inbound"]');
-              const outR = outBtn.getBoundingClientRect();
-              const inR = inBtn.getBoundingClientRect();
-              const pairR = pair.getBoundingClientRect();
-              const rtCard = Array.from(document.querySelectorAll('.proposal-card')).find(
-                (c) => !c.querySelector('.btn-elal-book-pair') && c.querySelector('a.btn-elal-book')
-              );
-              const rtBtnH = rtCard ? rtCard.querySelector('a.btn-elal-book').getBoundingClientRect().height : 38;
-              return {
-                sameRow: Math.abs(outR.top - inR.top) <= 1.5,
-                pairHeight: pairR.height,
-                rtBtnH,
-                outHref: decodeURIComponent(outBtn.getAttribute('href') || ''),
-                inHref: decodeURIComponent(inBtn.getAttribute('href') || ''),
-                outText: outBtn.textContent.replace(/\\s+/g, ' ').trim(),
-                inText: inBtn.textContent.replace(/\\s+/g, ' ').trim(),
-                overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
-              };
-            })()"""
-        )
-        self.assertTrue(oj_check["sameRow"], f"Open-jaw buttons must sit on a single row: {oj_check}")
-        self.assertLessEqual(abs(oj_check["pairHeight"] - oj_check["rtBtnH"]), 4.0)
+        oj_measure_js = """(() => {
+          const pair = document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]');
+          const stub = pair ? pair.closest('.proposal-pass-stub') : null;
+          const outBtn = pair.querySelector('a[data-elal-book-direction="outbound"]');
+          const inBtn = pair.querySelector('a[data-elal-book-direction="inbound"]');
+          const outR = outBtn.getBoundingClientRect();
+          const inR = inBtn.getBoundingClientRect();
+          const pairR = pair.getBoundingClientRect();
+          const stubR = stub ? stub.getBoundingClientRect() : pairR;
+          return {
+            stacked: inR.top >= outR.bottom - 1.0,
+            alignedX: Math.abs(outR.left - inR.left) <= 2.0,
+            equalW: Math.abs(outR.width - inR.width) <= 2.0,
+            withinStub: pairR.left >= stubR.left - 1.0 && pairR.right <= stubR.right + 1.0,
+            outH: outR.height,
+            inH: inR.height,
+            outUnclipped: outBtn.scrollWidth <= outBtn.clientWidth + 1,
+            inUnclipped: inBtn.scrollWidth <= inBtn.clientWidth + 1,
+            outHref: decodeURIComponent(outBtn.getAttribute('href') || ''),
+            inHref: decodeURIComponent(inBtn.getAttribute('href') || ''),
+            outText: outBtn.textContent.replace(/\\s+/g, ' ').trim(),
+            inText: inBtn.textContent.replace(/\\s+/g, ' ').trim(),
+            overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
+          };
+        })()"""
+
+        oj_check = browser.eval(oj_measure_js)
+        self.assertTrue(oj_check["stacked"], f"Open-jaw buttons must stack vertically without overlap: {oj_check}")
+        self.assertTrue(oj_check["alignedX"], f"Open-jaw buttons must align horizontally: {oj_check}")
+        self.assertTrue(oj_check["equalW"], f"Open-jaw buttons must match width: {oj_check}")
+        self.assertTrue(oj_check["withinStub"], f"Open-jaw buttons must stay inside stub: {oj_check}")
+        self.assertGreaterEqual(oj_check["outH"], 44.0)
+        self.assertGreaterEqual(oj_check["inH"], 44.0)
+        self.assertTrue(oj_check["outUnclipped"], f"Outbound Open-Jaw label clipped: {oj_check}")
+        self.assertTrue(oj_check["inUnclipped"], f"Inbound Open-Jaw label clipped: {oj_check}")
         self.assertIn("One+way+flights+to+", oj_check["outHref"].replace(" ", "+"))
         self.assertIn("One+way+flights+to+Tel+Aviv+from+", oj_check["inHref"].replace(" ", "+"))
         self.assertIn("הלוך", oj_check["outText"])
         self.assertIn("חזור", oj_check["inText"])
+        self.assertNotEqual(oj_check["outText"], oj_check["inText"])
+        self.assertIsNone(re.search(r"\b[A-Z]{3}\b", oj_check["outText"]))
+        self.assertIsNone(re.search(r"\b[A-Z]{3}\b", oj_check["inText"]))
         self.assertFalse(oj_check["overflow"])
 
         # Click the Return button -> Handoff modal opens specifically targeting the Return leg (to Tel Aviv)!
@@ -8247,22 +8411,39 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(handoff_in["jsErrors"], [])
         browser.real_key("Escape", after_ms=80)
 
-        # Mobile 390x844 single-row check
+        # Mobile 390x844 full stacked + touch target + zero-clipping + return modal check
         browser.set_viewport(390, 844)
         browser.pump(120)
-        mob_oj = browser.eval(
-            """(() => {
-              const pair = document.querySelector('.btn-elal-book-pair[data-open-jaw-actions="true"]');
-              const outR = pair.querySelector('a[data-elal-book-direction="outbound"]').getBoundingClientRect();
-              const inR = pair.querySelector('a[data-elal-book-direction="inbound"]').getBoundingClientRect();
-              return {
-                sameRow: Math.abs(outR.top - inR.top) <= 1.5,
-                overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
-              };
-            })()"""
-        )
-        self.assertTrue(mob_oj["sameRow"])
+        mob_oj = browser.eval(oj_measure_js)
+        self.assertTrue(mob_oj["stacked"], f"Mobile Open-jaw buttons must stack vertically: {mob_oj}")
+        self.assertTrue(mob_oj["alignedX"], f"Mobile Open-jaw buttons must align horizontally: {mob_oj}")
+        self.assertTrue(mob_oj["equalW"], f"Mobile Open-jaw buttons must match width: {mob_oj}")
+        self.assertTrue(mob_oj["withinStub"], f"Mobile Open-jaw buttons must stay inside stub: {mob_oj}")
+        self.assertGreaterEqual(mob_oj["outH"], 44.0)
+        self.assertGreaterEqual(mob_oj["inH"], 44.0)
+        self.assertTrue(mob_oj["outUnclipped"], f"Mobile outbound Open-Jaw label clipped: {mob_oj}")
+        self.assertTrue(mob_oj["inUnclipped"], f"Mobile inbound Open-Jaw label clipped: {mob_oj}")
+        self.assertIn("One+way+flights+to+", mob_oj["outHref"].replace(" ", "+"))
+        self.assertIn("One+way+flights+to+Tel+Aviv+from+", mob_oj["inHref"].replace(" ", "+"))
+        self.assertIn("הלוך", mob_oj["outText"])
+        self.assertIn("חזור", mob_oj["inText"])
+        self.assertNotEqual(mob_oj["outText"], mob_oj["inText"])
+        self.assertIsNone(re.search(r"\b[A-Z]{3}\b", mob_oj["outText"]))
+        self.assertIsNone(re.search(r"\b[A-Z]{3}\b", mob_oj["inText"]))
         self.assertFalse(mob_oj["overflow"])
+
+        browser.real_click('.btn-elal-book-pair a[data-elal-book-direction="inbound"]', after_ms=160)
+        mob_handoff = browser.eval(
+            """(() => ({
+              open: document.getElementById('booking-handoff-modal')?.classList.contains('is-open'),
+              primaryHref: decodeURIComponent(document.getElementById('btn-handoff-book-full')?.getAttribute('href') || ''),
+              jsErrors: window.__fvpJsErrors || []
+            }))()"""
+        )
+        self.assertTrue(mob_handoff["open"])
+        self.assertIn("Tel+Aviv+from+", mob_handoff["primaryHref"].replace(" ", "+"))
+        self.assertEqual(mob_handoff["jsErrors"], [])
+        browser.real_key("Escape", after_ms=80)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
      - First-Party Beacons (`open_proposal`, `outbound_booking_click`, `page_visit`)
      - Private Admin Analytics Console (`/admin/analytics`)
      - Full-Width Live Favorites Workspace (`/?view=favorites`)
-     - Redesigned Bonus-Seat Hunter Watch Board (`/?view=hunter`)
+     - Redesigned Bonus Seat Alerts Watch Board (`/?view=hunter`)
      - Contextual Search Entry Points (0-Results Radar Card & Non-Zero Hunter Strip)
      - Lossless `fvp_pending_oauth_intent_v2` Continuity
    Zero third-party scripts, zero analytics cookies, strict Hebrew RTL & BiDi isolation.
@@ -44,7 +44,7 @@
     favoritesLastSyncAt: null,
     favoritesLoading: false,
 
-    // Bonus-Seat Hunter (Live M4)
+    // Bonus Seat Alerts (Live M4)
     alerts: [],
     alertsMeta: {
       totalUnseenMatches: 0,
@@ -116,7 +116,8 @@
     return 'desktop';
   }
 
-  function showToast(msg, isError) {
+  function showToast(msg, isErrorOrVariant) {
+    const isError = isErrorOrVariant === true || isErrorOrVariant === 'error';
     const root = document.getElementById('m6-toast-root');
     if (!root) return;
     const el = document.createElement('div');
@@ -286,8 +287,8 @@
     }
     if (code === 'alert_limit_reached') {
       return he
-        ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.'
-        : 'Maximum 15 active hunts reached. Pause or delete one first.';
+        ? 'הגעת למכסה של 15 התראות פעילות. השהו או מחקו התראה כדי להוסיף חדשה.'
+        : 'Maximum 15 active alerts reached. Pause or delete one first.';
     }
     if (typeof p.message_he === 'string' && p.message_he.trim()) {
       return p.message_he.trim();
@@ -700,8 +701,8 @@
           const matchedN = Number((created && created.live_matches_count) || 0);
           showToast(
             matchedN > 0
-              ? (isHe() ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active — ${matchedN} live matches found!`)
-              : (isHe() ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked against live inventory.')
+              ? (isHe() ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active — ${matchedN} live matches found!`)
+              : (isHe() ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked against live inventory.')
           );
         };
         if (!wantsEmail || st.notificationsOptIn || act.payload.enable_notifications) {
@@ -724,15 +725,15 @@
           const matchedN = Number((created && created.live_matches_count) || 0);
           showToast(
             matchedN > 0
-              ? (isHe() ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active — ${matchedN} live matches found!`)
-              : (isHe() ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked against live inventory.')
+              ? (isHe() ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active — ${matchedN} live matches found!`)
+              : (isHe() ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked against live inventory.')
           );
         });
       } else if (code === 'duplicate_alert') {
         openHunterView({ highlightAlertId: err.payload.existing_alert_id });
-        showToast(isHe() ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'An identical hunt is already active.');
+        showToast(isHe() ? 'התראה זהה כבר פעילה אצלך — סימנו אותה ברשימה.' : 'An identical alert is already active.');
       } else if (code === 'alert_limit_reached') {
-        showToast(isHe() ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.' : 'Maximum 15 active hunts reached. Pause or delete one first.', true);
+        showToast(isHe() ? 'הגעת למכסה של 15 התראות פעילות. השהו או מחקו התראה כדי להוסיף חדשה.' : 'Maximum 15 active alerts reached. Pause or delete one first.', true);
       } else {
         showToast(err.message || (isHe() ? 'שגיאה בהשלמת הפעולה' : 'Could not complete action'), true);
       }
@@ -847,7 +848,7 @@
       applyAlertsPayload(alData);
       updateNavBadges();
     } catch (err) {
-      showToast(err.message || (isHe() ? 'טעינת צייד הבונוסים נכשלה' : 'Failed to load alerts'), true);
+      showToast(err.message || (isHe() ? 'טעינת ההתראות נכשלה' : 'Failed to load alerts'), true);
     } finally {
       m6State.alertsLoading = false;
       if (m6State.dedicatedView === 'hunter') renderWorkspaceView();
@@ -866,22 +867,24 @@
       else favBadge.setAttribute('hidden', '');
     }
 
-    const hunterBadge = document.getElementById('m6-nav-hunter-badge');
-    if (hunterBadge) {
+    const alertBadgeIds = ['m6-nav-hunter-badge', 'm6-menu-alerts-badge', 'm6-mobile-more-alerts-badge'];
+    alertBadgeIds.forEach((badgeId) => {
+      const badgeEl = document.getElementById(badgeId);
+      if (!badgeEl) return;
       if (unseenCnt > 0) {
-        hunterBadge.textContent = String(unseenCnt);
-        hunterBadge.classList.add('is-unseen');
-        hunterBadge.removeAttribute('hidden');
+        badgeEl.textContent = String(unseenCnt);
+        badgeEl.classList.add('is-unseen');
+        badgeEl.removeAttribute('hidden');
       } else if (activeCnt > 0) {
-        hunterBadge.textContent = String(activeCnt);
-        hunterBadge.classList.remove('is-unseen');
-        hunterBadge.removeAttribute('hidden');
+        badgeEl.textContent = String(activeCnt);
+        badgeEl.classList.remove('is-unseen');
+        badgeEl.removeAttribute('hidden');
       } else {
-        hunterBadge.textContent = '0';
-        hunterBadge.classList.remove('is-unseen');
-        hunterBadge.setAttribute('hidden', '');
+        badgeEl.textContent = '0';
+        badgeEl.classList.remove('is-unseen');
+        badgeEl.setAttribute('hidden', '');
       }
-    }
+    });
 
     const acctBadge = document.getElementById('m6-account-nav-badge');
     if (acctBadge) {
@@ -896,6 +899,14 @@
       }
     }
 
+    const mobSavedBadge = document.getElementById('m6-mobile-saved-badge');
+    if (mobSavedBadge) {
+      mobSavedBadge.textContent = String(favCnt);
+      mobSavedBadge.classList.remove('is-unseen');
+      if (favCnt > 0) mobSavedBadge.removeAttribute('hidden');
+      else mobSavedBadge.setAttribute('hidden', '');
+    }
+
     const mobBadge = document.getElementById('m6-mobile-dossier-badge');
     if (mobBadge) {
       const mobVal = unseenCnt > 0 ? unseenCnt : favCnt + activeCnt;
@@ -907,21 +918,47 @@
   }
 
   function syncNavActiveStates() {
+    const isFav = m6State.dedicatedView === 'favorites';
+    const isHunt = m6State.dedicatedView === 'hunter';
+    const isWs = isFav || isHunt;
+
     const favBtn = document.getElementById('btn-open-favorites');
     const huntBtn = document.getElementById('btn-open-hunter');
+    const menuAlertsBtn = document.getElementById('btn-menu-alerts');
+    const mobMoreAlertsBtn = document.getElementById('btn-mobile-more-alerts');
+    const mobSavedBtn = document.getElementById('btn-mobile-dock-saved');
     const mobBtn = document.getElementById('btn-mobile-dock-dossier');
+
     if (favBtn) {
-      const isFav = m6State.dedicatedView === 'favorites';
       favBtn.classList.toggle('active', isFav);
       favBtn.setAttribute('aria-current', isFav ? 'page' : 'false');
     }
     if (huntBtn) {
-      const isHunt = m6State.dedicatedView === 'hunter';
       huntBtn.classList.toggle('active', isHunt);
       huntBtn.setAttribute('aria-current', isHunt ? 'page' : 'false');
     }
+    if (menuAlertsBtn) {
+      menuAlertsBtn.classList.toggle('active', isHunt);
+      menuAlertsBtn.setAttribute('aria-current', isHunt ? 'page' : 'false');
+    }
+    if (mobMoreAlertsBtn) {
+      mobMoreAlertsBtn.classList.toggle('active', isHunt);
+      mobMoreAlertsBtn.setAttribute('aria-current', isHunt ? 'page' : 'false');
+    }
+    if (mobSavedBtn) {
+      mobSavedBtn.classList.toggle('active', isFav);
+      mobSavedBtn.setAttribute('aria-current', isFav ? 'page' : 'false');
+    }
+    if (isWs) {
+      ['btn-mobile-dock-search', 'btn-mobile-dock-results', 'btn-mobile-dock-more'].forEach((id) => {
+        const bEl = document.getElementById(id);
+        if (bEl) {
+          bEl.classList.remove('active');
+          bEl.removeAttribute('aria-current');
+        }
+      });
+    }
     if (mobBtn) {
-      const isWs = m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter';
       mobBtn.classList.toggle('active', isWs);
       if (isWs) {
         document.querySelectorAll('.mobile-dock-btn[data-dock-zone]').forEach((bEl) => {
@@ -966,6 +1003,13 @@
       if (!prop) return;
       const saved = isProposalSaved(prop);
       btn.classList.toggle('is-saved', Boolean(saved));
+      btn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+      btn.setAttribute(
+        'aria-label',
+        saved
+          ? (isHe() ? 'הסרת חופשה מהמועדפים' : 'Remove trip from favorites')
+          : (isHe() ? 'שמירת חופשה למועדפים' : 'Save trip to favorites')
+      );
       const iconEl = btn.querySelector('.btn-save-favorite-icon');
       const lblEl = btn.querySelector('.btn-save-favorite-label');
       if (iconEl) iconEl.textContent = saved ? '♥' : '♡';
@@ -1024,7 +1068,7 @@
       <div class="m6-backdrop" data-m6-close="1"></div>
       <div class="m6-modal" role="dialog" aria-modal="true" aria-label="${he ? 'בחירת אופן ההתראה' : 'Choose Alert Delivery'}">
         <div class="m6-modal-header">
-          <strong>🔔 ${he ? 'בחירת אופן ההתראה לציד הבונוסים' : 'Choose Bonus-Seat Alert Delivery'}</strong>
+          <strong>🔔 ${he ? 'בחירת אופן ההתראה למושבי הבונוס' : 'Choose Bonus-Seat Alert Delivery'}</strong>
           <button type="button" class="m6-modal-close" data-m6-close="1" aria-label="${he ? 'סגירה' : 'Close'}">✕</button>
         </div>
         <div class="m6-modal-body">
@@ -1040,7 +1084,7 @@
           </div>
           <div class="m6-modal-actions">
             <button type="button" class="m6-btn-secondary" id="m6-consent-inapp-only">📱 ${he ? 'מעקב באתר בלבד' : 'In-App Only'}</button>
-            <button type="button" class="m6-btn-primary" id="m6-consent-enable-email">✉️ ${he ? 'אישור מייל והפעלת ציד' : 'Allow Email & Activate'}</button>
+            <button type="button" class="m6-btn-primary" id="m6-consent-enable-email">✉️ ${he ? 'אישור מייל והפעלת התראה' : 'Allow Email & Activate'}</button>
           </div>
         </div>
       </div>
@@ -1066,9 +1110,9 @@
         if (code === 'duplicate_alert') {
           closeOverlay();
           openHunterView({ highlightAlertId: err.payload.existing_alert_id });
-          showToast(he ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'An identical hunt is already active.');
+          showToast(he ? 'התראה זהה כבר פעילה אצלך — סימנו אותה ברשימה.' : 'An identical alert is already active.');
         } else {
-          showToast(err.message || (he ? 'שגיאה ביצירת הציד' : 'Could not create hunt'), true);
+          showToast(err.message || (he ? 'שגיאה ביצירת ההתראה' : 'Could not create alert'), true);
         }
       }
     };
@@ -1260,7 +1304,7 @@
           : '';
 
       div.innerHTML = `
-        <h4 class="m6-radar-title">🎯 ${he ? 'אין כרגע מושבי בונוס — הפעילו צייד בונוסים ונתריע כשייפתחו' : 'No open award seats yet — start Bonus-Seat Hunter'}</h4>
+        <h4 class="m6-radar-title">🔔 ${he ? 'אין כרגע מושבי בונוס — הפעילו התראה ונתריע כשייפתחו' : 'No open award seats yet — set up Bonus Seat Alerts'}</h4>
         <div class="m6-radar-summary-chips">
           ${destSummaryChips}
           ${periodChip}
@@ -1271,10 +1315,10 @@
         ${twoPlusNotice}
         <div class="m6-radar-actions">
           <button type="button" class="m6-btn-primary" id="m6-btn-activate-radar" ${activeDests.length === 0 ? 'disabled' : ''}>
-            🎯 ${he ? 'הפעל צייד בונוסים לחיפוש הזה' : 'Activate Hunter for This Search'}
+            🔔 ${he ? 'הפעל התראת מושבים לחיפוש הזה' : 'Enable Alert for This Search'}
           </button>
           <button type="button" class="m6-btn-secondary" id="m6-btn-customize-radar">
-            ⚙️ ${he ? 'התאמת אפשרויות הציד' : 'Customize Hunt Options'}
+            ⚙️ ${he ? 'התאמת אפשרויות ההתראה' : 'Customize Alert Options'}
           </button>
         </div>
       `;
@@ -1309,8 +1353,8 @@
           const payload = buildPrefillFromSuggestion(sug, activeDests);
           if (!isAuthed) {
             const names = activeDests.map((c) => resolveDestDisplay(c).name).join(', ');
-            const tHe = `הפעלת צייד בונוסים אל ${names} (${payload.required_seats} מושבים)`;
-            const tEn = `Start Bonus-Seat Hunter for ${names} (${payload.required_seats} seats)`;
+            const tHe = `הפעלת התראת מושבי בונוס אל ${names} (${payload.required_seats} מושבים)`;
+            const tEn = `Enable Bonus Seat Alert for ${names} (${payload.required_seats} seats)`;
             openContextualValueSheet('alert', he ? tHe : tEn, { type: 'CREATE_ALERT', payload });
             return;
           }
@@ -1322,22 +1366,22 @@
             const matchedN = Number((created && created.live_matches_count) || 0);
             showToast(
               matchedN > 0
-                ? (he ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active with ${matchedN} live matches!`)
-                : (he ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked against live inventory.')
+                ? (he ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active with ${matchedN} live matches!`)
+                : (he ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked against live inventory.')
             );
           } catch (err) {
             const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
             if (code === 'duplicate_alert') {
               openHunterView({ highlightAlertId: err.payload.existing_alert_id });
-              showToast(he ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'Identical hunt is already active.');
+              showToast(he ? 'התראה זהה כבר פעילה אצלך — סימנו אותה ברשימה.' : 'Identical alert is already active.');
             } else if (code === 'notifications_opt_in_required') {
               openAlertConsentModal(payload, (created) => {
                 openHunterView({ highlightAlertId: created && created.id });
               });
             } else if (code === 'alert_limit_reached') {
-              showToast(he ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.' : 'Maximum 15 active hunts reached. Pause or delete one first.', true);
+              showToast(he ? 'הגעת למכסה של 15 התראות פעילות. השהו או מחקו התראה כדי להוסיף חדשה.' : 'Maximum 15 active alerts reached. Pause or delete one first.', true);
             } else {
-              showToast(err.message || (he ? 'שגיאה בהפעלת הציד' : 'Failed to activate hunt'), true);
+              showToast(err.message || (he ? 'שגיאה בהפעלת ההתראה' : 'Failed to activate alert'), true);
             }
           } finally {
             activateBtn.disabled = false;
@@ -1363,13 +1407,13 @@
     strip.className = 'm6-search-hunter-strip';
     strip.id = 'm6-search-hunter-strip';
     strip.innerHTML = `
-      <span>🎯 ${
+      <span>🔔 ${
         he
-          ? 'מחפשים יותר מושבים, כיוון חזור בבונוס או תאריך אחר? הפעילו צייד בונוסים לחיפוש הזה.'
+          ? 'מחפשים יותר מושבים, כיוון חזור בבונוס או תאריך אחר? הפעילו התראה על מושבי בונוס לחיפוש הזה.'
           : 'Looking for more seats, round-trip bonus availability, or different dates? Track this search automatically.'
       }</span>
       <button type="button" class="m6-btn-secondary" id="m6-btn-create-hunt-from-search">
-        🎯 ${he ? 'צור ציד מהחיפוש' : 'Create Hunt from Search'}
+        🔔 ${he ? 'צור התראה מהחיפוש' : 'Create Alert from Search'}
       </button>
     `;
     container.appendChild(strip);
@@ -1402,7 +1446,7 @@
              <span>${m6State.favoritesLoading ? (he ? 'מרענן...' : 'Refreshing...') : (he ? 'רענן זמינות חיה' : 'Refresh Live Availability')}</span>
            </button>`
         : `<button type="button" class="m6-btn-primary" id="m6-btn-toggle-new-hunt">
-             ${m6State.huntFormOpen && !m6State.editingAlertId ? (he ? '✕ סגירת טופס' : '✕ Close Form') : (he ? '+ ציד בונוסים חדש' : '+ New Seat Hunt')}
+             ${m6State.huntFormOpen && !m6State.editingAlertId ? (he ? '✕ סגירת טופס' : '✕ Close Form') : (he ? '+ התראה חדשה' : '+ New Alert')}
            </button>`;
 
     return `
@@ -1419,7 +1463,7 @@
               <span class="m6-seg-pill m6-num" dir="ltr">${favCnt}</span>
             </button>
             <button type="button" role="tab" aria-selected="${activeTab === 'hunter' ? 'true' : 'false'}" class="m6-seg-tab ${activeTab === 'hunter' ? 'is-active' : ''}" data-ws-tab="hunter">
-              <span>🎯 ${he ? 'צייד בונוסים' : 'Seat Hunter'}</span>
+              <span>🔔 ${he ? 'התראות על מושבי בונוס' : 'Bonus Seat Alerts'}</span>
               <span class="m6-seg-pill ${unseenCnt > 0 ? 'is-unseen' : ''}">${esc(hunterPillText)}</span>
             </button>
           </div>
@@ -1440,7 +1484,7 @@
     const status = String((item && item.live_availability_status) || '').toUpperCase();
     if (!item || !item.is_bookable) {
       if (status === 'DATE_PASSED') {
-        return 'The flight date has passed. Start a seat hunt for an upcoming break.';
+        return 'The flight date has passed. Start a bonus seat alert for an upcoming break.';
       }
       if (status === 'SOLD_OUT') {
         return 'Award seats for this trip sold out in the latest EL AL sync.';
@@ -1532,7 +1576,7 @@
           }</p>
           <div class="m6-empty-actions">
             <button type="button" class="m6-btn-primary" id="m6-fav-empty-back">${he ? '→ לחיפוש חופשות' : '← Search Trips'}</button>
-            <button type="button" class="m6-btn-secondary" data-ws-tab="hunter">🎯 ${he ? 'או הפעילו צייד בונוסים' : 'Or Start Seat Hunter'}</button>
+            <button type="button" class="m6-btn-secondary" data-ws-tab="hunter">🔔 ${he ? 'או הפעילו התראות על מושבי בונוס' : 'Or Set Up Bonus Seat Alerts'}</button>
           </div>
         </section>
       `;
@@ -1636,7 +1680,7 @@
               const reasonText =
                 formatFavoriteDeltaSummary(item, he) ||
                 (status === 'DATE_PASSED'
-                  ? (he ? 'תאריך הטיסה של הצעה זו כבר עבר. ניתן להפעיל צייד בונוסים ליעד זה בחג קרוב.' : 'The flight date has passed. Start a seat hunt for an upcoming break.')
+                  ? (he ? 'תאריך הטיסה של הצעה זו כבר עבר. ניתן להפעיל התראת מושבי בונוס ליעד זה בחג קרוב.' : 'The flight date has passed. Set up a bonus seat alert for an upcoming break.')
                   : (he ? 'מושבי הבונוס להצעה זו אזלו בסנכרון האחרון של אל על.' : 'Award seats for this trip sold out in the latest EL AL sync.'));
               return `
                 <article class="m6-fav-unavail-card ${statusCls}" data-fav-unavail-id="${esc(item.id)}" data-live-status="${esc(status)}">
@@ -1650,14 +1694,14 @@
                   </div>
                   <div class="m6-fav-unavail-details">
                     <span>📅 <span class="m6-num" dir="ltr">${esc(item.departure_date)} → ${esc(item.return_date)}</span></span>
-                    ${item.trip_nights ? `<span>· ${esc(item.trip_nights)} ${he ? 'לילות' : 'nights'}</span>` : ''}
+                    ${item.trip_nights ? `<span>· ${Number(item.trip_nights) === 1 ? (he ? 'לילה אחד' : '1 night') : `${esc(item.trip_nights)} ${he ? 'לילות' : 'nights'}`}</span>` : ''}
                     ${item.primary_cabin ? `<span>· ${esc(formatCabinLabel(item.primary_cabin))}</span>` : ''}
                   </div>
                   <p class="m6-fav-unavail-reason">${esc(reasonText)}</p>
                   ${item.user_note ? `<div class="m6-fav-unavail-note">🏷️ ${esc(item.user_note)}</div>` : ''}
                   <div class="m6-fav-unavail-actions">
                     <button type="button" class="m6-btn-primary m6-fav-to-hunter-btn" data-fav-id="${esc(item.id)}">
-                      🎯 ${he ? 'הפעל צייד בונוסים ליעד זה' : 'Track This Destination in Seat Hunter'}
+                      🔔 ${he ? 'הפעל התראת מושבים ליעד זה' : 'Track This Destination with Alerts'}
                     </button>
                     <button type="button" class="m6-btn-secondary m6-btn-danger m6-del-fav" data-fav-id="${esc(item.id)}">
                       🗑 ${he ? 'הסרה' : 'Remove'}
@@ -1674,7 +1718,7 @@
     return `${freshnessStrip}${bookableHtml}${unavailableHtml}`;
   }
 
-  // ---- 6B. Redesigned Bonus-Seat Hunter UI (`F13`) ----
+  // ---- 6B. Redesigned Bonus Seat Alerts UI (`F13`) ----
   function buildDefaultHuntDraft(prefill) {
     const b = bridge();
     const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
@@ -1733,8 +1777,8 @@
     let pulseCopy = '';
     if (health === 'fresh') {
       pulseCopy = he
-        ? `מאגר אל על עודכן לאחרונה: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount} מתוך ${meta.maxActive} צידים פעילים נבדקו`
-        : `EL AL inventory synced: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount}/${meta.maxActive} active hunts checked`;
+        ? `מאגר אל על עודכן לאחרונה: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount} מתוך ${meta.maxActive} התראות פעילות נבדקו`
+        : `EL AL inventory synced: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount}/${meta.maxActive} active alerts checked`;
     } else if (health === 'partial') {
       pulseCopy = he
         ? `מאגר אל על עודכן חלקית ב-<span class="m6-num" dir="ltr">${esc(syncTime)}</span> · חלק מהתקופות ממתינות לסנכרון`
@@ -1749,8 +1793,8 @@
         : 'EL AL data is over a week old — live seat counts may have changed';
     } else {
       pulseCopy = he
-        ? 'טרם נטענו נתוני בונוס חיים למאגר · הצידים יופעלו אוטומטית מיד עם הסנכרון הראשון'
-        : 'No live award inventory synced yet — hunts will trigger automatically on the first sync';
+        ? 'טרם נטענו נתוני בונוס חיים למאגר · ההתראות יופעלו אוטומטית מיד עם הסנכרון הראשון'
+        : 'No live award inventory synced yet — alerts will trigger automatically on the first sync';
     }
 
     let emailChannelHtml = '';
@@ -1780,7 +1824,7 @@
             <span>${pulseCopy}</span>
           </div>
           <div class="m6-sync-pulse-secondary">
-            <span>🎯 ${he ? `התאמות חיות: ${meta.matchedCount}` : `Matched hunts: ${meta.matchedCount}`}</span>
+            <span>🎯 ${he ? `התאמות חיות: ${meta.matchedCount}` : `Matched alerts: ${meta.matchedCount}`}</span>
             ${emailChannelHtml}
           </div>
         </div>
@@ -1986,7 +2030,7 @@
       <form class="m6-hunt-form-card" id="m6-hunt-form" novalidate>
         <div class="m6-hunt-form-header">
           <h3 class="m6-hunt-form-title">
-            ${isEdit ? (he ? '✏️ עריכת ציד בונוסים' : '✏️ Edit Bonus-Seat Hunt') : (he ? '🎯 הגדרת ציד בונוסים חדש' : '🎯 Create New Bonus-Seat Hunt')}
+            ${isEdit ? (he ? '✏️ עריכת התראת מושבי בונוס' : '✏️ Edit Bonus-Seat Alert') : (he ? '🎯 הגדרת התראת מושבי בונוס חדשה' : '🎯 Create New Bonus-Seat Alert')}
           </h3>
           ${
             m6State.alerts.length > 0 || isEdit
@@ -2071,7 +2115,7 @@
         </div>
 
         <div class="m6-form-field">
-          <label class="m6-form-label" for="m6-hunt-name">${he ? 'שם לציד (אופציונלי):' : 'Hunt name (optional):'}</label>
+          <label class="m6-form-label" for="m6-hunt-name">${he ? 'שם להתראה (אופציונלי):' : 'Alert name (optional):'}</label>
           <input type="text" id="m6-hunt-name" class="m6-input" maxlength="120" value="${esc(draft.alert_name || '')}" placeholder="${he ? 'ייווצר אוטומטית אם יישאר ריק (למשל: פסח 2027 · רומא, אתונה)' : 'Auto-generated if left blank'}" />
         </div>
 
@@ -2110,7 +2154,7 @@
 
         <div class="m6-form-footer">
           <button type="submit" class="m6-btn-primary" id="m6-hunt-submit-btn">
-            ${isEdit ? (he ? '✓ שמירת שינויים' : '✓ Save Changes') : (he ? '🎯 הפעל צייד בונוסים' : '🎯 Activate Seat Hunter')}
+            ${isEdit ? (he ? '✓ שמירת שינויים' : '✓ Save Changes') : (he ? '🔔 הפעל התראה על מושבי בונוס' : '🔔 Enable Bonus Seat Alert')}
           </button>
         </div>
       </form>
@@ -2170,7 +2214,9 @@
         const dateRange = m.return_date
           ? `${formatShortDate(m.departure_date)}–${formatShortDate(m.return_date)}`
           : formatShortDate(m.departure_date);
-        const nightsTxt = m.trip_nights ? `(${m.trip_nights} ${he ? 'לילות' : 'nights'})` : '';
+        const nightsTxt = m.trip_nights
+          ? `(${Number(m.trip_nights) === 1 ? (he ? 'לילה אחד' : '1 night') : `${m.trip_nights} ${he ? 'לילות' : 'nights'}`})`
+          : '';
         const seatTier = m.seat_tier === '2+' ? '2+' : '1';
         const twoPlusSpan = '<span class="m6-num" dir="ltr">2+</span>';
         const seatLabelHtml = m.requires_two_plus_verification
@@ -2268,7 +2314,14 @@
       al.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && al.holiday_label_he
         ? `${esc(he ? al.holiday_label_he : (al.holiday_code || ''))} ${esc(al.target_year || '')} · <span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`
         : `<span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`;
-    const nightsTxt = `${al.min_trip_nights || 4}–${al.max_trip_nights || 10} ${he ? 'לילות' : 'nights'}`;
+    const minN = Number(al.min_trip_nights || 4);
+    const maxN = Number(al.max_trip_nights || 10);
+    const nightsTxt =
+      minN === 1 && maxN === 1
+        ? (he ? 'לילה אחד' : '1 night')
+        : minN === maxN
+          ? `${minN} ${he ? 'לילות' : 'nights'}`
+          : `${minN}–${maxN} ${he ? 'לילות' : 'nights'}`;
     const cabinsTxt = (Array.isArray(al.preferred_cabins) ? al.preferred_cabins : ['ECONOMY']).map(formatCabinLabel).join(', ');
     const channelTxt = al.notify_email ? (he ? '✉️ מייל + אתר' : '✉️ Email + In-App') : (he ? '📱 באתר בלבד' : '📱 In-App only');
     const checkedLabelHtml = al.last_checked_at
@@ -2277,7 +2330,7 @@
           : `Last checked: <span class="m6-num" dir="ltr">${esc(formatTimestampLocal(al.last_checked_at))}</span>`)
       : (he ? 'טרם נבדק' : 'Not checked yet');
 
-    const title = al.alert_name || destNames || (he ? 'ציד בונוסים' : 'Seat Hunt');
+    const title = al.alert_name || destNames || (he ? 'התראת מושבי בונוס' : 'Bonus-Seat Alert');
 
     let bodyHtml = '';
     if (status === 'TRIGGERED' && Array.isArray(al.live_matches) && al.live_matches.length > 0) {
@@ -2296,15 +2349,15 @@
     } else if (status === 'EXPIRED') {
       bodyHtml = `
         <div class="m6-hunt-quiet-status">
-          <span>${he ? 'חלון התאריכים של ציד זה חלף. עדכנו לתאריכים עתידיים או מחקו.' : 'This hunt window has passed. Update dates or delete.'}</span>
+          <span>${he ? 'חלון התאריכים של התראה זו חלף. עדכנו לתאריכים עתידיים או מחקו.' : 'This alert window has passed. Update dates or delete.'}</span>
         </div>
       `;
     }
 
     const confirmBarHtml = isConfirmingDel
       ? `
-        <div class="m6-inline-confirm-bar" role="alertdialog" aria-label="${he ? 'אישור מחיקת ציד' : 'Confirm hunt deletion'}">
-          <span>${he ? `למחוק לצמיתות את הציד "${esc(title)}"?` : `Permanently delete hunt "${esc(title)}"?`}</span>
+        <div class="m6-inline-confirm-bar" role="alertdialog" aria-label="${he ? 'אישור מחיקת התראה' : 'Confirm alert deletion'}">
+          <span>${he ? `למחוק לצמיתות את ההתראה "${esc(title)}"?` : `Permanently delete alert "${esc(title)}"?`}</span>
           <div class="m6-inline-confirm-btns">
             <button type="button" class="m6-btn-danger-solid m6-confirm-del-alert" data-alert-id="${esc(al.id)}">${he ? 'כן, מחק' : 'Yes, delete'}</button>
             <button type="button" class="m6-btn-secondary m6-cancel-del-alert" data-alert-id="${esc(al.id)}">${he ? 'ביטול' : 'Cancel'}</button>
@@ -2385,11 +2438,11 @@
           <h2 class="m6-empty-title">${he ? 'הפעילו מעקב אוטומטי על מושבי בונוס בחשבון ה-Gmail שלכם' : 'Track EL AL award seats with your Gmail account'}</h2>
           <p class="m6-empty-body">${
             he
-              ? 'צייד הבונוסים שומר את רשימת המעקב האישית שלך, סורק אוטומטית כל סנכרון של אל על ומציג התאמות חיות כאן באתר (ובמייל אם תרצו).'
-              : 'Bonus-Seat Hunter saves your personal watchlists, scans every EL AL sync automatically, and surfaces live matches right here (and optionally by email).'
+              ? 'מערכת ההתראות על מושבי בונוס שומרת את רשימת המעקב האישית שלך, סורקת אוטומטית כל סנכרון של אל על ומציגה התאמות חיות כאן באתר (ובמייל אם תרצו).'
+              : 'Bonus Seat Alerts saves your personal watchlists, scans every EL AL sync automatically, and surfaces live matches right here (and optionally by email).'
           }</p>
           <div class="m6-empty-actions">
-            <button type="button" class="m6-btn-primary" id="m6-hunter-signin-btn">${he ? 'התחברות עם Gmail להפעלת צייד הבונוסים' : 'Sign in with Gmail to Start Seat Hunter'}</button>
+            <button type="button" class="m6-btn-primary" id="m6-hunter-signin-btn">${he ? 'התחברות עם Gmail להפעלת התראות על מושבי בונוס' : 'Sign in with Gmail for Bonus Seat Alerts'}</button>
           </div>
         </section>
       `;
@@ -2622,7 +2675,7 @@
           const res = await apiReq('POST', '/api/v1/alerts/check', {});
           applyAlertsPayload(res);
           updateNavBadges();
-          showToast(he ? 'הבדיקה הושלמה מול סנכרון אל על האחרון.' : 'Checked all active hunts against latest EL AL sync.');
+          showToast(he ? 'הבדיקה הושלמה מול סנכרון אל על האחרון.' : 'Checked all active alerts against latest EL AL sync.');
         } catch (err) {
           showToast(err.message || (he ? 'הבדיקה נכשלה' : 'Check failed'), true);
         } finally {
@@ -2653,7 +2706,7 @@
           renderWorkspaceView();
           showToast(
             nextVal
-              ? (he ? 'התראות המייל של צייד הבונוסים הופעלו.' : 'Email alerts enabled.')
+              ? (he ? 'התראות המייל על מושבי בונוס הופעלו.' : 'Email alerts enabled.')
               : (he ? 'התראות המייל כובו (המעקב בתוך האתר ממשיך לפעול).' : 'Email alerts disabled (in-app tracking stays active).')
           );
         } catch (err) {
@@ -2905,11 +2958,11 @@
 
           const matchedN = Number((savedAlert && savedAlert.live_matches_count) || 0);
           if (isEditing) {
-            showToast(he ? 'השינויים נשמרו והציד נבדק מחדש מול המלאי.' : 'Changes saved and hunt re-checked.');
+            showToast(he ? 'השינויים נשמרו וההתראה נבדקה מחדש מול המלאי.' : 'Changes saved and alert re-checked.');
           } else if (matchedN > 0) {
-            showToast(he ? `🎉 הציד הופעל וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Hunt active — ${matchedN} live matches found!`);
+            showToast(he ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active — ${matchedN} live matches found!`);
           } else {
-            showToast(he ? 'הציד הופעל ונבדק מול המלאי — נעדכן בסנכרון הבא.' : 'Hunt active and checked — we will alert you on the next sync.');
+            showToast(he ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked — we will alert you on the next sync.');
           }
           setTimeout(() => {
             m6State.highlightAlertId = null;
@@ -2924,7 +2977,7 @@
             m6State.huntFormErrorField = null;
             m6State.highlightAlertId = err.payload.existing_alert_id || null;
             renderWorkspaceView();
-            showToast(he ? 'ציד זהה כבר פעיל אצלך — סימנו אותו ברשימה.' : 'An identical hunt is already active.');
+            showToast(he ? 'התראה זהה כבר פעילה אצלך — סימנו אותה ברשימה.' : 'An identical alert is already active.');
             setTimeout(() => {
               m6State.highlightAlertId = null;
               document.querySelectorAll('.m6-hunt-card.is-highlighted').forEach((el) => el.classList.remove('is-highlighted'));
@@ -2939,13 +2992,13 @@
               renderWorkspaceView();
             });
           } else if (code === 'alert_limit_reached') {
-            showToast(he ? 'הגעת למכסה של 15 צידים פעילים. השהו או מחקו ציד כדי להוסיף חדש.' : 'Maximum 15 active hunts reached. Pause or delete one first.', true);
+            showToast(he ? 'הגעת למכסה של 15 התראות פעילות. השהו או מחקו התראה כדי להוסיף חדשה.' : 'Maximum 15 active alerts reached. Pause or delete one first.', true);
           } else if (code === 'email_not_verified') {
             m6State.huntFormError = err.message;
             m6State.huntFormErrorField = 'email';
             renderWorkspaceView();
           } else {
-            m6State.huntFormError = err.message || (he ? 'שמירת הציד נכשלה' : 'Could not save hunt');
+            m6State.huntFormError = err.message || (he ? 'שמירת ההתראה נכשלה' : 'Could not save alert');
             m6State.huntFormErrorField =
               code === 'invalid_destinations' ? 'destinations' : code === 'invalid_dates' ? 'dates' : null;
             renderWorkspaceView();
@@ -2987,7 +3040,7 @@
             if (idx >= 0) m6State.alerts[idx] = res.alert;
           }
           await refreshAlertsOnly();
-          showToast(he ? 'הבדיקה הושלמה מול סנכרון אל על האחרון.' : 'Hunt checked against latest EL AL sync.');
+          showToast(he ? 'הבדיקה הושלמה מול סנכרון אל על האחרון.' : 'Alert checked against latest EL AL sync.');
         } catch (err) {
           showToast(err.message || (he ? 'הבדיקה נכשלה' : 'Check failed'), true);
         } finally {
@@ -3042,8 +3095,8 @@
           await refreshAccountShortlistAndAlerts();
           showToast(
             nextStatus === 'PAUSED'
-              ? (he ? 'הציד הושהה — ניתן להפעיל מחדש בכל עת.' : 'Hunt paused.')
-              : (he ? 'הציד הופעל מחדש ונבדק מול המלאי החי.' : 'Hunt resumed and re-checked.')
+              ? (he ? 'ההתראה הושהתה — ניתן להפעיל מחדש בכל עת.' : 'Alert paused.')
+              : (he ? 'ההתראה הופעלה מחדש ונבדקה מול המלאי החי.' : 'Alert resumed and re-checked.')
           );
         } catch (err) {
           showToast(err.message || (he ? 'עדכון הסטטוס נכשל' : 'Failed to update status'), true);
@@ -3078,9 +3131,9 @@
             m6State.huntFormOpen = false;
           }
           await refreshAccountShortlistAndAlerts();
-          showToast(he ? 'הציד נמחק.' : 'Hunt deleted.');
+          showToast(he ? 'ההתראה נמחקה.' : 'Alert deleted.');
         } catch (err) {
-          showToast(err.message || (he ? 'מחיקת הציד נכשלה' : 'Could not delete hunt'), true);
+          showToast(err.message || (he ? 'מחיקת ההתראה נכשלה' : 'Could not delete alert'), true);
         }
       });
     });
@@ -3482,7 +3535,7 @@
               <div class="atc-kpi-card is-engaged" id="atc-kpi-engaged-users">
                 <div class="atc-kpi-label">${he ? 'משתמשים מעורבים' : 'Engaged Users'}</div>
                 <div class="atc-kpi-val m6-num" dir="ltr" style="color:var(--m6-guest-cyan);">${engagedUsersVal.toLocaleString()}</div>
-                <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement rate:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'חיפוש, פתיחת כרטיס, מועדפים או ציד' : 'Search, card open, favorite or hunt'}</div>
+                <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement rate:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'חיפוש, פתיחת כרטיס, מועדפים או התראה' : 'Search, card open, favorite or alert'}</div>
               </div>
               <div class="atc-kpi-card">
                 <div class="atc-kpi-label">${he ? 'סה״כ חיפושים' : 'Total Searches'}</div>
@@ -3783,6 +3836,10 @@
     m6State.confirmDeleteAlertId = null;
     m6State.huntDestDropdownOpen = false;
     syncNavActiveStates();
+    const b = bridge();
+    if (b && typeof b.syncMobileTabUi === 'function') {
+      b.syncMobileTabUi();
+    }
   }
 
   function routeFromLocation() {
@@ -3911,31 +3968,52 @@
 
       if (target.closest('#btn-open-favorites')) {
         ev.preventDefault();
-        const calEl = document.getElementById('zone-calendar');
-        const calCloseBtn = document.getElementById('btn-close-calendar');
-        if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
-          calCloseBtn.click();
-        }
         const b = bridge();
-        if (b && typeof b.setAuthPopoverOpen === 'function') {
-          b.setAuthPopoverOpen(false, { restoreFocus: false });
+        if (b && typeof b.closeAllOverlaysForHome === 'function') {
+          b.closeAllOverlaysForHome();
+        } else {
+          const calEl = document.getElementById('zone-calendar');
+          const calCloseBtn = document.getElementById('btn-close-calendar');
+          if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
+            calCloseBtn.click();
+          }
+          if (b && typeof b.setAuthPopoverOpen === 'function') {
+            b.setAuthPopoverOpen(false, { restoreFocus: false });
+          }
         }
         openFavoritesView();
         return;
       }
 
-      if (target.closest('#btn-open-hunter')) {
+      if (target.closest('#btn-open-hunter') || target.closest('#btn-menu-alerts') || target.closest('#btn-mobile-more-alerts')) {
         ev.preventDefault();
-        const calEl = document.getElementById('zone-calendar');
-        const calCloseBtn = document.getElementById('btn-close-calendar');
-        if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
-          calCloseBtn.click();
-        }
         const b = bridge();
-        if (b && typeof b.setAuthPopoverOpen === 'function') {
-          b.setAuthPopoverOpen(false, { restoreFocus: false });
+        if (b && typeof b.closeAllOverlaysForHome === 'function') {
+          b.closeAllOverlaysForHome();
+        } else {
+          const calEl = document.getElementById('zone-calendar');
+          const calCloseBtn = document.getElementById('btn-close-calendar');
+          if (calEl && calEl.classList.contains('is-calendar-open') && calCloseBtn) {
+            calCloseBtn.click();
+          }
+          if (b && typeof b.setAuthPopoverOpen === 'function') {
+            b.setAuthPopoverOpen(false, { restoreFocus: false });
+          }
+          if (b && typeof b.setDesktopMenuOpen === 'function') {
+            b.setDesktopMenuOpen(false);
+          }
         }
         openHunterView();
+        return;
+      }
+
+      if (target.closest('#btn-mobile-dock-saved')) {
+        ev.preventDefault();
+        const b = bridge();
+        if (b && typeof b.closeAllOverlaysForHome === 'function') {
+          b.closeAllOverlaysForHome();
+        }
+        openFavoritesView();
         return;
       }
 
@@ -4027,6 +4105,7 @@
     openHunterView,
     closeDedicatedWorkspace,
     closeOverlay,
+    showToast,
     navigateToPath: navigateToUrl,
     sendBeaconEvent,
     isDeviceAnalyticsIgnored,

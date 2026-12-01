@@ -87,6 +87,7 @@ def test_tuesday_loaded_popup_and_economy_only() -> None:
             assert strip_info["disabled"] is False
             assert "יום שלישי" in strip_info["text"]
             assert "50%" in strip_info["text"]
+            assert "למילוי מהיר" not in strip_info["text"]
 
             browser.real_click("#btn-tuesday-deal", after_ms=300)
             browser.wait_until(
@@ -101,14 +102,21 @@ def test_tuesday_loaded_popup_and_economy_only() -> None:
                   const cards = Array.from(document.querySelectorAll('.tuesday-period-card')).map((c) => ({
                     start: c.getAttribute('data-period-start'),
                     end: c.getAttribute('data-period-end'),
+                    rangeText: (c.querySelector('.tuesday-period-range') || {}).textContent || '',
                     codes: Array.from(c.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]'))
-                      .map((b) => b.getAttribute('data-tuesday-iata'))
+                      .map((b) => b.getAttribute('data-tuesday-iata')),
+                    chipTexts: Array.from(c.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]'))
+                      .map((b) => b.textContent.trim())
                   }));
                   const modal = document.getElementById('tuesday-deal-modal');
                   return {
                     role: modal ? modal.getAttribute('role') : null,
                     ariaModal: modal ? modal.getAttribute('aria-modal') : null,
                     text: modal ? modal.textContent : '',
+                    destCodeCount: document.querySelectorAll('#tuesday-deal-modal .tuesday-dest-code').length,
+                    destActionCount: document.querySelectorAll('#tuesday-deal-modal .tuesday-dest-action').length,
+                    hasPasteDetails: Boolean(document.querySelector('#tuesday-deal-modal .tuesday-paste-details')),
+                    hasRefreshBtn: Boolean(document.getElementById('btn-tuesday-refresh')),
                     cards
                   };
                 })()
@@ -120,6 +128,21 @@ def test_tuesday_loaded_popup_and_economy_only() -> None:
             assert modal_summary["cards"][0]["codes"] == ["WAW", "TIA", "LON"]
             assert modal_summary["cards"][1]["codes"] == ["SOF", "WAW", "TIA", "SZG", "FRA", "PAR", "AMS"]
             assert modal_summary["cards"][2]["codes"] == ["OTP", "SOF", "WAW", "TIA", "SZG", "LIS", "MAD"]
+            # R3 UX invariants: clean Hebrew dates, no IATA/↵ on chips, single "מחלקת תיירים", no admin tools for guest
+            assert modal_summary["destCodeCount"] == 0
+            assert modal_summary["destActionCount"] == 0
+            assert modal_summary["hasPasteDetails"] is False
+            assert modal_summary["hasRefreshBtn"] is False
+            assert modal_summary["text"].count("מחלקת תיירים") <= 1
+            assert modal_summary["cards"][0]["rangeText"] == "20 בדצמבר – 31 בדצמבר 2026"
+            assert modal_summary["cards"][1]["rangeText"] == "1 בינואר – 31 בינואר 2027"
+            assert modal_summary["cards"][2]["rangeText"] == "1 בפברואר – 28 בפברואר 2027"
+            assert "20.12.26-31.12.26" not in modal_summary["text"]
+            for card in modal_summary["cards"]:
+                for txt in card["chipTexts"]:
+                    assert "↵" not in txt
+                    for iata in ("WAW", "LON", "PAR", "AMS", "MAD"):
+                        assert iata not in txt
             # Business-only city ("וינה" / "VIE") must NEVER appear in the popup
             assert "וינה" not in modal_summary["text"]
             assert "VIE" not in modal_summary["text"]
@@ -244,10 +267,18 @@ def test_admin_tuesday_deal_feature_toggle_controls_banner() -> None:
 
         with ChromeCDPSession(width=1440, height=900) as browser:
             browser.inject_session_cookie(base_url, admin)
-            # 1. On active synced Tuesday, banner is visible
+            # 1. On active synced Tuesday, banner is visible and admin sees paste/refresh controls in modal
             browser.navigate(f"{base_url}/?as_of=2026-11-24")
             _wait_tuesday_strip_ready(browser, "active")
             assert browser.eval("window.__fvpTest.vis('#tuesday-deal-strip')") is True
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal') && Boolean(document.querySelector('#tuesday-deal-modal .tuesday-paste-details'))",
+                "Admin sees paste details inside Tuesday modal",
+                timeout_ms=8000,
+            )
+            assert browser.eval("Boolean(document.getElementById('btn-tuesday-refresh'))") is True
+            browser.real_key("Escape", after_ms=250)
 
             # 2. Navigate to /admin/analytics and verify Tuesday feature toggle is ON
             browser.navigate(f"{base_url}/admin/analytics?as_of=2026-11-24")
@@ -292,8 +323,8 @@ def test_admin_tuesday_deal_feature_toggle_controls_banner() -> None:
             assert browser.js_errors() == []
 
 
-def test_tuesday_r3_quick_fill_populates_form_without_auto_search() -> None:
-    """Clicking any destination chip fills destination + dates in #zone-search with ZERO auto-search requests."""
+def test_tuesday_r3_quick_click_populates_form_and_auto_searches() -> None:
+    """Clicking any destination chip fills destination + dates, shows confirmation & toast, and immediately auto-searches."""
     with M7TestEnv() as env:
         guest = env.make_guest_client()
         assert (
@@ -332,11 +363,11 @@ def test_tuesday_r3_quick_fill_populates_form_without_auto_search() -> None:
                 """
             )
 
-            # 1. Click Warsaw (WAW) in period 20.12.26-31.12.26
+            # 1. Click Warsaw (WAW) in period 20.12.26-31.12.26 -> fills AND immediately runs search
             browser.real_click("#btn-tuesday-deal", after_ms=300)
             browser.wait_until(
                 "window.__fvpTest.vis('#tuesday-deal-modal')",
-                "Tuesday modal open for WAW quick-fill",
+                "Tuesday modal open for WAW quick-search",
                 timeout_ms=8000,
             )
             browser.real_click(
@@ -344,17 +375,19 @@ def test_tuesday_r3_quick_fill_populates_form_without_auto_search() -> None:
                 after_ms=500,
             )
             browser.wait_until(
-                "!window.__fvpTest.vis('#tuesday-deal-modal')",
-                "Tuesday modal closed after WAW quick-fill",
-                timeout_ms=6000,
+                "!window.__fvpTest.vis('#tuesday-deal-modal') && window.__searchCallCount >= 1",
+                "Tuesday modal closed and search auto-triggered for WAW",
+                timeout_ms=10000,
             )
-            browser.pump(400)
+            browser.pump(300)
 
             form_state = browser.eval(
                 """
                 (() => {
                   const sel = document.getElementById('select-destination');
                   const selectedCodes = sel ? Array.from(sel.selectedOptions).map((o) => o.value) : [];
+                  const toastRoot = document.getElementById('m6-toast-root');
+                  const notice = document.getElementById('tuesday-prefilled-notice');
                   return {
                     mode: window.FVP_BRIDGE.getState().dateSelectionMode,
                     selectedCodes,
@@ -362,6 +395,8 @@ def test_tuesday_r3_quick_fill_populates_form_without_auto_search() -> None:
                     retDate: document.getElementById('input-ret-date').value,
                     userEditedManualDates: window.FVP_BRIDGE.getState().userEditedManualDates,
                     noticeVisible: window.__fvpTest.vis('#tuesday-prefilled-notice'),
+                    noticeText: notice ? notice.textContent.trim() : '',
+                    toastCount: toastRoot ? toastRoot.querySelectorAll('.m6-toast').length : 0,
                     searchCalls: window.__searchCallCount
                   };
                 })()
@@ -374,13 +409,21 @@ def test_tuesday_r3_quick_fill_populates_form_without_auto_search() -> None:
             assert form_state["retDate"] > form_state["depDate"]
             assert form_state["userEditedManualDates"] is True
             assert form_state["noticeVisible"] is True
-            assert form_state["searchCalls"] == 0, "R3 MUST NOT auto-trigger /api/v1/vacations/search!"
+            assert "WAW" not in form_state["noticeText"]
+            assert form_state["toastCount"] >= 1
+            assert form_state["searchCalls"] >= 1, "R3 MUST immediately auto-trigger /api/v1/vacations/search!"
 
-            # 2. Verify Metro code quick-fill: Paris (PAR) in 01.01.27-31.01.27
+            # 2. Verify Metro code quick-search: Paris (PAR) in 01.01.27-31.01.27
+            prev_calls = form_state["searchCalls"]
             browser.real_click("#btn-tuesday-deal", after_ms=300)
             browser.real_click(
                 ".tuesday-period-card[data-period-start='2027-01-01'] .tuesday-dest-chip[data-tuesday-iata='PAR']",
                 after_ms=500,
+            )
+            browser.wait_until(
+                f"window.__searchCallCount > {prev_calls}",
+                "Search auto-triggered for PAR",
+                timeout_ms=10000,
             )
             form_par = browser.eval(
                 """
@@ -398,7 +441,7 @@ def test_tuesday_r3_quick_fill_populates_form_without_auto_search() -> None:
             assert form_par["selectedCodes"] == ["PAR"]
             assert form_par["depDate"] == "2027-01-01"
             assert form_par["retDate"] == "2027-01-06"
-            assert form_par["searchCalls"] == 0
+            assert form_par["searchCalls"] > prev_calls
 
             assert browser.js_errors() == []
 
@@ -432,8 +475,14 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
             _assert_clean_layout(browser, "desktop-he-modal")
             _maybe_save_screenshot(browser, "desktop_he_rtl_modal")
 
-            # Close, toggle to English LTR, capture strip & modal
+            # Close, toggle to English LTR via unified desktop menu, capture strip & modal
             browser.real_click("#btn-close-tuesday-deal", after_ms=250)
+            browser.real_click("#btn-desktop-menu", after_ms=250)
+            browser.wait_until(
+                "window.__fvpTest.vis('#btn-toggle-locale')",
+                "desktop menu locale toggle visible",
+                timeout_ms=6000,
+            )
             browser.real_click("#btn-toggle-locale", after_ms=300)
             assert browser.eval("document.documentElement.getAttribute('dir')") == "ltr"
             _assert_clean_layout(browser, "desktop-en-strip")
@@ -460,6 +509,10 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
         with ChromeCDPSession(width=390, height=844) as browser:
             browser.navigate(f"{base_url}/?as_of=2026-11-24")
             _wait_tuesday_strip_ready(browser, "active")
+            mobile_strip_h = browser.eval(
+                "document.getElementById('btn-tuesday-deal').getBoundingClientRect().height"
+            )
+            assert mobile_strip_h >= 48, f"Expected mobile Tuesday strip >= 48px, got {mobile_strip_h}"
             _assert_clean_layout(browser, "mobile-390-he-strip")
             _maybe_save_screenshot(browser, "mobile_390_he_rtl_strip")
 
@@ -477,7 +530,13 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
         with ChromeCDPSession(width=360, height=800) as browser:
             browser.navigate(f"{base_url}/?as_of=2026-11-24")
             _wait_tuesday_strip_ready(browser, "active")
-            browser.real_click("#btn-toggle-locale", after_ms=300)
+            browser.real_click("#btn-mobile-dock-more", after_ms=250)
+            browser.wait_until(
+                "window.__fvpTest.vis('#btn-mobile-more-locale')",
+                "mobile more sheet locale button visible",
+                timeout_ms=6000,
+            )
+            browser.real_click("#btn-mobile-more-locale", after_ms=300)
             assert browser.eval("document.documentElement.getAttribute('dir')") == "ltr"
             _assert_clean_layout(browser, "mobile-360-en-strip")
             _maybe_save_screenshot(browser, "mobile_360_en_ltr_strip")

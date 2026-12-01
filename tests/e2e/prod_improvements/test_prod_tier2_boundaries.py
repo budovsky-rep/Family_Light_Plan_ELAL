@@ -29,12 +29,14 @@ from tests.e2e.prod_improvements.helpers import (
     cdp_enable_touch,
     cdp_move_mouse,
     cdp_settle_and_assert_clean,
+    click_card_more_item,
     find_proposal_by_dest,
     has_zero_of_100,
     http_get_text,
     open_booking_modal,
     open_favorites_view,
     open_hunter_view,
+    open_search_filters_drawer,
     proposal_dedup_key,
     proposal_requires_verify,
     proposal_strategy,
@@ -42,6 +44,8 @@ from tests.e2e.prod_improvements.helpers import (
     seed_uncatalogued_roundtrip,
     set_bonus_inventory_timestamps,
     sync_dest_roundtrip,
+    toggle_calendar_via_ui,
+    toggle_locale_via_ui,
     wait_spa_boot,
 )
 
@@ -435,7 +439,7 @@ def test_t2_f3_booking_modal_360x800_zero_clipping_in_he_and_en() -> None:
             browser.real_click("#btn-close-booking-handoff", after_ms=250)
 
             # Switch to English LTR at 360x800
-            browser.real_click("#btn-toggle-locale", after_ms=300)
+            toggle_locale_via_ui(browser, after_ms=300)
             cdp_settle_and_assert_clean(browser, expected_dir="ltr", expected_lang="en", context="360x800 en pre-modal")
             open_booking_modal(browser)
             assert_booking_modal_geometry(browser, vw=360, vh=800, is_mobile=True, context="360x800 en")
@@ -510,7 +514,7 @@ def test_t2_f3_booking_modal_step1_google_flights_note_in_en_and_he() -> None:
             assert "מבוגר 1" not in browser.text("#booking-handoff-modal")
             browser.real_click("#btn-close-booking-handoff", after_ms=200)
 
-            browser.real_click("#btn-toggle-locale", after_ms=250)
+            toggle_locale_via_ui(browser, after_ms=250)
             open_booking_modal(browser)
             en_step1 = browser.text("#booking-handoff-steps .handoff-step:first-child")
             assert "Google Flights" in en_step1
@@ -779,7 +783,7 @@ def test_t2_f5_calendar_desktop_1440x900_left_aligned_columns_and_close_paths() 
             browser.eval("window.scrollTo(0, 260); true")
             browser.pump(150)
 
-            browser.real_click("#btn-toggle-calendar", after_ms=350)
+            toggle_calendar_via_ui(browser, after_ms=350)
             assert_calendar_geometry(
                 browser,
                 vw=1440,
@@ -789,12 +793,12 @@ def test_t2_f5_calendar_desktop_1440x900_left_aligned_columns_and_close_paths() 
                 expect_dual_columns=True,
                 context="t2_f5_cal_desktop",
             )
-            # Close via second click on trigger
-            browser.real_click("#btn-toggle-calendar", after_ms=250)
+            # Close via second toggle in desktop menu
+            toggle_calendar_via_ui(browser, after_ms=250)
             assert not browser.vis("#zone-calendar"), "Second click on #btn-toggle-calendar failed to close calendar"
 
             # Re-open and close via Escape
-            browser.real_click("#btn-toggle-calendar", after_ms=300)
+            toggle_calendar_via_ui(browser, after_ms=300)
             assert browser.vis("#zone-calendar")
             browser.real_key("Escape", after_ms=250)
             assert not browser.vis("#zone-calendar"), "Escape failed to close calendar"
@@ -810,7 +814,7 @@ def test_t2_f5_calendar_mobile_390x844_and_360x800_zero_overflow() -> None:
                 cdp_enable_touch(browser, True)
                 browser.navigate(f"{base_url}/")
                 wait_spa_boot(browser)
-                browser.real_click("#btn-mobile-dock-calendar", after_ms=350)
+                toggle_calendar_via_ui(browser, after_ms=350)
                 browser.wait_until("window.__fvpTest.vis('#zone-calendar')", f"calendar open at {vw}x{vh}", timeout_ms=8000)
 
                 cal = browser.eval(
@@ -985,7 +989,7 @@ def test_t2_f6_all_four_viewports_he_rtl_and_en_ltr_zero_overflow_zero_errors() 
                 if expected_lang == "en":
                     browser.set_viewport(1440, 900, mobile=False)
                     browser.pump(150)
-                    browser.real_click("#btn-toggle-locale", after_ms=300)
+                    toggle_locale_via_ui(browser, after_ms=300)
                 for vw, vh, is_mob in (
                     (1440, 900, False),
                     (768, 1024, False),
@@ -1048,6 +1052,7 @@ def test_t2_f6_share_modal_omits_0_100_for_style_mismatch_and_missing_data() -> 
             wait_spa_boot(browser)
 
             # Activate SNOW_AND_SKI filter and run search covering both DXB (STYLE_MISMATCH) and ZZZ (MISSING_DATA)
+            open_search_filters_drawer(browser)
             browser.real_click('[data-vacation-type="SNOW_AND_SKI"]', after_ms=300)
             browser.eval(
                 f"""
@@ -1070,9 +1075,11 @@ def test_t2_f6_share_modal_omits_0_100_for_style_mismatch_and_missing_data() -> 
             card_count = int(browser.eval("document.querySelectorAll('#proposals-container .proposal-card').length"))
             assert card_count >= 2
             for idx in range(card_count):
-                browser.real_click_element_js(
-                    f"document.querySelectorAll('#proposals-container .proposal-card')[{idx}]?.querySelector('.btn-share-plan')",
-                    what=f"share button on card {idx}",
+                click_card_more_item(
+                    browser,
+                    ".btn-share-plan",
+                    card_selector="#proposals-container .proposal-card",
+                    card_index=idx,
                     after_ms=350,
                 )
                 browser.wait_until("window.__fvpTest.vis('#share-plan-modal')", "#share-plan-modal visible", timeout_ms=8000)
@@ -1114,4 +1121,4 @@ def test_t2_f6_sw_js_no_longer_uses_legacy_v4_cache_name() -> None:
         status, body = http_get_text(base_url, "/sw.js")
         assert status == 200
         assert "family-vacation-planner-v4" not in body, "Legacy v4 cache name must be removed from /sw.js"
-        assert "family-vacation-planner-v7" in body
+        assert "family-vacation-planner-v8" in body

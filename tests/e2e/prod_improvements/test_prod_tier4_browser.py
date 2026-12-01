@@ -42,10 +42,13 @@ from tests.e2e.prod_improvements.helpers import (
     open_booking_modal,
     open_favorites_view,
     open_hunter_view,
+    open_search_filters_drawer,
     run_specific_search_in_browser,
     seed_uncatalogued_roundtrip,
     set_bonus_inventory_timestamps,
     sync_dest_roundtrip,
+    toggle_calendar_via_ui,
+    toggle_locale_via_ui,
     wait_spa_boot,
 )
 
@@ -130,7 +133,7 @@ def test_t4_s01_desktop_search_dedup_fresh() -> None:
             assert audit["altBlockCount"] == 0 and audit["altChipCount"] == 0, f"Expected no .proposal-alt-strategies on cards: {audit}"
             assert len(set(audit["ctosNums"])) >= 2, f"Expected differentiated CTOS scores in ANY mode, got {audit['ctosNums']}"
             assert all(
-                "להזמנת טיסת אל על" not in t and "Google Flights" not in t and "המשך להזמנת כרטיס בונוס" in t
+                "להזמנת טיסת אל על" not in t and "Google Flights" not in t and "המשך להזמנה" in t
                 for t in audit["bookBtns"]
             ), audit
 
@@ -361,6 +364,7 @@ def test_t4_s05_desktop_climate_mismatch_and_missing() -> None:
             wait_spa_boot(browser)
 
             # Select SNOW_AND_SKI pill, then run search for ["DXB", "ZZZ"] via public FVP_BRIDGE
+            open_search_filters_drawer(browser)
             browser.real_click('[data-vacation-type="SNOW_AND_SKI"]', after_ms=250)
             browser.eval(
                 f"""
@@ -389,7 +393,8 @@ def test_t4_s05_desktop_climate_mismatch_and_missing() -> None:
                   const byCode = {};
                   for (const c of cards) {
                     const txt = c.textContent || '';
-                    const key = txt.includes('DXB') ? 'DXB' : (txt.includes('ZZZ') ? 'ZZZ' : 'OTHER');
+                    const iata = (c.getAttribute('data-destination-iata') || '').toUpperCase();
+                    const key = iata === 'DXB' ? 'DXB' : (iata === 'ZZZ' ? 'ZZZ' : 'OTHER');
                     byCode[key] = {
                       hasMismatchEl: Boolean(c.querySelector('.stub-weather-score-mismatch')),
                       mismatchText: (c.querySelector('.stub-weather-score-mismatch')?.textContent || '').trim(),
@@ -429,7 +434,7 @@ def test_t4_s05_desktop_climate_mismatch_and_missing() -> None:
             for code in ("DXB", "ZZZ"):
                 badge_finder = (
                     f"(() => {{ const c = Array.from(document.querySelectorAll('#proposals-container .proposal-card'))"
-                    f".find((el) => (el.textContent || '').includes({json.dumps(code)}));"
+                    f".find((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase() === {json.dumps(code)});"
                     f" return c ? c.querySelector('.stub-ctos-badge') : null; }})()"
                 )
                 browser.real_click_element_js(badge_finder, what=f"{code} .stub-ctos-badge", after_ms=250)
@@ -437,7 +442,7 @@ def test_t4_s05_desktop_climate_mismatch_and_missing() -> None:
                     f"""
                     (() => {{
                       const c = Array.from(document.querySelectorAll('#proposals-container .proposal-card'))
-                        .find((el) => (el.textContent || '').includes({json.dumps(code)}));
+                        .find((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase() === {json.dumps(code)});
                       const tip = c ? c.querySelector('.stub-ctos-badge .kpi-tooltip') : null;
                       return {{
                         visible: Boolean(tip && window.__fvpTest.vis(tip)),
@@ -514,7 +519,7 @@ def test_t4_s06_desktop_calendar_favorites_hunter_left_aligned_and_back_nav() ->
             # --- Shot 07: Left-aligned Calendar popup ---
             browser.eval("window.scrollTo(0, 0); true")
             browser.pump(180)
-            browser.real_click("#btn-toggle-calendar", after_ms=350)
+            toggle_calendar_via_ui(browser, after_ms=350)
             browser.wait_until("window.__fvpTest.vis('#zone-calendar')", "#zone-calendar open", timeout_ms=8000)
             assert_calendar_geometry(
                 browser,
@@ -623,7 +628,7 @@ def test_t4_s07_mobile_tablet_booking_modal_nav_and_ltr() -> None:
                 })()
                 """
             )
-            assert dock is not None and dock["count"] == 5, f"Expected 5 visible mobile dock buttons: {dock}"
+            assert dock is not None and dock["count"] == 4, f"Expected 4 visible mobile dock buttons: {dock}"
             assert dock["height"] <= 72 and dock["spread"] <= 4, f"Mobile thumb dock wrapped or too tall: {dock}"
 
             # Search FCO and open booking modal bottom sheet at 390x844 -> screenshot 10
@@ -641,7 +646,7 @@ def test_t4_s07_mobile_tablet_booking_modal_nav_and_ltr() -> None:
             browser.real_click("#btn-close-booking-handoff", after_ms=250)
 
             # Mobile Favorites view back-to-search button without horizontal overflow
-            browser.real_click("#btn-mobile-dock-dossier", after_ms=400)
+            browser.real_click("#btn-mobile-dock-saved", after_ms=400)
             browser.wait_until("window.__fvpTest.vis('#m6-btn-back-to-search')", "mobile #m6-btn-back-to-search", timeout_ms=8000)
             cdp_settle_and_assert_clean(browser, expected_dir="rtl", expected_lang="he", context="t4_s07_mobile_fav")
             browser.real_click("#m6-btn-back-to-search", after_ms=300)
@@ -653,5 +658,5 @@ def test_t4_s07_mobile_tablet_booking_modal_nav_and_ltr() -> None:
             browser.pump(250)
             cdp_settle_and_assert_clean(browser, expected_dir="rtl", expected_lang="he", context="t4_s07_tablet_rtl")
 
-            browser.real_click("#btn-toggle-locale", after_ms=300)
+            toggle_locale_via_ui(browser, after_ms=300)
             cdp_settle_and_assert_clean(browser, expected_dir="ltr", expected_lang="en", context="t4_s07_tablet_ltr")

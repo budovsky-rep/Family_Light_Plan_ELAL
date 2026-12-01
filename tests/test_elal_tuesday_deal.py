@@ -650,11 +650,11 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
 
 
 def test_stale_date_paste_shows_date_mismatch_notice_in_browser() -> None:
-    """Pasting an older Tuesday's deal text on a newer synced Tuesday shows an explicit date-mismatch notice."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = pathlib.Path(tmpdir) / "tuesday_stale_paste.db"
-        client = VacationPlannerTestClient(db_path=db_path)
-        seed_resp = client.post(
+    """Admin-only paste/refresh gating (R3) + pasting an older Tuesday's deal text shows explicit date-mismatch notice."""
+    with M7TestEnv() as env:
+        admin, _ = env.make_admin_client()
+        regular, _ = env.make_user_client("regular.paste@gmail.com")
+        seed_resp = admin.post(
             "/api/v1/elal-tuesday-deal/sync",
             json={
                 "deal_date": "2026-12-01",
@@ -663,71 +663,119 @@ def test_stale_date_paste_shows_date_mismatch_notice_in_browser() -> None:
             },
         )
         assert seed_resp.status_code == 200
-        server = create_http_server(host="127.0.0.1", port=0, db_path=db_path)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with ChromeCDPSession(width=1280, height=840) as browser:
-                # Open app on a newer synced Tuesday (01.12.2026) and paste the older 24.11.2026 fixture
-                browser.navigate(f"http://127.0.0.1:{port}/?as_of=2026-12-01")
-                browser.wait_until(
-                    "(() => { const s = document.getElementById('tuesday-deal-strip'); "
-                    "return Boolean(s && s.getAttribute('data-tuesday-state') === 'active'); })()",
-                    "Tuesday active strip ready on 2026-12-01",
-                    timeout_ms=15000,
-                )
-                browser.real_click("#btn-tuesday-deal", after_ms=300)
-                browser.wait_until(
-                    "window.__fvpTest.vis('#tuesday-deal-modal')",
-                    "Tuesday modal visible",
-                    timeout_ms=10000,
-                )
-                # Expand the collapsible re-sync / paste panel inside the modal
-                browser.eval(
-                    "(() => { const d = document.querySelector('#tuesday-deal-modal details'); if (d) d.open = true; })()"
-                )
-                browser.wait_until(
-                    "window.__fvpTest.vis('#input-tuesday-paste')",
-                    "Tuesday paste form visible",
-                    timeout_ms=10000,
-                )
-                browser.eval(
-                    f"""
-                    (() => {{
-                      const ta = document.getElementById('input-tuesday-paste');
-                      ta.value = {json.dumps(FIXTURE_24_11_2026_TEXT)};
-                      ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    }})()
-                    """
-                )
-                browser.real_click("#btn-tuesday-paste-submit", after_ms=500)
-                browser.wait_until(
-                    "(() => { const f = document.getElementById('tuesday-paste-feedback'); "
-                    "return Boolean(f && f.textContent.includes('24.11.2026')); })()",
-                    "Stale-date mismatch feedback rendered",
-                    timeout_ms=10000,
-                )
-                fb = browser.eval(
-                    """
-                    (() => {
-                      const f = document.getElementById('tuesday-paste-feedback');
-                      return {
-                        text: f ? f.textContent.trim() : '',
-                        isError: Boolean(f && f.classList.contains('is-error')),
-                        isOk: Boolean(f && f.classList.contains('is-ok'))
-                      };
-                    })()
-                    """
-                )
-                assert fb["isError"] is True
-                assert fb["isOk"] is False
-                assert "24.11.2026" in fb["text"]
-                assert "01.12.2026" in fb["text"]
-                assert browser.js_errors() == []
-        finally:
-            server.shutdown()
-            server.server_close()
+        base_url, _ = env.start_live_server()
+        with ChromeCDPSession(width=1280, height=840) as browser:
+            # 1. Guest MUST NOT see admin paste/refresh controls
+            browser.navigate(f"{base_url}/?as_of=2026-12-01")
+            browser.wait_until(
+                "(() => { const s = document.getElementById('tuesday-deal-strip'); "
+                "return Boolean(s && s.getAttribute('data-tuesday-state') === 'active'); })()",
+                "Tuesday active strip ready for guest on 2026-12-01",
+                timeout_ms=15000,
+            )
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal')",
+                "Tuesday modal visible for guest",
+                timeout_ms=10000,
+            )
+            guest_admin_tools = browser.eval(
+                """
+                (() => ({
+                  pasteDetails: document.querySelector('.tuesday-paste-details'),
+                  pasteInput: document.getElementById('input-tuesday-paste'),
+                  refreshBtn: document.getElementById('btn-tuesday-refresh')
+                }))()
+                """
+            )
+            assert guest_admin_tools["pasteDetails"] is None
+            assert guest_admin_tools["pasteInput"] is None
+            assert guest_admin_tools["refreshBtn"] is None
+
+            # 2. Regular authenticated user MUST NOT see admin paste/refresh controls
+            browser.inject_session_cookie(base_url, regular)
+            browser.navigate(f"{base_url}/?as_of=2026-12-01")
+            browser.wait_until(
+                "(() => { const s = document.getElementById('tuesday-deal-strip'); "
+                "return Boolean(s && s.getAttribute('data-tuesday-state') === 'active'); })()",
+                "Tuesday active strip ready for regular user",
+                timeout_ms=15000,
+            )
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal')",
+                "Tuesday modal visible for regular user",
+                timeout_ms=10000,
+            )
+            regular_admin_tools = browser.eval(
+                """
+                (() => ({
+                  pasteDetails: document.querySelector('.tuesday-paste-details'),
+                  pasteInput: document.getElementById('input-tuesday-paste'),
+                  refreshBtn: document.getElementById('btn-tuesday-refresh')
+                }))()
+                """
+            )
+            assert regular_admin_tools["pasteDetails"] is None
+            assert regular_admin_tools["pasteInput"] is None
+            assert regular_admin_tools["refreshBtn"] is None
+
+            # 3. Admin sees paste/refresh tools and stale-date paste shows mismatch error
+            browser.inject_session_cookie(base_url, admin)
+            browser.navigate(f"{base_url}/?as_of=2026-12-01")
+            browser.wait_until(
+                "(() => { const s = document.getElementById('tuesday-deal-strip'); "
+                "return Boolean(s && s.getAttribute('data-tuesday-state') === 'active'); })()",
+                "Tuesday active strip ready for admin on 2026-12-01",
+                timeout_ms=15000,
+            )
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal') && Boolean(document.querySelector('#tuesday-deal-modal details.tuesday-paste-details'))",
+                "Tuesday modal & admin paste details visible",
+                timeout_ms=10000,
+            )
+            browser.eval(
+                "(() => { const d = document.querySelector('#tuesday-deal-modal details.tuesday-paste-details'); if (d) d.open = true; })()"
+            )
+            browser.wait_until(
+                "window.__fvpTest.vis('#input-tuesday-paste')",
+                "Tuesday paste form visible for admin",
+                timeout_ms=10000,
+            )
+            browser.eval(
+                f"""
+                (() => {{
+                  const ta = document.getElementById('input-tuesday-paste');
+                  ta.value = {json.dumps(FIXTURE_24_11_2026_TEXT)};
+                  ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                }})()
+                """
+            )
+            browser.real_click("#btn-tuesday-paste-submit", after_ms=500)
+            browser.wait_until(
+                "(() => { const f = document.getElementById('tuesday-paste-feedback'); "
+                "return Boolean(f && f.textContent.includes('24.11.2026')); })()",
+                "Stale-date mismatch feedback rendered",
+                timeout_ms=10000,
+            )
+            fb = browser.eval(
+                """
+                (() => {
+                  const f = document.getElementById('tuesday-paste-feedback');
+                  return {
+                    text: f ? f.textContent.trim() : '',
+                    isError: Boolean(f && f.classList.contains('is-error')),
+                    isOk: Boolean(f && f.classList.contains('is-ok'))
+                  };
+                })()
+                """
+            )
+            assert fb["isError"] is True
+            assert fb["isOk"] is False
+            assert "24.11.2026" in fb["text"]
+            assert "01.12.2026" in fb["text"]
+            assert browser.js_errors() == []
 
 
 # ===========================================================================

@@ -17,6 +17,9 @@ from tests.e2e.m7_upgrade.harness import (
     CLEAN_RET,
     ChromeCDPSession,
     M7TestEnv,
+    click_card_more_item,
+    toggle_calendar_via_ui,
+    toggle_locale_via_ui,
 )
 
 # ---------------------------------------------------------------------------
@@ -253,10 +256,11 @@ def test_s1_search_save_favorite_full_card_parity_and_unoccluded_share_modal() -
 
             browser.capture_screenshot("s1_favorites_full_card_desktop")
 
-            # Click native .btn-share-plan INSIDE Favorites and prove #share-plan-modal opens ABOVE view (unoccluded!)
-            browser.real_click_element_js(
-                f"(() => {{ const ws = ({_FIND_WORKSPACE_JS}); return ws ? ws.querySelector('.proposal-card .btn-share-plan') : null; }})()",
-                what="per-card share button inside Favorites",
+            # Click native .btn-share-plan INSIDE Favorites (via `⋯` overflow menu) and prove #share-plan-modal opens ABOVE view (unoccluded!)
+            click_card_more_item(
+                browser,
+                ".btn-share-plan",
+                scope_js=_FIND_WORKSPACE_JS,
                 after_ms=400,
             )
             browser.wait_until("window.__fvpTest.vis('#share-plan-modal')", "#share-plan-modal visible", timeout_ms=8000)
@@ -267,10 +271,11 @@ def test_s1_search_save_favorite_full_card_parity_and_unoccluded_share_modal() -
             if browser.vis("#btn-close-share-plan"):
                 browser.real_click("#btn-close-share-plan", after_ms=250)
 
-            # Also verify #booking-handoff-modal opens ABOVE Favorites view (unoccluded!)
-            browser.real_click_element_js(
-                f"(() => {{ const ws = ({_FIND_WORKSPACE_JS}); if (!ws) return null; return ws.querySelector('.proposal-card .btn-booking-guide') || ws.querySelector('.proposal-card a.btn-elal-book'); }})()",
-                what="booking guide / direct booking CTA inside Favorites",
+            # Also verify #booking-handoff-modal opens ABOVE Favorites view (via `⋯` overflow menu, unoccluded!)
+            click_card_more_item(
+                browser,
+                ".btn-booking-guide",
+                scope_js=_FIND_WORKSPACE_JS,
                 after_ms=400,
             )
             browser.wait_until(
@@ -833,8 +838,8 @@ def test_s5_responsive_rtl_mobile_dock_and_locale_badge_preservation() -> None:
                     if is_mobile:
                         assert dock_audit.get("visible"), "Mobile thumb dock must be visible at 390x844"
                     if dock_audit.get("visible"):
-                        assert dock_audit.get("count") == 5, (
-                            f".mobile-thumb-dock must have 5 visible buttons at {label}: {dock_audit}"
+                        assert dock_audit.get("count") == 4, (
+                            f".mobile-thumb-dock must have 4 visible buttons at {label}: {dock_audit}"
                         )
                         assert dock_audit.get("height", 999) <= 68, (
                             f".mobile-thumb-dock height exceeded 68px single-row cap at {label}: {dock_audit}"
@@ -843,20 +848,20 @@ def test_s5_responsive_rtl_mobile_dock_and_locale_badge_preservation() -> None:
                             f".mobile-thumb-dock wrapped onto multiple rows at {label}: {dock_audit}"
                         )
 
-            # Switch back to desktop and verify #btn-toggle-locale preserves nav badges across he -> en -> he
+            # Switch back to desktop and verify locale toggle preserves nav badges across he -> en -> he
             browser.set_viewport(1440, 900, mobile=False)
             browser.pump(250)
             badges_before = browser.eval("document.querySelectorAll('.m6-nav-badge').length")
             assert badges_before >= 1, "Expected at least one .m6-nav-badge in navigation"
 
-            browser.real_click("#btn-toggle-locale", after_ms=300)
+            toggle_locale_via_ui(browser, after_ms=300)
             assert browser.eval("document.documentElement.lang") == "en"
             badges_en = browser.eval("document.querySelectorAll('.m6-nav-badge').length")
             assert badges_en == badges_before, (
                 f"applyLocaleStrings() destroyed .m6-nav-badge elements on EN toggle ({badges_before} -> {badges_en})"
             )
 
-            browser.real_click("#btn-toggle-locale", after_ms=300)
+            toggle_locale_via_ui(browser, after_ms=300)
             assert browser.eval("document.documentElement.lang") == "he"
             badges_he = browser.eval("document.querySelectorAll('.m6-nav-badge').length")
             assert badges_he == badges_before
@@ -1029,14 +1034,14 @@ def test_s7_calendar_popup_visible_over_favorites_and_hunter() -> None:
             browser.navigate(f"{base_url}/")
             _wait_spa_boot(browser, "s7.calendar@gmail.com")
 
-            # 1. Favorites view -> click #btn-toggle-calendar -> #zone-calendar visible & topmost
+            # 1. Favorites view -> open calendar via desktop menu -> #zone-calendar visible & topmost
             _open_favorites_view(browser)
             browser.wait_until(
                 "document.body.classList.contains('m6-dedicated-active')",
                 "Favorites dedicated view active",
                 timeout_ms=8000,
             )
-            browser.real_click("#btn-toggle-calendar", after_ms=300)
+            toggle_calendar_via_ui(browser, after_ms=300)
             fav_cal = browser.eval(
                 """(() => {
                   const c = document.getElementById('zone-calendar');
@@ -1064,7 +1069,7 @@ def test_s7_calendar_popup_visible_over_favorites_and_hunter() -> None:
             assert not browser.eval(
                 "document.getElementById('zone-calendar').classList.contains('is-calendar-open')"
             )
-            browser.real_click("#btn-toggle-calendar", after_ms=300)
+            toggle_calendar_via_ui(browser, after_ms=300)
             hunt_cal = browser.eval(
                 """(() => {
                   const c = document.getElementById('zone-calendar');
@@ -1083,8 +1088,8 @@ def test_s7_calendar_popup_visible_over_favorites_and_hunter() -> None:
             assert hunt_cal["dedicatedActive"] and hunt_cal["calOpen"] and hunt_cal["calVis"], hunt_cal
             assert hunt_cal["topInsideCal"] and hunt_cal["w"] > 600 and hunt_cal["h"] > 300, hunt_cal
 
-            # 3. 2nd click on #btn-toggle-calendar closes calendar & restores #m6-dedicated-view interactivity
-            browser.real_click("#btn-toggle-calendar", after_ms=250)
+            # 3. 2nd toggle via desktop menu closes calendar & restores #m6-dedicated-view interactivity
+            toggle_calendar_via_ui(browser, after_ms=250)
             assert not browser.eval(
                 "document.getElementById('zone-calendar').classList.contains('is-calendar-open')"
             )

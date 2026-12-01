@@ -4359,8 +4359,10 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         for zone_id in ('id="zone-search"', 'id="zone-profile"', 'id="zone-calendar"', 'id="zone-results"'):
             self.assertIn(zone_id, html)
         self.assertIn('class="desktop-zone-nav"', html)
-        self.assertIn("form-grid-2", html)
-        self.assertIn("form-grid-3", html)
+        self.assertIn("search-step-block", html)
+        for step_num in ('data-search-step="1"', 'data-search-step="2"', 'data-search-step="3"'):
+            self.assertIn(step_num, html)
+        self.assertIn("form-grid-dates-flex", html)
         self.assertNotIn("margin-block-top", html)
         # Mobile bottom nav must be hidden on desktop
         self.assertRegex(html, r'<nav[^>]*class="mobile-bottom-nav"[^>]*hidden')
@@ -4426,8 +4428,9 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         holiday_sel = soup.find("select", id="select-direct-holiday")
         self.assertIsNotNone(holiday_sel)
         h_opts = holiday_sel.find_all("option")
-        self.assertEqual(len(h_opts), 11)
-        for opt in h_opts:
+        self.assertEqual(len(h_opts), 12)
+        self.assertEqual(h_opts[0].get("value"), "BEST_YEAR_MAXIMIZER")
+        for opt in h_opts[1:]:
             self.assertRegex(opt.text.strip(), r"\b20\d{2}\s*\(\d+\s*(?:ימים|יום)\)$")
 
     def test_f31_2_responsive_css_mobile_360_430_and_desktop_1280_breakpoints_and_logical_rtl(
@@ -4525,13 +4528,13 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
             "bonus-direction-statement",
             "bonus-lane",
             "bonus-lane-seats",
-            "bonus-flight-num",
-            "bonus-flight-times",
+            "bf-details-drawer",
+            "bf-details-flight-val",
             "min-points-ticket",
             "renderWeatherTooltipHtml",
-            "בונוס בשני הכיוונים",
-            "בונוס בכיוון אחד בלבד — הלוך",
-            "בונוס בכיוון אחד בלבד — חזור",
+            "בונוס הלוך וחזור",
+            "בונוס בכיוון ההלוך בלבד",
+            "בונוס בכיוון החזור בלבד",
             "החל מ-",
         ):
             self.assertIn(required_js_token, app_js)
@@ -4923,8 +4926,8 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
             "data-school-missed",
             "kpi-missed-paren",
             "weather-tooltip",
-            "bonus-flight-num",
-            "bonus-flight-times",
+            "bf-details-drawer",
+            "bf-details-flight-val",
             'role="tooltip"',
             'התאמה לחופשת בי"ס',
             "התאמה לחופשת בית ספר וחיסורים",
@@ -5002,13 +5005,14 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
                     return True
             return False
 
-        # 1. Control rail: ONLY `#household-summary-bar` sits above `#zone-search` (both mobile and desktop)
+        # 1. Control rail: `#household-summary-bar` lives inside `#zone-search` step 1; rail children are `zone-search`, `zone-profile`
         rails = [n for n in nodes if n["attrs"].get("class") == "sidebar-column"]
         self.assertEqual(len(rails), 1)
         rail_child_ids = [nodes[i]["attrs"].get("id") for i in rails[0]["children"]]
         self.assertEqual(
-            rail_child_ids, ["household-summary-bar", "zone-search", "zone-profile"]
+            rail_child_ids, ["zone-search", "zone-profile"]
         )
+        self.assertTrue(inside(by_id["household-summary-bar"], "zone-search"))
         for removed_dup_id in (
             "btn-header-household",
             "header-household-compact",
@@ -5075,8 +5079,8 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertEqual(edit_btn["attrs"].get("aria-haspopup"), "dialog")
         self.assertEqual(edit_btn["attrs"].get("aria-expanded"), "false")
         self.assertEqual(edit_btn["attrs"].get("aria-controls"), "zone-profile")
-        self.assertEqual(edit_btn["attrs"].get("data-he"), "עריכה")
-        self.assertEqual(edit_btn["attrs"].get("data-en"), "Edit")
+        self.assertEqual(edit_btn["attrs"].get("data-he"), "שינוי")
+        self.assertEqual(edit_btn["attrs"].get("data-en"), "Change")
         self.assertEqual(edit_btn["attrs"].get("data-aria-he"), "עריכת הרכב הנוסעים")
         self.assertEqual(edit_btn["attrs"].get("data-aria-en"), "Edit travelers")
         self.assertEqual(edit_btn["attrs"].get("aria-label"), edit_btn["attrs"].get("data-aria-he"))
@@ -5169,12 +5173,13 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertIsNotNone(col_work.find("tbody", id="workplace-calendar-tbody"))
         self.assertIsNotNone(soup.find(id="calendar-modal-backdrop"))
 
-        for trig_id in ("btn-toggle-calendar", "btn-mobile-dock-calendar"):
+        for trig_id in ("btn-toggle-calendar", "btn-mobile-more-calendar"):
             trig = soup.find("button", id=trig_id)
             self.assertIsNotNone(trig, trig_id)
             self.assertEqual(trig.get("aria-haspopup"), "dialog")
             self.assertEqual(trig.get("aria-expanded"), "false")
             self.assertEqual(trig.get("aria-controls"), "zone-calendar")
+        self.assertIsNone(soup.find(id="btn-mobile-dock-calendar"))
 
         # 2. Terminology guard: zero standalone "בוגרים" across frontend assets
         bogrim_re = _re.compile(r"(?<![א-ת])(?:של\s+)?(?:ה|ל|ב|ו|ש|כ)?בוגרים(?![א-ת])")
@@ -5590,7 +5595,6 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         )
         for req_css in (
             '[data-planning-mode="workplace"] .children-empty-hint',
-            '[data-planning-mode="workplace"] #active-mode-badge',
             ".kpi-efficiency-pill",
             ".kpi-efficiency-pill-zero",
             ".kpi-saved-paren",
@@ -5599,6 +5603,8 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
             '#zone-calendar.is-calendar-open[data-calendar-mode="workplace"]',
         ):
             self.assertIn(req_css, css_txt, f"Missing Run 18 CSS hook: {req_css}")
+        self.assertNotIn("#active-mode-badge", html_txt)
+        self.assertNotIn("#active-mode-badge", css_txt)
 
         # ---- Section B: Client assets terminology, identity, Run 11 copy & hooks ----
         bogrim_re = _re.compile(r"(?<![א-ת])(?:של\s+)?(?:ה|ל|ב|ו|ש|כ)?בוגרים(?![א-ת])")
@@ -5647,11 +5653,13 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertIsNotNone(soup.find(id="calendar-col-moe"))
         holiday_select = soup.find(id="select-direct-holiday")
         self.assertIsNotNone(holiday_select)
+        h_opts = holiday_select.find_all("option")
         self.assertEqual(
-            len(holiday_select.find_all("option")),
-            11,
-            "index.html must retain all 11 static <option> tags inside #select-direct-holiday",
+            len(h_opts),
+            12,
+            "index.html must retain BEST_YEAR_MAXIMIZER + all 11 static holiday <option> tags inside #select-direct-holiday",
         )
+        self.assertEqual(h_opts[0].get("value"), "BEST_YEAR_MAXIMIZER")
 
         for req_js in (
             "isWorkplaceModeProfile",
@@ -6046,9 +6054,11 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         soup = BeautifulSoup(html, "html.parser")
         direct_sel = soup.find("select", id="select-direct-holiday")
         self.assertIsNotNone(direct_sel)
-        self.assertEqual(len(direct_sel.find_all("option")), 11)
+        direct_opts = direct_sel.find_all("option")
+        self.assertEqual(len(direct_opts), 12)
+        self.assertEqual(direct_opts[0].get("value"), "BEST_YEAR_MAXIMIZER")
+        self.assertIsNone(soup.find(id="btn-best-year-quick"))
         for dom_id in (
-            "btn-best-year-quick",
             "workplace-holiday-brief",
             "controls-workday-budget",
             "label-max-workdays-budget",

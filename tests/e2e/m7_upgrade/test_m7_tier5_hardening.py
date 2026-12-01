@@ -693,11 +693,11 @@ def test_t5_05_browser_mobile_390x844_touch_targets_ge_44px_hunter_and_favorites
             assert fav_audit["totalChecked"] >= 8, fav_audit
             assert fav_audit["violations"] == [], f"Favorites 390px touch-target violations (<44px): {fav_audit['violations']}"
 
-            # Explicitly confirm the 3 card header icon buttons meet >=44x44px inside #m6-dedicated-view
-            header_btns = browser.eval(
+            # Explicitly confirm visible card action buttons AND overflow-menu items meet >=44x44px inside #m6-dedicated-view
+            visible_card_btns = browser.eval(
                 """
                 (() => {
-                  const sels = ['.btn-save-favorite', '.btn-share-plan', '.btn-booking-guide'];
+                  const sels = ['a.btn-elal-book', '.btn-save-favorite', '.btn-card-more'];
                   return sels.map((s) => {
                     const el = document.querySelector('#m6-dedicated-view .proposal-card ' + s);
                     const r = el ? el.getBoundingClientRect() : null;
@@ -706,8 +706,29 @@ def test_t5_05_browser_mobile_390x844_touch_targets_ge_44px_hunter_and_favorites
                 })()
                 """
             )
-            for b_info in header_btns:
-                assert b_info["w"] >= 43.5 and b_info["h"] >= 43.5, f"Card header button <44px: {b_info}"
+            for b_info in visible_card_btns:
+                assert b_info["w"] >= 43.5 and b_info["h"] >= 43.5, f"Visible card action button <44px: {b_info}"
+
+            browser.real_click("#m6-dedicated-view .proposal-card .btn-card-more", after_ms=250)
+            browser.wait_until(
+                "window.__fvpTest.vis('#m6-dedicated-view .proposal-card .card-more-menu:not([hidden])')",
+                "Card overflow menu open inside Favorites",
+                timeout_ms=6000,
+            )
+            overflow_btns = browser.eval(
+                """
+                (() => {
+                  const sels = ['.btn-share-plan', '.btn-booking-guide'];
+                  return sels.map((s) => {
+                    const el = document.querySelector('#m6-dedicated-view .proposal-card ' + s);
+                    const r = el ? el.getBoundingClientRect() : null;
+                    return { sel: s, w: r ? Math.round(r.width * 10) / 10 : 0, h: r ? Math.round(r.height * 10) / 10 : 0 };
+                  });
+                })()
+                """
+            )
+            for b_info in overflow_btns:
+                assert b_info["w"] >= 43.5 and b_info["h"] >= 43.5, f"Card overflow menu button <44px: {b_info}"
 
             assert browser.js_errors() == [], f"Unexpected JS errors: {browser.js_errors()}"
 

@@ -873,9 +873,20 @@ class ChromeCDPSession:
         self._leftover = bytearray()
         self._closed = False
 
-        # Linux AF_UNIX SingletonSocket path must stay < 108 bytes.
-        short_parent = "/tmp" if len(tempfile.gettempdir()) > 55 else None
+        # Linux AF_UNIX SingletonSocket path must stay < 108 bytes (both --user-data-dir and child TMPDIR).
+        use_short_tmp = os.path.isdir("/tmp") and (
+            len(tempfile.gettempdir()) > 55 or len(os.environ.get("TMPDIR", "")) > 55
+        )
+        short_parent = "/tmp" if use_short_tmp else None
         self._user_data_dir = tempfile.mkdtemp(prefix="fvp_cdp_", dir=short_parent)
+        if len(self._user_data_dir) > 80 and os.path.isdir("/tmp"):
+            shutil.rmtree(self._user_data_dir, ignore_errors=True)
+            self._user_data_dir = tempfile.mkdtemp(prefix="fvp_cdp_", dir="/tmp")
+            use_short_tmp = True
+        chrome_env: Optional[dict[str, str]] = None
+        if use_short_tmp:
+            chrome_env = os.environ.copy()
+            chrome_env["TMPDIR"] = "/tmp"
 
         try:
             self._proc = subprocess.Popen(
@@ -899,6 +910,7 @@ class ChromeCDPSession:
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=chrome_env,
                 start_new_session=True,
             )
 
@@ -1286,3 +1298,122 @@ def iter_active_app_files() -> list[Path]:
             if p.suffix.lower() in exts:
                 files.append(p)
     return files
+
+
+# ---------------------------------------------------------------------------
+# Additive Real-Click UI Navigation Helpers (100% backward-compatible)
+# ---------------------------------------------------------------------------
+def open_desktop_menu(browser: ChromeCDPSession, *, after_ms: int = 220) -> None:
+    """Open desktop `#desktop-menu-dropdown` via real user click on `#btn-desktop-menu`."""
+    if not browser.vis("#desktop-menu-dropdown"):
+        browser.real_click("#btn-desktop-menu", after_ms=after_ms)
+        browser.wait_until(
+            "window.__fvpTest.vis('#desktop-menu-dropdown')",
+            "#desktop-menu-dropdown visible after real click",
+            timeout_ms=6000,
+        )
+
+
+def open_mobile_more_sheet(browser: ChromeCDPSession, *, after_ms: int = 250) -> None:
+    """Open mobile `#mobile-more-sheet` via real user click on `#btn-mobile-dock-more`."""
+    if not browser.vis("#mobile-more-sheet"):
+        browser.real_click("#btn-mobile-dock-more", after_ms=after_ms)
+        browser.wait_until(
+            "window.__fvpTest.vis('#mobile-more-sheet')",
+            "#mobile-more-sheet visible after real click",
+            timeout_ms=6000,
+        )
+
+
+def toggle_locale_via_ui(browser: ChromeCDPSession, *, after_ms: int = 350) -> None:
+    """Switch HE <-> EN through the real visible menu (desktop menu or mobile More sheet)."""
+    if browser.vis("#btn-mobile-dock-more"):
+        open_mobile_more_sheet(browser)
+        browser.wait_until(
+            "window.__fvpTest.vis('#btn-mobile-more-locale')",
+            "#btn-mobile-more-locale visible inside mobile More sheet",
+            timeout_ms=6000,
+        )
+        browser.real_click("#btn-mobile-more-locale", after_ms=after_ms)
+    else:
+        open_desktop_menu(browser)
+        browser.wait_until(
+            "window.__fvpTest.vis('#btn-toggle-locale')",
+            "#btn-toggle-locale visible inside desktop menu",
+            timeout_ms=6000,
+        )
+        browser.real_click("#btn-toggle-locale", after_ms=after_ms)
+
+
+def toggle_calendar_via_ui(browser: ChromeCDPSession, *, after_ms: int = 350) -> None:
+    """Open or close `#zone-calendar` via real click (desktop menu toggle, mobile More sheet to open, or `#btn-close-calendar` to close below 1024px)."""
+    if browser.vis("#btn-mobile-dock-more"):
+        if browser.vis("#zone-calendar"):
+            browser.real_click("#btn-close-calendar", after_ms=after_ms)
+        else:
+            open_mobile_more_sheet(browser)
+            browser.wait_until(
+                "window.__fvpTest.vis('#btn-mobile-more-calendar')",
+                "#btn-mobile-more-calendar visible inside mobile More sheet",
+                timeout_ms=6000,
+            )
+            browser.real_click("#btn-mobile-more-calendar", after_ms=after_ms)
+    else:
+        open_desktop_menu(browser)
+        browser.wait_until(
+            "window.__fvpTest.vis('#btn-toggle-calendar')",
+            "#btn-toggle-calendar visible inside desktop menu",
+            timeout_ms=6000,
+        )
+        browser.real_click("#btn-toggle-calendar", after_ms=after_ms)
+
+
+def open_search_filters_drawer(browser: ChromeCDPSession, *, after_ms: int = 250) -> None:
+    """Expand `#search-secondary-drawer` via real click on `#btn-toggle-search-filters` if closed."""
+    if not browser.vis("#search-secondary-drawer"):
+        browser.real_click("#btn-toggle-search-filters", after_ms=after_ms)
+        browser.wait_until(
+            "window.__fvpTest.vis('#search-secondary-drawer')",
+            "#search-secondary-drawer visible after real click",
+            timeout_ms=6000,
+        )
+
+
+def click_card_more_item(
+    browser: ChromeCDPSession,
+    item_selector: str,
+    *,
+    card_selector: str = "#proposals-container .proposal-card",
+    card_index: int = 0,
+    scope_js: Optional[str] = None,
+    after_ms: int = 350,
+) -> None:
+    """Open a card's `⋯` overflow menu via real click, then real-click `item_selector` inside it."""
+    if scope_js is not None:
+        card_expr = (
+            f"((() => {{ const root = ({scope_js}); "
+            f"return root ? root.querySelectorAll('.proposal-card')[{int(card_index)}] || null : null; }})())"
+        )
+    else:
+        card_expr = f"(document.querySelectorAll({json.dumps(card_selector)})[{int(card_index)}] || null)"
+
+    more_btn_js = f"(() => {{ const c = {card_expr}; return c ? c.querySelector('.btn-card-more') : null; }})()"
+    item_js = (
+        f"(() => {{ const c = {card_expr}; "
+        f"return c ? c.querySelector({json.dumps(item_selector)}) : null; }})()"
+    )
+    item_vis_js = (
+        f"(() => {{ const c = {card_expr}; if (!c) return false; "
+        f"const menu = c.querySelector('.card-more-menu'); "
+        f"const item = c.querySelector({json.dumps(item_selector)}); "
+        f"return Boolean(menu && !menu.hidden && window.__fvpTest.vis(menu) && item && window.__fvpTest.vis(item)); }})()"
+    )
+
+    if not browser.eval(item_vis_js):
+        browser.real_click_element_js(more_btn_js, what=f"card[{card_index}] .btn-card-more", after_ms=220)
+        browser.wait_until(
+            item_vis_js,
+            f"card[{card_index}] overflow menu item {item_selector} visible",
+            timeout_ms=6000,
+        )
+    browser.real_click_element_js(item_js, what=f"card[{card_index}] {item_selector}", after_ms=after_ms)
