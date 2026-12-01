@@ -278,12 +278,6 @@ h3,
   overflow: hidden;
 }
 
-/* The English tagline is about a third longer than the Hebrew one. Beside the nav it fits only on windows wider
-   than the widest breakpoint of this sheet, so instead of showing it cut the English header goes without it. */
-html[dir="ltr"] .brand-subtitle {
-  display: none;
-}
-
 .desktop-zone-nav {
   display: none;
   align-items: center;
@@ -8130,6 +8124,10 @@ body.is-keyboard-open .profile-sheet-footer {
     width: auto;
   }
 
+  .brand-subtitle {
+    display: block;
+  }
+
   .desktop-zone-nav {
     display: flex;
     align-items: center;
@@ -8166,9 +8164,8 @@ body.is-keyboard-open .profile-sheet-footer {
     height: 100%;
   }
 
-  .hero-eyebrow {
-    font-size: 0.84rem;
-    padding-inline: 4px;
+  .hero-slim-overlay {
+    display: none;
   }
 
   #zone-calendar.is-calendar-open {
