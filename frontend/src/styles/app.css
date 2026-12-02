@@ -1445,6 +1445,32 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   color: #FFFFFF;
 }
 
+.awaiting-flights-showcase:has(#m6-zero-bonus-radar-card) {
+  min-height: 0;
+  justify-content: flex-start;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(7, 21, 41, 0.56) 0%,
+      rgba(7, 21, 41, 0.72) 48%,
+      rgba(7, 21, 41, 0.88) 100%
+    ),
+    url("/vacation-awaiting-flights.jpg");
+  background-position: center 32%;
+}
+
+.awaiting-flights-showcase:has(#m6-zero-bonus-radar-card) > .awaiting-flights-scrim {
+  width: 100%;
+  padding-block: 20px;
+  padding-inline: 22px;
+  gap: 8px;
+}
+
+.awaiting-flights-showcase:has(#m6-zero-bonus-radar-card) #m6-zero-bonus-radar-card {
+  width: 100%;
+  margin-block-start: 6px;
+}
+
 .awaiting-flights-scrim {
   display: flex;
   flex-direction: column;
@@ -8435,7 +8461,7 @@ body.is-keyboard-open .profile-sheet-footer {
   }
 
   .awaiting-flights-showcase {
-    min-height: clamp(560px, calc(100vh - 230px), 860px);
+    min-height: clamp(340px, 46vh, 460px);
   }
 
   .awaiting-flights-scrim {

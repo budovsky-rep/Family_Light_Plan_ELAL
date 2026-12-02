@@ -236,6 +236,37 @@
     ];
   }
 
+  const HOLIDAY_DISPLAY_LABELS = {
+    BEST_YEAR_MAXIMIZER: { he: 'החופשה הכי משתלמת בשנה הקרובה', en: 'Best Value Vacation This Year' },
+    PESACH: { he: 'פסח', en: 'Passover' },
+    SUKKOT: { he: 'סוכות', en: 'Sukkot' },
+    HANUKKAH: { he: 'חנוכה', en: 'Hanukkah' },
+    ROSH_HASHANAH: { he: 'ראש השנה', en: 'Rosh Hashanah' },
+    SHAVUOT: { he: 'שבועות', en: 'Shavuot' },
+    PURIM: { he: 'פורים', en: 'Purim' },
+    YOM_HAATZMAUT: { he: 'יום העצמאות', en: 'Independence Day' },
+    LAG_BAOMER: { he: 'ל״ג בעומר', en: 'Lag BaOmer' },
+    SUMMER_JUNE_20_30: { he: 'תחילת החופש הגדול (20–30 ביוני)', en: 'Early Summer Break (Jun 20–30)' },
+    SUMMER_JULY: { he: 'יולי (חופש גדול)', en: 'Summer Break — July' },
+    SUMMER_AUGUST: { he: 'אוגוסט (חופש גדול)', en: 'Summer Break — August' },
+    YOM_KIPPUR_SUKKOT: { he: 'יום כיפור וסוכות', en: 'Yom Kippur & Sukkot' },
+    YOM_KIPPUR_SUKKOT_BRIDGE: { he: 'גשר כיפור–סוכות', en: 'Yom Kippur–Sukkot Bridge' },
+    ROSH_HASHANAH_KIPPUR_BRIDGE: { he: 'גשר ראש השנה–כיפור', en: 'Rosh Hashanah–Yom Kippur Bridge' },
+    FULL_TISHREI: { he: 'חגי תשרי', en: 'All Tishrei Holidays' }
+  };
+
+  function resolveHolidayDisplayLabel(code, labelHe, he) {
+    const norm = String(code || '').trim().toUpperCase();
+    const mapped = HOLIDAY_DISPLAY_LABELS[norm];
+    if (he) {
+      if (labelHe && String(labelHe).trim() && String(labelHe).trim().toUpperCase() !== norm) {
+        return String(labelHe).trim();
+      }
+      return (mapped && mapped.he) || String(labelHe || norm);
+    }
+    return (mapped && mapped.en) || String(norm);
+  }
+
   function formatCabinLabel(cabin) {
     const c = String(cabin || 'ECONOMY').trim().toUpperCase();
     if (isHe()) {
@@ -1270,9 +1301,11 @@
             .join('')
         : '';
 
+      const periodHolidayText = resolveHolidayDisplayLabel(sug.holiday_code, sug.holiday_label_he, he);
+      const showPeriodYear = Boolean(sug.target_year && String(sug.holiday_code || '').toUpperCase() !== 'BEST_YEAR_MAXIMIZER');
       const periodChip =
-        sug.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && sug.holiday_label_he
-          ? `<span class="m6-crit-chip">📅 ${esc(he ? sug.holiday_label_he : (sug.holiday_code || ''))}${sug.target_year ? ` <span class="m6-num" dir="ltr">${esc(sug.target_year)}</span>` : ''}</span>`
+        sug.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && periodHolidayText
+          ? `<span class="m6-crit-chip">📅 ${esc(periodHolidayText)}${showPeriodYear ? ` <span class="m6-num" dir="ltr">${esc(sug.target_year)}</span>` : ''}</span>`
           : `<span class="m6-crit-chip">📅 <span class="m6-num" dir="ltr">${esc(formatShortDate(sug.window_start_date))}–${esc(formatShortDate(sug.window_end_date))}</span></span>`;
 
       const seatsChip = `<span class="m6-crit-chip">💺 ${esc(sug.required_seats || 2)} ${he ? 'מושבים' : 'seats'}</span>`;
@@ -1967,7 +2000,12 @@
             .map((h) => {
               const code = h.holiday_code || h.code;
               const yr = Number(h.target_year || h.year || 2027);
-              const lbl = he ? (h.label_he || h.name_he || code) : (h.label_en || h.name_en || code);
+              const bRef = bridge();
+              const formatted =
+                bRef && typeof bRef.formatHolidayOptionLabel === 'function'
+                  ? bRef.formatHolidayOptionLabel(h, he)
+                  : (he ? (h.label_he || h.name_he || code) : (h.label_en || h.name_en || code));
+              const lbl = formatted || (he ? (h.label_he || h.name_he || code) : (h.label_en || h.name_en || code));
               const sel = code === draft.holiday_code && (!draft.target_year || yr === Number(draft.target_year)) ? 'selected' : '';
               const displayLbl = String(lbl).includes(String(yr)) ? lbl : `${lbl} (${yr})`;
               return `<option value="${esc(code)}" data-year="${esc(yr)}" ${sel}>${esc(displayLbl)}</option>`;
@@ -2312,9 +2350,11 @@
     const destNames = (Array.isArray(al.destination_iatas) ? al.destination_iatas : [])
       .map((c) => resolveDestDisplay(c).name)
       .join(', ');
+    const alHolidayText = resolveHolidayDisplayLabel(al.holiday_code, al.holiday_label_he, he);
+    const alShowYear = Boolean(al.target_year && String(al.holiday_code || '').toUpperCase() !== 'BEST_YEAR_MAXIMIZER');
     const windowChip =
-      al.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && al.holiday_label_he
-        ? `${esc(he ? al.holiday_label_he : (al.holiday_code || ''))} ${esc(al.target_year || '')} · <span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`
+      al.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && alHolidayText
+        ? `${esc(alHolidayText)}${alShowYear ? ` ${esc(al.target_year)}` : ''} · <span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`
         : `<span class="m6-num" dir="ltr">${esc(formatShortDate(al.window_start_date))}–${esc(formatShortDate(al.window_end_date))}</span>`;
     const minN = Number(al.min_trip_nights || 4);
     const maxN = Number(al.max_trip_nights || 10);

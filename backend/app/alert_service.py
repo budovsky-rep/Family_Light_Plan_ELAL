@@ -97,6 +97,7 @@ _HOLIDAY_LABELS_HE: dict[str, str] = {
     "YOM_KIPPUR_SUKKOT_BRIDGE": "גשר כיפור-סוכות",
     "ROSH_HASHANAH_KIPPUR_BRIDGE": "גשר ראש השנה–כיפור",
     "FULL_TISHREI": "חגי תשרי",
+    "BEST_YEAR_MAXIMIZER": "החופשה הכי משתלמת בשנה הקרובה",
 }
 
 _CABIN_LABELS_HE: dict[str, str] = {
@@ -442,7 +443,7 @@ def build_zero_bonus_alert_suggestion(
         "date_selection_mode": d_mode if d_mode in _VALID_DATE_MODES else "HOLIDAY_DIRECT_INTENT",
         "holiday_code": holiday_code,
         "holiday_label_he": _HOLIDAY_LABELS_HE.get(holiday_code or "", holiday_code) if holiday_code else None,
-        "target_year": int(target_year) if target_year else None,
+        "target_year": None if holiday_code == "BEST_YEAR_MAXIMIZER" else (int(target_year) if target_year else None),
         "window_start_date": win_start,
         "window_end_date": win_end,
         "min_trip_nights": max(1, int(getattr(query, "min_trip_nights", 4) or 4)),

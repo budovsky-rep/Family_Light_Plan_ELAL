@@ -955,6 +955,45 @@
     return isHe ? `${sd} ב${sMon} ${sy} – ${ed} ב${eMon} ${ey}` : `${sMon} ${sd}, ${sy} – ${eMon} ${ed}, ${ey}`;
   }
 
+  function formatHolidayDayMonthRange(startIso, endIso, isHe) {
+    if (!startIso || !endIso) return '';
+    const sParts = String(startIso).slice(0, 10).split('-').map(Number);
+    const eParts = String(endIso).slice(0, 10).split('-').map(Number);
+    if (sParts.length !== 3 || eParts.length !== 3) return '';
+    const [, sm, sd] = sParts;
+    const [, em, ed] = eParts;
+    if (!sm || !sd || !em || !ed) return '';
+    const months = isHe ? SHORT_MONTHS_HE_WITH_BET : SHORT_MONTHS_EN;
+    const sMon = months[(sm - 1) % 12] || String(sm);
+    const eMon = months[(em - 1) % 12] || String(em);
+    if (sm === em && sd === ed) {
+      return isHe ? `${sd} ${sMon}` : `${sMon} ${sd}`;
+    }
+    if (sm === em) {
+      return isHe ? `${sd}–${ed} ${sMon}` : `${sMon} ${sd}–${ed}`;
+    }
+    return isHe ? `${sd} ${sMon} – ${ed} ${eMon}` : `${sMon} ${sd} – ${eMon} ${ed}`;
+  }
+
+  function formatHolidayOptionLabel(h, isHe) {
+    if (!h) return '';
+    const base = String(isHe ? (h.label_he || h.name_he || '') : (h.label_en || h.name_en || '')).trim();
+    if (!base || h.holiday_code === 'BEST_YEAR_MAXIMIZER') return base;
+    const isWp = h.calendar_mode === 'WORKPLACE';
+    const startIso = isWp ? (h.recommended_window_start || h.start_date) : h.start_date;
+    const endIso = isWp ? (h.recommended_window_end || h.end_date) : h.end_date;
+    if (!startIso || !endIso) return base;
+    if (
+      h.holiday_code === 'SUMMER_JUNE_20_30' &&
+      String(startIso).slice(5, 10) === '06-20' &&
+      String(endIso).slice(5, 10) === '06-30'
+    ) {
+      return base;
+    }
+    const rangeTxt = formatHolidayDayMonthRange(startIso, endIso, isHe);
+    return rangeTxt ? `${base} · ${rangeTxt}` : base;
+  }
+
   function projectSchoolYearPeriods(schoolYearStr) {
     if (BUNDLED_SCHOOL_YEAR_PERIODS[schoolYearStr]) {
       return BUNDLED_SCHOOL_YEAR_PERIODS[schoolYearStr];
@@ -3114,7 +3153,9 @@
 
       const buildOptionHtml = (h, grpTag) => {
         const selAttr = h.holiday_code === activeCode ? ' selected' : '';
-        const text = isHe ? h.label_he : h.label_en;
+        const labelHe = formatHolidayOptionLabel(h, true);
+        const labelEn = formatHolidayOptionLabel(h, false);
+        const text = isHe ? labelHe : labelEn;
         const recDays = h.recommended_trip_days ?? h.holiday_days ?? 7;
         const recMin = h.recommended_min_nights ?? (WORKPLACE_RECOMMENDED_NIGHTS_CLIENT[h.holiday_code] || [4, 7])[0];
         const recMax = h.recommended_max_nights ?? (WORKPLACE_RECOMMENDED_NIGHTS_CLIENT[h.holiday_code] || [4, 7])[1];
@@ -3122,7 +3163,7 @@
         const wpSavedAttr = h.recommended_workdays_saved !== undefined && h.recommended_workdays_saved !== null ? String(h.recommended_workdays_saved) : '';
         const wpRatioAttr = h.recommended_efficiency_ratio !== undefined && h.recommended_efficiency_ratio !== null ? String(h.recommended_efficiency_ratio) : '';
         const ykAttr = h.includes_yom_kippur_abroad ? 'true' : 'false';
-        return `<option value="${escapeHtml(h.holiday_code)}"${selAttr} data-holiday-group="${escapeHtml(grpTag)}" data-year="${escapeHtml(h.target_year || '')}" data-days="${escapeHtml(h.holiday_days || recDays)}" data-rec-days="${escapeHtml(recDays)}" data-rec-min-nights="${escapeHtml(recMin)}" data-rec-max-nights="${escapeHtml(recMax)}" data-includes-yk-abroad="${ykAttr}" data-workdays-cost="${escapeHtml(wpCostAttr)}" data-workdays-saved="${escapeHtml(wpSavedAttr)}" data-efficiency-ratio="${escapeHtml(wpRatioAttr)}" data-calendar-mode="WORKPLACE" data-start="${escapeHtml(h.start_date || '')}" data-end="${escapeHtml(h.end_date || '')}" data-he="${escapeHtml(h.label_he)}" data-en="${escapeHtml(h.label_en)}">${escapeHtml(text)}</option>`;
+        return `<option value="${escapeHtml(h.holiday_code)}"${selAttr} data-holiday-group="${escapeHtml(grpTag)}" data-year="${escapeHtml(h.target_year || '')}" data-days="${escapeHtml(h.holiday_days || recDays)}" data-rec-days="${escapeHtml(recDays)}" data-rec-min-nights="${escapeHtml(recMin)}" data-rec-max-nights="${escapeHtml(recMax)}" data-includes-yk-abroad="${ykAttr}" data-workdays-cost="${escapeHtml(wpCostAttr)}" data-workdays-saved="${escapeHtml(wpSavedAttr)}" data-efficiency-ratio="${escapeHtml(wpRatioAttr)}" data-calendar-mode="WORKPLACE" data-start="${escapeHtml(h.start_date || '')}" data-end="${escapeHtml(h.end_date || '')}" data-he="${escapeHtml(labelHe)}" data-en="${escapeHtml(labelEn)}">${escapeHtml(text)}</option>`;
       };
 
       const bestHtml = bestOpt ? buildOptionHtml(bestOpt, 'best_year') : '';
@@ -3165,7 +3206,9 @@
       holidaysList
         .map((h) => {
           const selAttr = h.holiday_code === activeCode ? ' selected' : '';
-          const text = isHe ? h.label_he : h.label_en;
+          const labelHe = formatHolidayOptionLabel(h, true);
+          const labelEn = formatHolidayOptionLabel(h, false);
+          const text = isHe ? labelHe : labelEn;
           const recDays = h.recommended_trip_days !== undefined && h.recommended_trip_days !== null
             ? h.recommended_trip_days
             : h.holiday_days;
@@ -3179,7 +3222,7 @@
           const wpRatioAttr = h.recommended_efficiency_ratio !== undefined && h.recommended_efficiency_ratio !== null
             ? String(h.recommended_efficiency_ratio)
             : '';
-          return `<option value="${escapeHtml(h.holiday_code)}"${selAttr} data-year="${escapeHtml(h.target_year)}" data-days="${escapeHtml(h.holiday_days)}" data-rec-days="${escapeHtml(recDays)}" data-workdays-cost="${escapeHtml(wpCostAttr)}" data-workdays-saved="${escapeHtml(wpSavedAttr)}" data-efficiency-ratio="${escapeHtml(wpRatioAttr)}" data-calendar-mode="${escapeHtml(calMode)}" data-start="${escapeHtml(h.start_date)}" data-end="${escapeHtml(h.end_date)}" data-he="${escapeHtml(h.label_he)}" data-en="${escapeHtml(h.label_en)}">${escapeHtml(text)}</option>`;
+          return `<option value="${escapeHtml(h.holiday_code)}"${selAttr} data-year="${escapeHtml(h.target_year)}" data-days="${escapeHtml(h.holiday_days)}" data-rec-days="${escapeHtml(recDays)}" data-workdays-cost="${escapeHtml(wpCostAttr)}" data-workdays-saved="${escapeHtml(wpSavedAttr)}" data-efficiency-ratio="${escapeHtml(wpRatioAttr)}" data-calendar-mode="${escapeHtml(calMode)}" data-start="${escapeHtml(h.start_date)}" data-end="${escapeHtml(h.end_date)}" data-he="${escapeHtml(labelHe)}" data-en="${escapeHtml(labelEn)}">${escapeHtml(text)}</option>`;
         })
         .join('');
 
@@ -11558,6 +11601,7 @@
           });
       },
       getDestinationIcon: (code) => DESTINATION_ICONS[String(code || '').trim().toUpperCase()] || '✈️',
+      formatHolidayOptionLabel: (h, isHe) => formatHolidayOptionLabel(h, isHe),
       getUpcomingHolidaysCatalog: () => {
         const list = Array.isArray(state.upcomingHolidays) ? state.upcomingHolidays : [];
         const filtered = list.filter((h) => h && h.holiday_code && h.holiday_code !== 'BEST_YEAR_MAXIMIZER');
