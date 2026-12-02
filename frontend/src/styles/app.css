@@ -1511,41 +1511,51 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   text-shadow: 0 1px 6px rgba(7, 21, 41, 0.5);
 }
 
-/* Pre-Search Departure Showcase (Interactive Vacation Inspiration Gate) */
-.presearch-departure-showcase {
-  min-height: clamp(380px, 56vh, 520px);
+/* Pre-Search Departure Showcase (Centered Above-the-Fold Vacation Gate) */
+.awaiting-flights-showcase.presearch-departure-showcase {
+  min-height: 0;
+  justify-content: center;
+  align-items: center;
   background-image:
     linear-gradient(
       180deg,
-      rgba(7, 21, 41, 0.02) 0%,
-      rgba(7, 21, 41, 0.08) 38%,
-      rgba(7, 21, 41, 0.72) 66%,
-      rgba(7, 21, 41, 0.94) 100%
+      rgba(7, 21, 41, 0.32) 0%,
+      rgba(7, 21, 41, 0.56) 50%,
+      rgba(7, 21, 41, 0.74) 100%
     ),
     url("/vacation-awaiting-flights.jpg");
-  background-position: center 34%;
+  background-position: center 36%;
 }
 
 .presearch-departure-scrim {
   width: 100%;
-  gap: 12px;
-  padding-block: 24px 22px;
-  padding-inline: 20px;
+  max-width: 760px;
+  margin-inline: auto;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding-block: 22px;
+  padding-inline: 18px;
+}
+
+.presearch-departure-scrim .awaiting-flights-badges {
+  justify-content: center;
 }
 
 .presearch-departure-headline {
-  font-size: clamp(1.45rem, 2.6vw, 2.05rem);
+  font-size: clamp(1.38rem, 2.4vw, 1.95rem);
 }
 
 .presearch-departure-sub {
-  max-width: 54ch;
-  font-size: 0.96rem;
+  max-width: 52ch;
+  font-size: 0.94rem;
 }
 
 .presearch-cta-row {
   width: 100%;
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
   margin-block-start: 4px;
 }
@@ -1554,8 +1564,8 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   width: 100%;
   flex: 0 0 auto;
   min-height: 48px;
-  padding-block: 12px;
-  padding-inline: 22px;
+  padding-block: 11px;
+  padding-inline: 24px;
   font-size: 1rem;
   font-weight: 800;
   box-shadow: 0 8px 24px rgba(11, 31, 58, 0.45);
@@ -1565,16 +1575,17 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   width: 100%;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   margin-block-start: 4px;
-  padding-block-start: 12px;
-  border-block-start: 1px solid rgba(255, 255, 255, 0.16);
+  padding-block-start: 10px;
+  border-block-start: 1px solid rgba(255, 255, 255, 0.2);
 }
 
 .presearch-presets-kicker {
   font-size: 0.82rem;
   font-weight: 700;
-  color: #CBD5E1;
+  color: #E2E8F0;
   letter-spacing: 0.01em;
 }
 
@@ -1594,11 +1605,11 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   gap: 2px;
   width: 100%;
   min-height: 48px;
-  padding-block: 10px;
+  padding-block: 9px;
   padding-inline: 14px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(7, 21, 41, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(7, 21, 41, 0.68);
   backdrop-filter: blur(10px);
   color: #FFFFFF;
   text-align: start;
@@ -8069,18 +8080,18 @@ body.is-keyboard-open .profile-sheet-footer {
     --mobile-dock-h: 0px;
   }
 
-  .presearch-departure-showcase {
-    min-height: clamp(440px, 60vh, 560px);
+  .awaiting-flights-showcase.presearch-departure-showcase {
+    min-height: clamp(340px, 46vh, 420px);
   }
 
   .presearch-departure-scrim {
-    padding-block: 28px 26px;
+    padding-block: 26px;
     padding-inline: 28px;
   }
 
   .btn-primary.btn-presearch-primary {
     width: auto;
-    min-width: 230px;
+    min-width: 240px;
     min-height: 48px;
   }
 
