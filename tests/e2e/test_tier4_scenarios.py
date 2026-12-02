@@ -2411,6 +2411,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   applyBtnTextAfterLogin: (document.getElementById('btn-apply-profile-sheet') || {}).textContent || '',
                   hasZeroAlertAfterLogin: Boolean(document.getElementById('zero-points-search-alert')),
                   firstCardText: (document.querySelector('.proposal-card') || {}).textContent || '',
+                  firstCardBonusDirections: document.querySelector('.proposal-card')?.getAttribute('data-bonus-directions') || '',
+                  firstCardSeatChips: Array.from(document.querySelectorAll('.proposal-card')[0]?.querySelectorAll('.boarding-route-bar .route-endpoint .route-seat-chip') || []).map((chip) => {
+                    const dateEl = chip.closest('.route-endpoint').querySelector('.route-date');
+                    const cr = chip.getBoundingClientRect();
+                    const dr = dateEl ? dateEl.getBoundingClientRect() : null;
+                    return {
+                      direction: chip.getAttribute('data-direction'),
+                      inReturnEndpoint: chip.closest('.route-endpoint').classList.contains('route-endpoint-end'),
+                      text: chip.textContent.replace(/\\s+/g, ' ').trim(),
+                      visible: cr.width > 0 && cr.height > 0,
+                      besideDate: Boolean(dr && Math.abs((dr.top + dr.bottom) / 2 - (cr.top + cr.bottom) / 2) <= 5 && Math.max(cr.left - dr.right, dr.left - cr.right) <= 14)
+                    };
+                  }),
+                  firstCardLegacyBonusNodes: document.querySelectorAll('.proposal-card')[0]?.querySelectorAll('.bonus-lanes, .bonus-lane, .bonus-summary-badge, .bonus-direction-statement').length ?? -1,
                   firstCardRating10: document.querySelector('.proposal-card .stub-ctos-badge')?.getAttribute('data-rating-10') || '',
                   firstCardRatingWord: (document.querySelector('.proposal-card .stub-ctos-word')?.textContent || '').trim(),
                   feedback: document.getElementById('auth-save-feedback').textContent,
@@ -2427,11 +2441,31 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertFalse(post_login_state["hasZeroAlertAfterLogin"])
             for removed_card_tok in ("~$", "הערכת מחיר במזומן", "חיסכון משוער", "¢", "נקודות מתמיד"):
                 self.assertNotIn(removed_card_tok, post_login_state["firstCardText"])
-            self.assertTrue(
-                "בונוס הלוך וחזור" in post_login_state["firstCardText"]
-                or "בונוס בכיוון ההלוך בלבד" in post_login_state["firstCardText"]
-                or "בונוס בכיוון החזור בלבד" in post_login_state["firstCardText"]
+            # The bonus label left the card: the directions that have bonus are marked by a seat chip beside
+            # the date of that direction, and by nothing else.
+            chip_dirs_by_coverage = {
+                "both": ["outbound", "inbound"],
+                "outbound": ["outbound"],
+                "inbound": ["inbound"],
+            }
+            self.assertIn(post_login_state["firstCardBonusDirections"], chip_dirs_by_coverage)
+            first_card_chips = post_login_state["firstCardSeatChips"]
+            self.assertEqual(
+                [chip["direction"] for chip in first_card_chips],
+                chip_dirs_by_coverage[post_login_state["firstCardBonusDirections"]],
             )
+            for chip in first_card_chips:
+                self.assertRegex(chip["text"], r"^(?:2\+|[1-9]) בונוס$")
+                self.assertEqual(chip["inReturnEndpoint"], chip["direction"] == "inbound")
+                self.assertTrue(chip["visible"])
+                self.assertTrue(chip["besideDate"])
+            self.assertEqual(post_login_state["firstCardLegacyBonusNodes"], 0)
+            for removed_bonus_label in (
+                "בונוס הלוך וחזור",
+                "בונוס בכיוון ההלוך בלבד",
+                "בונוס בכיוון החזור בלבד",
+            ):
+                self.assertNotIn(removed_bonus_label, post_login_state["firstCardText"])
             self.assertNotIn("כדאיות בונוס", post_login_state["firstCardText"])
             self.assertIn("התאמה לחופשת בי״ס", post_login_state["firstCardText"])
             self.assertTrue(
@@ -3994,6 +4028,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     return json.loads(b"".join(fragments).decode("utf-8"))
 
         msg_counter = 0
+        # Every successful `POST /api/v1/vacations/search` body that the page received, in order: the cards on
+        # screen are rendered from the last one, so card figures can be compared with the API's own fields.
+        search_api_payloads: list[dict[str, Any]] = []
 
         def _handle_binding_event(ev_msg: dict[str, Any]) -> None:
             if (
@@ -4010,6 +4047,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     json_body=j_body,
                     headers=req_info.get("headers") or {},
                 )
+                if parsed_u.path == "/api/v1/vacations/search" and int(resp_obj.status_code) == 200:
+                    search_api_payloads.append(json.loads(resp_obj.text))
                 nonlocal msg_counter
                 msg_counter += 1
                 expr = (
@@ -4040,6 +4079,21 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             if "exceptionDetails" in inner:
                 raise AssertionError(f"CDP JS exception: {inner['exceptionDetails']}")
             return inner.get("result", {}).get("value")
+
+        def _api_itineraries_for_card(card: dict[str, Any]) -> list[dict[str, Any]]:
+            """Itineraries of the last search response with the strategy and bonus coverage of a rendered card."""
+            coverage_by_attr = {
+                "both": "BOTH_DIRECTIONS",
+                "outbound": "OUTBOUND_ONLY",
+                "inbound": "INBOUND_ONLY",
+            }
+            self.assertTrue(search_api_payloads, "the page never received a search response")
+            return [
+                prop["itinerary"]
+                for prop in search_api_payloads[-1]["proposals"]
+                if prop["itinerary"].get("fulfillment_strategy") == card["strategy"]
+                and prop["itinerary"].get("bonus_direction_coverage") == coverage_by_attr[card["bonusDirections"]]
+            ]
 
         _cdp_call("Page.enable")
         _cdp_call("Runtime.enable")
@@ -4106,23 +4160,32 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             legacyDomCount: document.querySelectorAll('.two-plus-verify-banner, .proposal-pass-footer, .stub-estimate-note, .stub-fare-saved').length,
             hasShowcase: Boolean(document.querySelector('.awaiting-flights-showcase')),
             cards: cards.map((c) => {
-              const stmtEl = c.querySelector('.bonus-direction-statement');
               const kpiBonus = c.querySelector('.kpi-cell[data-kpi="bonus-value"]');
               const ctosEl = c.querySelector('.stub-ctos-badge');
               const minPtsEl = c.querySelector('.min-points-ticket');
               const stratTagEl = c.querySelector('.bonus-strategy-tag');
               const twoPlusEl = c.querySelector('.two-plus-note');
               const bookEl = c.querySelector('a[data-elal-book-link="true"]');
-              const lanes = Array.from(c.querySelectorAll('.bonus-lane')).map((l) => {
-                const seatsEl = l.querySelector('.bonus-lane-seats');
-                const fullSeatsEl = seatsEl ? (seatsEl.querySelector('.bonus-lane-text-full') || seatsEl) : null;
+              // One entry per direction, read from the route endpoint of that direction: the seat chip beside
+              // its date (present only when the direction has bonus) and the plain-flight line (when it has none).
+              const directions = Array.from(c.querySelectorAll('.boarding-route-bar .route-endpoint')).map((ep) => {
+                const dateEl = ep.querySelector('.route-date');
+                const chipEls = Array.from(ep.querySelectorAll('.route-seat-chip'));
+                const chipEl = chipEls[0] || null;
+                const plainEl = ep.querySelector('.route-flight-plain');
+                const dr = dateEl ? dateEl.getBoundingClientRect() : null;
+                const cr = chipEl ? chipEl.getBoundingClientRect() : null;
                 return {
-                  direction: l.getAttribute('data-direction'),
-                  hasBonus: l.getAttribute('data-has-bonus'),
-                  visible: l.getBoundingClientRect().height > 0 && l.getBoundingClientRect().width > 0,
-                  seatsAttr: seatsEl ? seatsEl.getAttribute('data-seats') : null,
-                  twoPlusAttr: seatsEl ? seatsEl.getAttribute('data-two-plus') : null,
-                  seatsText: fullSeatsEl ? fullSeatsEl.textContent.replace(/\\s+/g, ' ').trim() : ''
+                  direction: ep.classList.contains('route-endpoint-end') ? 'inbound' : 'outbound',
+                  chipCount: chipEls.length,
+                  chipDirection: chipEl ? chipEl.getAttribute('data-direction') : null,
+                  visible: Boolean(cr && cr.height > 0 && cr.width > 0),
+                  besideDate: Boolean(dr && cr && Math.abs((dr.top + dr.bottom) / 2 - (cr.top + cr.bottom) / 2) <= 5.0 && Math.max(cr.left - dr.right, dr.left - cr.right) <= 14.0),
+                  seatsAttr: chipEl ? chipEl.getAttribute('data-seats') : null,
+                  twoPlusAttr: chipEl ? chipEl.getAttribute('data-two-plus') : null,
+                  seatsText: chipEl ? chipEl.textContent.replace(/\\s+/g, ' ').trim() : '',
+                  plainText: plainEl ? plainEl.textContent.replace(/\\s+/g, ' ').trim() : '',
+                  plainVisible: Boolean(plainEl && plainEl.getBoundingClientRect().height > 0)
                 };
               });
               const drawerEl = c.querySelector('.bf-details-drawer');
@@ -4131,8 +4194,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 drawerText: drawerEl ? drawerEl.textContent.replace(/\\s+/g, ' ').trim() : '',
                 strategy: c.getAttribute('data-strategy'),
                 bonusDirections: c.getAttribute('data-bonus-directions'),
-                stmtVisible: Boolean(stmtEl && stmtEl.getBoundingClientRect().height > 0),
-                stmtText: stmtEl ? stmtEl.textContent.trim() : '',
+                legacyBonusNodes: c.querySelectorAll('.bonus-lanes, .bonus-lane, .bonus-summary-badge, .bonus-direction-statement').length,
                 stratTagText: stratTagEl ? stratTagEl.textContent.trim() : null,
                 twoPlusText: twoPlusEl ? twoPlusEl.textContent.replace(/\\s+/g, ' ').trim() : null,
                 hasKpiBonus: Boolean(kpiBonus && kpiBonus.getBoundingClientRect().height > 0),
@@ -4144,11 +4206,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 minPoints: minPtsEl ? {
                   pointsAttr: minPtsEl.getAttribute('data-min-points'),
                   scopeAttr: minPtsEl.getAttribute('data-scope'),
+                  sourceAttr: minPtsEl.getAttribute('data-points-source'),
                   labelText: (minPtsEl.querySelector('.stub-fare-label') || {}).textContent || '',
                   valText: (minPtsEl.querySelector('.stub-fare-val') || {}).textContent || ''
                 } : null,
                 bookTitle: bookEl ? (bookEl.getAttribute('title') || '') : '',
-                lanes
+                directions
               };
             })
           };
@@ -4182,9 +4245,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
 
-        for expected_dir, expected_stmt, expected_min_30k, expected_seats_lbl in (
-            ("rtl", "בונוס הלוך וחזור", "החל מ-30,000", "2+ מושבי בונוס"),
-            ("ltr", "Bonus both ways", "from 30,000", "2+ bonus seats"),
+        for expected_dir, removed_stmt, expected_from_prefix, expected_seats_lbl in (
+            ("rtl", "בונוס הלוך וחזור", "החל מ-", "2+ בונוס"),
+            ("ltr", "Bonus both ways", "from ", "2+ bonus"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4212,8 +4275,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertNotIn(bad_tok, card["text"])
                     self.assertNotIn(bad_tok, card["bookTitle"])
                 self.assertEqual(card["bonusDirections"], "both")
-                self.assertTrue(card["stmtVisible"])
-                self.assertEqual(card["stmtText"], expected_stmt)
+                # The direction statement and the per-direction lanes left the card.
+                self.assertEqual(card["legacyBonusNodes"], 0)
+                self.assertNotIn(removed_stmt, card["text"])
                 self.assertFalse(card["hasKpiBonus"])
                 self.assertTrue(card["hasCtosBadge"])
                 self.assertTrue(card["ctosRating10"] and 1.0 <= float(card["ctosRating10"]) <= 10.0)
@@ -4224,33 +4288,48 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     if expected_dir == "rtl"
                     else ("Excellent", "Very Good", "Good", "Basic"),
                 )
-                self.assertEqual(len(card["lanes"]), 2)
-                for expected_lane_dir in ("outbound", "inbound"):
-                    lane = next(l for l in card["lanes"] if l["direction"] == expected_lane_dir)
-                    self.assertTrue(lane["visible"])
-                    self.assertEqual(lane["hasBonus"], "true")
-                    self.assertEqual(lane["twoPlusAttr"], "true")
-                    self.assertGreaterEqual(int(lane["seatsAttr"]), 2)
-                    self.assertEqual(lane["seatsText"], expected_seats_lbl)
+                # Each direction with bonus carries a seat chip beside its date, in that direction's endpoint.
+                self.assertEqual([d["direction"] for d in card["directions"]], ["outbound", "inbound"])
+                for seat_dir in card["directions"]:
+                    self.assertEqual(seat_dir["chipCount"], 1)
+                    self.assertEqual(seat_dir["chipDirection"], seat_dir["direction"])
+                    self.assertTrue(seat_dir["visible"])
+                    self.assertTrue(seat_dir["besideDate"])
+                    self.assertEqual(seat_dir["twoPlusAttr"], "true")
+                    self.assertGreaterEqual(int(seat_dir["seatsAttr"]), 2)
+                    self.assertEqual(seat_dir["seatsText"], expected_seats_lbl)
+                    self.assertEqual(seat_dir["plainText"], "")
                 # R2: repeated per-card .two-plus-note removed; 2+ explanation lives in unified top info bar
                 self.assertIsNone(card["twoPlusText"])
 
-            # R2: 4-pax FULL_BONUS_SAME_CABIN appears at balance 30,000 with 1-ticket minimum `החל מ-30,000` / `from 30,000`
+            # R2/R3: the 4-pax FULL_BONUS_SAME_CABIN card appears at balance 30,000 and shows the points for ONE
+            # bonus ticket in ONE direction: the API's `min_points_one_way`, not its combined round-trip 30,000.
             full_card = by_strat["FULL_BONUS_SAME_CABIN"]
             self.assertIsNone(full_card["stratTagText"])
+            full_api = _api_itineraries_for_card(full_card)
+            self.assertEqual(len(full_api), 1)
+            self.assertEqual(full_api[0]["min_points_per_bonus_ticket"], 30000)
+            self.assertEqual(full_api[0]["min_points_basis"], "ROUND_TRIP")
+            one_way_pts = full_api[0]["min_points_one_way"]
+            self.assertIsInstance(one_way_pts, int)
+            self.assertGreater(one_way_pts, 0)
+            self.assertLess(one_way_pts, 30000)
             self.assertEqual(
                 full_card["minPoints"],
                 {
-                    "pointsAttr": "30000",
-                    "scopeAttr": "round_trip",
+                    "pointsAttr": str(one_way_pts),
+                    "scopeAttr": "one_way",
+                    "sourceAttr": "api",
                     "labelText": (
-                        "נקודות לכרטיס בונוס אחד (הלוך ושוב)"
+                        "נקודות לכרטיס בונוס אחד (כיוון אחד)"
                         if expected_dir == "rtl"
-                        else "Points for one bonus ticket (round trip)"
+                        else "Points for one bonus ticket (one way)"
                     ),
-                    "valText": expected_min_30k,
+                    "valText": f"{expected_from_prefix}{one_way_pts:,}",
                 },
             )
+            for round_trip_tok in ("הלוך ושוב", "round trip", "30,000"):
+                self.assertNotIn(round_trip_tok, full_card["text"])
 
         # Verify below-minimum (29,999 < 30,000) promotes CASH_AND_POINTS with no points row
         _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
@@ -4299,9 +4378,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
 
-        for expected_dir, expected_stmt, expected_no_bonus, expected_comm_flight, expected_ow_prefix in (
-            ("rtl", "בונוס בכיוון ההלוך בלבד", "טיסה רגילה (ללא בונוס)", "טיסה רגילה של אל על (ללא בונוס)", "החל מ-"),
-            ("ltr", "Bonus outbound only", "Regular flight (no bonus)", "Regular EL AL flight (no bonus)", "from "),
+        for expected_dir, removed_stmt, expected_no_bonus, expected_comm_flight, expected_ow_prefix, seat_unit in (
+            ("rtl", "בונוס בכיוון ההלוך בלבד", "טיסה רגילה", "טיסה רגילה של אל על (ללא בונוס)", "החל מ-", "בונוס"),
+            ("ltr", "Bonus outbound only", "Regular flight", "Regular EL AL flight (no bonus)", "from ", "bonus"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4316,21 +4395,58 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertIsNotNone(ow_card["minPoints"])
             self.assertEqual(ow_card["minPoints"]["scopeAttr"], "one_way")
             self.assertTrue(ow_card["minPoints"]["valText"].startswith(expected_ow_prefix))
+            # One direction with bonus: the number shown is that direction's own figure from the API.
+            ow_api = _api_itineraries_for_card(ow_card)
+            self.assertGreaterEqual(len(ow_api), 1)
+            ow_figures = {
+                (it["min_points_per_bonus_ticket"], it["min_points_basis"], it["min_points_one_way"]) for it in ow_api
+            }
+            self.assertEqual(len(ow_figures), 1)
+            ow_pts, ow_basis, ow_one_way = next(iter(ow_figures))
+            self.assertEqual(ow_basis, "ONE_WAY")
+            self.assertEqual(ow_one_way, ow_pts)
+            self.assertEqual(
+                ow_card["minPoints"],
+                {
+                    "pointsAttr": str(ow_pts),
+                    "scopeAttr": "one_way",
+                    "sourceAttr": "basis",
+                    "labelText": (
+                        "נקודות לכרטיס בונוס אחד (כיוון אחד)"
+                        if expected_dir == "rtl"
+                        else "Points for one bonus ticket (one way)"
+                    ),
+                    "valText": f"{expected_ow_prefix}{ow_pts:,}",
+                },
+            )
             for card in ath_snap["cards"]:
                 for bad_tok in forbidden_ui_tokens:
                     self.assertNotIn(bad_tok, card["text"])
                 self.assertEqual(card["bonusDirections"], "outbound")
-                self.assertTrue(card["stmtVisible"])
-                self.assertEqual(card["stmtText"], expected_stmt)
-                out_lane = next(l for l in card["lanes"] if l["direction"] == "outbound")
-                in_lane = next(l for l in card["lanes"] if l["direction"] == "inbound")
-                self.assertEqual(out_lane["hasBonus"], "true")
+                self.assertEqual(card["legacyBonusNodes"], 0)
+                self.assertNotIn(removed_stmt, card["text"])
+                out_dir = next(d for d in card["directions"] if d["direction"] == "outbound")
+                in_dir = next(d for d in card["directions"] if d["direction"] == "inbound")
+                # Outbound has bonus: one chip beside the outbound date, its text follows its seat attributes.
+                self.assertEqual(out_dir["chipCount"], 1)
+                self.assertEqual(out_dir["chipDirection"], "outbound")
+                self.assertTrue(out_dir["visible"])
+                self.assertTrue(out_dir["besideDate"])
+                self.assertGreaterEqual(int(out_dir["seatsAttr"]), 1)
+                self.assertEqual(
+                    out_dir["seatsText"],
+                    f"{'2+' if out_dir['twoPlusAttr'] == 'true' else out_dir['seatsAttr']} {seat_unit}",
+                )
+                self.assertEqual(out_dir["plainText"], "")
                 self.assertIn("LY541", card["drawerText"])
                 self.assertNotIn("LY_CASH", card["drawerText"])
-                self.assertEqual(in_lane["hasBonus"], "false")
-                self.assertEqual(in_lane["seatsAttr"], "0")
-                self.assertEqual(in_lane["twoPlusAttr"], "false")
-                self.assertEqual(in_lane["seatsText"], expected_no_bonus)
+                # Return has no bonus: no chip there, and the wide card says "Regular flight" under that date.
+                self.assertEqual(in_dir["chipCount"], 0)
+                self.assertIsNone(in_dir["seatsAttr"])
+                self.assertIsNone(in_dir["twoPlusAttr"])
+                self.assertEqual(in_dir["seatsText"], "")
+                self.assertEqual(in_dir["plainText"], expected_no_bonus)
+                self.assertTrue(in_dir["plainVisible"])
                 self.assertIn(expected_comm_flight, card["drawerText"])
 
         _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
@@ -4435,9 +4551,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               }
             })()"""
         )
-        for expected_dir, expected_stmt, expected_one_seat in (
-            ("rtl", "בונוס בכיוון החזור בלבד", "מושב בונוס 1"),
-            ("ltr", "Bonus return only", "1 bonus seat"),
+        for expected_dir, removed_stmt, expected_one_seat, expected_plain in (
+            ("rtl", "בונוס בכיוון החזור בלבד", "1 בונוס", "טיסה רגילה"),
+            ("ltr", "Bonus return only", "1 bonus", "Regular flight"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4446,14 +4562,21 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertGreaterEqual(len(mad_snap["cards"]), 1)
             for card in mad_snap["cards"]:
                 self.assertEqual(card["bonusDirections"], "inbound")
-                self.assertEqual(card["stmtText"], expected_stmt)
-                out_lane = next(l for l in card["lanes"] if l["direction"] == "outbound")
-                in_lane = next(l for l in card["lanes"] if l["direction"] == "inbound")
-                self.assertEqual(out_lane["hasBonus"], "false")
-                self.assertEqual(in_lane["hasBonus"], "true")
-                self.assertEqual(in_lane["seatsAttr"], "1")
-                self.assertEqual(in_lane["twoPlusAttr"], "false")
-                self.assertEqual(in_lane["seatsText"], expected_one_seat)
+                self.assertEqual(card["legacyBonusNodes"], 0)
+                self.assertNotIn(removed_stmt, card["text"])
+                out_dir = next(d for d in card["directions"] if d["direction"] == "outbound")
+                in_dir = next(d for d in card["directions"] if d["direction"] == "inbound")
+                self.assertEqual(out_dir["chipCount"], 0)
+                self.assertEqual(out_dir["plainText"], expected_plain)
+                self.assertTrue(out_dir["plainVisible"])
+                self.assertEqual(in_dir["chipCount"], 1)
+                self.assertEqual(in_dir["chipDirection"], "inbound")
+                self.assertTrue(in_dir["visible"])
+                self.assertTrue(in_dir["besideDate"])
+                self.assertEqual(in_dir["seatsAttr"], "1")
+                self.assertEqual(in_dir["twoPlusAttr"], "false")
+                self.assertEqual(in_dir["seatsText"], expected_one_seat)
+                self.assertEqual(in_dir["plainText"], "")
 
     def test_scenario_25_run12_compact_stub_weather_consistent_badges_and_kpi_hover_e2e(
         self,
@@ -4911,8 +5034,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         for locale_spec in (
             {
                 "dir": "rtl",
-                "oj_tag": "מסלול משולב (הלוך ל-לרנקה, חזור מ-פאפוס)",
-                "both_stmt": "בונוס הלוך וחזור",
+                "oj_removed_label": "בונוס הלוך וחזור · מסלול משולב",
+                "oj_route_end": "לרנקה / פאפוס",
                 "calc_kicker": "איך חושב:",
                 "meaning_kicker": "משמעות:",
                 "weather_forecast_kicker": "תחזית עונתית:",
@@ -4926,8 +5049,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             },
             {
                 "dir": "ltr",
-                "oj_tag": "Open-jaw bonus (out to Larnaca, back from Paphos)",
-                "both_stmt": "Bonus both ways",
+                "oj_removed_label": "Bonus both ways · open-jaw route",
+                "oj_route_end": "Larnaca / Paphos",
                 "calc_kicker": "How calculated:",
                 "meaning_kicker": "Meaning:",
                 "weather_forecast_kicker": "Seasonal forecast:",
@@ -4956,14 +5079,19 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     legacyMissedCellCount: document.querySelectorAll('.kpi-cell[data-kpi="school-missed"]').length,
                     legacyBonusCellCount: document.querySelectorAll('.kpi-cell[data-kpi="bonus-value"]').length,
                     mainKpiCount: document.querySelectorAll('.proposal-pass-main .kpi-cell').length,
+                    stripKpiCount: document.querySelectorAll('.proposal-pass-main > .pass-facts-strip > .kpi-cell').length,
+                    stubKpiCount: document.querySelectorAll('.proposal-pass-stub .kpi-cell').length,
                     cards: cards.map((c) => {
                       const mainEl = c.querySelector('.proposal-pass-main');
                       const stubEl = c.querySelector('.proposal-pass-stub');
-                      const minPtsInMain = mainEl ? mainEl.querySelector('.min-points-ticket') : null;
+                      const routeEl = c.querySelector('.boarding-route-bar');
+                      const stripEl = mainEl ? mainEl.querySelector(':scope > .pass-facts-strip') : null;
+                      const minPtsInStrip = stripEl ? stripEl.querySelector(':scope > .min-points-ticket') : null;
                       const paxInStub = stubEl ? stubEl.querySelector('.stub-pax-summary') : null;
                       const wEl = stubEl ? stubEl.querySelector('.stub-weather-card[data-weather-compact="true"]') : null;
-                      const workEl = stubEl ? stubEl.querySelector('.kpi-cell[data-kpi="workdays-cost"]') : null;
-                      const fitEl = stubEl ? stubEl.querySelector('.kpi-cell[data-kpi="school-fit"]') : null;
+                      const workEl = stripEl ? stripEl.querySelector(':scope > .kpi-cell[data-kpi="workdays-cost"]') : null;
+                      const fitEl = stripEl ? stripEl.querySelector(':scope > .kpi-cell[data-kpi="school-fit"]') : null;
+                      const stripFieldTops = stripEl ? Array.from(stripEl.children).map((el) => el.getBoundingClientRect().top) : [];
                       const parenEl = fitEl ? fitEl.querySelector('.kpi-missed-paren') : null;
                       const seaEl = wEl ? wEl.querySelector('[data-weather-sea]') : null;
                       const mainRect = mainEl.getBoundingClientRect();
@@ -4971,13 +5099,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const wRect = wEl ? wEl.getBoundingClientRect() : null;
                       const fromEndEl = c.querySelector('.boarding-route-bar .route-endpoint:not(.route-endpoint-end)');
                       const toEndEl = c.querySelector('.boarding-route-bar .route-endpoint-end');
-                      const outLaneEl = c.querySelector('.bonus-lane[data-direction="outbound"]');
-                      const inLaneEl = c.querySelector('.bonus-lane[data-direction="inbound"]');
+                      const outChipEl = c.querySelector('.route-seat-chip[data-direction="outbound"]');
+                      const inChipEl = c.querySelector('.route-seat-chip[data-direction="inbound"]');
                       const fromRect = fromEndEl.getBoundingClientRect();
                       const toRect = toEndEl.getBoundingClientRect();
-                      const outLaneRect = outLaneEl.getBoundingClientRect();
-                      const inLaneRect = inLaneEl.getBoundingClientRect();
-                      const stmtEl = c.querySelector('.bonus-direction-statement');
+                      const outChipRect = outChipEl ? outChipEl.getBoundingClientRect() : null;
+                      const inChipRect = inChipEl ? inChipEl.getBoundingClientRect() : null;
                       const stratEl = c.querySelector('.bonus-strategy-tag');
                       return {
                         text: c.textContent || '',
@@ -4987,8 +5114,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         routeText: (c.querySelector('.boarding-route-bar') || {}).textContent || '',
                         strategy: c.getAttribute('data-strategy'),
                         bonusDirections: c.getAttribute('data-bonus-directions'),
-                        stmtText: stmtEl ? stmtEl.textContent.trim() : '',
+                        legacyBonusNodes: c.querySelectorAll('.bonus-lanes, .bonus-lane, .bonus-summary-badge, .bonus-direction-statement').length,
+                        chipCount: c.querySelectorAll('.route-seat-chip').length,
+                        outChipInFromEndpoint: Boolean(outChipEl && fromEndEl.contains(outChipEl)),
+                        inChipInToEndpoint: Boolean(inChipEl && toEndEl.contains(inChipEl)),
                         stratText: stratEl ? stratEl.textContent.trim() : null,
+                        routeEndText: (c.querySelector('.route-endpoint-end .route-city')?.textContent || '').trim(),
                         mainLeft: mainRect.left,
                         mainRight: mainRect.right,
                         stubLeft: stubRect.left,
@@ -4997,11 +5128,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         fromRight: fromRect.right,
                         toLeft: toRect.left,
                         toRight: toRect.right,
-                        outLaneLeft: outLaneRect.left,
-                        outLaneRight: outLaneRect.right,
-                        inLaneLeft: inLaneRect.left,
-                        inLaneRight: inLaneRect.right,
-                        hasWeatherAndPairedVacationBelowInStub: Boolean(!paxInStub && !stubEl.querySelector('.min-points-ticket') && (c.getAttribute('data-strategy') === 'CASH_AND_POINTS' || minPtsInMain) && wEl && workEl && fitEl && wEl.getBoundingClientRect().bottom <= workEl.getBoundingClientRect().top + 2.0 && Math.abs(fitEl.getBoundingClientRect().top - workEl.getBoundingClientRect().bottom) <= 6.0),
+                        outChipLeft: outChipRect ? outChipRect.left : null,
+                        outChipRight: outChipRect ? outChipRect.right : null,
+                        inChipLeft: inChipRect ? inChipRect.left : null,
+                        inChipRight: inChipRect ? inChipRect.right : null,
+                        // 900px and up: the stub keeps rating + weather + booking and holds no fact and no points
+                        // figure; workdays, school break and (when there is one) the points figure sit side by side
+                        // in ONE row of the strip, and that strip lies below the route row.
+                        hasStubWeatherAndFactsStripBelowRoute: Boolean(!paxInStub && !stubEl.querySelector('.min-points-ticket') && !stubEl.querySelector('.kpi-cell') && stubEl.querySelector('.stub-ctos-badge') && stubEl.querySelector('a.btn-elal-book[data-elal-book-link]') && (c.getAttribute('data-strategy') === 'CASH_AND_POINTS' || minPtsInStrip) && wEl && stripEl && workEl && fitEl && stripEl.getBoundingClientRect().top >= routeEl.getBoundingClientRect().bottom - 0.5 && stripFieldTops.length >= 2 && (Math.max(...stripFieldTops) - Math.min(...stripFieldTops)) <= 2.0 && (fitEl.getBoundingClientRect().right <= workEl.getBoundingClientRect().left + 1.0 || fitEl.getBoundingClientRect().left >= workEl.getBoundingClientRect().right - 1.0)),
                         parenText: parenEl ? parenEl.textContent.trim() : '',
                         weatherVisible: Boolean(wRect && wRect.width > 0 && wRect.height > 0),
                         weatherText: wEl ? wEl.textContent.replace(/\\s+/g, ' ').trim() : '',
@@ -5017,7 +5151,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(snap["oldWeatherCount"], 0)
             self.assertEqual(snap["legacyMissedCellCount"], 0)
             self.assertEqual(snap["legacyBonusCellCount"], 0)
-            self.assertEqual(snap["mainKpiCount"], 0)
+            # From 900px every fact cell lives in the strip of the pass body (workdays + school break per family
+            # card) and none on the stub.
+            self.assertEqual(snap["stubKpiCount"], 0)
+            self.assertEqual(snap["mainKpiCount"], 2 * len(snap["cards"]))
+            self.assertEqual(snap["stripKpiCount"], snap["mainKpiCount"])
             self.assertGreaterEqual(len(snap["cards"]), 2)
 
             oj_found = False
@@ -5037,7 +5175,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         stmt_a in card["text"] and tag_b in card["text"],
                         f"Contradictory bonus badges on card: {card}",
                     )
-                self.assertTrue(card["hasWeatherAndPairedVacationBelowInStub"])
+                self.assertTrue(card["hasStubWeatherAndFactsStripBelowRoute"])
+                # Seat chips agree with the card's coverage: one per direction that has bonus, each inside the
+                # route endpoint of its own direction; no lane row and no bonus label remain.
+                self.assertEqual(card["legacyBonusNodes"], 0)
+                self.assertIn(card["bonusDirections"], ("both", "outbound", "inbound"))
+                self.assertEqual(card["chipCount"], 2 if card["bonusDirections"] == "both" else 1)
+                self.assertEqual(card["outChipInFromEndpoint"], card["bonusDirections"] in ("both", "outbound"))
+                self.assertEqual(card["inChipInToEndpoint"], card["bonusDirections"] in ("both", "inbound"))
                 self.assertTrue(bool(card["parenText"]))
                 self.assertIn(locale_spec["paren_tok"], card["parenText"])
                 self.assertTrue(card["weatherVisible"])
@@ -5046,19 +5191,26 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 if locale_spec["dir"] == "rtl":
                     # Side stub (with compact weather) sits visually on the LEFT in Hebrew RTL
                     self.assertLessEqual(card["stubRight"], card["mainLeft"] + 2.0)
-                    # Route bar & bonus lanes match RTL coupon order: TLV/outbound on the RIGHT, dest/inbound on the LEFT
+                    # Route bar & seat chips match RTL coupon order: TLV/outbound on the RIGHT, dest/inbound on the LEFT
                     self.assertGreater(card["fromLeft"], card["toRight"])
-                    self.assertGreater(card["outLaneLeft"], card["inLaneRight"] - 1.0)
+                    if card["bonusDirections"] == "both":
+                        self.assertGreater(card["outChipLeft"], card["inChipRight"] - 1.0)
                 else:
                     self.assertGreaterEqual(card["stubLeft"], card["mainRight"] - 2.0)
                     # In English LTR: TLV/outbound on the LEFT, dest/inbound on the RIGHT
                     self.assertLess(card["fromRight"], card["toLeft"])
-                    self.assertLess(card["outLaneRight"], card["inLaneLeft"] + 1.0)
+                    if card["bonusDirections"] == "both":
+                        self.assertLess(card["outChipRight"], card["inChipLeft"] + 1.0)
 
                 if card["destIata"] == "LCA" and card["returnOriginIata"] == "PFO":
                     oj_found = True
-                    self.assertEqual(card["stmtText"], locale_spec["both_stmt"])
-                    self.assertEqual(card["stratText"], locale_spec["oj_tag"])
+                    # Bonus both ways = a seat chip at each date, mirrored with the reading direction. The bonus
+                    # label with its Open-Jaw suffix is gone; the two cities are named in the route bar.
+                    self.assertEqual(card["bonusDirections"], "both")
+                    self.assertEqual(card["chipCount"], 2)
+                    self.assertNotIn(locale_spec["oj_removed_label"], card["text"])
+                    self.assertIsNone(card["stratText"])
+                    self.assertEqual(card["routeEndText"], locale_spec["oj_route_end"])
                     self.assertTrue(card["hasSea"])
                 if card["destIata"] == "VIE":
                     vie_found = True
@@ -5205,19 +5357,42 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Emulation.setDeviceMetricsOverride",
             {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True},
         )
+        # Below 900px the cards re-render in the drawer layout: no facts strip, facts back on the stub.
+        for _ in range(80):
+            if _cdp_eval(
+                "new Promise((r) => setTimeout(() => r(document.querySelectorAll('.proposal-card.has-facts-strip, .proposal-card .pass-facts-strip').length === 0), 30))"
+            ):
+                break
+        self.assertEqual(
+            _cdp_eval("document.querySelectorAll('.proposal-card.has-facts-strip, .proposal-card .pass-facts-strip').length"),
+            0,
+        )
         for mob_dir in ("rtl", "ltr"):
             if mob_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
             _cdp_eval("document.querySelector('.proposal-card').scrollIntoView({ behavior: 'instant', block: 'center' }); true;")
             flight_stack = _cdp_eval(
                 """(() => {
-                  const c = document.querySelector('.proposal-card');
-                  const outL = c.querySelector('.bonus-lane[data-direction="outbound"]');
-                  const inL = c.querySelector('.bonus-lane[data-direction="inbound"]');
-                  const outR = outL.getBoundingClientRect();
-                  const inR = inL.getBoundingClientRect();
-                  const compactEl = outL.querySelector('.bonus-lane-text-compact');
-                  const compactVis = Boolean(compactEl && getComputedStyle(compactEl).display !== 'none');
+                  // The both-direction Open-Jaw card: its two seat chips must share the route row on a phone.
+                  const c = Array.from(document.querySelectorAll('.proposal-card')).find((el) => el.getAttribute('data-bonus-directions') === 'both');
+                  const chips = Array.from(c.querySelectorAll('.route-seat-chip')).map((chip) => {
+                    const ep = chip.closest('.route-endpoint');
+                    const cr = chip.getBoundingClientRect();
+                    const dr = ep.querySelector('.route-date').getBoundingClientRect();
+                    const er = ep.getBoundingClientRect();
+                    const onDateLine = Math.abs((dr.top + dr.bottom) / 2 - (cr.top + cr.bottom) / 2) <= 5.0 && Math.max(cr.left - dr.right, dr.left - cr.right) <= 14.0;
+                    const underDate = cr.top - dr.bottom >= -1.0 && cr.top - dr.bottom <= 8.0 && cr.left < dr.right && dr.left < cr.right;
+                    return {
+                      direction: chip.getAttribute('data-direction'),
+                      inOwnEndpoint: ep.classList.contains('route-endpoint-end') === (chip.getAttribute('data-direction') === 'inbound'),
+                      visible: cr.width > 0 && cr.height > 0,
+                      adjacentToDate: onDateLine || underDate,
+                      insideEndpoint: cr.left >= er.left - 1.0 && cr.right <= er.right + 1.0,
+                      top: cr.top,
+                      left: cr.left,
+                      right: cr.right
+                    };
+                  });
                   const toggle = c.querySelector('.bf-details-toggle');
                   const drawer = c.querySelector('.bf-details-drawer');
                   if (toggle && drawer && drawer.hasAttribute('hidden')) toggle.click();
@@ -5226,15 +5401,28 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   const overflowOpen = document.documentElement.scrollWidth > document.documentElement.clientWidth;
                   if (toggle && drawer && !drawer.hasAttribute('hidden')) toggle.click();
                   return {
-                    sameRow: Math.abs(outR.top - inR.top) <= 2.0,
-                    compactVis,
+                    chips,
+                    sameRow: chips.length === 2 && Math.abs(chips[0].top - chips[1].top) <= 2.0,
+                    noOverlap: chips.length === 2 && (chips[0].right <= chips[1].left + 1.0 || chips[1].right <= chips[0].left + 1.0),
+                    legacyBonusNodes: c.querySelectorAll('.bonus-lanes, .bonus-lane, .bonus-summary-badge, .bonus-direction-statement').length,
+                    stripCount: c.querySelectorAll('.pass-facts-strip').length,
+                    stubGridKpiCells: c.querySelectorAll('.proposal-pass-stub .stub-kpi-grid > .kpi-cell').length,
                     flightTxt,
                     overflowOpen
                   };
                 })()"""
             )
+            self.assertEqual([chip["direction"] for chip in flight_stack["chips"]], ["outbound", "inbound"])
+            for chip in flight_stack["chips"]:
+                self.assertTrue(chip["inOwnEndpoint"])
+                self.assertTrue(chip["visible"])
+                self.assertTrue(chip["adjacentToDate"])
+                self.assertTrue(chip["insideEndpoint"])
             self.assertTrue(flight_stack["sameRow"])
-            self.assertTrue(flight_stack["compactVis"])
+            self.assertTrue(flight_stack["noOverlap"])
+            self.assertEqual(flight_stack["legacyBonusNodes"], 0)
+            self.assertEqual(flight_stack["stripCount"], 0)
+            self.assertEqual(flight_stack["stubGridKpiCells"], 2)
             self.assertIn("LY", flight_stack["flightTxt"])
             self.assertFalse(flight_stack["overflowOpen"])
 
@@ -5392,6 +5580,27 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 if dest_opt == "ATH":
                     self.assertNotIn("כיוון אחד בבונוס", c_txt)
                     self.assertNotIn("One way on bonus", c_txt)
+            # The bonus label is gone, so "non-contradictory" is now told by the seat chips: they mark exactly the
+            # directions the card's coverage names (both for the Rome pair, outbound only for the Athens pair).
+            seeded_marks = _cdp_eval(
+                """Array.from(document.querySelectorAll('.proposal-card')).map((c) => ({
+                  coverage: c.getAttribute('data-bonus-directions'),
+                  chipDirs: Array.from(c.querySelectorAll('.boarding-route-bar .route-seat-chip')).map((chip) => chip.getAttribute('data-direction')),
+                  chipsInOwnEndpoint: Array.from(c.querySelectorAll('.boarding-route-bar .route-seat-chip')).every((chip) => chip.closest('.route-endpoint').classList.contains('route-endpoint-end') === (chip.getAttribute('data-direction') === 'inbound')),
+                  legacyBonusNodes: c.querySelectorAll('.bonus-lanes, .bonus-lane, .bonus-summary-badge, .bonus-direction-statement').length
+                }))"""
+            )
+            self.assertEqual(
+                seeded_marks,
+                [
+                    {
+                        "coverage": "both" if dest_opt == "ROM" else "outbound",
+                        "chipDirs": ["outbound", "inbound"] if dest_opt == "ROM" else ["outbound"],
+                        "chipsInOwnEndpoint": True,
+                        "legacyBonusNodes": 0,
+                    }
+                ],
+            )
 
     # ------------------------------------------------------------------------------------------------------
     # Run 13 (M13 unified): Sign-in / Sign-out / Account ONLY in the top-left header (`#app-header`) and
@@ -6068,7 +6277,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const cards = Array.from(document.querySelectorAll('.proposal-card'));
                       const c0 = cards[0];
                       const cr = c0.getBoundingClientRect();
-                      const wCell = c0.querySelector('.stub-kpi-grid > [data-kpi="workdays-cost"]');
+                      // The facts live in exactly one host: the strip under the route from 900px, the stub grid below it.
+                      const stripEl = c0.querySelector('.proposal-pass-main > .pass-facts-strip');
+                      const stubGrid = c0.querySelector('.proposal-pass-stub .stub-kpi-grid');
+                      const factsHost = stripEl || stubGrid;
+                      const routeBottom = c0.querySelector('.boarding-route-bar').getBoundingClientRect().bottom;
+                      const wCell = factsHost.querySelector(':scope > [data-kpi="workdays-cost"]');
                       const tip = wCell ? wCell.querySelector('.kpi-tooltip[role="tooltip"]') : null;
                       c0.scrollIntoView({ behavior: 'instant', block: 'center' });
                       wCell.click();
@@ -6077,14 +6291,25 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const tipTxt = tip.textContent.replace(/\\s+/g, ' ').trim();
                       wCell.click();
                       window.scrollTo(0, 0);
-                      const hdrRow = c0.querySelector('.bonus-direction-header');
+                      // The points figure sits in the strip (900px and up) or in the header row under the route (narrow).
+                      const hdrRow = stripEl || c0.querySelector('.bonus-direction-header');
                       const ptsPill = c0.querySelector('.proposal-pass-main .flight-bonus-points-pill');
                       const ptsIconR = ptsPill ? ptsPill.querySelector('.flight-points-icon').getBoundingClientRect() : null;
                       const ptsLblR = ptsPill ? ptsPill.querySelector('.stub-fare-label').getBoundingClientRect() : null;
                       const ptsValR = ptsPill ? ptsPill.querySelector('.stub-fare-val').getBoundingClientRect() : null;
                       const hdrRowR = hdrRow.getBoundingClientRect();
                       const ptsPillR = ptsPill ? ptsPill.getBoundingClientRect() : null;
+                      const stripTops = stripEl ? Array.from(stripEl.children).map((el) => el.getBoundingClientRect().top) : [];
                       return {
+                        hasStrip: Boolean(stripEl),
+                        hasStubGrid: Boolean(stubGrid),
+                        stubKpiCells: c0.querySelectorAll('.proposal-pass-stub .kpi-cell').length,
+                        stripFieldCount: stripEl ? stripEl.children.length : 0,
+                        stripBelowRoute: Boolean(stripEl && stripEl.getBoundingClientRect().top >= routeBottom - 0.5),
+                        stripOneRow: stripTops.length >= 2 && (Math.max(...stripTops) - Math.min(...stripTops)) <= 2.0,
+                        minPtsInStrip: Boolean(stripEl && stripEl.querySelector(':scope > .min-points-ticket')),
+                        ptsUnderRoute: Boolean(ptsPillR && ptsPillR.top >= routeBottom - 0.5),
+                        stubHasRatingWeatherBooking: Boolean(c0.querySelector('.proposal-pass-stub .stub-ctos-badge') && c0.querySelector('.proposal-pass-stub .stub-weather-card') && c0.querySelector('.proposal-pass-stub a.btn-elal-book[data-elal-book-link]')),
                         dir: docEl.getAttribute('dir'),
                         scrollW: docEl.scrollWidth,
                         clientW: docEl.clientWidth,
@@ -6135,7 +6360,24 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertTrue(snap0["ptsValRtlAligned"])
                 elif is_mob and target_dir == "ltr":
                     self.assertLessEqual(snap0["ptsLeftDelta"], 2.0)
-                self.assertTrue(snap0["workBelowWeather"])
+                self.assertTrue(snap0["ptsUnderRoute"])
+                self.assertTrue(snap0["stubHasRatingWeatherBooking"])
+                if is_mob:
+                    # Phone: no strip; the workdays fact stays on the stub, under the weather card.
+                    self.assertFalse(snap0["hasStrip"])
+                    self.assertTrue(snap0["hasStubGrid"])
+                    self.assertEqual(snap0["stubKpiCells"], 1)
+                    self.assertTrue(snap0["workBelowWeather"])
+                else:
+                    # 1440: the workdays fact and the points figure sit side by side in ONE strip below the
+                    # route row; the stub keeps rating, weather and booking and holds no fact.
+                    self.assertTrue(snap0["hasStrip"])
+                    self.assertFalse(snap0["hasStubGrid"])
+                    self.assertEqual(snap0["stubKpiCells"], 0)
+                    self.assertEqual(snap0["stripFieldCount"], 2)
+                    self.assertTrue(snap0["minPtsInStrip"])
+                    self.assertTrue(snap0["stripBelowRoute"])
+                    self.assertTrue(snap0["stripOneRow"])
                 self.assertTrue(snap0["workValBelowHead"])
                 for forbidden_school in (
                     'בי"ס',
@@ -6218,9 +6460,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const c0 = document.querySelector('.proposal-card');
                       const cr = c0.getBoundingClientRect();
                       const wCard = c0.querySelector('.stub-weather-card');
-                      const pairGrid = c0.querySelector('.stub-kpi-grid[data-paired-vacation="true"]');
-                      const wCell = pairGrid ? pairGrid.querySelector('[data-kpi="workdays-cost"]') : null;
-                      const fitCell = pairGrid ? pairGrid.querySelector('[data-kpi="school-fit"]') : null;
+                      // Paired facts host: the strip under the route from 900px, the stub grid below it.
+                      const stripEl = c0.querySelector('.proposal-pass-main > .pass-facts-strip[data-paired-vacation="true"]');
+                      const stubGrid = c0.querySelector('.proposal-pass-stub .stub-kpi-grid[data-paired-vacation="true"]');
+                      const pairGrid = stripEl || stubGrid;
+                      const routeBottom = c0.querySelector('.boarding-route-bar').getBoundingClientRect().bottom;
+                      const stripTops = stripEl ? Array.from(stripEl.children).map((el) => el.getBoundingClientRect().top) : [];
+                      const wCell = pairGrid ? pairGrid.querySelector(':scope > [data-kpi="workdays-cost"]') : null;
+                      const fitCell = pairGrid ? pairGrid.querySelector(':scope > [data-kpi="school-fit"]') : null;
                       const wCardR = wCard.getBoundingClientRect();
                       const wr = wCell.getBoundingClientRect();
                       const fr = fitCell.getBoundingClientRect();
@@ -6232,7 +6479,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const wTipTxt = wTip.textContent.replace(/\\s+/g, ' ').trim();
                       wCell.click();
                       window.scrollTo(0, 0);
-                      const hdrRow = c0.querySelector('.bonus-direction-header');
+                      const hdrRow = stripEl || c0.querySelector('.bonus-direction-header');
                       const ptsPill = c0.querySelector('.proposal-pass-main .flight-bonus-points-pill');
                       const ptsIconR = ptsPill ? ptsPill.querySelector('.flight-points-icon').getBoundingClientRect() : null;
                       const ptsLblR = ptsPill ? ptsPill.querySelector('.stub-fare-label').getBoundingClientRect() : null;
@@ -6240,6 +6487,16 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const hdrRowR = hdrRow.getBoundingClientRect();
                       const ptsPillR = ptsPill ? ptsPill.getBoundingClientRect() : null;
                       return {
+                        hasStrip: Boolean(stripEl),
+                        hasStubGrid: Boolean(stubGrid),
+                        stubKpiCells: c0.querySelectorAll('.proposal-pass-stub .kpi-cell').length,
+                        stripFieldCount: stripEl ? stripEl.children.length : 0,
+                        stripBelowRoute: Boolean(stripEl && stripEl.getBoundingClientRect().top >= routeBottom - 0.5),
+                        stripOneRow: stripTops.length >= 3 && (Math.max(...stripTops) - Math.min(...stripTops)) <= 2.0,
+                        minPtsInStrip: Boolean(stripEl && stripEl.querySelector(':scope > .min-points-ticket')),
+                        ptsUnderRoute: Boolean(ptsPillR && ptsPillR.top >= routeBottom - 0.5),
+                        // In the strip the school-break fact follows the workdays fact on the same row, edge to edge.
+                        sideBySideWithSchoolFit: Math.abs(fr.top - wr.top) <= 2.0 && Math.abs(fr.bottom - wr.bottom) <= 2.0 && (docEl.getAttribute('dir') === 'rtl' ? Math.abs(wr.left - fr.right) <= 2.0 : Math.abs(fr.left - wr.right) <= 2.0),
                         dir: docEl.getAttribute('dir'),
                         scrollW: docEl.scrollWidth,
                         clientW: docEl.clientWidth,
@@ -6283,9 +6540,26 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 elif is_mob and target_dir == "ltr":
                     self.assertLessEqual(snap1["ptsLeftDelta"], 2.0)
                 self.assertTrue(snap1["hasFitCell"])
-                self.assertTrue(snap1["belowClimate"])
+                self.assertTrue(snap1["ptsUnderRoute"])
+                if is_mob:
+                    # Phone: no strip; both facts stay stacked on the stub, under the weather card.
+                    self.assertFalse(snap1["hasStrip"])
+                    self.assertTrue(snap1["hasStubGrid"])
+                    self.assertEqual(snap1["stubKpiCells"], 2)
+                    self.assertTrue(snap1["belowClimate"])
+                    self.assertTrue(snap1["adjacentToSchoolFit"])
+                else:
+                    # 1440: workdays, school break and the points figure in ONE strip row below the route row,
+                    # the school fact right after the workdays fact; no fact on the stub.
+                    self.assertTrue(snap1["hasStrip"])
+                    self.assertFalse(snap1["hasStubGrid"])
+                    self.assertEqual(snap1["stubKpiCells"], 0)
+                    self.assertEqual(snap1["stripFieldCount"], 3)
+                    self.assertTrue(snap1["minPtsInStrip"])
+                    self.assertTrue(snap1["stripBelowRoute"])
+                    self.assertTrue(snap1["stripOneRow"])
+                    self.assertTrue(snap1["sideBySideWithSchoolFit"])
                 self.assertTrue(snap1["workValBelowHead"])
-                self.assertTrue(snap1["adjacentToSchoolFit"])
                 self.assertEqual(snap1["wTipDisplay"], "flex")
                 self.assertGreaterEqual(snap1["wTipWidth"], 220.0)
                 self.assertGreaterEqual(snap1["wTipLeft"], 0.0)
@@ -6328,12 +6602,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     browser.pump(60)
                 two_digit = browser.eval(
                     """(() => {
-                      const pairGrid = document.querySelector('.proposal-card .stub-kpi-grid[data-paired-vacation="true"]');
-                      const cell = pairGrid.querySelector('[data-kpi="workdays-cost"]');
-                      const fit = pairGrid.querySelector('[data-kpi="school-fit"]');
+                      const c0 = document.querySelector('.proposal-card');
+                      const stripEl = c0.querySelector('.proposal-pass-main > .pass-facts-strip[data-paired-vacation="true"]');
+                      const stubGrid = c0.querySelector('.proposal-pass-stub .stub-kpi-grid[data-paired-vacation="true"]');
+                      const pairGrid = stripEl || stubGrid;
+                      const cell = pairGrid.querySelector(':scope > [data-kpi="workdays-cost"]');
+                      const fit = pairGrid.querySelector(':scope > [data-kpi="school-fit"]');
                       const headR = cell.querySelector('.kpi-cell-head').getBoundingClientRect();
                       const valR = cell.querySelector('.kpi-cell-val').getBoundingClientRect();
+                      const cellR = cell.getBoundingClientRect();
+                      const fitR = fit.getBoundingClientRect();
                       return {
+                        hasStrip: Boolean(stripEl),
+                        hasStubGrid: Boolean(stubGrid),
+                        sideBySide: Math.abs(fitR.top - cellR.top) <= 2.0 && (document.documentElement.getAttribute('dir') === 'rtl' ? Math.abs(cellR.left - fitR.right) <= 2.0 : Math.abs(fitR.left - cellR.right) <= 2.0),
                         workdaysAttr: cell.getAttribute('data-workdays'),
                         adjacent: Math.abs(fit.getBoundingClientRect().top - cell.getBoundingClientRect().bottom) <= 6.0,
                         valStackedBelowHead: valR.top >= headR.bottom - 1.0,
@@ -6346,7 +6628,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     })()"""
                 )
                 self.assertEqual(two_digit["workdaysAttr"], "10.5")
-                self.assertTrue(two_digit["adjacent"])
+                # Phone: school fact stacked right under the workdays fact on the stub; 1440: right after it in the strip row.
+                self.assertEqual(two_digit["hasStrip"], not is_mob)
+                self.assertEqual(two_digit["hasStubGrid"], is_mob)
+                self.assertTrue(two_digit["adjacent"] if is_mob else two_digit["sideBySide"])
                 self.assertTrue(two_digit["valStackedBelowHead"])
                 self.assertTrue(two_digit["inlineStartAligned"])
                 self.assertLessEqual(two_digit["scrollW"], two_digit["clientW"])
@@ -7700,7 +7985,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 holActive: document.getElementById('tab-mode-holiday')?.classList.contains('active') || false,
                 holOpts: Array.from(sel.options).map(o => o.value),
                 maxNights: document.getElementById('input-max-nights').value,
-                pairedGrids: document.querySelectorAll('#zone-results .stub-kpi-grid[data-paired-vacation="true"]').length,
+                viewportWide: window.matchMedia('(min-width: 900px)').matches,
+                cardCount: document.querySelectorAll('#zone-results .proposal-card').length,
+                pairedStrips: document.querySelectorAll('#zone-results .proposal-card.has-facts-strip .proposal-pass-main > .pass-facts-strip[data-paired-vacation="true"]').length,
+                pairedStubGrids: document.querySelectorAll('#zone-results .stub-kpi-grid[data-paired-vacation="true"]').length,
                 workdaysCount: document.querySelectorAll('#zone-results [data-kpi="workdays-cost"]').length,
                 schoolFitCount: document.querySelectorAll('#zone-results [data-kpi="school-fit"]').length,
                 effPillCount: document.querySelectorAll('#zone-results [data-kpi-efficiency="true"]').length,
@@ -7713,7 +8001,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertTrue(fam_dom["holActive"])
         self.assertEqual(fam_dom["holOpts"], expected_moe_codes)
         self.assertEqual(fam_dom["maxNights"], "16")
-        self.assertGreaterEqual(fam_dom["pairedGrids"], 1)
+        # Family mode pairs the workdays fact with the school-break fact on every card. At this width (900px and
+        # up) the pair lives in the facts strip under the route, one strip per card, and no longer on the stub.
+        self.assertTrue(fam_dom["viewportWide"])
+        self.assertGreaterEqual(fam_dom["pairedStrips"], 1)
+        self.assertEqual(fam_dom["pairedStrips"], fam_dom["cardCount"])
+        self.assertEqual(fam_dom["pairedStubGrids"], 0)
         self.assertEqual(fam_dom["workdaysCount"], fam_dom["schoolFitCount"])
         self.assertEqual(fam_dom["effPillCount"], 0)
         self.assertIn("התאמה לחופשת בי״ס", fam_dom["resultsText"])

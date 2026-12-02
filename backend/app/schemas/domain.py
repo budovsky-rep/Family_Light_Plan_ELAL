@@ -1388,6 +1388,10 @@ class FlightItinerary(_DomainModelBase):
     min_points_per_bonus_ticket: Optional[int] = None
     min_points_basis: Optional[str] = None
     points_are_estimated: bool = True
+    # Points for one bonus ticket in ONE direction: the cheaper direction that has bonus.
+    # Additive to the two fields above, which keep their meaning (`ROUND_TRIP` = out + in).
+    # Serialized by `to_dict()`, not stored in SQLite.
+    min_points_one_way: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.departure_date = _parse_date(self.departure_date)
@@ -1428,6 +1432,9 @@ class FlightItinerary(_DomainModelBase):
         if self.min_points_basis not in (None, "ROUND_TRIP", "ONE_WAY"):
             raise ValueError(f"Invalid min_points_basis: {self.min_points_basis!r}")
         self.points_are_estimated = _parse_bool(self.points_are_estimated, True)
+        if self.min_points_one_way is not None:
+            one_way_pts = int(self.min_points_one_way)
+            self.min_points_one_way = one_way_pts if one_way_pts > 0 else None
         self.is_elal_flight = _parse_bool(self.is_elal_flight, True)
         self.utilizes_elal_bonus = _parse_bool(self.utilizes_elal_bonus, True)
 
@@ -1521,6 +1528,7 @@ class FlightItinerary(_DomainModelBase):
             "min_points_per_bonus_ticket": self.min_points_per_bonus_ticket,
             "min_points_basis": self.min_points_basis,
             "points_are_estimated": self.points_are_estimated,
+            "min_points_one_way": self.min_points_one_way,
             "rbddataclients_verify_url": self.rbddataclients_verify_url,
             "booking_deep_link_url": self.booking_deep_link_url,
             "elal_google_flights_url": self.elal_google_flights_url,
@@ -1626,6 +1634,7 @@ class FlightItinerary(_DomainModelBase):
             min_points_per_bonus_ticket=data.get("min_points_per_bonus_ticket"),
             min_points_basis=data.get("min_points_basis"),
             points_are_estimated=_parse_bool(data.get("points_are_estimated", True)),
+            min_points_one_way=data.get("min_points_one_way"),
         )
 
 

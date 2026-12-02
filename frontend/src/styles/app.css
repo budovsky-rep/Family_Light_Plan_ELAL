@@ -1746,6 +1746,42 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   color: #556982;
 }
 
+/* A date and, when that direction has bonus seats, its seat chip. Where the endpoint column is too narrow for
+   both, the chip wraps under the date. */
+.route-date-line {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+
+.route-endpoint-end .route-date-line {
+  justify-content: flex-end;
+}
+
+.route-seat-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding-block: 0;
+  padding-inline: 7px;
+  border-radius: 999px;
+  background: #EDF9F4;
+  border: 1px solid #BCEBD9;
+  color: #0C7A60;
+  font-size: var(--fs-tag);
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.route-seat-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .route-arc-Track {
   min-width: 78px;
   display: flex;
@@ -3973,7 +4009,7 @@ body.is-keyboard-open .profile-sheet-footer {
   cursor: pointer;
 }
 
-/* Run 11 Boarding-Pass Direction Statement & Perforated Bonus Seat Coupons */
+/* The row that holds the points pill under the route on narrow cards, and the status dot of the booking guide */
 .bonus-direction-block {
   min-width: 0;
   display: flex;
@@ -3990,147 +4026,12 @@ body.is-keyboard-open .profile-sheet-footer {
   gap: 5px 8px;
 }
 
-.bonus-direction-badge {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding-block: 2px;
-  padding-inline: 8px;
-  border-radius: 999px;
-  font-family: var(--font-display);
-  font-size: var(--fs-tag);
-  font-weight: 700;
-  line-height: 1.3;
-  background: #EDF9F4;
-  color: #0C7A60;
-  border: 1px solid #BCEBD9;
-}
-
-.bonus-direction-badge-partial {
-  background: #FEF5E7;
-  color: #9A5B08;
-  border-color: #F3CE8E;
-}
-
 .bonus-direction-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: currentColor;
   flex-shrink: 0;
-}
-
-.bonus-direction-statement {
-  min-width: 0;
-  overflow-wrap: break-word;
-}
-
-.bonus-strategy-tag {
-  min-width: 0;
-  font-size: var(--fs-tag);
-  font-weight: 700;
-  color: var(--ink-secondary);
-  background: var(--surface-recessed);
-  border: 1px solid var(--border-subtle);
-  padding-block: 2px;
-  padding-inline: 8px;
-  border-radius: 6px;
-  line-height: 1.25;
-  overflow-wrap: break-word;
-}
-
-.bonus-lanes {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.bonus-lane {
-  min-width: 0;
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 3px 6px;
-  padding-block: 6px;
-  padding-inline: 8px;
-  border-radius: 9px;
-  background: #EDF9F4;
-  border: 1px solid #BCEBD9;
-  color: #0C7A60;
-  font-size: var(--fs-tag);
-}
-
-.bonus-lane[data-has-bonus="false"] {
-  background: #F1F5F9;
-  border: 1px dashed #CBD5E1;
-  color: #64748B;
-}
-
-.bonus-lane-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--fs-tag);
-  font-weight: 700;
-  color: #0B1F3A;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.bonus-lane[data-has-bonus="false"] .bonus-lane-eyebrow {
-  color: #64748B;
-}
-
-.bonus-lane[data-has-bonus="false"] .bonus-lane-dir-icon {
-  filter: grayscale(1);
-  opacity: 0.65;
-}
-
-.bonus-lane-seats {
-  min-width: 0;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 3px;
-  line-height: 1.2;
-  font-weight: 800;
-  color: #0C7A60;
-  white-space: nowrap;
-}
-
-.bonus-lane-text-full {
-  display: none;
-}
-
-.bonus-lane-text-compact {
-  display: inline;
-}
-
-.bonus-lane-count {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--fs-label);
-  font-weight: 800;
-  color: #0C7A60;
-}
-
-.bonus-lane-unit {
-  font-size: var(--fs-tag);
-  font-weight: 800;
-  color: #0C7A60;
-}
-
-.bonus-lane-empty,
-.bonus-lane[data-has-bonus="false"] .bonus-lane-seats,
-.bonus-lane[data-has-bonus="false"] .bonus-lane-empty {
-  font-size: var(--fs-tag);
-  font-weight: 600;
-  color: #64748B;
-  padding-block: 0;
 }
 
 /* F5 (R1): Secondary meaningful alternative strategies after 6-tuple deduplication */
@@ -4589,14 +4490,6 @@ body.is-keyboard-open .profile-sheet-footer {
 }
 
 /* Run 14 R1/R2: Flight-side bonus points pill & paired vacation KPIs directly below climate */
-.bonus-direction-status-group {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 6px;
-  min-width: 0;
-}
-
 .flight-bonus-points-pill {
   min-width: 0;
   max-width: 100%;
@@ -7896,19 +7789,6 @@ body.is-keyboard-open .profile-sheet-footer {
     gap: 6px;
   }
 
-  .bonus-lane {
-    padding-block: 7px;
-    padding-inline: 11px;
-  }
-
-  .bonus-lane-text-full {
-    display: inline;
-  }
-
-  .bonus-lane-text-compact {
-    display: none;
-  }
-
   .bf-details-toggle {
     min-height: 36px;
     padding-block: 7px;
@@ -8771,6 +8651,217 @@ body.is-keyboard-open .profile-sheet-footer {
     padding-inline: 7px;
     font-size: var(--fs-tag);
   }
+}
+
+/* Wide card. From 900px, with a mouse or without, app.js adds .has-facts-strip to the card (see
+   wideCardMediaQuery) and re-renders the cards when that changes, so these rules need no media query of their
+   own. Narrower screens never get the class. */
+
+/* The line under a route date: the flight number and times on a mouse desktop, "Regular flight" where the
+   direction has no bonus seats. */
+.proposal-card.has-facts-strip .route-flight {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #1452A6;
+  line-height: 1.3;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
+.proposal-card.has-facts-strip .route-flight-plain {
+  font-family: var(--font-body);
+  font-weight: 600;
+  color: #64748B;
+}
+
+/* Facts strip: the last block of the pass body. Workdays, school break (searches with children) and the points
+   figure sit in one row behind the same tear line that separates the stub, on the stub's paper tint. The fields
+   lose their tile frames; a hairline rule separates them. */
+.proposal-card.has-facts-strip .proposal-pass-main {
+  padding-block: 14px 0;
+  padding-inline: 16px;
+}
+
+.proposal-card.has-facts-strip .proposal-pass-main:has(> .pass-facts-strip:not(:last-child)) {
+  padding-block-end: 14px;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip {
+  position: relative;
+  z-index: 16;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  margin-block-start: 0;
+  margin-inline: -16px;
+  border-block-start: 1.5px dashed #C2D1E5;
+  background: #F8FAFD;
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip:last-child {
+  flex: 1 0 auto;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip:not(:last-child) {
+  border-block-end: 1px solid var(--border-subtle);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip:hover,
+.proposal-card.has-facts-strip .pass-facts-strip:focus-within,
+.proposal-card.has-facts-strip .pass-facts-strip:has(.is-tooltip-open) {
+  z-index: 35;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell,
+.proposal-card.has-facts-strip .pass-facts-strip > .min-points-ticket {
+  position: relative;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding-block: 7px 9px;
+  padding-inline: 10px;
+  border: 0;
+  border-inline-start: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > :first-child {
+  padding-inline-start: 14px;
+  border-inline-start: 0;
+  border-end-start-radius: inherit;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell {
+  justify-content: flex-start;
+  gap: 1px;
+  cursor: help;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:hover,
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-visible,
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-within,
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell.is-tooltip-open {
+  z-index: 30;
+  background: var(--azure-tint);
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-visible {
+  outline-offset: -2px;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip .kpi-cell-head {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip .kpi-efficiency-pill {
+  margin-inline-start: 0;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip .kpi-cell-val {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: var(--fs-label);
+  font-weight: 800;
+}
+
+/* A strip field opens its tooltip from its own start edge toward the middle of the card. The stub tiles do the
+   opposite, and the favorites view repeats that stub rule with an id in the selector, hence the second selector. */
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell > .kpi-tooltip,
+#m6-dedicated-view .m6-workspace-shell .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell > .kpi-tooltip {
+  width: min(320px, calc(100vw - 32px));
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+}
+
+/* The points figure reads like the two facts beside it: label above, value below. It takes the width the facts
+   leave, and its label wraps inside the field (the icon flows with the first line) before the row would. */
+.proposal-card.has-facts-strip .pass-facts-strip > .min-points-ticket {
+  flex: 1 1 180px;
+  width: auto;
+  max-width: none;
+  display: block;
+  line-height: 1.3;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .min-points-ticket .flight-points-icon {
+  display: inline;
+  font-size: 0.72rem;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .min-points-ticket .stub-fare-label {
+  display: inline;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .min-points-ticket .stub-fare-val {
+  display: block;
+  margin-block-start: 1px;
+  font-size: var(--fs-label);
+  font-weight: 800;
+  color: #9A5B08;
+}
+
+/* Desktop compact card. app.js sets .is-desk-compact only on hover-capable desktops of 900px and up (see
+   deskCompactMediaQuery), always together with .has-facts-strip. Save and More are icon buttons at the end of
+   the card header. Their text stays for screen readers, and the button `title` names them on hover. */
+.proposal-card.is-desk-compact .proposal-top-bar {
+  flex-wrap: nowrap;
+}
+
+.proposal-card.is-desk-compact .proposal-top-bar > .proposal-dest-header {
+  flex: 1 1 0;
+  width: auto;
+}
+
+.proposal-card.is-desk-compact .proposal-top-bar > .proposal-secondary-actions {
+  display: flex;
+  flex: 0 0 auto;
+  width: auto;
+  gap: 6px;
+}
+
+.proposal-card.is-desk-compact .proposal-top-bar .card-more-wrap {
+  width: auto;
+}
+
+.proposal-card.is-desk-compact .proposal-top-bar .btn-save-favorite,
+.proposal-card.is-desk-compact .proposal-top-bar .btn-card-more {
+  position: relative;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  align-self: center;
+}
+
+.proposal-card.is-desk-compact .proposal-top-bar .btn-save-favorite-label,
+.proposal-card.is-desk-compact .proposal-top-bar .btn-card-more-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The stub holds three blocks (rating, weather, booking button). Spare height is shared between them instead
+   of opening as one hole above the button. */
+.proposal-card.is-desk-compact .proposal-pass-stub > .stub-actions-stack {
+  margin-block-start: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -521,6 +521,48 @@ def _direction_bonus_seats(
     return total_seats, any_two_plus
 
 
+def _min_one_way_points(
+    outbound_award: Optional[ElAlBonusAvailability],
+    inbound_award: Optional[ElAlBonusAvailability],
+    cabins: list[str],
+    *,
+    min_points: Optional[int],
+    min_points_basis: Optional[str],
+) -> Optional[int]:
+    """Return `min_points_one_way`: the cheapest points price for one bonus ticket in one direction.
+
+    `min_points` / `min_points_basis` are the itinerary's existing figure. `None` in gives
+    `None` out: an itinerary without a points figure (e.g. `CASH_AND_POINTS` or
+    `COMMERCIAL_CASH_ONLY`) has no one-way figure either. Otherwise the result is the
+    cheapest one-way price that can be booked on these rows: per direction, the lowest
+    points price among the cabins the search considers that have a seat and a price on
+    that direction's award row, then the lower of the available directions (never an
+    average). For a `ONE_WAY` itinerary whose award rows carry no priced cabin, falls
+    back to `int(min_points)`.
+    """
+    if min_points is None or int(min_points) <= 0:
+        return None
+    direction_prices: list[int] = []
+    for award in (outbound_award, inbound_award):
+        if award is None:
+            continue
+        cabin_prices: list[int] = []
+        for cab in ("ECONOMY", "PREMIUM", "BUSINESS"):
+            if cab not in cabins:
+                continue
+            seats, _is_two_plus, _rbd, pts = _cabin_award_info(award, cab)
+            if seats <= 0 or pts <= 0:
+                continue
+            cabin_prices.append(int(pts))
+        if cabin_prices:
+            direction_prices.append(min(cabin_prices))
+    if direction_prices:
+        return min(direction_prices)
+    if str(min_points_basis or "").strip().upper() == "ONE_WAY":
+        return int(min_points)
+    return None
+
+
 def _bonus_direction_coverage(
     outbound_seats: Optional[int], inbound_seats: Optional[int]
 ) -> str:
@@ -1052,6 +1094,13 @@ class MultiClubWalletAllocationEngine:
                 min_points_per_bonus_ticket=clean_min_pts,
                 min_points_basis=(min_points_basis if clean_min_pts is not None else None),
                 points_are_estimated=True,
+                min_points_one_way=_min_one_way_points(
+                    outbound_award,
+                    inbound_award,
+                    pref_cabins,
+                    min_points=clean_min_pts,
+                    min_points_basis=min_points_basis,
+                ),
             )
             return itin.to_dict()
 
@@ -1109,66 +1158,67 @@ class MultiClubWalletAllocationEngine:
         if strat_str == "SPLIT_CABIN_BONUS":
             if outbound_award is None or inbound_award is None:
                 return None
-            if len(pref_cabins) < 2 or n_seated < 2:
+            if len(pref_cabins) < 2:
                 return None
             if outbound_award.flight_date != dep_date or inbound_award.flight_date != ret_date:
                 return None
 
-            # Candidate slot plans:
+            # Candidate slot plans (same cabin round-trip split across >=2 passengers):
             # Plan 1: Strict <= 2 seats per cabin (e.g. 2x Economy + 2x Premium + 1x Business)
             # Plan 2: If 5 seated pax and Plan 1 exceeds point budget, allow 3x Economy (2+ verified) + 2x Premium/Business
             candidate_slot_plans: list[tuple[list[_BonusSlot], bool]] = []
 
-            strict_slots: list[_BonusSlot] = []
-            for cabin in ("ECONOMY", "PREMIUM", "BUSINESS"):
-                if cabin not in pref_cabins:
-                    continue
-                out_s, _out_2p, out_rbd, out_pts = _cabin_award_info(outbound_award, cabin)
-                in_s, _in_2p, _in_rbd, in_pts = _cabin_award_info(inbound_award, cabin)
-                if out_pts <= 0 or in_pts <= 0:
-                    continue
-                if cabin == "PREMIUM" and out_s >= 2 and in_s == 1:
-                    in_biz_s, _, _, _ = _cabin_award_info(inbound_award, "BUSINESS")
-                    avail_in = in_s + (1 if in_biz_s >= 1 else 0)
-                else:
-                    avail_in = in_s
-                cap = min(out_s, avail_in, 2)
-                for _ in range(cap):
-                    strict_slots.append(
-                        _BonusSlot(
-                            cabin_class=cabin,
-                            rbd_code=out_rbd,
-                            points_cost=out_pts + in_pts,
+            if n_seated >= 2:
+                strict_slots: list[_BonusSlot] = []
+                for cabin in ("ECONOMY", "PREMIUM", "BUSINESS"):
+                    if cabin not in pref_cabins:
+                        continue
+                    out_s, _out_2p, out_rbd, out_pts = _cabin_award_info(outbound_award, cabin)
+                    in_s, _in_2p, _in_rbd, in_pts = _cabin_award_info(inbound_award, cabin)
+                    if out_pts <= 0 or in_pts <= 0:
+                        continue
+                    if cabin == "PREMIUM" and out_s >= 2 and in_s == 1:
+                        in_biz_s, _, _, _ = _cabin_award_info(inbound_award, "BUSINESS")
+                        avail_in = in_s + (1 if in_biz_s >= 1 else 0)
+                    else:
+                        avail_in = in_s
+                    cap = min(out_s, avail_in, 2)
+                    for _ in range(cap):
+                        strict_slots.append(
+                            _BonusSlot(
+                                cabin_class=cabin,
+                                rbd_code=out_rbd,
+                                points_cost=out_pts + in_pts,
+                            )
                         )
-                    )
-            if len(strict_slots) >= n_seated:
-                chosen = strict_slots[:n_seated]
-                if len({s.cabin_class for s in chosen}) >= 2:
-                    candidate_slot_plans.append((chosen, False))
+                if len(strict_slots) >= n_seated:
+                    chosen = strict_slots[:n_seated]
+                    if len({s.cabin_class for s in chosen}) >= 2:
+                        candidate_slot_plans.append((chosen, False))
 
-            # Plan 2 (for 5+ seated pax when Economy has 2+ and upper cabin has 2+): 3x Economy + 2x Upper
-            if n_seated >= 5 and "ECONOMY" in pref_cabins:
-                out_e, out_e2p, e_rbd, out_e_pts = _cabin_award_info(outbound_award, "ECONOMY")
-                in_e, in_e2p, _, in_e_pts = _cabin_award_info(inbound_award, "ECONOMY")
-                if out_e >= 2 and out_e2p and in_e >= 2 and in_e2p and out_e_pts > 0 and in_e_pts > 0:
-                    for upper_cab in ("PREMIUM", "BUSINESS"):
-                        if upper_cab not in pref_cabins:
-                            continue
-                        out_u, _, u_rbd, out_u_pts = _cabin_award_info(outbound_award, upper_cab)
-                        in_u, _, _, in_u_pts = _cabin_award_info(inbound_award, upper_cab)
-                        if upper_cab == "PREMIUM" and out_u >= 2 and in_u == 1:
-                            in_biz_s, _, _, _ = _cabin_award_info(inbound_award, "BUSINESS")
-                            in_u = in_u + (1 if in_biz_s >= 1 else 0)
-                        if out_u >= 2 and in_u >= 2 and out_u_pts > 0 and in_u_pts > 0:
-                            plan2 = [
-                                _BonusSlot("ECONOMY", e_rbd, out_e_pts + in_e_pts)
-                                for _ in range(n_seated - 2)
-                            ] + [
-                                _BonusSlot(upper_cab, u_rbd, out_u_pts + in_u_pts)
-                                for _ in range(2)
-                            ]
-                            candidate_slot_plans.append((plan2, True))
-                            break
+                # Plan 2 (for 5+ seated pax when Economy has 2+ and upper cabin has 2+): 3x Economy + 2x Upper
+                if n_seated >= 5 and "ECONOMY" in pref_cabins:
+                    out_e, out_e2p, e_rbd, out_e_pts = _cabin_award_info(outbound_award, "ECONOMY")
+                    in_e, in_e2p, _, in_e_pts = _cabin_award_info(inbound_award, "ECONOMY")
+                    if out_e >= 2 and out_e2p and in_e >= 2 and in_e2p and out_e_pts > 0 and in_e_pts > 0:
+                        for upper_cab in ("PREMIUM", "BUSINESS"):
+                            if upper_cab not in pref_cabins:
+                                continue
+                            out_u, _, u_rbd, out_u_pts = _cabin_award_info(outbound_award, upper_cab)
+                            in_u, _, _, in_u_pts = _cabin_award_info(inbound_award, upper_cab)
+                            if upper_cab == "PREMIUM" and out_u >= 2 and in_u == 1:
+                                in_biz_s, _, _, _ = _cabin_award_info(inbound_award, "BUSINESS")
+                                in_u = in_u + (1 if in_biz_s >= 1 else 0)
+                            if out_u >= 2 and in_u >= 2 and out_u_pts > 0 and in_u_pts > 0:
+                                plan2 = [
+                                    _BonusSlot("ECONOMY", e_rbd, out_e_pts + in_e_pts)
+                                    for _ in range(n_seated - 2)
+                                ] + [
+                                    _BonusSlot(upper_cab, u_rbd, out_u_pts + in_u_pts)
+                                    for _ in range(2)
+                                ]
+                                candidate_slot_plans.append((plan2, True))
+                                break
 
             for slots_plan, req_verify in candidate_slot_plans:
                 cabins_in_plan: list[str] = []
@@ -1237,6 +1287,55 @@ class MultiClubWalletAllocationEngine:
                     min_points=min(s.points_cost for s in ordered_slots),
                     min_points_basis="ROUND_TRIP",
                 )
+
+            # Cross-direction split cabin: outbound and inbound both have bonus seats,
+            # but only in disjoint cabins (e.g. Premium outbound + Economy return).
+            cross_out: list[tuple[str, int, bool, int]] = []
+            cross_in: list[tuple[str, int, bool, int]] = []
+            for cab in ("ECONOMY", "PREMIUM", "BUSINESS"):
+                if cab not in pref_cabins:
+                    continue
+                os_c, o2p_c, _, opts_c = _cabin_award_info(outbound_award, cab)
+                if os_c >= 1 and opts_c > 0:
+                    cross_out.append((cab, os_c, o2p_c, opts_c))
+                is_c, i2p_c, _, ipts_c = _cabin_award_info(inbound_award, cab)
+                if is_c >= 1 and ipts_c > 0:
+                    cross_in.append((cab, is_c, i2p_c, ipts_c))
+            if (
+                cross_out
+                and cross_in
+                and {x[0] for x in cross_out}.isdisjoint({x[0] for x in cross_in})
+            ):
+                min_rt_cross = min(x[3] for x in cross_out) + min(x[3] for x in cross_in)
+                out_has_2p = any(
+                    x[2] and x[1] >= 2 and not (x[1] > 2 and x[1] < n_seated) for x in cross_out
+                )
+                in_has_2p = any(
+                    x[2] and x[1] >= 2 and not (x[1] > 2 and x[1] < n_seated) for x in cross_in
+                )
+                out_cap = n_seated if out_has_2p else sum(x[1] for x in cross_out)
+                in_cap = n_seated if in_has_2p else sum(x[1] for x in cross_in)
+                max_cross = min(n_seated, out_cap, in_cap)
+                all_cabs = {x[0] for x in cross_out} | {x[0] for x in cross_in}
+                for k_cross in range(max_cross, 0, -1):
+                    if k_cross == n_seated:
+                        b_cnt = n_seated
+                        c_cnt = 0
+                    else:
+                        part = self._assign_passengers_with_pnr_safety(seated_passengers, k_cross)
+                        if part is None:
+                            continue
+                        b_cnt, c_cnt = len(part[0]), len(part[1])
+                    prim_cab = "ECONOMY" if ("ECONOMY" in all_cabs or c_cnt > 0) else cross_out[0][0]
+                    return _finalize_result(
+                        bonus_tickets_count=b_cnt,
+                        cash_tickets_count=c_cnt,
+                        primary_cabin=prim_cab,
+                        requires_verify=(n_seated >= 3 and b_cnt == n_seated),
+                        utilizes_bonus=True,
+                        min_points=min_rt_cross,
+                        min_points_basis="ROUND_TRIP",
+                    )
             return None
 
         # =====================================================================
@@ -1421,14 +1520,13 @@ class MultiClubWalletAllocationEngine:
                     if cab not in pref_cabins:
                         continue
                     s_cnt, is_two_plus_ow, _rbd_c, pts_c = _cabin_award_info(aw, cab)
-                    if s_cnt >= 1 and pts_c > 0:
+                    if s_cnt >= 1 and pts_c > 0 and (chosen_ow_pts <= 0 or pts_c < chosen_ow_pts):
                         best_dir = dir_label
                         chosen_award = aw
                         chosen_cabin = cab
                         chosen_ow_pts = pts_c
                         chosen_ow_s_cnt = s_cnt
                         chosen_ow_two_plus = is_two_plus_ow
-                        break
                 if best_dir is not None:
                     break
 

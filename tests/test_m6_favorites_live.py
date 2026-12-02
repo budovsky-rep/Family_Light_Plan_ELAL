@@ -370,8 +370,12 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertEqual(ch["live_outbound_seats"], 1)
             self.assertEqual(ch["saved_min_points"], 28000)
             self.assertEqual(ch["live_min_points"], 34000)
+            self.assertEqual(ch["saved_min_points_one_way"], 14000)
+            self.assertEqual(ch["live_min_points_one_way"], 17000)
             self.assertTrue(ch["summary_he"])
-            self.assertIn("34,000", ch["summary_he"])
+            self.assertIn("14,000", ch["summary_he"])
+            self.assertIn("17,000", ch["summary_he"])
+            self.assertNotIn("34,000", ch["summary_he"])
 
     def test_sync_removal_marks_sold_out_and_enforces_iron_rule(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:
@@ -495,7 +499,11 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertTrue(ch["has_changes"])
             self.assertTrue(ch["coverage_changed"])
             self.assertTrue(ch["seats_changed"])
+            self.assertFalse(ch["points_changed"])
+            self.assertEqual(ch["saved_min_points_one_way"], 14000)
+            self.assertEqual(ch["live_min_points_one_way"], 14000)
             self.assertIn("חזור", ch["summary_he"])
+            self.assertNotIn("מחיר הנקודות עודכן", ch["summary_he"])
 
     def test_open_jaw_return_origin_iata_rehydration_and_partial_degradation(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:

@@ -861,6 +861,13 @@ class ChromeCDPSession:
     }
     MOD_CTRL = 2
     MOD_SHIFT = 8
+    # Extra Chrome command-line switches for subclasses. Headless Chrome on a machine with no mouse answers
+    # `(hover: none)` / `(pointer: none)`, so a session that has to render the hover-desktop CSS sets
+    # HOVER_DESKTOP_CHROME_ARGS here.
+    EXTRA_CHROME_ARGS: tuple[str, ...] = ()
+    HOVER_DESKTOP_CHROME_ARGS: tuple[str, ...] = (
+        "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+    )
 
     def __init__(self, *, width: int = 1440, height: int = 900) -> None:
         if not self.CHROME_BIN.exists():
@@ -906,6 +913,7 @@ class ChromeCDPSession:
                     "--proxy-bypass-list=*",
                     "--remote-debugging-port=0",
                     f"--user-data-dir={self._user_data_dir}",
+                    *self.EXTRA_CHROME_ARGS,
                     "about:blank",
                 ],
                 stdout=subprocess.DEVNULL,

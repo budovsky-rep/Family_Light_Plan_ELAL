@@ -4525,12 +4525,17 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
             "EL_AL_ONLY",
             "ELAL_MATMID",
             "ANYWHERE",
-            "bonus-direction-statement",
-            "bonus-lane",
-            "bonus-lane-seats",
+            # Seat-based direction markup of the card: a chip beside each bonus direction's date, and the
+            # facts strip under the route (the per-direction lanes and the direction statement left the card).
+            "route-seat-chip",
+            "route-seat-count",
+            "pass-facts-strip",
             "bf-details-drawer",
             "bf-details-flight-val",
             "min-points-ticket",
+            'data-scope="one_way"',
+            "data-points-source",
+            "min_points_one_way",
             "renderWeatherTooltipHtml",
             "בונוס הלוך וחזור",
             "בונוס בכיוון ההלוך בלבד",
@@ -4539,6 +4544,10 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         ):
             self.assertIn(required_js_token, app_js)
         for removed_js_token in (
+            "bonus-direction-statement",
+            "bonus-lane",
+            "bonus-summary-badge",
+            'data-scope="round_trip"',
             "data-remove-wallet",
             "wallets-list-container",
             "recalculateHouseholdPointsFromWallets",
@@ -4572,6 +4581,7 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
             "inbound_bonus_seats",
             "min_points_per_bonus_ticket",
             "min_points_basis",
+            "min_points_one_way",
         ):
             self.assertIn(req_dom_ts_token, dom_ts)
         served_frontend_files = [
@@ -4907,15 +4917,32 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         stub_idx = app_js.index('<div class="proposal-pass-stub">')
         self.assertGreater(app_js.index("${stubWeatherHtml}"), stub_idx)
 
-        # R2: context-aware Open-Jaw & direction-consistent strategy badges in app.js + tsx
-        self.assertIn("resolveCardStrategyBadge", app_js)
-        self.assertIn("מסלול משולב (הלוך ל-", app_js)
-        self.assertIn("Open-jaw bonus (out to ", app_js)
+        # R2: context-aware Open-Jaw & direction-consistent bonus marking in app.js + tsx. The card now marks each
+        # bonus direction with a seat chip beside its date (`renderRouteSeatChipHtml`) and says "Regular flight"
+        # where there is none, so the merged badge (`resolveBonusSummary`), its Open-Jaw suffix and the lane
+        # renderer are gone. Open-Jaw is told by the two city names of the route end and by the booking guide tag.
+        self.assertNotIn("resolveBonusSummary", app_js)
+        self.assertNotIn("renderBonusCouponLane", app_js)
+        self.assertIn("function renderRouteSeatChipHtml(directionKey, lane, isHe)", app_js)
+        self.assertNotIn("resolveCardStrategyBadge", app_js)
+        self.assertNotIn("bonus-strategy-tag", app_js)
+        self.assertIn("'בונוס' : 'bonus'", app_js)
+        self.assertIn("'טיסה רגילה' : 'Regular flight'", app_js)
+        self.assertNotIn("'open-jaw route'", app_js)
+        self.assertIn("`${destLegLabel} / ${retLegLabel}`", app_js)
+        self.assertIn("'מסלול משולב' : 'Open-jaw'", app_js)
         self.assertIn("resolveStrategyBadgeHe", subpanel_tsx)
         self.assertGreater(len(subpanel_tsx.encode("utf-8")), 100)
 
-        # R3: compact stub KPI cell (with missed days in parentheses inside school-fit), weather + KPI tooltips, and CSS rules
+        # R3: compact stub KPI cell (with missed days in parentheses inside school-fit), weather + KPI tooltips, and CSS rules.
+        # Below 900px the facts stay on the stub; from 900px they are rendered once, in the strip that the pass
+        # body places after the route bar and before the stub.
         self.assertGreater(app_js.index('class="stub-kpi-grid"'), stub_idx)
+        route_idx = app_js.index('class="boarding-route-bar"')
+        self.assertEqual(app_js.count("${factsStripHtml}"), 1)
+        self.assertLess(route_idx, app_js.index("${factsStripHtml}"))
+        self.assertLess(app_js.index("${factsStripHtml}"), stub_idx)
+        self.assertIn('<div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}${minPointsRowHtml}', app_js)
         self.assertNotIn('data-kpi="school-missed"', app_js)
         self.assertNotIn('data-kpi="bonus-value"', app_js)
         self.assertNotIn("החופשה המומלצת ביותר", app_js)
@@ -4948,6 +4975,11 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertIn("overflow: visible;", css)
         self.assertIn(".stub-weather-card", css)
         self.assertIn(".kpi-tooltip", css)
+        # Seat chip + facts strip styles exist; the lane, badge and direction-statement styles left with their markup.
+        self.assertIn(".route-seat-chip {", css)
+        self.assertIn(".proposal-card.has-facts-strip .pass-facts-strip {", css)
+        for removed_css_token in (".bonus-lane", ".bonus-summary", ".bonus-direction-statement", ".bonus-direction-badge"):
+            self.assertNotIn(removed_css_token, css)
         media_bp = [int(m) for m in _re.findall(r"@media\s*\(\s*min-width:\s*(\d+)px\s*\)", css)]
         self.assertEqual(media_bp, sorted(media_bp))
 

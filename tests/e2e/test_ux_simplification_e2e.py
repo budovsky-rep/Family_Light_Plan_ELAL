@@ -23,6 +23,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 from typing import Any, Iterator, Optional
 from urllib.parse import parse_qs, urlsplit
@@ -180,6 +181,12 @@ class UxCDPSession(ChromeCDPSession):
 
     def unhover(self, after_ms: int = 160) -> None:
         cdp_move_mouse(self, 4, 4, after_ms=after_ms)
+
+
+class UxHoverDesktopSession(UxCDPSession):
+    """Desktop with a mouse: answers `(hover: hover) and (pointer: fine)`, which headless Chrome here does not by default."""
+
+    EXTRA_CHROME_ARGS = ChromeCDPSession.HOVER_DESKTOP_CHROME_ARGS
 
 
 def seed_standard_ux_inventory(
@@ -442,6 +449,19 @@ def browser(ux_env: dict[str, Any], _shared_browser: UxCDPSession) -> Iterator[U
         _reset_ux_env_mutable_state(ux_env)
 
 
+@pytest.fixture()
+def hover_browser(ux_env: dict[str, Any]) -> Iterator[UxCDPSession]:
+    """A separate Chrome that reports a mouse, for the desktop compact card layout (`.is-desk-compact`)."""
+    _reset_ux_env_mutable_state(ux_env)
+    session = UxHoverDesktopSession(width=1440, height=900)
+    try:
+        session.reset_for_test(ux_env["base_url"], width=1440, height=900, mobile=False)
+        yield session
+    finally:
+        session.close()
+        _reset_ux_env_mutable_state(ux_env)
+
+
 def _parse_google_flights_url(href: str, *, context: str = "") -> tuple[str, dict[str, list[str]]]:
     """Parse and validate a Google Flights pre-filled link, returning `(q_query, query_params)`."""
     assert href.startswith("https://www.google.com/travel/flights"), (
@@ -483,19 +503,9 @@ def _is_soft_green_bg(color_str: str) -> bool:
     return g > r and g > b and (g - r) >= 8 and g >= 210
 
 
-def _is_soft_grey_bg(color_str: str) -> bool:
-    r, g, b = _parse_rgb(color_str)
-    return b >= g >= r and r >= 215 and (b - r) <= 14
-
-
 def _is_green_text(color_str: str) -> bool:
     r, g, b = _parse_rgb(color_str)
     return g > r and g >= 80
-
-
-def _is_orange_gold_text(color_str: str) -> bool:
-    r, g, b = _parse_rgb(color_str)
-    return r > g > b and r >= 120 and b <= 80
 
 
 def _expected_rating_10(ctos100: Any, locale: str = "he") -> tuple[float, str]:
@@ -1041,6 +1051,438 @@ def _find_card_index_by_dest_name(browser: UxCDPSession, substrs: list[str]) -> 
         f"{browser.eval('Array.from(document.querySelectorAll(\"#proposals-container .proposal-card\")).map(c => c.textContent.trim().slice(0, 80))')}"
     )
     return idx
+
+
+# ===========================================================================
+# Result-card redesign oracle: facts strip below the route, seat chips beside the dates, one-way points figure
+# ===========================================================================
+_CARD_POINTS_LABEL = {
+    "he": "נקודות לכרטיס בונוס אחד (כיוון אחד)",
+    "en": "Points for one bonus ticket (one way)",
+}
+_CARD_SEAT_UNIT = {"he": "בונוס", "en": "bonus"}
+_CARD_PLAIN_FLIGHT = {"he": "טיסה רגילה", "en": "Regular flight"}
+_ROUND_TRIP_WORDING = ("הלוך ושוב", "הלוך וחזור", "round trip", "round-trip", "roundtrip")
+_COVERAGE_TO_DIR_ATTR = {"BOTH_DIRECTIONS": "both", "OUTBOUND_ONLY": "outbound", "INBOUND_ONLY": "inbound"}
+_CARD_ITINERARY_FIELDS = (
+    "min_points_per_bonus_ticket",
+    "min_points_basis",
+    "min_points_one_way",
+    "outbound_bonus_seats",
+    "inbound_bonus_seats",
+    "outbound_bonus_seats_is_two_plus",
+    "inbound_bonus_seats_is_two_plus",
+)
+# Selectors of the markup this redesign removed from every card.
+_LEGACY_LANE_SEL = '.bonus-lanes, .bonus-lane, [class*="bonus-lane"]'
+_LEGACY_BADGE_SEL = '.bonus-summary-badge, [class*="bonus-summary"], .bonus-direction-statement, .bonus-direction-badge'
+
+_CARD_REDESIGN_AUDIT_JS = r"""
+((rootSel, laneSel, badgeSel) => {
+  const root = document.querySelector(rootSel);
+  if (!root) return null;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const rect = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {top: r2(r.top), bottom: r2(r.bottom), left: r2(r.left), right: r2(r.right), w: r2(r.width), h: r2(r.height)};
+  };
+  const vis = (el) => {
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+  };
+  const txt = (el) => (el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+  return Array.from(root.querySelectorAll('.proposal-card')).map((card, idx) => {
+    const main = card.querySelector('.proposal-pass-main');
+    const stub = card.querySelector('.proposal-pass-stub');
+    const route = card.querySelector('.boarding-route-bar');
+    const strips = Array.from(card.querySelectorAll('.pass-facts-strip'));
+    const strip = strips[0] || null;
+    const pills = Array.from(card.querySelectorAll('.min-points-ticket'));
+    const pill = pills[0] || null;
+    const endpoints = Array.from(card.querySelectorAll('.boarding-route-bar .route-endpoint')).map((ep) => {
+      const date = ep.querySelector('.route-date');
+      const chips = Array.from(ep.querySelectorAll('.route-seat-chip'));
+      const chip = chips[0] || null;
+      const fl = ep.querySelector('.route-flight');
+      return {
+        isEnd: ep.classList.contains('route-endpoint-end'),
+        rect: rect(ep),
+        iso: date ? date.getAttribute('data-iso-date') : null,
+        dateRect: rect(date),
+        chipCount: chips.length,
+        chip: chip ? {
+          text: txt(chip),
+          countText: txt(chip.querySelector('.route-seat-count')),
+          direction: chip.getAttribute('data-direction'),
+          seats: chip.getAttribute('data-seats'),
+          twoPlus: chip.getAttribute('data-two-plus'),
+          title: chip.getAttribute('title') || '',
+          rect: rect(chip),
+          visible: vis(chip),
+          color: getComputedStyle(chip).color,
+          bg: getComputedStyle(chip).backgroundColor,
+          sharesDateLine: Boolean(date && chip.parentElement === date.parentElement),
+        } : null,
+        flight: fl ? {
+          text: txt(fl),
+          plain: fl.classList.contains('route-flight-plain'),
+          visible: vis(fl),
+          color: getComputedStyle(fl).color,
+        } : null,
+      };
+    });
+    const front = card.cloneNode(true);
+    front.querySelectorAll('.bf-details-drawer, .kpi-tooltip, .card-more-menu, [role="tooltip"], [hidden]').forEach((n) => n.remove());
+    const stubPart = (sel) => {
+      const all = Array.from(card.querySelectorAll(sel));
+      const inStub = all.filter((el) => stub && stub.contains(el));
+      return {total: all.length, inStub: inStub.length, visible: inStub.filter(vis).length, rects: inStub.map(rect)};
+    };
+    return {
+      idx,
+      compact: card.classList.contains('is-desk-compact'),
+      factsStripClass: card.classList.contains('has-facts-strip'),
+      destIata: (card.getAttribute('data-destination-iata') || '').toUpperCase(),
+      returnOriginIata: (card.getAttribute('data-return-origin-iata') || '').toUpperCase(),
+      bonusDirections: card.getAttribute('data-bonus-directions'),
+      strategy: card.getAttribute('data-strategy'),
+      cardRect: rect(card),
+      mainRect: rect(main),
+      stubRect: rect(stub),
+      routeRect: rect(route),
+      laneCount: card.querySelectorAll(laneSel).length,
+      badgeCount: card.querySelectorAll(badgeSel).length,
+      chipTotal: card.querySelectorAll('.route-seat-chip').length,
+      endpoints,
+      stripCount: strips.length,
+      strip: strip ? {
+        rect: rect(strip),
+        insideMain: Boolean(main && main.contains(strip)),
+        borderTopStyle: getComputedStyle(strip).borderTopStyle,
+        children: Array.from(strip.children).map((c) => ({
+          kind: c.getAttribute('data-kpi') || (c.classList.contains('min-points-ticket') ? 'points' : 'other:' + c.className),
+          rect: rect(c),
+          visible: vis(c),
+          hasDirectTooltip: Boolean(c.querySelector(':scope > .kpi-tooltip')),
+        })),
+      } : null,
+      stub: {
+        rating: stubPart('.stub-ctos-badge'),
+        weather: stubPart('.stub-weather-card'),
+        book: stubPart('a.btn-elal-book[data-elal-book-link]'),
+        kpiCells: stub ? stub.querySelectorAll('.kpi-cell').length : -1,
+        kpiGrids: stub ? stub.querySelectorAll('.stub-kpi-grid').length : -1,
+        pills: stub ? stub.querySelectorAll('.min-points-ticket').length : -1,
+      },
+      toggles: card.querySelectorAll('.bf-details-toggle').length,
+      drawers: card.querySelectorAll('.bf-details-drawer').length,
+      pillCount: pills.length,
+      pill: pill ? {
+        minPoints: pill.getAttribute('data-min-points'),
+        scope: pill.getAttribute('data-scope'),
+        source: pill.getAttribute('data-points-source'),
+        label: txt(pill.querySelector('.stub-fare-label')),
+        value: txt(pill.querySelector('.stub-fare-val')),
+        text: txt(pill),
+        rect: rect(pill),
+        visible: vis(pill),
+        inStrip: Boolean(pill.closest('.pass-facts-strip')),
+        inStub: Boolean(pill.closest('.proposal-pass-stub')),
+        inMain: Boolean(pill.closest('.proposal-pass-main')),
+      } : null,
+      frontText: txt(front),
+      allText: txt(card),
+      attrText: Array.from(card.querySelectorAll('[title], [aria-label]')).map((e) => (e.getAttribute('title') || '') + ' ' + (e.getAttribute('aria-label') || '')).join(' | '),
+    };
+  });
+})
+"""
+
+
+def _is_muted_grey_text(color_str: str) -> bool:
+    r, g, b = _parse_rgb(color_str)
+    return max(r, g, b) - min(r, g, b) <= 45 and 70 <= min(r, g, b) and max(r, g, b) <= 180
+
+
+def _card_redesign_audit(browser: UxCDPSession, root: str = "#proposals-container") -> list[dict[str, Any]]:
+    """Measured facts about every `.proposal-card` under `root`: legacy markup counts, seat chips, strip, stub, points."""
+    cards = browser.eval(
+        f"({_CARD_REDESIGN_AUDIT_JS})({json.dumps(root)}, {json.dumps(_LEGACY_LANE_SEL)}, {json.dumps(_LEGACY_BADGE_SEL)})"
+    )
+    assert isinstance(cards, list), f"card audit found no root {root!r}: {cards!r}"
+    return cards
+
+
+def _itinerary_card_key(itinerary: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    dest = str(itinerary.get("destination_iata") or "").strip().upper()
+    ret_origin = str(itinerary.get("return_origin_iata") or dest).strip().upper()
+    coverage = str(itinerary.get("bonus_direction_coverage") or "").strip().upper()
+    return (
+        dest,
+        ret_origin,
+        str(itinerary.get("departure_date")),
+        str(itinerary.get("return_date")),
+        _COVERAGE_TO_DIR_ATTR.get(coverage, "none"),
+    )
+
+
+def _audited_card_key(card: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    eps = card["endpoints"]
+    assert len(eps) == 2, f"card #{card['idx']} must have exactly two route endpoints: {eps}"
+    return (card["destIata"], card["returnOriginIata"], str(eps[0]["iso"]), str(eps[1]["iso"]), str(card["bonusDirections"]))
+
+
+def _index_api_itineraries(proposals: list[dict[str, Any]]) -> dict[tuple[str, str, str, str, str], dict[str, Any]]:
+    """Map every API proposal to the key a rendered card carries (airports, dates, coverage)."""
+    index: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    for prop in proposals:
+        itinerary = prop.get("itinerary") or {}
+        key = _itinerary_card_key(itinerary)
+        prev = index.get(key)
+        if prev is not None:
+            differing = [f for f in _CARD_ITINERARY_FIELDS if prev.get(f) != itinerary.get(f)]
+            assert differing == [], f"two API itineraries share the card key {key} but differ in {differing}"
+        index[key] = itinerary
+    return index
+
+
+def _assert_redesigned_card(
+    card: dict[str, Any],
+    itinerary: dict[str, Any],
+    *,
+    layout: str,
+    locale: str,
+    has_kids: bool,
+    ctx: str,
+    allowed_hebrew: tuple[str, ...] = (),
+) -> None:
+    """One rendered card against the request, measured from bounding boxes and compared with its API itinerary.
+
+    `layout`: `desk` (900px and up with a mouse), `wide` (900px and up, touch), `narrow` (below 900px).
+    """
+    assert layout in ("desk", "wide", "narrow") and locale in ("he", "en")
+    where = f"[{ctx}] card #{card['idx']} {card['destIata']}/{card['returnOriginIata']} ({card['bonusDirections']})"
+    wide = layout in ("desk", "wide")
+    coverage = str(itinerary.get("bonus_direction_coverage") or "").upper()
+    assert coverage in _COVERAGE_TO_DIR_ATTR, f"{where}: API coverage {coverage!r} is not a bonus coverage"
+    assert card["bonusDirections"] == _COVERAGE_TO_DIR_ATTR[coverage], f"{where}: data-bonus-directions vs API {coverage}"
+
+    # No per-direction lane row and no bonus label on any card.
+    assert card["laneCount"] == 0, f"{where}: {card['laneCount']} legacy .bonus-lanes/.bonus-lane nodes"
+    assert card["badgeCount"] == 0, f"{where}: {card['badgeCount']} legacy bonus badge/statement nodes"
+    assert card["factsStripClass"] is wide, f"{where}: .has-facts-strip must be set exactly on 900px and up"
+    assert card["compact"] is (layout == "desk"), f"{where}: .is-desk-compact must be set exactly on a mouse desktop"
+
+    # Seat chip beside the date of each direction that has bonus; none otherwise.
+    eps = card["endpoints"]
+    assert len(eps) == 2 and not eps[0]["isEnd"] and eps[1]["isEnd"], f"{where}: route endpoints {eps}"
+    expected_chips = 0
+    for ep, other, direction in ((eps[0], eps[1], "outbound"), (eps[1], eps[0], "inbound")):
+        has_bonus = coverage == "BOTH_DIRECTIONS" or coverage == f"{direction.upper()}_ONLY"
+        chip = ep["chip"]
+        date_r = ep["dateRect"]
+        assert date_r is not None and date_r["w"] > 0 and date_r["h"] > 0, f"{where}: {direction} date not rendered"
+        if has_bonus:
+            expected_chips += 1
+            assert ep["chipCount"] == 1 and chip is not None, f"{where}: {direction} has bonus but {ep['chipCount']} chips"
+            seats = int(itinerary.get(f"{direction}_bonus_seats") or 0)
+            two_plus = bool(itinerary.get(f"{direction}_bonus_seats_is_two_plus"))
+            assert seats >= 1, f"{where}: API reports bonus {direction} with {seats} seats"
+            count_txt = "2+" if two_plus else str(seats)
+            assert chip["text"] == f"{count_txt} {_CARD_SEAT_UNIT[locale]}", f"{where}: {direction} chip text {chip['text']!r}"
+            assert chip["countText"] == count_txt, f"{where}: {direction} chip count {chip['countText']!r}"
+            assert chip["direction"] == direction, f"{where}: chip data-direction {chip['direction']!r} in the {direction} endpoint"
+            assert chip["seats"] == str(seats) and chip["twoPlus"] == ("true" if two_plus else "false"), (
+                f"{where}: {direction} chip attributes {chip} vs API seats={seats} two_plus={two_plus}"
+            )
+            assert chip["visible"] and chip["sharesDateLine"], f"{where}: {direction} chip hidden or outside the date line: {chip}"
+            assert _is_green_text(chip["color"]) and _is_soft_green_bg(chip["bg"]), f"{where}: {direction} chip is not green: {chip}"
+            chip_r = chip["rect"]
+            ep_r = ep["rect"]
+            assert (
+                chip_r["left"] >= ep_r["left"] - 1
+                and chip_r["right"] <= ep_r["right"] + 1
+                and chip_r["top"] >= ep_r["top"] - 1
+                and chip_r["bottom"] <= ep_r["bottom"] + 1
+            ), f"{where}: {direction} chip {chip_r} sticks out of its endpoint {ep_r}"
+            same_row = abs((chip_r["top"] + chip_r["bottom"]) / 2 - (date_r["top"] + date_r["bottom"]) / 2) <= 5
+            # Horizontal distance between chip and date: positive = apart, negative = overlapping.
+            h_gap = max(chip_r["left"] - date_r["right"], date_r["left"] - chip_r["right"])
+            beside = same_row and -0.5 <= h_gap <= 14
+            if wide:
+                assert beside, f"{where}: {direction} chip must sit on its date's line: chip={chip_r} date={date_r}"
+            else:
+                # A narrow endpoint column wraps the chip onto the line directly under its date.
+                under = (
+                    -1 <= chip_r["top"] - date_r["bottom"] <= 8
+                    and chip_r["left"] < date_r["right"]
+                    and date_r["left"] < chip_r["right"]
+                )
+                assert beside or under, f"{where}: {direction} chip is not adjacent to its date: chip={chip_r} date={date_r}"
+            other_date_r = other["dateRect"]
+            chip_cx = (chip_r["left"] + chip_r["right"]) / 2
+            assert abs(chip_cx - (date_r["left"] + date_r["right"]) / 2) < abs(
+                chip_cx - (other_date_r["left"] + other_date_r["right"]) / 2
+            ), f"{where}: {direction} chip is closer to the other direction's date"
+            assert not _IATA_FRONT_RE.search(chip["text"]), f"{where}: code or flight number in the chip: {chip['text']!r}"
+            if locale == "en":
+                assert not _HEBREW_RE.search(chip["title"]), f"{where}: Hebrew in the English chip title: {chip['title']!r}"
+        else:
+            assert ep["chipCount"] == 0 and chip is None, f"{where}: {direction} has no bonus but shows a chip: {chip}"
+        flight = ep["flight"]
+        if wide and not has_bonus:
+            assert flight is not None and flight["plain"] and flight["visible"], f"{where}: {direction} lacks the plain flight line"
+            assert flight["text"] == _CARD_PLAIN_FLIGHT[locale], f"{where}: {direction} plain line text {flight['text']!r}"
+            assert _is_muted_grey_text(flight["color"]), f"{where}: {direction} plain line is not muted grey: {flight['color']}"
+        elif layout == "desk":
+            assert flight is not None and not flight["plain"] and _ROUTE_FLIGHT_RE.match(flight["text"]), (
+                f"{where}: {direction} bonus flight line on a mouse desktop: {flight}"
+            )
+        else:
+            assert flight is None, f"{where}: {direction} must not show a flight line in the {layout} layout: {flight}"
+    assert card["chipTotal"] == expected_chips, f"{where}: {card['chipTotal']} chips for {expected_chips} bonus directions"
+
+    # Facts strip (wide) versus drawer layout (narrow); rating, weather and booking live in the stub.
+    route_r, main_r, stub_r = card["routeRect"], card["mainRect"], card["stubRect"]
+    figure = itinerary.get("min_points_per_bonus_ticket")
+    has_figure = figure not in (None, "", 0)
+    stub = card["stub"]
+    for part in ("rating", "weather", "book"):
+        info = stub[part]
+        assert info["total"] >= 1 and info["inStub"] == info["total"] == info["visible"], (
+            f"{where}: {part} must be visible inside the stub: {info}"
+        )
+        for part_r in info["rects"]:
+            assert (
+                part_r["left"] >= stub_r["left"] - 1
+                and part_r["right"] <= stub_r["right"] + 1
+                and part_r["top"] >= stub_r["top"] - 1
+                and part_r["bottom"] <= stub_r["bottom"] + 1
+            ), f"{where}: {part} box {part_r} is outside the stub box {stub_r}"
+    assert stub["pills"] == 0, f"{where}: points figure inside the stub"
+    if wide:
+        assert card["stripCount"] == 1 and card["strip"] is not None, f"{where}: expected one .pass-facts-strip, got {card['stripCount']}"
+        strip = card["strip"]
+        kinds = [child["kind"] for child in strip["children"]]
+        expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else []) + (["points"] if has_figure else [])
+        assert kinds == expected_kinds, f"{where}: strip fields {kinds}, expected {expected_kinds}"
+        assert all(child["visible"] for child in strip["children"]), f"{where}: hidden strip field: {strip['children']}"
+        rects = [child["rect"] for child in strip["children"]]
+        tops = [r["top"] for r in rects]
+        bottoms = [r["bottom"] for r in rects]
+        assert max(tops) - min(tops) <= 2 and max(bottoms) - min(bottoms) <= 2, f"{where}: strip fields are not in ONE row: {rects}"
+        ordered = sorted(rects, key=lambda r: r["left"])
+        for first, second in zip(ordered, ordered[1:]):
+            assert first["right"] <= second["left"] + 1, f"{where}: strip fields overlap horizontally: {rects}"
+        assert strip["rect"]["top"] >= route_r["bottom"] - 0.5 and min(tops) >= route_r["bottom"] - 0.5, (
+            f"{where}: strip must be BELOW the route row: strip={strip['rect']} route={route_r}"
+        )
+        assert strip["insideMain"] and strip["rect"]["left"] >= main_r["left"] - 1 and strip["rect"]["right"] <= main_r["right"] + 1, (
+            f"{where}: strip must lie inside the pass body: strip={strip['rect']} main={main_r}"
+        )
+        assert strip["borderTopStyle"] == "dashed", f"{where}: strip lacks the perforation line: {strip['borderTopStyle']}"
+        assert all(child["hasDirectTooltip"] for child in strip["children"] if child["kind"] != "points"), (
+            f"{where}: a strip fact lost its tooltip: {strip['children']}"
+        )
+        assert stub["kpiCells"] == 0 and stub["kpiGrids"] == 0, f"{where}: facts must leave the stub on 900px and up: {stub}"
+        assert card["toggles"] == card["drawers"] == (0 if layout == "desk" else 1), (
+            f"{where}: drawer count for the {layout} layout: toggles={card['toggles']} drawers={card['drawers']}"
+        )
+    else:
+        assert card["stripCount"] == 0 and card["strip"] is None, f"{where}: the strip must not render below 900px"
+        assert card["toggles"] == 1 and card["drawers"] == 1, f"{where}: narrow card must keep the details drawer"
+        assert stub["kpiGrids"] == 1 and stub["kpiCells"] == (2 if has_kids else 1), f"{where}: narrow stub facts: {stub}"
+
+    # Points for ONE bonus ticket, always one way.
+    pill = card["pill"]
+    if has_figure:
+        assert card["pillCount"] == 1 and pill is not None and pill["visible"], f"{where}: API has a figure but no visible pill"
+        shown = int(pill["minPoints"])
+        one_way = itinerary.get("min_points_one_way")
+        basis = itinerary.get("min_points_basis")
+        assert isinstance(one_way, int) and one_way > 0, f"{where}: API min_points_one_way = {one_way!r}"
+        assert pill["scope"] == "one_way", f"{where}: data-scope {pill['scope']!r}"
+        assert pill["source"] in ("api", "basis"), f"{where}: data-points-source {pill['source']!r} (halving is a guard only)"
+        if basis == "ROUND_TRIP":
+            assert pill["source"] == "api", f"{where}: round-trip figure must be replaced from the API field: {pill}"
+            assert shown == one_way, f"{where}: shown {shown} != API min_points_one_way {one_way}"
+            assert shown < int(figure), f"{where}: shown {shown} is not below the combined figure {figure}"
+        else:
+            assert basis == "ONE_WAY" and pill["source"] == "basis", f"{where}: basis {basis!r} source {pill['source']!r}"
+            assert shown == int(figure) == one_way, f"{where}: shown {shown}, API figure {figure}, one-way {one_way}"
+        if coverage == "BOTH_DIRECTIONS":
+            assert basis == "ROUND_TRIP" and shown != int(figure), (
+                f"{where}: a both-direction card must show the one-way number, not the combined {figure}"
+            )
+        assert pill["label"] == _CARD_POINTS_LABEL[locale], f"{where}: points label {pill['label']!r}"
+        expected_value = f"החל מ-{shown:,}" if locale == "he" else f"from {shown:,}"
+        assert pill["value"] == expected_value, f"{where}: points value {pill['value']!r}, expected {expected_value!r}"
+        pill_low = pill["text"].casefold()
+        assert not any(word in pill_low for word in _ROUND_TRIP_WORDING), f"{where}: round-trip wording in {pill['text']!r}"
+        if wide:
+            assert pill["inStrip"] and not pill["inStub"], f"{where}: points figure must sit in the strip: {pill}"
+        else:
+            assert pill["inMain"] and not pill["inStrip"] and not pill["inStub"], f"{where}: narrow points placement: {pill}"
+            assert pill["rect"]["top"] >= route_r["bottom"] - 0.5, f"{where}: narrow points figure must be under the route: {pill}"
+    else:
+        assert card["pillCount"] == 0, f"{where}: a points pill without an API figure"
+
+    # Card face: no round-trip wording, no airport codes; English shows no Hebrew.
+    front_low = card["frontText"].casefold()
+    for word in ("הלוך ושוב", "round trip", "round-trip"):
+        assert word not in front_low, f"{where}: {word!r} on the card face: {card['frontText']!r}"
+    code_re = _CARD_FRONT_IATA_ONLY_RE if layout == "desk" else _IATA_FRONT_RE
+    assert not code_re.search(card["frontText"]), f"{where}: airport code on the card face: {code_re.findall(card['frontText'])}"
+    if locale == "en":
+        for field in ("allText", "attrText"):
+            text = card[field]
+            for token in allowed_hebrew:
+                text = text.replace(token, " ")
+            assert _HEBREW_RE.findall(text) == [], f"{where}: Hebrew in the English card ({field}): {_HEBREW_RE.findall(text)[:8]}"
+
+
+def _assert_all_cards_redesigned(
+    browser: UxCDPSession,
+    proposals: list[dict[str, Any]],
+    *,
+    layout: str,
+    locale: str,
+    has_kids: bool,
+    ctx: str,
+    root: str = "#proposals-container",
+    allowed_hebrew: tuple[str, ...] = (),
+) -> dict[tuple[str, str, str, str, str], dict[str, Any]]:
+    """Audit every card under `root` against its API itinerary; returns the audited cards by card key."""
+    index = _index_api_itineraries(proposals)
+    cards = _card_redesign_audit(browser, root)
+    assert len(cards) >= 1, f"[{ctx}] no cards under {root}"
+    by_key: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    for card in cards:
+        key = _audited_card_key(card)
+        assert key in index, f"[{ctx}] card #{card['idx']} {key} has no API proposal; API keys: {sorted(index)}"
+        _assert_redesigned_card(
+            card, index[key], layout=layout, locale=locale, has_kids=has_kids, ctx=ctx, allowed_hebrew=allowed_hebrew
+        )
+        by_key[key] = card
+    return by_key
+
+
+# Names the seeded family profile gave its children: user data, the only Hebrew an English card may carry.
+_FAMILY_CHILD_NAMES = ("נועם", "מאיה")
+
+
+def _favorites_live_proposals(client: Any) -> list[dict[str, Any]]:
+    """The live proposals of the user's saved trips, as `GET /api/v1/favorites` returns them."""
+    resp = client.get("/api/v1/favorites")
+    assert resp.status_code == 200, f"GET /api/v1/favorites -> {resp.status_code}"
+    data = resp.json() or {}
+    items = data.get("favorites") or data.get("items") or []
+    proposals = [item["live_proposal"] for item in items if isinstance(item.get("live_proposal"), dict)]
+    assert len(proposals) == len(items) and proposals, f"every saved trip must carry a live proposal: {len(proposals)}/{len(items)}"
+    return proposals
 
 
 # ===========================================================================
@@ -1968,10 +2410,15 @@ def test_tier1_f6_unified_results_info_line_and_banner_cleanup(ux_env: dict[str,
 def test_tier1_f7_refined_boarding_pass_colors_no_iata_and_mobile_2col_bonus(
     ux_env: dict[str, Any], browser: UxCDPSession
 ) -> None:
-    """F7/AC6: Perforated Boarding Pass, zero front IATA, green vs soft-grey dashed no-bonus & orange-gold 1-way header, mobile 2-col bonus row."""
+    """F7/AC6: Perforated Boarding Pass, zero front IATA, green seat chip beside the date of each bonus direction,
+    no chip and a muted "טיסה רגילה" line in a no-bonus direction, no lane row / bonus label; mobile: the two chips
+    of a both-direction card share the route row without overlap. (The name is kept from the two-lane design.)"""
     base_url = ux_env["base_url"]
     _boot_page(browser, base_url, width=1440, height=900, mobile=False)
-    _run_specific_dates_search(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ANYWHERE"], expect_cards=True)
+    payload = _run_specific_dates_search(
+        browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ANYWHERE"], expect_cards=True
+    )
+    itineraries = _index_api_itineraries(payload["proposals"])
 
     fco_idx = _find_card_index_by_dest_name(browser, ["רומא", "Rome", "FCO"])
     ath_idx = _find_card_index_by_dest_name(browser, ["אתונה", "Athens", "ATH"])
@@ -1991,35 +2438,10 @@ def test_tier1_f7_refined_boarding_pass_colors_no_iata_and_mobile_2col_bonus(
               const clone = card.cloneNode(true);
               clone.querySelectorAll('.bf-details-drawer, .card-more-menu, .kpi-tooltip, .bf-hover-tip, [role="tooltip"], [hidden]').forEach((n) => n.remove());
               const frontText = clone.textContent.replace(/\\s+/g, ' ').trim();
-
-              const hdr = card.querySelector('.bonus-direction-statement')
-                || card.querySelector('.bonus-direction-badge')
-                || card.querySelector('.bonus-direction-title')
-                || card.querySelector('.bonus-direction-header')
-                || card.querySelector('.bonus-direction-block h4, .bonus-direction-block header, .bonus-direction-block > div:first-child');
-              const hdrColor = hdr ? getComputedStyle(hdr).color : '';
-
-              const lanes = Array.from(card.querySelectorAll('.bonus-lane')).map((ln) => {{
-                const st = getComputedStyle(ln);
-                const r = ln.getBoundingClientRect();
-                return {{
-                  text: ln.textContent.replace(/\\s+/g, ' ').trim(),
-                  hasBonus: ln.getAttribute('data-has-bonus'),
-                  bg: st.backgroundColor,
-                  borderStyle: st.borderTopStyle || st.borderStyle,
-                  top: r.top,
-                  bottom: r.bottom,
-                  left: r.left,
-                  right: r.right,
-                  w: r.width,
-                }};
-              }});
               return {{
                 mainRect: mr ? {{top: mr.top, bottom: mr.bottom}} : null,
                 stubRect: sr ? {{top: sr.top, bottom: sr.bottom}} : null,
                 frontText,
-                hdrColor,
-                lanes,
               }};
             }})()
             """
@@ -2038,34 +2460,56 @@ def test_tier1_f7_refined_boarding_pass_colors_no_iata_and_mobile_2col_bonus(
     assert _IATA_FRONT_RE.findall(ath_d["frontText"]) == [], f"IATA/flight leaked on ATH front: {ath_d['frontText']}"
     assert "תל אביב" in fco_d["frontText"] and "רומא" in fco_d["frontText"]
 
-    # Chromatic assertions: FCO 2-way green solid vs ATH 1-way orange-gold header + grey dashed return
-    assert len(fco_d["lanes"]) == 2 and len(ath_d["lanes"]) == 2
-    assert _is_green_text(fco_d["hdrColor"]), f"2-way bonus header expected green, got {fco_d['hdrColor']}"
-    for ln in fco_d["lanes"]:
-        assert _is_soft_green_bg(ln["bg"]), f"2-way bonus lane expected soft green bg, got {ln}"
-        assert ln["borderStyle"] == "solid", f"Bonus lane expected solid border, got {ln}"
+    def _audit_fco_and_ath(layout: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        cards = _card_redesign_audit(browser)
+        fco_card, ath_card = cards[fco_idx], cards[ath_idx]
+        assert fco_card["destIata"] == "FCO" and fco_card["bonusDirections"] == "both", fco_card
+        assert ath_card["destIata"] == "ATH" and ath_card["bonusDirections"] == "outbound", ath_card
+        for one in (fco_card, ath_card):
+            _assert_redesigned_card(
+                one,
+                itineraries[_audited_card_key(one)],
+                layout=layout,
+                locale="he",
+                has_kids=False,
+                ctx=f"tier1-f7-{layout}",
+            )
+        return fco_card, ath_card
 
-    assert _is_orange_gold_text(ath_d["hdrColor"]), f"1-way bonus header expected orange-gold, got {ath_d['hdrColor']}"
-    ath_out, ath_in = ath_d["lanes"][0], ath_d["lanes"][1]
-    assert _is_soft_green_bg(ath_out["bg"]) and ath_out["borderStyle"] == "solid", f"ATH outbound expected green solid: {ath_out}"
-    assert _is_soft_grey_bg(ath_in["bg"]) and ath_in["borderStyle"] == "dashed", (
-        f"ATH inbound ('ללא בונוס') expected soft grey dashed: {ath_in}"
+    # Chromatic + placement assertions (headless Chrome without a mouse = wide touch layout):
+    # FCO 2-way -> a green "2+ בונוס" chip beside EACH date; ATH 1-way -> green chip at the outbound date only,
+    # and at the return date no chip but the muted grey "טיסה רגילה" line. No lane row, no bonus label.
+    fco_w, ath_w = _audit_fco_and_ath("wide")
+    assert [ep["chip"]["text"] for ep in fco_w["endpoints"]] == ["2+ בונוס", "2+ בונוס"], fco_w["endpoints"]
+    for ep in fco_w["endpoints"]:
+        assert _is_green_text(ep["chip"]["color"]) and _is_soft_green_bg(ep["chip"]["bg"]), f"2-way chip expected green: {ep}"
+        assert ep["flight"] is None, f"a bonus direction shows no flight line on a touch screen: {ep}"
+    ath_out, ath_in = ath_w["endpoints"]
+    assert ath_out["chip"]["text"] == "2+ בונוס" and _is_soft_green_bg(ath_out["chip"]["bg"]), f"ATH outbound chip: {ath_out}"
+    assert ath_in["chip"] is None and ath_in["chipCount"] == 0, f"ATH return (no bonus) must not show a chip: {ath_in}"
+    assert ath_in["flight"]["text"] == "טיסה רגילה" and _is_muted_grey_text(ath_in["flight"]["color"]), (
+        f"ATH return expected the muted 'טיסה רגילה' line: {ath_in}"
     )
-    assert "ללא בונוס" in ath_in["text"], f"Missing 'ללא בונוס' copy on ATH return lane: {ath_in}"
+    assert "ללא בונוס" not in ath_d["frontText"], f"the 'ללא בונוס' lane copy must be gone: {ath_d['frontText']}"
+    assert fco_w["laneCount"] == ath_w["laneCount"] == 0 and fco_w["badgeCount"] == ath_w["badgeCount"] == 0
 
-    # Mobile 390x844: stub stacks below main, 2 bonus lanes on SAME single row without overlap
+    # Mobile 390x844: stub stacks below main; chips stay beside their dates; the two chips of the both-direction
+    # card are on ONE row without overlap; the one-direction card keeps a single chip and no "טיסה רגילה" text.
     browser.switch_viewport(390, 844, mobile=True, dpr=2)
     browser.real_click("#btn-mobile-dock-results", after_ms=300)
     ath_m = _inspect_card(ath_idx)
     assert ath_m["stubRect"]["top"] >= ath_m["mainRect"]["bottom"] - 6, (
         f"Mobile boarding pass stub must stack below main: main={ath_m['mainRect']}, stub={ath_m['stubRect']}"
     )
-    l0, l1 = ath_m["lanes"][0], ath_m["lanes"][1]
-    assert abs(l0["top"] - l1["top"]) <= 5, f"Mobile 2-col bonus lanes must share 1 row: {l0} vs {l1}"
-    # No horizontal overlap (in RTL l0 is right of l1, or vice versa)
-    assert l0["right"] <= l1["left"] + 2 or l1["right"] <= l0["left"] + 2, (
-        f"Mobile 2-col bonus lanes overlap horizontally: {l0} vs {l1}"
+    fco_n, ath_n = _audit_fco_and_ath("narrow")
+    c0, c1 = fco_n["endpoints"][0]["chip"]["rect"], fco_n["endpoints"][1]["chip"]["rect"]
+    assert abs(c0["top"] - c1["top"]) <= 5, f"Mobile seat chips of a 2-way card must share 1 row: {c0} vs {c1}"
+    # No horizontal overlap (in RTL c0 is right of c1, or vice versa)
+    assert c0["right"] <= c1["left"] + 2 or c1["right"] <= c0["left"] + 2, (
+        f"Mobile seat chips overlap horizontally: {c0} vs {c1}"
     )
+    assert ath_n["endpoints"][0]["chip"]["text"] == "2+ בונוס" and ath_n["endpoints"][1]["chip"] is None, ath_n["endpoints"]
+    assert "טיסה רגילה" not in ath_n["frontText"], f"mobile shows no plain-flight text: {ath_n['frontText']}"
 
     cdp_settle_and_assert_clean(browser, expected_dir="rtl", expected_lang="he", context="tier1-f7-mobile")
     assert_browser_clean(browser, "test_tier1_f7_refined_boarding_pass_colors_no_iata_and_mobile_2col_bonus")
@@ -2405,10 +2849,16 @@ def test_tier1_f9_labeled_card_actions_overflow_menu_and_google_flights_handoff(
 
 
 def test_tier1_f10_repo_invariants_sw_v8_schema_and_protected_files() -> None:
-    """F10/F11/R4 (Static, <0.2s): `sw.js` v8, byte-identical `schema.sql`, protected files & DB SHA-256, `app.css`/`index.html` invariants, 0 `TestCase`."""
-    # 1. Service Worker cache bump to v8
+    """F10/F11/R4 (Static, <0.2s): `sw.js` v9, byte-identical `schema.sql`, protected files & DB SHA-256, `app.css`/`index.html` invariants, 0 `TestCase`.
+
+    The function name keeps its historical `sw_v8`; the pinned cache name is the current one (`-v9`).
+    """
+    # 1. Service Worker cache bump to v9 (the card redesign changed `app.js` / `app.css`)
     sw_text = (REPO_ROOT / "frontend/public/sw.js").read_text(encoding="utf-8")
-    assert "family-vacation-planner-v8" in sw_text, "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v8'"
+    assert "const CACHE_NAME = 'family-vacation-planner-v9';" in sw_text, (
+        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v9'"
+    )
+    assert "family-vacation-planner-v8" not in sw_text, "the previous cache name must not remain in frontend/public/sw.js"
 
     # 2. Byte-for-byte schema parity
     s1 = (REPO_ROOT / "backend/app/storage_cache/schema.sql").read_bytes()
@@ -2639,7 +3089,7 @@ def test_tier1_f10_repo_invariants_sw_v8_schema_and_protected_files() -> None:
 
 
 # ===========================================================================
-# TIER 2 — Boundary & Edge-Case Verification (`16` tests)
+# TIER 2 — Boundary & Edge-Case Verification (`17` tests)
 # ===========================================================================
 def test_tier2_rating_1_to_10_formula_clamping_and_tier_thresholds(
     ux_env: dict[str, Any], browser: UxCDPSession
@@ -3166,8 +3616,9 @@ def test_tier2_narrow_mobile_360px_zero_overflow_and_touch_targets(
         if browser.vis("#search-secondary-drawer"):
             browser.real_click("#btn-toggle-search-filters", after_ms=200)
 
-        # Run search -> results tab: 0 overflow, 2 bonus lanes on single row without overlap, details & more menu clean
-        _run_specific_dates_search(
+        # Run search -> results tab: 0 overflow, seat chips beside their dates (the two chips of a both-direction
+        # card on one row without overlap), no lane row / bonus label / strip, details & more menu clean
+        payload_360 = _run_specific_dates_search(
             browser,
             dep_date=CLEAN_DEP,
             ret_date=CLEAN_RET,
@@ -3177,19 +3628,25 @@ def test_tier2_narrow_mobile_360px_zero_overflow_and_touch_targets(
         )
         cdp_settle_and_assert_clean(browser, expected_dir=exp_dir, expected_lang=locale, context=f"{ctx}-results")
 
-        lanes = browser.eval(
-            """
-            Array.from(document.querySelectorAll('#proposals-container .proposal-card:first-child .bonus-lane')).map((l) => {
-              const r = l.getBoundingClientRect();
-              return {top: r.top, left: r.left, right: r.right, w: r.width};
-            })
-            """
+        _expand_all_proposals_if_paginated(browser)
+        cards_360 = _assert_all_cards_redesigned(
+            browser, payload_360["proposals"], layout="narrow", locale=locale, has_kids=False, ctx=ctx
         )
-        assert len(lanes) == 2 and abs(lanes[0]["top"] - lanes[1]["top"]) <= 5, (
-            f"[{ctx}] Bonus lanes broke 1-row 2-col layout at 360px: {lanes}"
+        first_card = _card_redesign_audit(browser)[0]
+        assert first_card["bonusDirections"] == "both" and first_card["chipTotal"] == 2, (
+            f"[{ctx}] the first card is the both-direction one and carries two seat chips: {first_card['endpoints']}"
         )
-        assert lanes[0]["right"] <= lanes[1]["left"] + 2 or lanes[1]["right"] <= lanes[0]["left"] + 2, (
-            f"[{ctx}] Bonus lanes overlapped horizontally at 360px: {lanes}"
+        chips = [ep["chip"]["rect"] for ep in first_card["endpoints"]]
+        assert abs(chips[0]["top"] - chips[1]["top"]) <= 5, f"[{ctx}] seat chips broke the single route row at 360px: {chips}"
+        assert chips[0]["right"] <= chips[1]["left"] + 2 or chips[1]["right"] <= chips[0]["left"] + 2, (
+            f"[{ctx}] seat chips overlapped horizontally at 360px: {chips}"
+        )
+        for chip_r in chips:
+            assert chip_r["left"] >= first_card["cardRect"]["left"] and chip_r["right"] <= first_card["cardRect"]["right"], (
+                f"[{ctx}] seat chip sticks out of the 360px card: {chip_r} vs {first_card['cardRect']}"
+            )
+        assert {key[4] for key in cards_360} >= {"both", "outbound", "inbound"}, (
+            f"[{ctx}] expected both / outbound-only / inbound-only cards at 360px: {sorted(cards_360)}"
         )
 
         # Expand details drawer & open overflow menu -> zero overflow
@@ -4149,6 +4606,695 @@ def test_tier2_alerts_terminology_zero_hunt_and_n2_badge_xss_safety(
     assert_browser_clean(browser, "test_tier2_alerts_terminology_zero_hunt_and_n2_badge_xss_safety")
 
 
+_DESK_COMPACT_MQ = "(min-width: 900px) and (hover: hover) and (pointer: fine)"
+_ROUTE_FLIGHT_RE = re.compile(r"^LY\d+ · \d{2}:\d{2}–\d{2}:\d{2}$")
+_CARD_FRONT_IATA_ONLY_RE = re.compile(r"\b[A-Z]{3}\b")
+
+
+def _compact_card_audit(browser: UxCDPSession, idx: int, root: str = "#proposals-container") -> dict[str, Any]:
+    """Geometry and content of one card under `root`, for the desktop compact layout assertions."""
+    return browser.eval(
+        f"""
+        (() => {{
+          const card = document.querySelectorAll({json.dumps(root + " .proposal-card")})[{idx}];
+          if (!card) return null;
+          const vis = (el) => el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).display !== 'none';
+          const pad = (el, side) => parseFloat(getComputedStyle(el)[side]) || 0;
+          const main = card.querySelector('.proposal-pass-main');
+          const stub = card.querySelector('.proposal-pass-stub');
+          const mr = main.getBoundingClientRect();
+          const cl = mr.left + pad(main, 'paddingLeft');
+          const cr = mr.right - pad(main, 'paddingRight');
+          const sk = Array.from(stub.children).filter(vis);
+          const stubGaps = sk.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - sk[i].getBoundingClientRect().bottom));
+          const front = card.cloneNode(true);
+          front.querySelectorAll('.kpi-tooltip, .card-more-menu, [role="tooltip"], [hidden]').forEach((n) => n.remove());
+          return {{
+            compact: card.classList.contains('is-desk-compact'),
+            toggles: card.querySelectorAll('.bf-details-toggle').length,
+            drawers: card.querySelectorAll('.bf-details-drawer').length,
+            strategyTags: card.querySelectorAll('.bonus-strategy-tag').length,
+            badgeCount: card.querySelectorAll({json.dumps(_LEGACY_BADGE_SEL)}).length,
+            chipsInsideMain: Array.from(card.querySelectorAll('.route-seat-chip')).map((ch) => {{
+              const br = ch.getBoundingClientRect();
+              return br.left >= cl - 1 && br.right <= cr + 1 && ch.scrollWidth <= ch.clientWidth + 1;
+            }}),
+            flights: Array.from(card.querySelectorAll('.route-endpoint')).map((e) => (e.querySelector('.route-flight')?.textContent || '').trim()),
+            laneCount: card.querySelectorAll({json.dumps(_LEGACY_LANE_SEL)}).length,
+            stripKpiCells: card.querySelectorAll('.proposal-pass-main > .pass-facts-strip > .kpi-cell').length,
+            mainKpiCells: main.querySelectorAll('.kpi-cell').length,
+            stubKpiCells: stub.querySelectorAll('.kpi-cell').length,
+            headerIcons: Array.from(card.querySelectorAll('.proposal-top-bar .btn-save-favorite, .proposal-top-bar .btn-card-more')).map((b) => {{
+              const r = b.getBoundingClientRect();
+              const lbl = b.querySelector('.btn-save-favorite-label, .btn-card-more-label');
+              const lr = lbl ? lbl.getBoundingClientRect() : {{width: 0, height: 0}};
+              return {{w: Math.round(r.width), h: Math.round(r.height), title: b.getAttribute('title') || '', labelW: Math.round(lr.width), labelH: Math.round(lr.height)}};
+            }}),
+            stubSecondaryActions: stub.querySelectorAll('.proposal-secondary-actions').length,
+            ctaOverflow: Array.from(stub.querySelectorAll('.btn-elal-book')).map((b) => b.scrollWidth - b.clientWidth),
+            stubBlocks: sk.length,
+            stubGaps,
+            overflowX: Math.round(card.scrollWidth - card.clientWidth),
+            frontText: front.textContent.replace(/\\s+/g, ' ').trim(),
+          }};
+        }})()
+        """
+    )
+
+
+def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
+    ux_env: dict[str, Any], browser: UxCDPSession, hover_browser: UxCDPSession
+) -> None:
+    """Desktop with a mouse: no details drawer; flights under the route endpoints, a seat chip beside the date of each
+    bonus direction (mirrored with the reading direction), Save / More as icon buttons in the card header, the
+    workdays / school facts and the one-way points figure in ONE strip below the route with their tooltips, and
+    rating / weather / booking in the stub. Touch desktop gets the same strip and keeps the drawer; the phone keeps
+    the drawer layout without a strip. No layout shows a bonus label or a lane row. (The name is kept from the
+    merged-badge design that this card replaced.)"""
+    base_url = ux_env["base_url"]
+    hb = hover_browser
+    assert hb.eval(f"matchMedia({json.dumps(_DESK_COMPACT_MQ)}).matches") is True, "hover session must report a mouse"
+    assert browser.eval(f"matchMedia({json.dumps(_DESK_COMPACT_MQ)}).matches") is False, (
+        "default headless session is expected to report no hover (it stands in for a touch desktop)"
+    )
+
+    # 1. Family with 2 kids, 1440 wide: three coverage states from the seeded inventory.
+    _boot_page(
+        hb, base_url, width=1440, height=900, mobile=False,
+        client=ux_env["user_family"], expected_email="family.ux@gmail.com",
+    )
+    family_payload = _run_specific_dates_search(
+        hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ANYWHERE"], expect_cards=True
+    )
+    family_itineraries = _index_api_itineraries(family_payload["proposals"])
+    fco_idx = _find_card_index_by_dest_name(hb, ["רומא", "Rome", "FCO"])
+    ath_idx = _find_card_index_by_dest_name(hb, ["אתונה", "Athens", "ATH"])
+    lca_idx = _find_card_index_by_dest_name(hb, ["לרנקה", "Larnaca", "LCA"])
+    assert min(fco_idx, ath_idx, lca_idx) >= 0 and len({fco_idx, ath_idx, lca_idx}) == 3
+
+    total_cards = int(hb.eval("document.querySelectorAll('#proposals-container .proposal-card').length"))
+    # Every card against its API itinerary: chips per direction, strip in one row below the route, stub content,
+    # one-way points figure and wording, no lanes / badge, no airport code.
+    family_cards = _assert_all_cards_redesigned(
+        hb, family_payload["proposals"], layout="desk", locale="he", has_kids=True, ctx="tier2-desk-compact-family"
+    )
+    assert len(family_cards) == total_cards, f"each card must map to its own API proposal: {sorted(family_cards)}"
+    for idx in range(total_cards):
+        a = _compact_card_audit(hb, idx)
+        ctx = f"family card #{idx}: {a}"
+        assert a["compact"] is True, f"card must carry .is-desk-compact on a mouse desktop: {ctx}"
+        assert a["toggles"] == 0 and a["drawers"] == 0, f"compact card must not render the details drawer: {ctx}"
+        assert a["badgeCount"] == 0 and a["strategyTags"] == 0, f"compact card must not carry a bonus label: {ctx}"
+        assert len(a["flights"]) == 2 and all(a["flights"]), f"both route endpoints need a flight line: {ctx}"
+        assert a["laneCount"] == 0, f"compact card must not render per-direction lanes: {ctx}"
+        assert a["chipsInsideMain"] and all(a["chipsInsideMain"]), f"seat chips must sit unclipped inside the pass body: {ctx}"
+        assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 2 and a["stripKpiCells"] == 2, (
+            f"family card keeps both facts in the strip under the route, none on the stub: {ctx}"
+        )
+        assert a["stubBlocks"] == 3, f"stub = rating / weather / booking: {ctx}"
+        assert max(a["stubGaps"]) - min(a["stubGaps"]) <= 2, f"stub blocks must be evenly spaced: {ctx}"
+        assert len(a["headerIcons"]) == 2 and a["stubSecondaryActions"] == 0, f"Save / More belong to the header: {ctx}"
+        for ic in a["headerIcons"]:
+            assert 32 <= ic["w"] <= 36 and 32 <= ic["h"] <= 36 and ic["title"], f"header icon button size/title: {ctx}"
+            assert ic["labelW"] <= 2 and ic["labelH"] <= 2, f"icon button text must be visually hidden: {ctx}"
+        assert a["ctaOverflow"] and max(a["ctaOverflow"]) <= 0, f"booking button text is clipped: {ctx}"
+        assert a["overflowX"] <= 0, f"card overflows horizontally: {ctx}"
+        assert not _CARD_FRONT_IATA_ONLY_RE.search(a["frontText"]), f"airport code leaked to the card front: {ctx}"
+
+    def _chip_texts(card: dict[str, Any]) -> list[Optional[str]]:
+        return [ep["chip"]["text"] if ep["chip"] else None for ep in card["endpoints"]]
+
+    he_cards = _card_redesign_audit(hb)
+    # Both directions: a green "2+ בונוס" chip beside each date, and the ONE-WAY number of the seeded Rome pair
+    # (15,000 each way; the API still reports the combined 30,000 with basis ROUND_TRIP).
+    fco = _compact_card_audit(hb, fco_idx)
+    fco_card = he_cards[fco_idx]
+    fco_itin = family_itineraries[_audited_card_key(fco_card)]
+    assert (fco_card["destIata"], fco_card["bonusDirections"]) == ("FCO", "both"), fco_card
+    assert _chip_texts(fco_card) == ["2+ בונוס", "2+ בונוס"], fco_card["endpoints"]
+    for ep in fco_card["endpoints"]:
+        assert _is_green_text(ep["chip"]["color"]) and _is_soft_green_bg(ep["chip"]["bg"]), ep
+    assert (fco_itin["min_points_per_bonus_ticket"], fco_itin["min_points_basis"], fco_itin["min_points_one_way"]) == (
+        30000,
+        "ROUND_TRIP",
+        15000,
+    ), fco_itin
+    assert fco_card["pill"]["minPoints"] == "15000" and fco_card["pill"]["value"] == "החל מ-15,000", fco_card["pill"]
+    assert "30,000" not in fco_card["frontText"], f"the combined figure must not be shown: {fco_card['frontText']}"
+    assert _ROUTE_FLIGHT_RE.match(fco["flights"][0]) and _ROUTE_FLIGHT_RE.match(fco["flights"][1]), fco
+    # Hebrew RTL: the outbound endpoint (with its chip) is on the start side = to the right of the return endpoint.
+    assert fco_card["endpoints"][0]["rect"]["left"] >= fco_card["endpoints"][1]["rect"]["right"], fco_card["endpoints"]
+
+    # Outbound only: chip at the outbound date, "טיסה רגילה" and no chip at the return date, that direction's number.
+    ath = _compact_card_audit(hb, ath_idx)
+    ath_card = he_cards[ath_idx]
+    ath_itin = family_itineraries[_audited_card_key(ath_card)]
+    assert (ath_card["destIata"], ath_card["bonusDirections"]) == ("ATH", "outbound"), ath_card
+    assert _chip_texts(ath_card) == ["2+ בונוס", None], ath_card["endpoints"]
+    assert _ROUTE_FLIGHT_RE.match(ath["flights"][0]) and ath["flights"][1] == "טיסה רגילה", ath
+    assert ath_itin["min_points_basis"] == "ONE_WAY" and ath_card["pill"]["minPoints"] == str(
+        ath_itin["min_points_per_bonus_ticket"]
+    ), (ath_itin, ath_card["pill"])
+
+    # Return only: the mirror case.
+    lca = _compact_card_audit(hb, lca_idx)
+    lca_card = he_cards[lca_idx]
+    lca_itin = family_itineraries[_audited_card_key(lca_card)]
+    assert (lca_card["destIata"], lca_card["bonusDirections"]) == ("LCA", "inbound"), lca_card
+    assert _chip_texts(lca_card) == [None, "2+ בונוס"], lca_card["endpoints"]
+    assert lca["flights"][0] == "טיסה רגילה" and _ROUTE_FLIGHT_RE.match(lca["flights"][1]), lca
+    assert lca_itin["min_points_basis"] == "ONE_WAY" and lca_card["pill"]["minPoints"] == str(
+        lca_itin["min_points_per_bonus_ticket"]
+    ), (lca_itin, lca_card["pill"])
+
+    # 2. A fact keeps its hover tooltip, inside the card and the viewport.
+    fact_sel = "#proposals-container .proposal-card .pass-facts-strip > .kpi-cell"
+    hb.eval("document.querySelector('#proposals-container .proposal-card').scrollIntoView({block: 'center'}); true")
+    hb.hover(fact_sel, after_ms=320)
+    tip = hb.eval(
+        """
+        (() => {
+          const cell = document.querySelector('#proposals-container .proposal-card .pass-facts-strip > .kpi-cell');
+          const t = cell.querySelector('.kpi-tooltip');
+          const r = t.getBoundingClientRect();
+          const cardR = cell.closest('.proposal-card').getBoundingClientRect();
+          return {
+            shown: getComputedStyle(t).display !== 'none' && r.height > 0,
+            insideCardX: r.left >= cardR.left - 1 && r.right <= cardR.right + 1,
+            insideViewport: r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight,
+            textLen: t.textContent.trim().length,
+          };
+        })()
+        """
+    )
+    assert tip["shown"] and tip["textLen"] > 20, f"fact tooltip did not open on hover: {tip}"
+    assert tip["insideCardX"] and tip["insideViewport"], f"fact tooltip escapes the card or the viewport: {tip}"
+    hb.unhover()
+
+    # 2b. The More menu opens from the header icon, inside the card, with its two items.
+    more_sel = "#proposals-container .proposal-card .proposal-top-bar .btn-card-more"
+    hb.real_click(more_sel, after_ms=300)
+    menu = hb.eval(
+        """
+        (() => {
+          const card = document.querySelector('#proposals-container .proposal-card');
+          const m = card.querySelector('.card-more-menu');
+          const r = m.getBoundingClientRect();
+          const cr = card.getBoundingClientRect();
+          return {
+            open: !m.hidden && r.height > 0,
+            insideCardX: r.left >= cr.left - 1 && r.right <= cr.right + 1,
+            items: m.querySelectorAll('button, a').length,
+          };
+        })()
+        """
+    )
+    assert menu["open"] and menu["insideCardX"] and menu["items"] == 2, f"header More menu: {menu}"
+    hb.real_click(more_sel, after_ms=250)
+
+    # 3. English LTR: same structure, zero Hebrew, mirrored edges, English chip and points wording.
+    _switch_locale_via_ui(hb, "en", is_mobile=False)
+    _assert_all_cards_redesigned(
+        hb,
+        family_payload["proposals"],
+        layout="desk",
+        locale="en",
+        has_kids=True,
+        ctx="tier2-desk-compact-family-en",
+        allowed_hebrew=_FAMILY_CHILD_NAMES,
+    )
+    en_ath_idx = _find_card_index_by_dest_name(hb, ["Athens", "ATH"])
+    en_ath = _compact_card_audit(hb, en_ath_idx)
+    en_cards = _card_redesign_audit(hb)
+    en_ath_card = en_cards[en_ath_idx]
+    assert en_ath["compact"] and en_ath["badgeCount"] == 0 and en_ath["laneCount"] == 0, en_ath
+    assert _chip_texts(en_ath_card) == ["2+ bonus", None], en_ath_card["endpoints"]
+    assert _ROUTE_FLIGHT_RE.match(en_ath["flights"][0]) and en_ath["flights"][1] == "Regular flight", en_ath
+    # English LTR mirrors the route: the outbound endpoint (with its chip) is to the left of the return endpoint.
+    assert en_ath_card["endpoints"][0]["rect"]["right"] <= en_ath_card["endpoints"][1]["rect"]["left"], en_ath_card["endpoints"]
+    en_fco_card = en_cards[_find_card_index_by_dest_name(hb, ["Rome", "FCO"])]
+    assert en_fco_card["bonusDirections"] == "both" and _chip_texts(en_fco_card) == ["2+ bonus", "2+ bonus"], en_fco_card["endpoints"]
+    assert en_fco_card["pill"]["label"] == "Points for one bonus ticket (one way)", en_fco_card["pill"]
+    assert en_fco_card["pill"]["value"] == "from 15,000" and "30,000" not in en_fco_card["frontText"], en_fco_card["pill"]
+    assert en_ath["ctaOverflow"] and max(en_ath["ctaOverflow"]) <= 0, f"English booking button is clipped: {en_ath}"
+    _assert_zero_hebrew_in_visible_text(hb, "#proposals-container .proposal-card", context="tier2-desk-compact-en")
+    assert_browser_clean(hb, "tier2-desk-compact family")
+
+    # 4. Guest couple without kids: a single fact, in the strip, followed by the points figure.
+    _boot_page(hb, base_url, width=1440, height=900, mobile=False)
+    couple_payload = _run_specific_dates_search(
+        hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True
+    )
+    couple = _compact_card_audit(hb, 0)
+    assert couple["compact"] and couple["stubKpiCells"] == 0 and couple["mainKpiCells"] == 1 and couple["stripKpiCells"] == 1, couple
+    assert couple["badgeCount"] == 0 and couple["laneCount"] == 0, f"no bonus label, no lanes: {couple}"
+    _assert_all_cards_redesigned(
+        hb, couple_payload["proposals"], layout="desk", locale="he", has_kids=False, ctx="tier2-desk-compact-couple"
+    )
+    couple_card = _card_redesign_audit(hb)[0]
+    assert couple_card["bonusDirections"] == "both" and _chip_texts(couple_card) == ["2+ בונוס", "2+ בונוס"], (
+        f"2 adults on 2+ seats both ways: a green chip at each date: {couple_card['endpoints']}"
+    )
+    assert [child["kind"] for child in couple_card["strip"]["children"]] == ["workdays-cost", "points"], couple_card["strip"]
+    for ep in couple_card["endpoints"]:
+        assert _is_green_text(ep["chip"]["color"]), ep
+
+    # 5. Crossing below 900px re-renders the drawer layout; crossing back restores the compact one.
+    #    Plain `set_viewport` here: `switch_viewport` also re-sends the touch-emulation command, and on a live page
+    #    that resets the mouse this session was launched with (a fresh navigation brings it back).
+    hb.set_viewport(820, 900, mobile=False, dpr=1)
+    hb.pump(250)
+    hb.wait_until(
+        "document.querySelectorAll('#proposals-container .proposal-card.is-desk-compact').length === 0",
+        "cards re-rendered without .is-desk-compact below 900px",
+        timeout_ms=5000,
+    )
+    assert hb.eval("document.querySelectorAll('#proposals-container .proposal-card .bf-details-toggle').length") >= 1
+    assert hb.eval(
+        "document.querySelectorAll('#proposals-container .proposal-card.has-facts-strip, #proposals-container .pass-facts-strip').length"
+    ) == 0, "below 900px the cards must re-render without the facts strip"
+    hb.set_viewport(1440, 900, mobile=False, dpr=1)
+    hb.pump(250)
+    hb.wait_until(
+        "document.querySelectorAll('#proposals-container .proposal-card.is-desk-compact').length >= 1",
+        "cards re-rendered with .is-desk-compact at 1440px",
+        timeout_ms=5000,
+    )
+    _assert_all_cards_redesigned(
+        hb, couple_payload["proposals"], layout="desk", locale="he", has_kids=False, ctx="tier2-desk-compact-couple-back-at-1440"
+    )
+    assert_browser_clean(hb, "tier2-desk-compact couple")
+
+    # 6. Control: without a mouse (touch desktop) the card keeps the drawer and labelled buttons and gets the same
+    #    strip; a phone keeps the drawer layout with the facts on the stub and no strip. No bonus label anywhere.
+    _boot_page(
+        browser, base_url, width=1440, height=900, mobile=False,
+        client=ux_env["user_family"], expected_email="family.ux@gmail.com",
+    )
+    touch_payload = _run_specific_dates_search(
+        browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True
+    )
+    touch_desktop = _compact_card_audit(browser, 0)
+    assert touch_desktop["compact"] is False and touch_desktop["toggles"] == 1 and touch_desktop["drawers"] == 1, touch_desktop
+    assert touch_desktop["badgeCount"] == 0 and touch_desktop["laneCount"] == 0 and touch_desktop["strategyTags"] == 0, (
+        f"no layout shows a bonus label or a lane row: {touch_desktop}"
+    )
+    assert touch_desktop["stubKpiCells"] == 0 and touch_desktop["stripKpiCells"] == 2, (
+        f"a wide touch screen shows the facts in the strip under the route: {touch_desktop}"
+    )
+    assert touch_desktop["stubSecondaryActions"] == 1 and touch_desktop["headerIcons"] == [], (
+        f"without a mouse, Save / More stay as labelled buttons on the stub: {touch_desktop}"
+    )
+    assert touch_desktop["flights"] == ["", ""], f"flight numbers belong to the mouse layout only: {touch_desktop}"
+    assert touch_desktop["chipsInsideMain"] == [True, True], touch_desktop
+    _assert_all_cards_redesigned(
+        browser, touch_payload["proposals"], layout="wide", locale="he", has_kids=True, ctx="tier2-touch-desktop-1440"
+    )
+    # Just above the 900px switch the strip is still one row below the route.
+    browser.switch_viewport(912, 900, mobile=False, dpr=1)
+    _assert_all_cards_redesigned(
+        browser, touch_payload["proposals"], layout="wide", locale="he", has_kids=True, ctx="tier2-touch-desktop-912"
+    )
+
+    _boot_page(
+        hb, base_url, width=390, height=844, mobile=True, dpr=2,
+        client=ux_env["user_family"], expected_email="family.ux@gmail.com",
+    )
+    phone_payload = _run_specific_dates_search(
+        hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True, is_mobile=True
+    )
+    phone = _compact_card_audit(hb, 0)
+    assert phone["compact"] is False and phone["toggles"] == 1 and phone["stubKpiCells"] == 2 and phone["stripKpiCells"] == 0, (
+        f"phone keeps the drawer layout, without a strip, even when the browser reports a mouse: {phone}"
+    )
+    # The stacked phone card measures 1px of scroll width from its tear-line notches, so the seat chips are checked
+    # against the card body they sit in.
+    assert phone["badgeCount"] == 0 and phone["laneCount"] == 0 and phone["strategyTags"] == 0, (
+        f"phone shows no bonus label and no lane row: {phone}"
+    )
+    assert phone["chipsInsideMain"] == [True, True], f"phone seat chips must sit unclipped inside the card body: {phone}"
+    _assert_all_cards_redesigned(
+        hb, phone_payload["proposals"], layout="narrow", locale="he", has_kids=True, ctx="tier2-phone-390"
+    )
+
+    # 7. A saved card in the Favorites view uses the same compact layout.
+    _boot_page(
+        hb, base_url, width=1440, height=900, mobile=False,
+        client=ux_env["user_family"], expected_email="family.ux@gmail.com",
+    )
+    _run_specific_dates_search(hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True)
+    save_btn_sel = "#proposals-container .proposal-card .btn-save-favorite"
+    is_saved_js = (
+        f"(() => {{ const el = document.querySelector({json.dumps(save_btn_sel)}); "
+        f"return Boolean(el && (el.classList.contains('is-saved') || el.getAttribute('aria-pressed') === 'true')); }})()"
+    )
+    if not hb.eval(is_saved_js):
+        hb.real_click(save_btn_sel, after_ms=350)
+    hb.wait_until(is_saved_js, "card saved to favorites", timeout_ms=8000)
+    hb.real_click("#btn-header-account", after_ms=240)
+    hb.wait_until("window.__fvpTest.vis('#btn-open-favorites')", "#btn-open-favorites visible", timeout_ms=6000)
+    hb.real_click("#btn-open-favorites", after_ms=350)
+    hb.wait_until(
+        "window.__fvpTest.vis('#m6-dedicated-view') && document.querySelectorAll('#m6-dedicated-view .proposal-card').length >= 1",
+        "favorite card rendered in #m6-dedicated-view",
+        timeout_ms=10000,
+    )
+    fav = _compact_card_audit(hb, 0, root="#m6-dedicated-view")
+    assert fav["compact"] is True and fav["toggles"] == 0, f"favorites card not compact: {fav}"
+    assert fav["badgeCount"] == 0 and fav["laneCount"] == 0, f"favorites card must not show a bonus label or lanes: {fav}"
+    assert _ROUTE_FLIGHT_RE.match(fav["flights"][0]) and _ROUTE_FLIGHT_RE.match(fav["flights"][1]), fav
+    assert fav["stubKpiCells"] == 0 and fav["mainKpiCells"] == 2 and fav["stripKpiCells"] == 2, fav
+    assert len(fav["headerIcons"]) == 2, fav
+    assert fav["chipsInsideMain"] == [True, True], fav
+    fav_cards = _assert_all_cards_redesigned(
+        hb,
+        _favorites_live_proposals(ux_env["user_family"]),
+        layout="desk",
+        locale="he",
+        has_kids=True,
+        ctx="tier2-desk-compact-favorites",
+        root="#m6-dedicated-view",
+    )
+    assert [key[4] for key in fav_cards] == ["both"], f"the saved Rome card has bonus both ways: {sorted(fav_cards)}"
+    assert fav["overflowX"] <= 0, fav
+    assert_browser_clean(hb, "tier2-desk-compact favorites")
+    assert_browser_clean(browser, "test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row")
+
+
+# ---------------------------------------------------------------------------
+# Acceptance of the "strip below the route" card (request checklist), on the seeded environment
+# ---------------------------------------------------------------------------
+_CARD_ACCEPTANCE_PATH = "/?as_of=2026-11-24"
+# Dates used by no other seeded inventory; the rows are synced inside one test and deleted when it ends.
+_ASYM_DEP = "2027-06-14"
+_ASYM_RET = "2027-06-21"
+
+
+def _delete_bonus_rows_on_dates(env: M7TestEnv, flight_dates: tuple[str, ...]) -> int:
+    """Remove the award rows a test synced for its own dates from the isolated temp DB."""
+    conn = sqlite3.connect(str(env.db_path))
+    try:
+        marks = ", ".join("?" for _ in flight_dates)
+        cur = conn.execute(f"DELETE FROM elal_bonus_availability WHERE flight_date IN ({marks})", flight_dates)
+        conn.commit()
+        return int(cur.rowcount)
+    finally:
+        conn.close()
+
+
+def test_tier2_card_redesign_strip_chips_and_one_way_points_three_screens_he_en(
+    ux_env: dict[str, Any], browser: UxCDPSession, hover_browser: UxCDPSession
+) -> None:
+    """Acceptance checklist, search results, Hebrew and English, with and without children.
+
+    Desktop 1440 with a mouse and a touch screen above 900px (1440 and 912): workdays, school break (with children)
+    and the points figure in ONE row BELOW the route row; rating, weather and booking in the stub. Mobile 390: no
+    strip, drawer layout. Every screen: no lane row, no bonus label; a seat chip beside the date of each bonus
+    direction and none otherwise; "טיסה רגילה" / "Regular flight" at 900px and up in a no-bonus direction; the
+    one-way number (never the combined one) with wording free of round trip; no Hebrew in English; no airport codes.
+    """
+    base_url = ux_env["base_url"]
+    family = ux_env["user_family"]
+    screens = (
+        # label, session, layout, width, height, mobile, (has_kids, locale) combinations
+        ("desktop-1440-mouse", hover_browser, "desk", 1440, 900, False, ((True, "he"), (True, "en"), (False, "he"), (False, "en"))),
+        ("touch-1440", browser, "wide", 1440, 900, False, ((True, "he"), (True, "en"), (False, "he"), (False, "en"))),
+        ("touch-912", browser, "wide", 912, 800, False, ((True, "he"), (True, "en"))),
+        ("mobile-390", browser, "narrow", 390, 844, True, ((True, "he"), (True, "en"), (False, "he"), (False, "en"))),
+    )
+    rome_key = ("FCO", "FCO", CLEAN_DEP, CLEAN_RET, "both")
+    for label, session, layout, width, height, mobile, combos in screens:
+        for has_kids, locale in combos:
+            ctx = f"{label}-{'kids' if has_kids else 'nokids'}-{locale}"
+            _boot_page(
+                session,
+                base_url,
+                path=_CARD_ACCEPTANCE_PATH,
+                width=width,
+                height=height,
+                mobile=mobile,
+                dpr=2 if mobile else 1,
+                client=family if has_kids else None,
+                expected_email="family.ux@gmail.com" if has_kids else None,
+            )
+            assert session.eval(f"matchMedia({json.dumps(_DESK_COMPACT_MQ)}).matches") is (layout == "desk"), (
+                f"[{ctx}] the session must answer the desktop media query exactly on the mouse desktop"
+            )
+            assert session.eval("matchMedia('(min-width: 900px)').matches") is (layout != "narrow"), ctx
+            if locale == "en":
+                _switch_locale_via_ui(session, "en", is_mobile=width < 1100)
+            payload = _run_specific_dates_search(
+                session,
+                dep_date=CLEAN_DEP,
+                ret_date=CLEAN_RET,
+                dest_codes=["ANYWHERE"],
+                expect_cards=True,
+                is_mobile=mobile,
+            )
+            _expand_all_proposals_if_paginated(session)
+            proposals = payload["proposals"]
+            cards = _assert_all_cards_redesigned(
+                session,
+                proposals,
+                layout=layout,
+                locale=locale,
+                has_kids=has_kids,
+                ctx=ctx,
+                allowed_hebrew=_FAMILY_CHILD_NAMES if has_kids else (),
+            )
+            assert len(cards) == len(proposals), f"[{ctx}] {len(cards)} cards audited for {len(proposals)} API proposals"
+            assert {key[4] for key in cards} == {"both", "outbound", "inbound"}, (
+                f"[{ctx}] the seed must yield both / outbound-only / inbound-only cards: {sorted(cards)}"
+            )
+
+            # Both directions, known seeded figures: Rome costs 15,000 each way, the API's combined figure is 30,000.
+            rome_itin = _index_api_itineraries(proposals)[rome_key]
+            assert (
+                rome_itin["min_points_per_bonus_ticket"],
+                rome_itin["min_points_basis"],
+                rome_itin["min_points_one_way"],
+            ) == (30000, "ROUND_TRIP", 15000), f"[{ctx}] {rome_itin}"
+            rome = cards[rome_key]
+            assert rome["pill"]["minPoints"] == "15000" and rome["pill"]["source"] == "api", f"[{ctx}] {rome['pill']}"
+            assert rome["pill"]["value"] == ("החל מ-15,000" if locale == "he" else "from 15,000"), f"[{ctx}] {rome['pill']}"
+            assert "30,000" not in rome["allText"], f"[{ctx}] the combined 30,000 must not appear on the Rome card"
+
+            # One direction: the number of that direction (Athens 8,500 outbound, Larnaca 7,500 return).
+            one_way_expected = {("ATH", "outbound"): 8500, ("LCA", "inbound"): 7500}
+            seen_one_way: set[tuple[str, str]] = set()
+            for key, card in cards.items():
+                expected = one_way_expected.get((key[0], key[4]))
+                if expected is None:
+                    continue
+                seen_one_way.add((key[0], key[4]))
+                assert card["pill"]["minPoints"] == str(expected) and card["pill"]["source"] == "basis", (
+                    f"[{ctx}] one-direction card {key}: {card['pill']}"
+                )
+            assert seen_one_way == set(one_way_expected), f"[{ctx}] one-direction cards found: {seen_one_way}"
+
+            assert session.js_errors() == [], f"[{ctx}] JS errors: {session.js_errors()}"
+            assert session.external_requests == [], f"[{ctx}] external requests: {session.external_requests}"
+    cdp_settle_and_assert_clean(browser, expected_dir="ltr", expected_lang="en", context="card-redesign-mobile-390-en")
+
+
+def test_tier2_card_redesign_asymmetric_prices_show_cheaper_one_way_and_single_seat_chip(
+    ux_env: dict[str, Any], browser: UxCDPSession, hover_browser: UxCDPSession
+) -> None:
+    """A both-direction card whose two directions cost differently shows the cheaper direction's real price, not the
+    combined figure and not its half; a direction with exactly one seat gets the chip "1 בונוס" / "1 bonus".
+
+    Seed (own dates, removed at the end): open-jaw London with Premium seats only, Heathrow out (32,500) and Luton
+    back (30,000) -> combined 62,500, one way 30,000, half would be 31,250; Vienna with 1 seat out and 2+ back.
+    """
+    env: M7TestEnv = ux_env["env"]
+    base_url = ux_env["base_url"]
+    guest = env.make_guest_client()
+    try:
+        resp = env.sync_flights(
+            [
+                env.flight_row("LHR", _ASYM_DEP, "OUTBOUND", economy_seats=0, premium_seats="2+"),
+                env.flight_row("LTN", _ASYM_RET, "INBOUND", economy_seats=0, premium_seats="2+"),
+            ],
+            destinations=["LHR", "LTN"],
+            start_date=_ASYM_DEP,
+            end_date=_ASYM_RET,
+            client=guest,
+        )
+        assert resp.status_code == 200, f"asymmetric open-jaw sync failed: {resp.status_code}"
+        resp = env.sync_roundtrip("VIE", _ASYM_DEP, _ASYM_RET, out_econ=1, in_econ="2+", client=guest)
+        assert resp.status_code == 200, f"single-seat sync failed: {resp.status_code}"
+        set_bonus_inventory_timestamps(env.db_path, age_hours=1.5, expires_in_hours=168.0)
+
+        london_key = ("LHR", "LTN", _ASYM_DEP, _ASYM_RET, "both")
+        vienna_key = ("VIE", "VIE", _ASYM_DEP, _ASYM_RET, "both")
+        for label, session, layout, width, height, mobile in (
+            ("desktop-1440-mouse", hover_browser, "desk", 1440, 900, False),
+            ("touch-1440", browser, "wide", 1440, 900, False),
+            ("mobile-390", browser, "narrow", 390, 844, True),
+        ):
+            for locale in ("he", "en"):
+                ctx = f"asym-{label}-{locale}"
+                _boot_page(
+                    session,
+                    base_url,
+                    path=_CARD_ACCEPTANCE_PATH,
+                    width=width,
+                    height=height,
+                    mobile=mobile,
+                    dpr=2 if mobile else 1,
+                )
+                if locale == "en":
+                    _switch_locale_via_ui(session, "en", is_mobile=width < 1100)
+                payload = _run_specific_dates_search(
+                    session,
+                    dep_date=_ASYM_DEP,
+                    ret_date=_ASYM_RET,
+                    dest_codes=["ANYWHERE"],
+                    expect_cards=True,
+                    is_mobile=mobile,
+                )
+                _expand_all_proposals_if_paginated(session)
+                proposals = payload["proposals"]
+                itineraries = _index_api_itineraries(proposals)
+                cards = _assert_all_cards_redesigned(
+                    session, proposals, layout=layout, locale=locale, has_kids=False, ctx=ctx
+                )
+
+                london_itin = itineraries[london_key]
+                assert (
+                    london_itin["min_points_per_bonus_ticket"],
+                    london_itin["min_points_basis"],
+                    london_itin["min_points_one_way"],
+                ) == (62500, "ROUND_TRIP", 30000), f"[{ctx}] {london_itin}"
+                london = cards[london_key]
+                assert london["pill"]["minPoints"] == "30000" and london["pill"]["source"] == "api", f"[{ctx}] {london['pill']}"
+                assert london["pill"]["value"] == ("החל מ-30,000" if locale == "he" else "from 30,000"), f"[{ctx}] {london['pill']}"
+                for wrong in ("62,500", "31,250", "32,500"):
+                    assert wrong not in london["allText"], f"[{ctx}] {wrong} must not appear on the London card"
+                unit = _CARD_SEAT_UNIT[locale]
+                assert [ep["chip"]["text"] for ep in london["endpoints"]] == [f"2+ {unit}", f"2+ {unit}"], london["endpoints"]
+
+                # Its one-direction siblings show their own direction's price.
+                sibling_expected = {("LHR", "LHR", "outbound"): 32500, ("LTN", "LTN", "inbound"): 30000}
+                seen_siblings: set[tuple[str, str, str]] = set()
+                for key, card in cards.items():
+                    expected = sibling_expected.get((key[0], key[1], key[4]))
+                    if expected is None:
+                        continue
+                    seen_siblings.add((key[0], key[1], key[4]))
+                    assert card["pill"]["minPoints"] == str(expected) and card["pill"]["source"] == "basis", (
+                        f"[{ctx}] one-direction card {key}: {card['pill']}"
+                    )
+                assert seen_siblings == set(sibling_expected), f"[{ctx}] one-direction London cards: {seen_siblings}"
+
+                vienna_itin = itineraries[vienna_key]
+                assert (vienna_itin["outbound_bonus_seats"], vienna_itin["outbound_bonus_seats_is_two_plus"]) == (1, False), vienna_itin
+                assert vienna_itin["inbound_bonus_seats_is_two_plus"] is True, vienna_itin
+                vienna = cards[vienna_key]
+                out_chip, in_chip = vienna["endpoints"][0]["chip"], vienna["endpoints"][1]["chip"]
+                assert out_chip["text"] == f"1 {unit}" and out_chip["seats"] == "1" and out_chip["twoPlus"] == "false", f"[{ctx}] {out_chip}"
+                assert in_chip["text"] == f"2+ {unit}" and in_chip["twoPlus"] == "true", f"[{ctx}] {in_chip}"
+                assert vienna["pill"]["minPoints"] == str(vienna_itin["min_points_one_way"]) == "15000", f"[{ctx}] {vienna['pill']}"
+
+                assert session.js_errors() == [], f"[{ctx}] JS errors: {session.js_errors()}"
+                assert session.external_requests == [], f"[{ctx}] external requests: {session.external_requests}"
+    finally:
+        deleted = _delete_bonus_rows_on_dates(env, (_ASYM_DEP, _ASYM_RET))
+        set_bonus_inventory_timestamps(env.db_path, age_hours=1.5, expires_in_hours=168.0)
+    assert deleted == 4, f"expected to remove exactly the 4 rows this test synced, removed {deleted}"
+    leftover = env.search_explicit(guest, ["ANYWHERE"], _ASYM_DEP, _ASYM_RET, include_open_jaw=True)
+    assert leftover.status_code == 200 and (leftover.json().get("proposals") or []) == [], (
+        "the temporary inventory must be gone after the test"
+    )
+
+
+def test_tier2_card_redesign_favorites_view_desktop_touch_and_mobile_he_en(
+    ux_env: dict[str, Any], browser: UxCDPSession, hover_browser: UxCDPSession
+) -> None:
+    """Acceptance checklist in the Favorites view: one saved trip per coverage state (both / outbound only / return
+    only), on a mouse desktop, a wide touch screen and a 390px phone, Hebrew and English: no lane row, no bonus
+    label, seat chips beside the dates, the strip (wide) or the drawer layout (phone), the one-way points figure
+    equal to the favorites API's `min_points_one_way`, never the halving guard."""
+    base_url = ux_env["base_url"]
+    family = ux_env["user_family"]
+    _boot_page(
+        browser, base_url, path=_CARD_ACCEPTANCE_PATH, width=1440, height=900, mobile=False,
+        client=family, expected_email="family.ux@gmail.com",
+    )
+    _run_specific_dates_search(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ANYWHERE"], expect_cards=True)
+    for names in (["רומא", "Rome", "FCO"], ["אתונה", "Athens", "ATH"], ["לרנקה", "Larnaca", "LCA"]):
+        idx = _find_card_index_by_dest_name(browser, names)
+        save_js = f"document.querySelectorAll('#proposals-container .proposal-card')[{idx}].querySelector('.btn-save-favorite')"
+        browser.eval(f"{save_js}.scrollIntoView({{block: 'center'}}); true")
+        browser.real_click_element_js(save_js, what=f"save button of {names[-1]}", after_ms=350)
+        browser.wait_until(
+            f"{save_js}.getAttribute('aria-pressed') === 'true'", f"{names[-1]} card saved to favorites", timeout_ms=8000
+        )
+    saved = _favorites_live_proposals(family)
+    assert sorted(str(p["itinerary"].get("bonus_direction_coverage")) for p in saved) == [
+        "BOTH_DIRECTIONS",
+        "INBOUND_ONLY",
+        "OUTBOUND_ONLY",
+    ], f"three saved trips, one per coverage state: {[p['itinerary'].get('bonus_direction_coverage') for p in saved]}"
+    saved_itineraries = _index_api_itineraries(saved)
+    rome_key = ("FCO", "FCO", CLEAN_DEP, CLEAN_RET, "both")
+    assert (
+        saved_itineraries[rome_key]["min_points_per_bonus_ticket"],
+        saved_itineraries[rome_key]["min_points_basis"],
+        saved_itineraries[rome_key]["min_points_one_way"],
+    ) == (30000, "ROUND_TRIP", 15000), saved_itineraries[rome_key]
+
+    for label, session, layout, width, height, mobile in (
+        ("desktop-1440-mouse", hover_browser, "desk", 1440, 900, False),
+        ("touch-1440", browser, "wide", 1440, 900, False),
+        ("mobile-390", browser, "narrow", 390, 844, True),
+    ):
+        for locale in ("he", "en"):
+            ctx = f"favorites-{label}-{locale}"
+            _boot_page(
+                session,
+                base_url,
+                path="/?view=favorites&as_of=2026-11-24",
+                width=width,
+                height=height,
+                mobile=mobile,
+                dpr=2 if mobile else 1,
+                client=family,
+                expected_email="family.ux@gmail.com",
+            )
+            cards_ready_js = (
+                "window.__fvpTest.vis('#m6-dedicated-view') && "
+                "document.querySelectorAll('#m6-dedicated-view .proposal-card').length === 3"
+            )
+            session.wait_until(cards_ready_js, f"[{ctx}] three favorite cards rendered", timeout_ms=10000)
+            assert session.eval(f"matchMedia({json.dumps(_DESK_COMPACT_MQ)}).matches") is (layout == "desk"), ctx
+            if locale == "en":
+                _switch_locale_via_ui(session, "en", is_mobile=mobile)
+                session.wait_until(cards_ready_js, f"[{ctx}] favorite cards re-rendered in English", timeout_ms=10000)
+            cards = _assert_all_cards_redesigned(
+                session,
+                saved,
+                layout=layout,
+                locale=locale,
+                has_kids=True,
+                ctx=ctx,
+                root="#m6-dedicated-view",
+                allowed_hebrew=_FAMILY_CHILD_NAMES,
+            )
+            assert {key[4] for key in cards} == {"both", "outbound", "inbound"} and len(cards) == 3, f"[{ctx}] {sorted(cards)}"
+            rome = cards[rome_key]
+            assert rome["pill"]["minPoints"] == "15000" and rome["pill"]["source"] == "api", f"[{ctx}] {rome['pill']}"
+            assert rome["pill"]["value"] == ("החל מ-15,000" if locale == "he" else "from 15,000"), f"[{ctx}] {rome['pill']}"
+            assert "30,000" not in rome["frontText"], f"[{ctx}] the combined 30,000 must not appear on the saved Rome card"
+            for key, card in cards.items():
+                if key[4] != "both":
+                    assert card["pill"]["source"] == "basis" and card["pill"]["minPoints"] == str(
+                        saved_itineraries[key]["min_points_per_bonus_ticket"]
+                    ), f"[{ctx}] one-direction favorite {key}: {card['pill']}"
+            assert session.js_errors() == [], f"[{ctx}] JS errors: {session.js_errors()}"
+            assert session.external_requests == [], f"[{ctx}] external requests: {session.external_requests}"
+
+
 # ===========================================================================
 # TIER 3 — Pairwise & Cross-Feature Interactions (`7` tests)
 # ===========================================================================
@@ -4301,10 +5447,15 @@ def test_tier3_pairwise_family_mode_vs_workplace_mode_cards_and_tooltips(
 def test_tier3_pairwise_bonus_coverage_states_desktop_and_mobile(
     ux_env: dict[str, Any], browser: UxCDPSession
 ) -> None:
-    """Pairwise `{2-way FCO, Outbound-only ATH, Inbound-only LCA} × {Desktop 1440×900, Mobile 390×844}` chromatic & border fidelity."""
+    """Pairwise `{2-way FCO, Outbound-only ATH, Inbound-only LCA} × {Desktop 1440×900, Mobile 390×844}`: seat-chip
+    matrix (chip / chip, chip / none, none / chip), chip colour, the plain-flight line in a no-bonus direction, and
+    no lane row or bonus label in any state."""
     base_url = ux_env["base_url"]
     _boot_page(browser, base_url, width=1440, height=900, mobile=False)
-    _run_specific_dates_search(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ANYWHERE"], expect_cards=True)
+    payload = _run_specific_dates_search(
+        browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ANYWHERE"], expect_cards=True
+    )
+    itineraries = _index_api_itineraries(payload["proposals"])
 
     fco_idx = _find_card_index_by_dest_name(browser, ["רומא", "Rome", "FCO"])
     ath_idx = _find_card_index_by_dest_name(browser, ["אתונה", "Athens", "ATH"])
@@ -4314,60 +5465,55 @@ def test_tier3_pairwise_bonus_coverage_states_desktop_and_mobile(
     )
 
     def _audit_three_cards(vp_label: str) -> None:
-        def _styles(idx: int) -> dict[str, Any]:
-            return browser.eval(
-                f"""
-                (() => {{
-                  const card = document.querySelectorAll('#proposals-container .proposal-card')[{idx}];
-                  const hdr = card.querySelector('.bonus-direction-statement')
-                    || card.querySelector('.bonus-direction-badge')
-                    || card.querySelector('.bonus-direction-title')
-                    || card.querySelector('.bonus-direction-header')
-                    || card.querySelector('.bonus-direction-block h4, .bonus-direction-block header, .bonus-direction-block > div:first-child');
-                  const lanes = Array.from(card.querySelectorAll('.bonus-lane')).map((ln) => {{
-                    const st = getComputedStyle(ln);
-                    const r = ln.getBoundingClientRect();
-                    return {{
-                      text: ln.textContent.replace(/\\s+/g, ' ').trim(),
-                      bg: st.backgroundColor,
-                      borderStyle: st.borderTopStyle || st.borderStyle,
-                      top: r.top,
-                    }};
-                  }});
-                  return {{hdrColor: hdr ? getComputedStyle(hdr).color : '', lanes}};
-                }})()
-                """
+        layout = "wide" if vp_label == "desktop" else "narrow"
+        cards = _card_redesign_audit(browser)
+        fco, ath, lca = cards[fco_idx], cards[ath_idx], cards[lca_idx]
+        assert (fco["destIata"], fco["bonusDirections"]) == ("FCO", "both"), f"[{vp_label}] {fco}"
+        assert (ath["destIata"], ath["bonusDirections"]) == ("ATH", "outbound"), f"[{vp_label}] {ath}"
+        assert (lca["destIata"], lca["bonusDirections"]) == ("LCA", "inbound"), f"[{vp_label}] {lca}"
+        for one in (fco, ath, lca):
+            # Chip text / attributes / colour / position beside the date, no chip without bonus, 0 lanes, 0 badges.
+            _assert_redesigned_card(
+                one,
+                itineraries[_audited_card_key(one)],
+                layout=layout,
+                locale="he",
+                has_kids=False,
+                ctx=f"tier3-coverage-{vp_label}",
             )
 
-        fco = _styles(fco_idx)
-        ath = _styles(ath_idx)
-        lca = _styles(lca_idx)
+        def _chip_texts(card: dict[str, Any]) -> list[Optional[str]]:
+            return [ep["chip"]["text"] if ep["chip"] else None for ep in card["endpoints"]]
 
-        # FCO: 2-way green solid
-        assert _is_green_text(fco["hdrColor"]), f"[{vp_label}] FCO header not green: {fco}"
-        assert len(fco["lanes"]) == 2
-        assert _is_soft_green_bg(fco["lanes"][0]["bg"]) and fco["lanes"][0]["borderStyle"] == "solid"
-        assert _is_soft_green_bg(fco["lanes"][1]["bg"]) and fco["lanes"][1]["borderStyle"] == "solid"
+        def _plain_texts(card: dict[str, Any]) -> list[Optional[str]]:
+            return [ep["flight"]["text"] if ep["flight"] else None for ep in card["endpoints"]]
 
-        # ATH: Outbound-only -> orange-gold header, outbound green solid, inbound grey dashed
-        assert _is_orange_gold_text(ath["hdrColor"]), f"[{vp_label}] ATH header not orange-gold: {ath}"
-        assert _is_soft_green_bg(ath["lanes"][0]["bg"]) and ath["lanes"][0]["borderStyle"] == "solid"
-        assert _is_soft_grey_bg(ath["lanes"][1]["bg"]) and ath["lanes"][1]["borderStyle"] == "dashed"
+        # FCO: 2-way -> a green chip at each date
+        assert _chip_texts(fco) == ["2+ בונוס", "2+ בונוס"], f"[{vp_label}] FCO chips: {fco['endpoints']}"
+        # ATH: Outbound-only -> chip at the outbound date, none at the return date
+        assert _chip_texts(ath) == ["2+ בונוס", None], f"[{vp_label}] ATH chips: {ath['endpoints']}"
+        # LCA: Inbound-only -> none at the outbound date, chip at the return date
+        assert _chip_texts(lca) == [None, "2+ בונוס"], f"[{vp_label}] LCA chips: {lca['endpoints']}"
+        for name, card in (("FCO", fco), ("ATH", ath), ("LCA", lca)):
+            for ep in card["endpoints"]:
+                if ep["chip"] is not None:
+                    assert _is_green_text(ep["chip"]["color"]) and _is_soft_green_bg(ep["chip"]["bg"]), (
+                        f"[{vp_label}] {name} seat chip not green: {ep['chip']}"
+                    )
+            assert card["laneCount"] == 0 and card["badgeCount"] == 0, f"[{vp_label}] {name} still renders lanes / a badge"
 
-        # LCA: Inbound-only -> orange-gold header, outbound grey dashed, inbound green solid
-        assert _is_orange_gold_text(lca["hdrColor"]), f"[{vp_label}] LCA header not orange-gold: {lca}"
-        assert _is_soft_grey_bg(lca["lanes"][0]["bg"]) and lca["lanes"][0]["borderStyle"] == "dashed", (
-            f"[{vp_label}] LCA outbound expected grey dashed: {lca}"
-        )
-        assert _is_soft_green_bg(lca["lanes"][1]["bg"]) and lca["lanes"][1]["borderStyle"] == "solid", (
-            f"[{vp_label}] LCA inbound expected green solid: {lca}"
-        )
-
-        if vp_label == "mobile":
-            for name, st in (("FCO", fco), ("ATH", ath), ("LCA", lca)):
-                assert abs(st["lanes"][0]["top"] - st["lanes"][1]["top"]) <= 5, (
-                    f"[mobile] {name} bonus lanes not on same row: {st['lanes']}"
-                )
+        if vp_label == "desktop":
+            # 900px and up: the no-bonus direction says "טיסה רגילה" in muted grey; a bonus direction has no such line.
+            assert _plain_texts(fco) == [None, None], f"[desktop] FCO plain lines: {fco['endpoints']}"
+            assert _plain_texts(ath) == [None, "טיסה רגילה"], f"[desktop] ATH plain lines: {ath['endpoints']}"
+            assert _plain_texts(lca) == ["טיסה רגילה", None], f"[desktop] LCA plain lines: {lca['endpoints']}"
+            assert _is_muted_grey_text(ath["endpoints"][1]["flight"]["color"]), f"[desktop] ATH plain line colour: {ath['endpoints'][1]}"
+            assert _is_muted_grey_text(lca["endpoints"][0]["flight"]["color"]), f"[desktop] LCA plain line colour: {lca['endpoints'][0]}"
+        else:
+            for name, card in (("FCO", fco), ("ATH", ath), ("LCA", lca)):
+                assert _plain_texts(card) == [None, None], f"[mobile] {name} must not show a flight line: {card['endpoints']}"
+            fco_chips = [ep["chip"]["rect"] for ep in fco["endpoints"]]
+            assert abs(fco_chips[0]["top"] - fco_chips[1]["top"]) <= 5, f"[mobile] FCO seat chips not on same row: {fco_chips}"
 
     _audit_three_cards("desktop")
     browser.switch_viewport(390, 844, mobile=True, dpr=2)
@@ -4767,7 +5913,7 @@ def test_tier4_journey_non_tech_parent_desktop_planning_to_booking_handoff(
 def test_tier4_journey_mobile_thumb_zone_family_end_to_end(
     ux_env: dict[str, Any], browser: UxCDPSession
 ) -> None:
-    """Journey 2 (Mobile 390×844, he RTL, Guest family): Thin hero -> 4-tab dock -> steppers -> Pesach + Bottom Sheet sticky Apply -> results (hero hidden, 2-col bonus) -> details -> Google Flights handoff."""
+    """Journey 2 (Mobile 390×844, he RTL, Guest family): Thin hero -> 4-tab dock -> steppers -> Pesach + Bottom Sheet sticky Apply -> results (hero hidden, seat chips beside the dates) -> details -> Google Flights handoff."""
     base_url = ux_env["base_url"]
     _boot_page(browser, base_url, width=390, height=844, mobile=True, dpr=2)
 
@@ -4819,11 +5965,20 @@ def test_tier4_journey_mobile_thumb_zone_family_end_to_end(
     assert browser.eval("document.getElementById('dashboard-shell')?.getAttribute('data-mobile-tab')") == "results"
     assert browser.vis("#vacation-hero") is False
 
-    # Verify 2-column single-row bonus lanes & 1-10 rating without `/100`
-    lanes = browser.eval(
-        "Array.from(document.querySelectorAll('#proposals-container .proposal-card:first-child .bonus-lane')).map(l => l.getBoundingClientRect().top)"
+    # Verify seat chips beside the dates (both chips of the first, both-direction card on one row, no lane row,
+    # no bonus label, one-way points figure equal to the API field) & 1-10 rating without `/100`
+    journey_payload = browser.eval("window.__uxLastSearchPayload")
+    assert isinstance(journey_payload, dict) and journey_payload.get("proposals"), journey_payload
+    _assert_all_cards_redesigned(
+        browser, journey_payload["proposals"], layout="narrow", locale="he", has_kids=True, ctx="tier4-journey2-cards"
     )
-    assert len(lanes) == 2 and abs(lanes[0] - lanes[1]) <= 5
+    first_card = _card_redesign_audit(browser)[0]
+    assert first_card["bonusDirections"] == "both" and first_card["chipTotal"] == 2, first_card["endpoints"]
+    chip_rects = [ep["chip"]["rect"] for ep in first_card["endpoints"]]
+    assert abs(chip_rects[0]["top"] - chip_rects[1]["top"]) <= 5, f"mobile seat chips must share the route row: {chip_rects}"
+    assert chip_rects[0]["right"] <= chip_rects[1]["left"] + 2 or chip_rects[1]["right"] <= chip_rects[0]["left"] + 2, (
+        f"mobile seat chips overlap: {chip_rects}"
+    )
     assert "/100" not in _visible_text_without_tooltips(browser, "#proposals-container .proposal-card .stub-ctos-badge")
 
     # Expand info strip + details drawer + open mobile booking handoff bottom sheet

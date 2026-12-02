@@ -1515,9 +1515,11 @@
         parts.push(`Return seats updated from ${changes.saved_inbound_seats} to ${changes.live_inbound_seats}`);
       }
     }
-    if (changes.points_changed && changes.saved_min_points != null && changes.live_min_points != null) {
+    const savedPtsOw = changes.saved_min_points_one_way != null ? changes.saved_min_points_one_way : changes.saved_min_points;
+    const livePtsOw = changes.live_min_points_one_way != null ? changes.live_min_points_one_way : changes.live_min_points;
+    if (changes.points_changed && savedPtsOw != null && livePtsOw != null) {
       parts.push(
-        `Points updated from ${Number(changes.saved_min_points).toLocaleString('en-US')} to ${Number(changes.live_min_points).toLocaleString('en-US')} pts`
+        `Points updated from ${Number(savedPtsOw).toLocaleString('en-US')} to ${Number(livePtsOw).toLocaleString('en-US')} pts`
       );
     }
     return parts.length ? parts.join(' · ') : changes.has_changes ? 'Availability updated on last sync' : '';

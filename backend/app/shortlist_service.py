@@ -31,6 +31,7 @@ from backend.app.planner_synthesizer.bonus_planner_service import (
     _build_passenger_specs,
     _cabin_award_info,
     _direction_bonus_seats,
+    _min_one_way_points,
     build_elal_google_flights_url,
 )
 from backend.app.schemas.domain import (
@@ -491,6 +492,7 @@ def _enforce_unavailable_iron_rule(
         it["bonus_direction_coverage"] = "NONE"
         it["min_points_per_bonus_ticket"] = None
         it["min_points_basis"] = None
+        it["min_points_one_way"] = None
         it["booking_deep_link_url"] = None
         it["elal_google_flights_url"] = None
         it["elal_google_flights_single_adult_url"] = None
@@ -507,6 +509,28 @@ def _enforce_unavailable_iron_rule(
     return live_proposal
 
 
+def _resolve_one_way_points(
+    min_pts: Optional[int],
+    one_way_pts: Optional[int],
+    basis: Optional[str],
+    coverage: Optional[str],
+) -> Optional[int]:
+    """Resolve a canonical one-way bonus points figure for delta comparison."""
+    ow = _parse_optional_int(one_way_pts)
+    if ow is not None and ow > 0:
+        return ow
+    mp = _parse_optional_int(min_pts)
+    if mp is None or mp <= 0:
+        return None
+    norm_basis = str(basis or "").strip().upper()
+    norm_cov = str(coverage or "").strip().upper()
+    if norm_basis == "ONE_WAY" or (
+        norm_basis != "ROUND_TRIP" and norm_cov in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+    ):
+        return mp
+    return int(round(mp / 2))
+
+
 def _compute_live_changes(
     *,
     is_bookable: bool,
@@ -519,15 +543,23 @@ def _compute_live_changes(
     live_outbound_seats: int,
     saved_inbound_seats: Optional[int],
     live_inbound_seats: int,
+    saved_min_points_one_way: Optional[int] = None,
+    live_min_points_one_way: Optional[int] = None,
 ) -> dict[str, Any]:
+    cmp_saved_pts = (
+        saved_min_points_one_way if saved_min_points_one_way is not None else saved_min_points
+    )
+    cmp_live_pts = (
+        live_min_points_one_way if live_min_points_one_way is not None else live_min_points
+    )
     seats_changed = (
         (saved_outbound_seats is not None and int(saved_outbound_seats) != int(live_outbound_seats))
         or (saved_inbound_seats is not None and int(saved_inbound_seats) != int(live_inbound_seats))
     )
     points_changed = (
-        saved_min_points is not None
-        and live_min_points is not None
-        and int(saved_min_points) != int(live_min_points)
+        cmp_saved_pts is not None
+        and cmp_live_pts is not None
+        and int(cmp_saved_pts) != int(cmp_live_pts)
     )
     coverage_changed = str(saved_coverage or "").upper() != str(live_coverage or "").upper()
     has_changes = bool(seats_changed or points_changed or coverage_changed or not is_bookable)
@@ -566,9 +598,9 @@ def _compute_live_changes(
                 parts.append(
                     f"מושבי חזור עודכנו מ-{int(saved_inbound_seats)} ל-{int(live_inbound_seats)}"
                 )
-        if points_changed and saved_min_points is not None and live_min_points is not None:
+        if points_changed and cmp_saved_pts is not None and cmp_live_pts is not None:
             parts.append(
-                f"מחיר הנקודות עודכן מ-{int(saved_min_points):,} ל-{int(live_min_points):,} נק׳"
+                f"מחיר הנקודות עודכן מ-{int(cmp_saved_pts):,} ל-{int(cmp_live_pts):,} נק׳"
             )
         summary_he = " · ".join(parts) if parts else "נתוני הזמינות עודכנו בסנכרון האחרון"
 
@@ -579,6 +611,8 @@ def _compute_live_changes(
         "coverage_changed": coverage_changed,
         "saved_min_points": saved_min_points,
         "live_min_points": live_min_points,
+        "saved_min_points_one_way": cmp_saved_pts,
+        "live_min_points_one_way": cmp_live_pts,
         "saved_outbound_seats": saved_outbound_seats,
         "live_outbound_seats": int(live_outbound_seats),
         "saved_inbound_seats": saved_inbound_seats,
@@ -799,6 +833,13 @@ class ShortlistService:
             if itinerary.min_points_per_bonus_ticket is None and calc_min_pts is not None:
                 itinerary.min_points_per_bonus_ticket = calc_min_pts
                 itinerary.min_points_basis = calc_basis
+                itinerary.min_points_one_way = _min_one_way_points(
+                    out_award,
+                    in_award,
+                    pref_cabins,
+                    min_points=calc_min_pts,
+                    min_points_basis=calc_basis,
+                )
             # Explicitly restore Open-Jaw metadata & URLs when one leg is None
             if is_open_jaw and (out_award is None or in_award is None):
                 meta_dest = DESTINATION_CATALOG.get(dest_iata, {})
@@ -937,6 +978,13 @@ class ShortlistService:
             min_points_per_bonus_ticket=calc_min_pts,
             min_points_basis=calc_basis,
             points_are_estimated=True,
+            min_points_one_way=_min_one_way_points(
+                out_award,
+                in_award,
+                pref_cabins,
+                min_points=calc_min_pts,
+                min_points_basis=calc_basis,
+            ),
         )
 
     def _build_readonly_unavailable_itinerary(
@@ -1367,6 +1415,18 @@ class ShortlistService:
 
         live_it = live_proposal.get("itinerary") if isinstance(live_proposal.get("itinerary"), dict) else {}
         live_min_pts = _parse_optional_int(live_it.get("min_points_per_bonus_ticket"))
+        live_one_way_pts = _resolve_one_way_points(
+            live_min_pts,
+            live_it.get("min_points_one_way"),
+            live_it.get("min_points_basis"),
+            live_coverage,
+        )
+        saved_one_way_pts = _resolve_one_way_points(
+            saved_min_pts,
+            snap_it.get("min_points_one_way") or snap.get("min_points_one_way"),
+            snap_it.get("min_points_basis") or snap.get("min_points_basis"),
+            saved_coverage,
+        )
 
         # Backfill missing baselines on brand-new minimal saves so subsequent syncs track deltas accurately
         if backfill_null_baselines and is_bookable:
@@ -1382,6 +1442,7 @@ class ShortlistService:
                 bf_params.append(_clamp_non_negative_seats(live_in_seats))
             if row_dict.get("saved_min_points_per_bonus_ticket") is None and live_min_pts is not None:
                 saved_min_pts = live_min_pts
+                saved_one_way_pts = live_one_way_pts
                 bf_cols.append("saved_min_points_per_bonus_ticket = ?")
                 bf_params.append(live_min_pts)
                 bf_cols.append("min_points_per_ticket = ?")
@@ -1420,6 +1481,8 @@ class ShortlistService:
             live_outbound_seats=live_out_seats,
             saved_inbound_seats=saved_in_seats,
             live_inbound_seats=live_in_seats,
+            saved_min_points_one_way=saved_one_way_pts,
+            live_min_points_one_way=live_one_way_pts,
         )
 
         out_legs_live = live_it.get("outbound_legs") if isinstance(live_it.get("outbound_legs"), list) else []

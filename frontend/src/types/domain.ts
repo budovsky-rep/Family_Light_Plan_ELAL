@@ -235,6 +235,7 @@ export interface FlightItinerary {
   inbound_bonus_seats_is_two_plus: boolean;
   min_points_per_bonus_ticket: number | null;
   min_points_basis: MinPointsBasis | null;
+  min_points_one_way: number | null;
   points_are_estimated: boolean;
   elal_google_flights_url: string | null;
   elal_google_flights_single_adult_url: string | null;

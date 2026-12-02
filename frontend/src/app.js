@@ -2650,6 +2650,30 @@
         closeProfileSheetOnBreakpointCross();
       };
       window.addEventListener('resize', syncViewportOverlaysOnResize);
+      if (typeof window.matchMedia === 'function') {
+        /* The card has three layouts (see resolveCardLayoutKey). Two media queries decide between them and
+           both can flip on one resize, so the cards are re-rendered only when the layout itself changed. */
+        let lastCardLayoutKey = resolveCardLayoutKey();
+        const onCardLayoutChange = () => {
+          const nextCardLayoutKey = resolveCardLayoutKey();
+          if (nextCardLayoutKey === lastCardLayoutKey) {
+            return;
+          }
+          lastCardLayoutKey = nextCardLayoutKey;
+          renderProposals();
+          if (window.FVP_M6 && typeof window.FVP_M6.onLocaleChanged === 'function') {
+            window.FVP_M6.onLocaleChanged(state.locale);
+          }
+        };
+        [deskCompactMediaQuery(), wideCardMediaQuery()].forEach((queryText) => {
+          const layoutQuery = window.matchMedia(queryText);
+          if (typeof layoutQuery.addEventListener === 'function') {
+            layoutQuery.addEventListener('change', onCardLayoutChange);
+          } else if (typeof layoutQuery.addListener === 'function') {
+            layoutQuery.addListener(onCardLayoutChange);
+          }
+        });
+      }
       if (window.visualViewport) {
         window.visualViewport.addEventListener('resize', () => {
           syncViewportOverlaysOnResize();
@@ -2725,104 +2749,6 @@
       paxSummaryText = isHe ? `עבור ${adultsLabelHe}` : `For ${adultsLabelEn}`;
     }
     return { adults, infantsLap, seatedChildren, seatedCount, totalTravelers, paxSummaryText };
-  }
-
-  function formatStrategyLabel(strategyCode, itineraryObj, dirInfo) {
-    const code = String(strategyCode || '');
-    const isHe = state.locale === 'he';
-    const it = itineraryObj || null;
-    const destIata = String((it && it.destination_iata) || '').trim().toUpperCase();
-    const retOrigIata = String((it && it.return_origin_iata) || destIata).trim().toUpperCase();
-    const isOpenJaw = Boolean(destIata && retOrigIata && destIata !== retOrigIata);
-    const cov = String(
-      (dirInfo && dirInfo.coverage) || (it && it.bonus_direction_coverage) || ''
-    )
-      .trim()
-      .toUpperCase();
-
-    const openJawLabels = isOpenJaw
-      ? resolveOpenJawLegLabels(destIata, retOrigIata, it && it.destination_city_he, it && (it.destination_city_en || it.destination_city), isHe)
-      : { destLabel: destIata, retLabel: retOrigIata };
-    const destCityLbl = openJawLabels.destLabel;
-    const retOrigCityLbl = openJawLabels.retLabel;
-
-    if (code === 'ONE_WAY_BONUS_ONE_WAY_CASH') {
-      if (isOpenJaw && cov === 'BOTH_DIRECTIONS') {
-        if (Number((it && it.cash_tickets_count) || 0) > 0) {
-          return isHe
-            ? `מסלול משולב (${destCityLbl}/${retOrigCityLbl}) · בונוס לחלק מהנוסעים`
-            : `Open-jaw (${destCityLbl}/${retOrigCityLbl}) · partial-party bonus`;
-        }
-        return isHe
-          ? `מסלול משולב (הלוך ל-${destCityLbl}, חזור מ-${retOrigCityLbl})`
-          : `Open-jaw bonus (out to ${destCityLbl}, back from ${retOrigCityLbl})`;
-      }
-      if (cov === 'BOTH_DIRECTIONS') {
-        return isHe ? 'מימוש נקודות לכיוון אחד' : 'One-direction points option';
-      }
-      if (isOpenJaw) {
-        return isHe
-          ? `מסלול משולב (${destCityLbl}/${retOrigCityLbl}) · כיוון אחד בבונוס + כיוון אחד רגיל`
-          : `Open-jaw (${destCityLbl}/${retOrigCityLbl}) · one way bonus + one way regular`;
-      }
-    }
-
-    const labelsHe = {
-      FULL_BONUS_SAME_CABIN: 'בונוס מלא באותה מחלקה',
-      SPLIT_CABIN_BONUS: 'בונוס מפוצל בין מחלקות (אותה טיסה)',
-      HYBRID_BONUS_PLUS_CASH: 'בונוס לחלק מהנוסעים + כרטיסים מסחריים',
-      ONE_WAY_BONUS_ONE_WAY_CASH: 'כיוון אחד בבונוס + כיוון אחד מסחרי',
-      CASH_AND_POINTS: 'נקודות + כסף (Cash & Points)',
-      MULTI_CLUB_PER_PASSENGER_SPLIT: 'פיצול נקודות בין מועדונים ונוסעים',
-      COMMERCIAL_CASH_ONLY: 'כרטיסים מסחריים (ללא בונוס)'
-    };
-    const labelsEn = {
-      FULL_BONUS_SAME_CABIN: 'Full Bonus (Same Cabin)',
-      SPLIT_CABIN_BONUS: 'Split-Cabin Bonus (Same Flight)',
-      HYBRID_BONUS_PLUS_CASH: 'Bonus for some travelers + commercial tickets',
-      ONE_WAY_BONUS_ONE_WAY_CASH: 'One way on bonus + one way commercial',
-      CASH_AND_POINTS: 'Points + money (Cash & Points)',
-      MULTI_CLUB_PER_PASSENGER_SPLIT: 'Multi-Club Per-Passenger Split',
-      COMMERCIAL_CASH_ONLY: 'Commercial tickets (no bonus)'
-    };
-    return (isHe ? labelsHe[code] : labelsEn[code]) || code;
-  }
-
-  function resolveCardStrategyBadge(itineraryObj, dirInfo, isHe) {
-    const it = itineraryObj || {};
-    const strategyCode = String(it.fulfillment_strategy || 'FULL_BONUS_SAME_CABIN');
-    const destIata = String(it.destination_iata || '').trim().toUpperCase();
-    const retOrigIata = String(it.return_origin_iata || destIata).trim().toUpperCase();
-    const isOpenJaw = Boolean(destIata && retOrigIata && destIata !== retOrigIata);
-    const cov = String(
-      (dirInfo && dirInfo.coverage) || it.bonus_direction_coverage || ''
-    )
-      .trim()
-      .toUpperCase();
-
-    const openJawLabels = isOpenJaw
-      ? resolveOpenJawLegLabels(destIata, retOrigIata, it.destination_city_he, it.destination_city_en || it.destination_city, isHe)
-      : { destLabel: destIata, retLabel: retOrigIata };
-    const destCityLbl = openJawLabels.destLabel;
-    const retOrigCityLbl = openJawLabels.retLabel;
-
-    if (strategyCode === 'FULL_BONUS_SAME_CABIN') {
-      if (!isOpenJaw) return '';
-      return isHe
-        ? `מסלול משולב (הלוך ל-${destCityLbl}, חזור מ-${retOrigCityLbl})`
-        : `Open-jaw bonus (out to ${destCityLbl}, back from ${retOrigCityLbl})`;
-    }
-    if (strategyCode === 'ONE_WAY_BONUS_ONE_WAY_CASH') {
-      if (!isOpenJaw && cov !== 'BOTH_DIRECTIONS') {
-        return '';
-      }
-      if (isOpenJaw && cov !== 'BOTH_DIRECTIONS') {
-        return isHe
-          ? `מסלול משולב (הלוך ל-${destCityLbl}, חזור מ-${retOrigCityLbl})`
-          : `Open-jaw route (out to ${destCityLbl}, back from ${retOrigCityLbl})`;
-      }
-    }
-    return formatStrategyLabel(strategyCode, it, dirInfo);
   }
 
   function classifyFareByAge(ageYears) {
@@ -5067,22 +4993,27 @@
             ? (isHe ? 'בונוס בחזור בלבד' : 'Bonus return only')
             : (isHe ? 'טיסות אל על מסחריות' : 'EL AL commercial flights');
 
+    const rawShareOneWay = it.min_points_one_way;
+    const shareOneWayNum =
+      rawShareOneWay !== null && rawShareOneWay !== undefined && rawShareOneWay !== ''
+        ? Math.round(Number(rawShareOneWay))
+        : NaN;
     const rawMinPts = it.min_points_per_bonus_ticket ?? it.min_points_per_single_award_ticket ?? 0;
     const minPtsNum = Number(rawMinPts || 0);
     const rawBasis = String(it.min_points_basis || it.min_points_per_single_award_ticket_scope || 'ROUND_TRIP').trim().toUpperCase();
-    const isRoundTripPts = rawBasis === 'ROUND_TRIP' || dirInfo.coverage === 'BOTH_DIRECTIONS';
+    const isRoundTripPts = rawBasis === 'ROUND_TRIP' || (rawBasis !== 'ONE_WAY' && dirInfo.coverage === 'BOTH_DIRECTIONS');
+    const sharePtsNum =
+      Number.isFinite(shareOneWayNum) && shareOneWayNum > 0
+        ? shareOneWayNum
+        : minPtsNum > 0
+          ? (isRoundTripPts ? Math.round(minPtsNum / 2) : Math.round(minPtsNum))
+          : 0;
     let minPointsText = '';
-    if (minPtsNum > 0) {
-      const fmtPts = minPtsNum.toLocaleString('en-US');
-      if (isRoundTripPts) {
-        minPointsText = isHe
-          ? `החל מ-\u2066${fmtPts}\u2069 נק׳ לכרטיס בונוס אחד (הלוך ושוב)`
-          : `From ${fmtPts} pts per bonus ticket (round trip)`;
-      } else {
-        minPointsText = isHe
-          ? `החל מ-\u2066${fmtPts}\u2069 נק׳ לכרטיס בונוס אחד (כיוון אחד)`
-          : `From ${fmtPts} pts per bonus ticket (one way)`;
-      }
+    if (sharePtsNum > 0) {
+      const fmtPts = sharePtsNum.toLocaleString('en-US');
+      minPointsText = isHe
+        ? `החל מ-\u2066${fmtPts}\u2069 נק׳ לכרטיס בונוס אחד (כיוון אחד)`
+        : `From ${fmtPts} pts per bonus ticket (one way)`;
     }
 
     const activeProf = state.lastSearchProfile || state.profile;
@@ -7291,48 +7222,6 @@
     return isHe ? 'אין מושבי בונוס בתאריכים האלה' : 'No bonus seats on these dates';
   }
 
-  function renderBonusCouponLane(directionKey, lane, leg, isHe) {
-    const hasBonus = Boolean(lane && lane.hasBonus);
-    const seatsNum = hasBonus ? Math.max(1, Number(lane.seats || 1)) : 0;
-    const twoPlus = Boolean(hasBonus && lane.twoPlus);
-    const dirIcon = directionKey === 'outbound' ? '🛫' : '🛬';
-    const eyebrowText =
-      directionKey === 'outbound'
-        ? (isHe ? 'הלוך' : 'Outbound')
-        : (isHe ? 'חזור' : 'Return');
-
-    let seatsFullHtml = '';
-    let seatsCompactHtml = '';
-    if (!hasBonus) {
-      seatsFullHtml = `<span class="bonus-lane-empty">${isHe ? 'טיסה רגילה (ללא בונוס)' : 'Regular flight (no bonus)'}</span>`;
-      seatsCompactHtml = `<span class="bonus-lane-empty">${isHe ? 'ללא בונוס' : 'No bonus'}</span>`;
-    } else if (twoPlus) {
-      seatsFullHtml = `<span class="bonus-lane-count" dir="ltr">2+</span> <span class="bonus-lane-unit">${isHe ? 'מושבי בונוס' : 'bonus seats'}</span>`;
-      seatsCompactHtml = `<span class="bonus-lane-count" dir="ltr">2+</span> <span class="bonus-lane-unit">${isHe ? 'בונוס' : 'bonus'}</span>`;
-    } else if (seatsNum === 1) {
-      seatsFullHtml = isHe
-        ? `<span class="bonus-lane-unit">מושב בונוס</span> <span class="bonus-lane-count" dir="ltr">1</span>`
-        : `<span class="bonus-lane-count" dir="ltr">1</span> <span class="bonus-lane-unit">bonus seat</span>`;
-      seatsCompactHtml = `<span class="bonus-lane-count" dir="ltr">1</span> <span class="bonus-lane-unit">${isHe ? 'בונוס' : 'bonus'}</span>`;
-    } else {
-      seatsFullHtml = `<span class="bonus-lane-count" dir="ltr">${seatsNum}</span> <span class="bonus-lane-unit">${isHe ? 'מושבי בונוס' : 'bonus seats'}</span>`;
-      seatsCompactHtml = `<span class="bonus-lane-count" dir="ltr">${seatsNum}</span> <span class="bonus-lane-unit">${isHe ? 'בונוס' : 'bonus'}</span>`;
-    }
-
-    return `
-      <div class="bonus-lane ${hasBonus ? 'bonus-lane-has-bonus' : 'bonus-lane-no-bonus'}" data-direction="${directionKey}" data-has-bonus="${hasBonus ? 'true' : 'false'}">
-        <span class="bonus-lane-eyebrow">
-          <span class="bonus-lane-dir-icon" aria-hidden="true">${dirIcon}</span>
-          <span>${escapeHtml(eyebrowText)}</span>
-        </span>
-        <div class="bonus-lane-seats" data-seats="${seatsNum}" data-two-plus="${twoPlus ? 'true' : 'false'}">
-          <span class="bonus-lane-text-full">${seatsFullHtml}</span>
-          <span class="bonus-lane-text-compact">${seatsCompactHtml}</span>
-        </div>
-      </div>
-    `;
-  }
-
   function pickWeatherShortDescriptor(wm, isHe) {
     if (!wm) return isHe ? 'נעים' : 'Pleasant';
     const snowIdx = Number(wm.snow_reliability_index || 0);
@@ -8064,6 +7953,71 @@
     };
   }
 
+  /* Desktop with a mouse: the card drops the details drawer. Flight numbers sit under the route endpoints, and
+     Save / More shrink to icon buttons in the card header. Phones and touch screens keep the drawer layout. */
+  function deskCompactMediaQuery() {
+    return '(min-width: 900px) and (hover: hover) and (pointer: fine)';
+  }
+
+  function isDeskCompactLayout() {
+    try {
+      return typeof window.matchMedia === 'function' && window.matchMedia(deskCompactMediaQuery()).matches;
+    } catch (_ignore) {
+      return false;
+    }
+  }
+
+  /* Wide card, with a mouse or without: from 900px the workdays / school-break facts and the points figure
+     sit in one strip under the route, and the stub keeps the rating, the weather and the booking button.
+     Narrower screens keep the facts on the stub and the points figure under the route. */
+  function wideCardMediaQuery() {
+    return '(min-width: 900px)';
+  }
+
+  function isWideCardLayout() {
+    try {
+      return typeof window.matchMedia === 'function' && window.matchMedia(wideCardMediaQuery()).matches;
+    } catch (_ignore) {
+      return false;
+    }
+  }
+
+  /* 'desk' = wide with a mouse, 'wide' = wide without one, 'narrow' = everything else. */
+  function resolveCardLayoutKey() {
+    if (isDeskCompactLayout()) return 'desk';
+    return isWideCardLayout() ? 'wide' : 'narrow';
+  }
+
+  function renderRouteFlightLineHtml(leg, hasBonus, isHe) {
+    const fn = leg && leg.flight_number ? String(leg.flight_number).trim() : '';
+    if (!hasBonus || !fn || fn === 'LY_CASH') {
+      const plainText = !hasBonus
+        ? (isHe ? 'טיסה רגילה' : 'Regular flight')
+        : (isHe ? 'טיסת אל על ישירה' : 'Direct EL AL flight');
+      return `<span class="route-flight route-flight-plain">${escapeHtml(plainText)}</span>`;
+    }
+    const depT = leg.departure_time_local ? String(leg.departure_time_local).slice(0, 5) : '';
+    const arrT = leg.arrival_time_local ? String(leg.arrival_time_local).slice(0, 5) : '';
+    const timeRange = depT && arrT ? `${depT}–${arrT}` : depT;
+    const labelStr = timeRange ? `${fn} · ${timeRange}` : fn;
+    return `<span class="route-flight" dir="ltr">${escapeHtml(labelStr)}</span>`;
+  }
+
+  /* Bonus seats of one direction, as a small chip beside that direction's date in the route bar. A direction
+     without bonus seats gets no chip at all. The count follows the inventory: "2+" for a two-or-more bucket,
+     otherwise the number of seats. */
+  function renderRouteSeatChipHtml(directionKey, lane, isHe) {
+    if (!lane || !lane.hasBonus) return '';
+    const seatsNum = Math.max(1, Math.round(Number(lane.seats || 1)));
+    const twoPlus = Boolean(lane.twoPlus);
+    const countTxt = twoPlus ? '2+' : String(seatsNum);
+    const titleTxt =
+      directionKey === 'outbound'
+        ? (isHe ? 'מושבי בונוס בטיסת ההלוך' : 'Bonus seats on the outbound flight')
+        : (isHe ? 'מושבי בונוס בטיסת החזור' : 'Bonus seats on the return flight');
+    return `<span class="route-seat-chip" data-direction="${directionKey}" data-seats="${seatsNum}" data-two-plus="${twoPlus ? 'true' : 'false'}" title="${escapeHtml(titleTxt)}"><span class="route-seat-count" dir="ltr">${escapeHtml(countTxt)}</span> <span class="route-seat-unit">${isHe ? 'בונוס' : 'bonus'}</span></span>`;
+  }
+
   function renderProposalCardHtml(p, opts) {
     if (!p || typeof p !== 'object') return '';
     const options = opts || {};
@@ -8289,7 +8243,7 @@
                     ${workdaysTooltipHtml}
                   </div>`;
     const pairedVacationAttr = hasChildrenInSearch ? ' data-paired-vacation="true"' : '';
-    let stubKpiGridInnerHtml = workdaysCellHtml;
+    let factCellsHtml = workdaysCellHtml;
     if (hasChildrenInSearch) {
       const tipIdFit = `kpi-tip-fit-${tipKey}`;
       const schoolFitTooltipHtml = renderKpiTooltipHtml(
@@ -8310,7 +8264,7 @@
             : schoolMissed === 1
               ? '1 school day missed'
               : `${schoolMissed} school days missed`);
-      stubKpiGridInnerHtml += `
+      factCellsHtml += `
                   <div class="score-pill kpi-cell" data-kpi="school-fit" data-school-missed="${schoolMissed}" tabindex="0" aria-describedby="${tipIdFit}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי״ס' : 'School Break Fit'}</span>
@@ -8321,26 +8275,32 @@
     }
 
     const strategyCode = String(it.fulfillment_strategy || 'FULL_BONUS_SAME_CABIN');
-    const stratBadgeText = resolveCardStrategyBadge(it, dirInfo, isHe);
-    const strategyTagHtml = stratBadgeText
-      ? `<span class="bonus-strategy-tag" title="${escapeHtml(stratBadgeText)}">${escapeHtml(stratBadgeText)}</span>`
-      : '';
-
-    const directionStatementText = formatBonusDirectionStatement(dirInfo.coverage, isHe);
-    const directionBadgeCls =
-      dirInfo.coverage === 'BOTH_DIRECTIONS'
-        ? 'bonus-direction-badge'
-        : 'bonus-direction-badge bonus-direction-badge-partial';
-
     const effectiveBookable = options.isBookable !== false && dirInfo.coverage !== 'NONE';
     const elalBookUrl = effectiveBookable ? resolveElAlBookingUrl(it) : null;
     const outLeg = (it.outbound_legs && it.outbound_legs[0]) || null;
     const inLeg = (it.inbound_legs && it.inbound_legs[0]) || null;
-    const outboundCouponHtml = renderBonusCouponLane('outbound', dirInfo.outbound, outLeg, isHe);
-    const inboundCouponHtml = renderBonusCouponLane('inbound', dirInfo.inbound, inLeg, isHe);
+    const outHasBonus = Boolean(dirInfo.outbound && dirInfo.outbound.hasBonus);
+    const inHasBonus = Boolean(dirInfo.inbound && dirInfo.inbound.hasBonus);
+    const outSeatChipHtml = renderRouteSeatChipHtml('outbound', dirInfo.outbound, isHe);
+    const inSeatChipHtml = renderRouteSeatChipHtml('inbound', dirInfo.inbound, isHe);
 
-    const altStrategiesHtml = '';
+    /* Layout: a mouse desktop gets the flight line under each date; a wide touch screen gets that line only
+       where the direction has no bonus ("Regular flight") and keeps flight numbers in the drawer; a narrow
+       screen gets no line. Both wide layouts get the facts strip. */
+    const deskCompact = isDeskCompactLayout();
+    const factsStrip = deskCompact || isWideCardLayout();
+    const layoutClass = `${deskCompact ? ' is-desk-compact' : ''}${factsStrip ? ' has-facts-strip' : ''}`;
+    const outRouteFlightHtml = deskCompact
+      ? renderRouteFlightLineHtml(outLeg, outHasBonus, isHe)
+      : (factsStrip && !outHasBonus ? renderRouteFlightLineHtml(outLeg, false, isHe) : '');
+    const inRouteFlightHtml = deskCompact
+      ? renderRouteFlightLineHtml(inLeg, inHasBonus, isHe)
+      : (factsStrip && !inHasBonus ? renderRouteFlightLineHtml(inLeg, false, isHe) : '');
 
+    /* Points for one bonus ticket, always for one direction. A result with bonus in one direction already
+       carries that direction's price (basis ONE_WAY). A result with bonus in both directions carries the sum of
+       the two (basis ROUND_TRIP) plus min_points_one_way, the price of the cheaper direction, which is the
+       number shown. Halving the sum is only a guard for a payload that lacks the field. */
     const rawMinPts = it.min_points_per_bonus_ticket;
     const minPtsNum =
       rawMinPts !== null && rawMinPts !== undefined && rawMinPts !== ''
@@ -8348,25 +8308,45 @@
         : NaN;
     const hasMinPts = Number.isFinite(minPtsNum) && minPtsNum > 0;
     const rawBasis = String(it.min_points_basis || '').trim().toUpperCase();
-    const minPtsScope =
-      rawBasis === 'ONE_WAY'
-        ? 'one_way'
-        : rawBasis === 'ROUND_TRIP'
-          ? 'round_trip'
-          : dirInfo.coverage === 'BOTH_DIRECTIONS'
-            ? 'round_trip'
-            : 'one_way';
-    const minPtsLabel =
-      minPtsScope === 'round_trip'
-        ? (isHe ? 'נקודות לכרטיס בונוס אחד (הלוך ושוב)' : 'Points for one bonus ticket (round trip)')
-        : (isHe ? 'נקודות לכרטיס בונוס אחד (כיוון אחד)' : 'Points for one bonus ticket (one way)');
-    const minPtsFormatted = hasMinPts ? minPtsNum.toLocaleString('en-US') : '';
-    const minPtsValue = hasMinPts
+    const figureIsRoundTrip =
+      rawBasis === 'ROUND_TRIP' || (rawBasis !== 'ONE_WAY' && dirInfo.coverage === 'BOTH_DIRECTIONS');
+    const rawOneWayPts = it.min_points_one_way;
+    const oneWayFieldNum =
+      rawOneWayPts !== null && rawOneWayPts !== undefined && rawOneWayPts !== ''
+        ? Math.round(Number(rawOneWayPts))
+        : NaN;
+    const hasOneWayField = Number.isFinite(oneWayFieldNum) && oneWayFieldNum > 0;
+    let cardPtsNum = NaN;
+    let cardPtsSource = '';
+    if (hasMinPts) {
+      if (!figureIsRoundTrip) {
+        if (hasOneWayField && oneWayFieldNum !== minPtsNum) {
+          cardPtsNum = oneWayFieldNum;
+          cardPtsSource = 'api';
+        } else {
+          cardPtsNum = minPtsNum;
+          cardPtsSource = 'basis';
+        }
+      } else if (hasOneWayField) {
+        cardPtsNum = oneWayFieldNum;
+        cardPtsSource = 'api';
+      } else {
+        cardPtsNum = Math.round(minPtsNum / 2);
+        cardPtsSource = 'halved';
+      }
+    } else if (hasOneWayField) {
+      cardPtsNum = oneWayFieldNum;
+      cardPtsSource = 'api';
+    }
+    const hasCardPts = Number.isFinite(cardPtsNum) && cardPtsNum > 0;
+    const minPtsLabel = isHe ? 'נקודות לכרטיס בונוס אחד (כיוון אחד)' : 'Points for one bonus ticket (one way)';
+    const minPtsFormatted = hasCardPts ? cardPtsNum.toLocaleString('en-US') : '';
+    const minPtsValue = hasCardPts
       ? (isHe ? `החל מ-${minPtsFormatted}` : `from ${minPtsFormatted}`)
       : '';
-    const minPointsRowHtml = hasMinPts
+    const minPointsRowHtml = hasCardPts
       ? `
-                    <div class="min-points-ticket flight-bonus-points-pill" data-min-points="${minPtsNum}" data-scope="${minPtsScope}">
+                    <div class="min-points-ticket flight-bonus-points-pill" data-min-points="${cardPtsNum}" data-scope="one_way" data-points-source="${cardPtsSource}">
                       <span class="flight-points-icon" aria-hidden="true">🎫</span>
                       <span class="stub-fare-label">${escapeHtml(minPtsLabel)}</span>
                       <span class="stub-fare-val stub-fare-points">${escapeHtml(minPtsValue)}</span>
@@ -8445,7 +8425,7 @@
         ? ''
         : typeof options.saveButtonHtml === 'string'
           ? options.saveButtonHtml
-          : `<button type="button" class="btn-save-favorite${options.isSaved ? ' is-saved' : ''}" data-proposal-idx="${idx}"${keyAttr} aria-pressed="${options.isSaved ? 'true' : 'false'}" aria-label="${options.isSaved ? (isHe ? 'הסרת חופשה מהמועדפים' : 'Remove trip from favorites') : (isHe ? 'שמירת חופשה למועדפים' : 'Save trip to favorites')}"><span class="btn-save-favorite-icon" aria-hidden="true">${options.isSaved ? '♥' : '♡'}</span><span class="btn-save-favorite-label">${options.isSaved ? (isHe ? 'שמור' : 'Saved') : (isHe ? 'שמירה' : 'Save')}</span></button>`;
+          : `<button type="button" class="btn-save-favorite${options.isSaved ? ' is-saved' : ''}" data-proposal-idx="${idx}"${keyAttr}${deskCompact ? ` title="${isHe ? 'מועדפים' : 'Favorites'}"` : ''} aria-pressed="${options.isSaved ? 'true' : 'false'}" aria-label="${options.isSaved ? (isHe ? 'הסרת חופשה מהמועדפים' : 'Remove trip from favorites') : (isHe ? 'שמירת חופשה למועדפים' : 'Save trip to favorites')}"><span class="btn-save-favorite-icon" aria-hidden="true">${options.isSaved ? '♥' : '♡'}</span><span class="btn-save-favorite-label">${options.isSaved ? (isHe ? 'שמור' : 'Saved') : (isHe ? 'שמירה' : 'Save')}</span></button>`;
     const sharePlanBtnHtml = `
               <button type="button" class="btn-share-plan" role="menuitem" data-share-plan-trigger="true" data-proposal-idx="${idx}"${keyAttr} aria-haspopup="dialog" aria-controls="share-plan-modal" aria-label="${isHe ? 'שיתוף תוכנית החופשה במייל או בוואטסאפ' : 'Share vacation plan via Email or WhatsApp'}">
                 <span class="btn-share-plan-icon" aria-hidden="true">📤</span>
@@ -8464,7 +8444,7 @@
     const moreMenuId = `card-more-menu-${tipKey}`;
     const cardMoreWrapHtml = `
               <div class="card-more-wrap">
-                <button type="button" class="btn-card-more" aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeHtml(moreMenuId)}">
+                <button type="button" class="btn-card-more" aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeHtml(moreMenuId)}"${deskCompact ? ` title="${isHe ? 'עוד פעולות' : 'More actions'}"` : ''}>
                   <span aria-hidden="true">⋯</span>
                   <span class="btn-card-more-label">${isHe ? 'עוד' : 'More'}</span>
                 </button>
@@ -8558,8 +8538,25 @@
     const topBannerHtml = options.topBannerHtml ? String(options.topBannerHtml) : '';
     const footerExtraHtml = options.footerExtraHtml ? String(options.footerExtraHtml) : '';
 
+    /* Wide: one strip at the bottom of the pass body, behind a tear line, with the workdays fact, the
+       school-break fact (searches with children) and the points figure. Narrow: the facts stay on the stub and
+       the points figure sits under the route. */
+    const factsStripHtml = factsStrip
+      ? `
+                <div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}${minPointsRowHtml}
+                </div>`
+      : '';
+    const narrowPointsHtml =
+      !factsStrip && minPointsRowHtml
+        ? `
+                <div class="bonus-direction-block">
+                  <div class="bonus-direction-header">${minPointsRowHtml}
+                  </div>
+                </div>`
+        : '';
+
     return `
-          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}>
+          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}>
             <div class="proposal-pass-grid">
               <div class="proposal-pass-main">
                 <div class="proposal-top-bar">
@@ -8570,12 +8567,17 @@
                       ${topStyleChipHtml}
                     </div>
                   </div>
+                  ${deskCompact ? secondaryActionsHtml : ''}
                 </div>
 
                 <div class="boarding-route-bar">
                   <div class="route-endpoint">
                     <span class="route-city">${escapeHtml(originCityShort)}</span>
-                    <span class="route-date" data-iso-date="${escapeHtml(it.departure_date)}">${escapeHtml(depShortDate)}</span>
+                    <span class="route-date-line">
+                      <span class="route-date" data-iso-date="${escapeHtml(it.departure_date)}">${escapeHtml(depShortDate)}</span>
+                      ${outSeatChipHtml}
+                    </span>
+                    ${outRouteFlightHtml}
                   </div>
                   <div class="route-arc-Track">
                     <span class="route-nights-pill" dir="auto">${escapeHtml(formatNightsLabel(it.trip_nights, isHe))}</span>
@@ -8589,28 +8591,18 @@
                   </div>
                   <div class="route-endpoint route-endpoint-end">
                     <span class="route-city">${escapeHtml(destEndpointLabel)}</span>
-                    <span class="route-date" data-iso-date="${escapeHtml(it.return_date)}">${escapeHtml(retShortDate)}</span>
+                    <span class="route-date-line">
+                      <span class="route-date" data-iso-date="${escapeHtml(it.return_date)}">${escapeHtml(retShortDate)}</span>
+                      ${inSeatChipHtml}
+                    </span>
+                    ${inRouteFlightHtml}
                   </div>
                   ${mergedStripHtml}
                 </div>
 
-                <div class="bonus-direction-block">
-                  <div class="bonus-direction-header">
-                    <div class="bonus-direction-status-group">
-                      <span class="${directionBadgeCls}">
-                        <span class="bonus-direction-dot" aria-hidden="true"></span>
-                        <span class="bonus-direction-statement">${escapeHtml(directionStatementText)}</span>
-                      </span>
-                      ${strategyTagHtml}
-                    </div>${minPointsRowHtml}
-                  </div>
-                  <div class="bonus-lanes">
-                    ${outboundCouponHtml}
-                    ${inboundCouponHtml}
-                  </div>
-                  ${altStrategiesHtml}
-                </div>
-                ${detailsSectionHtml}
+                ${narrowPointsHtml}
+                ${factsStripHtml}
+                ${deskCompact ? '' : detailsSectionHtml}
                 ${topBannerHtml}
               </div>
 
@@ -8637,12 +8629,12 @@
                 </div>
                 ${stubWeatherHtml}
 
-                <div class="stub-kpi-grid"${pairedVacationAttr}>${stubKpiGridInnerHtml}
-                </div>
+                ${factsStrip ? '' : `<div class="stub-kpi-grid"${pairedVacationAttr}>${factCellsHtml}
+                </div>`}
 
                 <div class="stub-actions-stack">
                   ${elalBookBtnHtml}
-                  ${secondaryActionsHtml}
+                  ${deskCompact ? '' : secondaryActionsHtml}
                 </div>
               </div>
             </div>
