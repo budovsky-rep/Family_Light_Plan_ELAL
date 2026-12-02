@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.3.0
+// @version      2.3.1
 // @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date) & Tuesday 50% Weekly Points deals from iPhone Safari and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
@@ -187,8 +187,8 @@
       return {
         modeTitle: `כל חגי השנה (${wins.length} חלונות)`,
         windows: wins,
-        minDelayMs: 3800,
-        maxDelayMs: 6000,
+        minDelayMs: 2800,
+        maxDelayMs: 4600,
         cooldownEveryWindows: 4,
         cooldownMs: 35000
       };
@@ -198,8 +198,8 @@
     return {
       modeTitle: `שנה מלאה (${windows.length} חלונות)`,
       windows: windows,
-      minDelayMs: 4200,
-      maxDelayMs: 6800,
+      minDelayMs: 3000,
+      maxDelayMs: 5000,
       cooldownEveryWindows: 5,
       cooldownMs: 45000
     };
@@ -741,13 +741,13 @@
     }
 
     if (val === "date") {
-      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~15 שנ')";
-      if (badgePillEl) badgePillEl.textContent = "4 בקשות";
+      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~35 שנ')";
+      if (badgePillEl) badgePillEl.textContent = "6 בקשות";
     } else if (val === "holidays") {
-      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~6 דק')";
+      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~12 דק')";
       if (badgePillEl) badgePillEl.textContent = "16 חלונות";
     } else {
-      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~14 דק')";
+      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')";
       if (badgePillEl) badgePillEl.textContent = "25 חלונות";
     }
     btnEl.style.background = "#10b981";
@@ -894,7 +894,7 @@
           : PRIORITY_IATAS.slice();
       const targetIatas = activeIatas.length > 0 ? activeIatas : PRIORITY_IATAS.slice();
 
-      const batchSize = modeChoice === "date" ? 25 : 16;
+      const batchSize = modeChoice === "date" ? 25 : 20;
       const destBatches = [];
       for (let i = 0; i < targetIatas.length; i += batchSize) {
         destBatches.push(targetIatas.slice(i, i + batchSize));
@@ -1573,16 +1573,16 @@
           השאר את Safari פתוח בחזית בזמן הסנכרון (המסך יישאר ער אוטומטית).
         </div>
         <select id="fvp-mode-select" style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:8px;font-size:16px;width:100%;box-sizing:border-box;">
-          <option value="all" selected>🌍 כל השנה המלאה (350 יום · ~14 דק')</option>
-          <option value="holidays">🏖️ כל חגי וחופשות השנה (~6 דק')</option>
-          <option value="date">🎯 תאריך ספציפי (14 יום · ~15 שנ')</option>
+          <option value="all" selected>🌍 כל השנה המלאה (350 יום · ~20 דק')</option>
+          <option value="holidays">🏖️ כל חגי וחופשות השנה (~12 דק')</option>
+          <option value="date">🎯 תאריך ספציפי (14 יום · ~35 שנ')</option>
         </select>
         <div id="fvp-date-row" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#1e293b;padding:8px;border-radius:8px;border:1px solid #334155;">
           <label for="fvp-target-date" style="font-size:13px;color:#e2e8f0;white-space:nowrap;">תאריך התחלה:</label>
           <input id="fvp-target-date" type="date" value="${defaultDate}" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 8px;font-size:16px;direction:ltr;" />
         </div>
         <button id="fvp-sync-btn" type="button" style="background:#10b981;color:#fff;border:none;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14px;width:100%;">
-          🌍 סנכרן שנה מלאה בקצב בטוח (~14 דק')
+          🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')
         </button>
         <button id="fvp-resume-btn" type="button" style="display:none;background:#0284c7;color:#fff;border:none;border-radius:10px;padding:10px 12px;font-weight:700;cursor:pointer;font-size:13.5px;width:100%;">
           ▶️ המשך מאיפה שעצר

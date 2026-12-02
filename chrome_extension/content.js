@@ -134,8 +134,8 @@
       return {
         modeTitle: `כל חגי השנה (${wins.length} חלונות)`,
         windows: wins,
-        minDelayMs: 3800,
-        maxDelayMs: 6000,
+        minDelayMs: 2800,
+        maxDelayMs: 4600,
         cooldownEveryWindows: 4,
         cooldownMs: 35000
       };
@@ -145,8 +145,8 @@
     return {
       modeTitle: `שנה מלאה (${windows.length} חלונות)`,
       windows: windows,
-      minDelayMs: 4200,
-      maxDelayMs: 6800,
+      minDelayMs: 3000,
+      maxDelayMs: 5000,
       cooldownEveryWindows: 5,
       cooldownMs: 45000
     };
@@ -701,13 +701,13 @@
     }
 
     if (val === "date") {
-      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~15 שנ')";
-      if (badgePillEl) badgePillEl.textContent = "4 בקשות בלבד";
+      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~35 שנ')";
+      if (badgePillEl) badgePillEl.textContent = "6 בקשות בלבד";
     } else if (val === "holidays") {
-      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~6 דק')";
+      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~12 דק')";
       if (badgePillEl) badgePillEl.textContent = "16 חלונות + הפסקות";
     } else {
-      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~14 דק')";
+      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')";
       if (badgePillEl) badgePillEl.textContent = "25 חלונות + הפסקות";
     }
     btnEl.style.background = "#10b981";
@@ -873,9 +873,10 @@
           : PRIORITY_IATAS.slice();
       const targetIatas = activeIatas.length > 0 ? activeIatas : PRIORITY_IATAS.slice();
 
-      // Use 16 destinations (32 directional segments) per batch for multi-window runs to keep El Al DPEL fast and avoid 502s,
-      // or 25 destinations for fast single-window date scans (with automatic 502 split fallback).
-      const batchSize = modeChoice === "date" ? 25 : 16;
+      // Use 20 destinations (40 directional segments, 3 batches for 60 routes) per batch for multi-window runs
+      // to reduce total requests by 25% while keeping automatic 502 split-batch recovery,
+      // or 25 destinations for fast single-window date scans.
+      const batchSize = modeChoice === "date" ? 25 : 20;
       const destBatches = [];
       for (let i = 0; i < targetIatas.length; i += batchSize) {
         destBatches.push(targetIatas.slice(i, i + batchSize));
@@ -1044,16 +1045,16 @@
         בחר מצב סנכרון למטה (או חפש ידנית בטבלה לסנכרון אוטומטי). כולל הגנת פיצול מול שגיאות 502 של אל על.
       </div>
       <select id="fvp-mode-select" style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:6px 8px;font-size:12px;">
-        <option value="all" selected>🌍 כל השנה המלאה (350 יום) — ברירת מחדל מומלצת (~14 דק')</option>
-        <option value="holidays">🏖️ כל חגי וחופשות השנה — עם הפסקות (~6 דק')</option>
-        <option value="date">🎯 תאריך ספציפי — 14 יום לכל היעדים (~15 שנ')</option>
+        <option value="all" selected>🌍 כל השנה המלאה (350 יום) — ברירת מחדל מומלצת (~20 דק')</option>
+        <option value="holidays">🏖️ כל חגי וחופשות השנה — עם הפסקות (~12 דק')</option>
+        <option value="date">🎯 תאריך ספציפי — 14 יום לכל היעדים (~35 שנ')</option>
       </select>
       <div id="fvp-date-row" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#1e293b;padding:6px 8px;border-radius:8px;border:1px solid #334155;">
         <label for="fvp-target-date" style="font-size:12px;color:#e2e8f0;white-space:nowrap;">תאריך התחלה (14 יום):</label>
         <input id="fvp-target-date" type="date" value="${defaultDate}" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 6px;font-size:12px;direction:ltr;" />
       </div>
       <button id="fvp-sync-btn" type="button" style="background:#10b981;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;font-size:12.5px;">
-        🌍 סנכרן שנה מלאה בקצב בטוח (~14 דק')
+        🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')
       </button>
       <button id="fvp-resume-btn" type="button" style="display:none;background:#0284c7;color:#fff;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;font-size:12px;">
         ▶️ המשך מאיפה שעצר
