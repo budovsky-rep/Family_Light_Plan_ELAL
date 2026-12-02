@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v12", r_sw.text)
+            self.assertIn("family-vacation-planner-v14", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -1070,6 +1070,9 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 "visibilitychange",
                 "scheduleOrganicPageVisit",
                 "triggerPageVisitCheck",
+                "isTrusted",
+                "pointerdown",
+                "touchstart",
             ):
                 self.assertIn(token, m6_js, f"Missing R1 client gate token {token!r} in m6_features.js")
             self.assertNotIn("document.cookie", m6_js, "m6_features.js must create ZERO tracking cookies")

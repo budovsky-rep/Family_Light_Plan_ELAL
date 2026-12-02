@@ -1066,7 +1066,7 @@ def test_t1_f6_service_worker_cache_bumped_to_v5() -> None:
         base_url, _ = env.start_live_server()
         status, body = http_get_text(base_url, "/sw.js")
         assert status == 200, f"GET /sw.js returned {status}"
-        assert "family-vacation-planner-v12" in body, f"Expected CACHE_NAME 'family-vacation-planner-v12' in /sw.js:\n{body[:400]}"
+        assert "family-vacation-planner-v14" in body, f"Expected CACHE_NAME 'family-vacation-planner-v14' in /sw.js:\n{body[:400]}"
 
 
 def test_t1_f6_rtl_hebrew_default_and_locale_toggle_to_ltr_english() -> None:

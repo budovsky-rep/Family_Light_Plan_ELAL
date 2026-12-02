@@ -65,6 +65,7 @@
     confirmDeleteAlertId: null,
     editingAlertId: null,
     huntFormOpen: false,
+    huntFormDismissed: false,
     huntFormDraft: null,
     huntFormError: null,
     huntFormErrorField: null,
@@ -476,12 +477,16 @@
     }
   }
 
-  function triggerPageVisitCheck() {
+  function triggerPageVisitCheck(opts) {
     try {
       const currPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
       if (currPath === '/admin/analytics') return false;
       if (isDeviceAnalyticsIgnored()) return false;
       if (m6State.pageVisitSent) return false;
+      const hasTrustedGesture = Boolean(
+        m6State.hasHumanInteraction || (opts && opts.trustedGesture === true)
+      );
+      if (!hasTrustedGesture) return false;
       const todayUtc = new Date().toISOString().slice(0, 10);
       try {
         if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === todayUtc) {
@@ -520,20 +525,58 @@
   }
 
   function scheduleOrganicPageVisit() {
-    if (triggerPageVisitCheck()) return;
     if (m6State.pageVisitSent) return;
-    if (document.visibilityState !== 'visible' || document.prerendering) {
-      const onReveal = () => {
-        if (triggerPageVisitCheck() || m6State.pageVisitSent) {
-          document.removeEventListener('visibilitychange', onReveal);
-          document.removeEventListener('prerenderingchange', onReveal);
+    const currPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (currPath === '/admin/analytics') return;
+    if (isDeviceAnalyticsIgnored()) return;
+    if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+    try {
+      const todayUtc = new Date().toISOString().slice(0, 10);
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === todayUtc) {
+        m6State.pageVisitSent = true;
+        return;
+      }
+    } catch (_ssErr) {
+      // Continue with in-memory guard
+    }
+
+    // Require at least one browser-trusted human interaction (ev.isTrusted === true)
+    // before emitting page_visit, eliminating 15-min headless/synthetic monitor probes
+    // that load `/` with spoofed mobile Chrome UAs and zero real gestures.
+    const gestureEvents = ['pointerdown', 'pointermove', 'touchstart', 'wheel', 'scroll', 'keydown'];
+    const listenerOpts = { passive: true, capture: true };
+
+    const detachGestureListeners = () => {
+      gestureEvents.forEach((evName) => {
+        window.removeEventListener(evName, onHumanGesture, listenerOpts);
+      });
+    };
+
+    const onReveal = () => {
+      if (triggerPageVisitCheck() || m6State.pageVisitSent) {
+        document.removeEventListener('visibilitychange', onReveal);
+        document.removeEventListener('prerenderingchange', onReveal);
+      }
+    };
+
+    function onHumanGesture(ev) {
+      if (!ev || ev.isTrusted !== true) return;
+      m6State.hasHumanInteraction = true;
+      detachGestureListeners();
+      if (triggerPageVisitCheck({ trustedGesture: true }) || m6State.pageVisitSent) {
+        return;
+      }
+      if (document.visibilityState !== 'visible' || document.prerendering) {
+        document.addEventListener('visibilitychange', onReveal);
+        if (document.prerendering) {
+          document.addEventListener('prerenderingchange', onReveal, { once: true });
         }
-      };
-      document.addEventListener('visibilitychange', onReveal);
-      if (document.prerendering) {
-        document.addEventListener('prerenderingchange', onReveal, { once: true });
       }
     }
+
+    gestureEvents.forEach((evName) => {
+      window.addEventListener(evName, onHumanGesture, listenerOpts);
+    });
   }
 
   function recordOpenProposalBeacon(proposal, trigger) {
@@ -1479,7 +1522,7 @@
              <span>${m6State.favoritesLoading ? (he ? 'מרענן...' : 'Refreshing...') : (he ? 'רענן זמינות חיה' : 'Refresh Live Availability')}</span>
            </button>`
         : `<button type="button" class="m6-btn-primary" id="m6-btn-toggle-new-hunt">
-             ${m6State.huntFormOpen && !m6State.editingAlertId ? (he ? '✕ סגירת טופס' : '✕ Close Form') : (he ? '+ התראה חדשה' : '+ New Alert')}
+             ${isHuntFormVisible() && !m6State.editingAlertId ? (he ? '✕ סגירת טופס' : '✕ Close Form') : (he ? '+ התראה חדשה' : '+ New Alert')}
            </button>`;
 
     return `
@@ -2466,6 +2509,12 @@
     `;
   }
 
+  function isHuntFormVisible() {
+    return Boolean(
+      m6State.huntFormOpen || (m6State.alerts.length === 0 && !m6State.huntFormDismissed)
+    );
+  }
+
   function renderHunterSectionHtml(isAuthed) {
     const he = isHe();
     const onboardingLead = he
@@ -2495,12 +2544,16 @@
       b.clearProposalRegistryPrefix('hunt:');
     }
 
-    const showForm = m6State.huntFormOpen || m6State.alerts.length === 0;
+    const showForm = isHuntFormVisible();
     const templatesHtml = m6State.alerts.length === 0 ? renderQuickTemplatesHtml() : '';
     const formHtml = showForm ? renderHuntFormHtml() : '';
     const listHtml = m6State.alerts.length
       ? `<div class="m6-hunt-list" id="m6-hunt-list">${m6State.alerts.map(renderHuntCardHtml).join('')}</div>`
-      : '';
+      : (!showForm
+          ? `<div class="m6-empty-card" id="m6-hunt-empty-collapsed">
+               <p class="m6-empty-body">${he ? 'אין עדיין התראות פעילות. לחצו על "+ התראה חדשה" או בחרו תבנית מהירה למעלה.' : 'No active alerts yet. Click "+ New Alert" or pick a quick template above.'}</p>
+             </div>`
+          : '');
 
     return `
       <p class="m6-workspace-lead">${esc(onboardingLead)}</p>
@@ -2693,8 +2746,9 @@
     const toggleNewBtn = viewEl.querySelector('#m6-btn-toggle-new-hunt');
     if (toggleNewBtn) {
       toggleNewBtn.addEventListener('click', () => {
-        if (m6State.huntFormOpen && !m6State.editingAlertId) {
+        if (isHuntFormVisible() && !m6State.editingAlertId) {
           m6State.huntFormOpen = false;
+          m6State.huntFormDismissed = true;
         } else {
           m6State.editingAlertId = null;
           m6State.highlightAlertId = null;
@@ -2702,6 +2756,7 @@
           m6State.huntFormErrorField = null;
           m6State.huntFormDraft = buildDefaultHuntDraft();
           m6State.huntFormOpen = true;
+          m6State.huntFormDismissed = false;
         }
         renderWorkspaceView();
       });
@@ -2765,6 +2820,7 @@
           m6State.editingAlertId = null;
           m6State.huntFormDraft = buildDefaultHuntDraft(prefill);
           m6State.huntFormOpen = true;
+          m6State.huntFormDismissed = false;
           m6State.huntFormError = null;
           m6State.huntFormErrorField = null;
           renderWorkspaceView();
@@ -2781,6 +2837,7 @@
       if (cancelBtn) {
         cancelBtn.addEventListener('click', () => {
           m6State.huntFormOpen = false;
+          m6State.huntFormDismissed = true;
           m6State.editingAlertId = null;
           m6State.huntFormError = null;
           m6State.huntFormErrorField = null;
@@ -3936,6 +3993,7 @@
     closeOverlay();
     m6State.lastWorkspaceTab = 'hunter';
     const options = opts && typeof opts === 'object' ? opts : {};
+    m6State.huntFormDismissed = false;
     if (options.prefill) {
       m6State.editingAlertId = null;
       m6State.huntFormDraft = buildDefaultHuntDraft(options.prefill);
