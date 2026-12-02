@@ -4,7 +4,7 @@
  * Key design for 100% stability and zero Reblaze blocks on `https://www.elal.com/rbddataclients/`:
  * 1. All supported `DESTINATION_CATALOG` IATA codes (`PRIORITY_IATAS`).
  * 2. Uses El Al's genuine calculator RBD codes: `rbd: "E"` for Economy, `rbd: "A"` for Premium,
- *    and `rbd: "I"` for Business.
+ *    and `rbd: "X"` for Business (reconciled on the server as cabin `"I"`).
  * 3. Supports all 3 manual sync modes directly from the floating RTL widget:
  *    - Full Year (`all`, default): All 25 rolling 14-day windows (350 days) with 45s breather pauses.
  *    - All Holidays (`holidays`): 16 Israeli holiday & MoE vacation windows with 35s breather pauses.
@@ -42,9 +42,9 @@
   const ALLOWED_IATA_SET = new Set(PRIORITY_IATAS);
 
   const TARGET_CABINS = [
-    { name: "Economy", rbd: "E" },
-    { name: "Premium", rbd: "A" },
-    { name: "Business", rbd: "I" }
+    { name: "Economy", rbd: "E", reconcileCabin: "E" },
+    { name: "Premium", rbd: "A", reconcileCabin: "A" },
+    { name: "Business", rbd: "X", reconcileCabin: "I" }
   ];
 
   // 16×14-day Israeli Holiday & MoE School Vacation windows (UTC start/end dates before T21:00:00.000Z)
@@ -232,9 +232,9 @@
           const carrier = String(rec.FlightCarrier || "LY").trim().toUpperCase();
           const numPart = String(rec.FlightNumber || "").trim();
           const rbdCode = String(rec.RBD || "E").trim().toUpperCase();
-          const isEconRbd = rbdCode === "E" || rbdCode === "X" || rbdCode === "U";
+          const isEconRbd = rbdCode === "E" || rbdCode === "U";
           const isPremRbd = rbdCode === "A" || rbdCode === "P" || rbdCode === "R";
-          const isBizRbd = rbdCode === "I" || rbdCode === "W" || rbdCode === "BUSINESS";
+          const isBizRbd = rbdCode === "X" || rbdCode === "I" || rbdCode === "W" || rbdCode === "BUSINESS";
           if (!isEconRbd && !isPremRbd && !isBizRbd) continue;
 
           const depHhMm = extractHhMm(rec.SegmentDepTime);
@@ -750,7 +750,7 @@
             destinations: batchDests,
             start_date: win.localStart,
             end_date: win.localEnd,
-            cabins: [cabinObj.rbd]
+            cabins: [cabinObj.reconcileCabin || cabinObj.rbd]
           }
         ]
       };
@@ -802,7 +802,7 @@
         destinations: subDests,
         start_date: win.localStart,
         end_date: win.localEnd,
-        cabins: [cabinObj.rbd]
+        cabins: [cabinObj.reconcileCabin || cabinObj.rbd]
       });
       if (sIdx + 1 < subBatches.length) {
         await sleep(randBetween(minDelayMs, maxDelayMs));
@@ -944,7 +944,10 @@
               if (batchOutcome.reason !== "STOPPED") {
                 abortedOnError = true;
                 if (statusEl) {
-                  statusEl.textContent = `⚠️ עצירה בטוחה בחלון ${wIdx + 1}/${activeWindows.length} (סטטוס ${batchOutcome.status || batchOutcome.reason}). כל מה שנסרק נשמר — אפשר להמשיך בלחיצה!`;
+                  const errDetail = batchOutcome.status
+                    ? `${batchOutcome.status}${batchOutcome.reason ? ` · ${batchOutcome.reason}` : ""}`
+                    : String(batchOutcome.reason || "UNKNOWN");
+                  statusEl.textContent = `⚠️ עצירה בטוחה בחלון ${wIdx + 1}/${activeWindows.length} · ${cabinObj.name} (${cabinObj.rbd}) (סטטוס ${errDetail}). כל מה שנסרק נשמר — אפשר להמשיך בלחיצה!`;
                 }
               }
               break;

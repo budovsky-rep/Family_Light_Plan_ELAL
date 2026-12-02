@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "El Al Bonus Sync -> Family Vacation Planner",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Safely scans El Al rbddataclients and Tuesday 50% weeklypoints deals in your browser and syncs to breezyflights.com.",
   "permissions": ["storage"],
   "host_permissions": [
