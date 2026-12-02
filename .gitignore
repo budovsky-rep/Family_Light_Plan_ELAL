@@ -12,3 +12,4 @@ env/
 *.db-journal
 data/*.db
 .DS_Store
+.agents/
