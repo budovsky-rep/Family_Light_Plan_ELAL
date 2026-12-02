@@ -31,6 +31,23 @@ FRONTEND_DIR = (PROJECT_ROOT / "frontend").resolve()
 
 MAX_BEACON_BODY_BYTES = 2048
 MAX_JSON_BODY_BYTES = 128 * 1024
+MAX_SYNC_BODY_BYTES = 4 * 1024 * 1024  # 4 MiB for full 60-destination 14-day bonus/Tuesday sync payloads
+
+_LARGE_SYNC_BODY_PATHS = frozenset(
+    {
+        "/api/v1/elal-bonus/sync",
+        "/api/v1/elal-tuesday-deal/sync",
+    }
+)
+
+
+def _max_request_body_bytes(req_path: str) -> int:
+    norm_path = req_path.rstrip("/") or "/"
+    if norm_path == "/api/v1/analytics/events":
+        return MAX_BEACON_BODY_BYTES
+    if norm_path in _LARGE_SYNC_BODY_PATHS:
+        return MAX_SYNC_BODY_BYTES
+    return MAX_JSON_BODY_BYTES
 
 
 class _PayloadTooLargeError(Exception):
@@ -262,11 +279,7 @@ class VacationPlannerTestClient:
 
         if parsed.path.startswith("/api/"):
             if json_body is not None:
-                max_bytes = (
-                    MAX_BEACON_BODY_BYTES
-                    if parsed.path.rstrip("/") == "/api/v1/analytics/events"
-                    else MAX_JSON_BODY_BYTES
-                )
+                max_bytes = _max_request_body_bytes(parsed.path)
                 encoded_sz = len(json.dumps(json_body, ensure_ascii=False).encode("utf-8"))
                 if encoded_sz > max_bytes:
                     return TestResponse(
@@ -445,11 +458,7 @@ def create_http_server(
 
         def _read_body_bytes(self) -> bytes:
             req_path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
-            max_bytes = (
-                MAX_BEACON_BODY_BYTES
-                if req_path == "/api/v1/analytics/events"
-                else MAX_JSON_BODY_BYTES
-            )
+            max_bytes = _max_request_body_bytes(req_path)
             length_str = self.headers.get("Content-Length", "0")
             try:
                 length = int(length_str)
