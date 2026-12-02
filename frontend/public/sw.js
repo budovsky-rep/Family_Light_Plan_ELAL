@@ -3,7 +3,7 @@
  * Caches core application shell assets for offline resilience and fast mobile startup.
  */
 
-const CACHE_NAME = 'family-vacation-planner-v14';
+const CACHE_NAME = 'family-vacation-planner-v15';
 const STATIC_ASSETS = [
   '/',
   '/manifest.webmanifest',

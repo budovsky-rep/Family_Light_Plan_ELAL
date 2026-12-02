@@ -1942,6 +1942,48 @@ class TestRun19WorkplaceTwoGroupCatalogAndBestYear(unittest.TestCase):
         finally:
             repo.close()
 
+    def test_best_year_maximizer_family_with_children_scans_rolling_year_future_holidays(self) -> None:
+        repo = SQLiteRepository(":memory:", auto_seed=True)
+        try:
+            cal = MoECalendarService(repo)
+            maximizer = VacationMaximizerEngine(cal)
+            fam = FamilyProfile(
+                id="fam-best-year",
+                adults_count=2,
+                children=[
+                    ChildFramework(
+                        id="c1",
+                        child_age_years=2,
+                        framework_type=MoEFrameworkType.DAYCARE_SUPERVISED,
+                    ),
+                    ChildFramework(
+                        id="c2",
+                        child_age_years=5,
+                        framework_type=MoEFrameworkType.MUNICIPAL_GAN,
+                    ),
+                ],
+            )
+            wins = maximizer.generate_candidate_windows(
+                {
+                    "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                    "direct_holiday_code": "BEST_YEAR_MAXIMIZER",
+                    "as_of_date": "2026-12-02",
+                    "min_trip_nights": 4,
+                    "max_trip_nights": 7,
+                },
+                fam,
+            )
+            self.assertGreater(len(wins), 10)
+            holiday_codes = {h for w in wins for h in (w.associated_holiday_codes or [])}
+            self.assertGreaterEqual(len(holiday_codes), 4)
+            self.assertIn("PESACH", holiday_codes)
+            self.assertIn("SUMMER_AUGUST", holiday_codes)
+            for w in wins:
+                self.assertGreaterEqual(w.start_date, date(2026, 12, 2))
+                self.assertLessEqual(w.start_date, date(2027, 12, 2))
+        finally:
+            repo.close()
+
     def test_run19_ben_gurion_yom_kippur_closure_stay_abroad_vs_endpoint_and_overnight_rejection(
         self,
     ) -> None:

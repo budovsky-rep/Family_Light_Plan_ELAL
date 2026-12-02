@@ -2360,8 +2360,7 @@ class BonusVacationPlannerService:
                     in_by_dest.setdefault(a.origin_iata, set()).add(a.flight_date)
 
             is_best_year_live = (
-                len(profile.children) == 0
-                and str(query.direct_holiday_code or "").strip().upper()
+                str(query.direct_holiday_code or "").strip().upper()
                 == "BEST_YEAR_MAXIMIZER"
             )
             live_cap = 24 if is_best_year_live else (20 if len(expanded_destinations) <= 6 else 12)
@@ -2381,8 +2380,10 @@ class BonusVacationPlannerService:
             if is_best_year_live and rt_matches:
                 by_sig: dict[tuple[str, ...], list[CandidateVacationWindow]] = {}
                 for w in rt_matches:
-                    sig = tuple(
-                        str(m.get("code") or "") for m in (w.merged_holidays or [])
+                    sig = (
+                        tuple(str(m.get("code") or "") for m in (w.merged_holidays or []))
+                        if len(profile.children) == 0
+                        else tuple(str(h) for h in (w.associated_holiday_codes or []))
                     )
                     by_sig.setdefault(sig, []).append(w)
                 sig_lists = list(by_sig.values())
@@ -2468,8 +2469,7 @@ class BonusVacationPlannerService:
 
         # 2. Fill with top-ranked windows by HAS (with multi-holiday round-robin diversity for BEST_YEAR_MAXIMIZER)
         is_best_year_mode = (
-            is_workplace_mode
-            and str(query.direct_holiday_code or "").strip().upper()
+            str(query.direct_holiday_code or "").strip().upper()
             == "BEST_YEAR_MAXIMIZER"
         )
         if is_best_year_mode:
@@ -2479,8 +2479,10 @@ class BonusVacationPlannerService:
                 pair = (w.start_date, w.end_date)
                 if pair in seen_pairs:
                     continue
-                sig = tuple(
-                    str(m.get("code") or "") for m in (w.merged_holidays or [])
+                sig = (
+                    tuple(str(m.get("code") or "") for m in (w.merged_holidays or []))
+                    if is_workplace_mode
+                    else tuple(str(h) for h in (w.associated_holiday_codes or []))
                 )
                 by_sig_off.setdefault(sig, []).append(w)
             sig_lists_off = list(by_sig_off.values())
@@ -3436,8 +3438,7 @@ class BonusVacationPlannerService:
         seen_destinations: set[str] = set()
         seen_holiday_sigs: set[tuple[str, ...]] = set()
         is_best_year_div = (
-            is_workplace_mode
-            and str(query.direct_holiday_code or "").strip().upper()
+            str(query.direct_holiday_code or "").strip().upper()
             == "BEST_YEAR_MAXIMIZER"
         )
 
@@ -3465,7 +3466,11 @@ class BonusVacationPlannerService:
                 }
             )
             h_sig = (
-                tuple(str(m.get("code") or "") for m in (p.merged_holidays or []))
+                (
+                    tuple(str(m.get("code") or "") for m in (p.merged_holidays or []))
+                    if is_workplace_mode
+                    else tuple(str(h) for h in (p.associated_holiday_codes or []))
+                )
                 if is_best_year_div
                 else ()
             )

@@ -9717,9 +9717,9 @@
       if (state.maxWorkdaysOffBudget !== null && Number.isFinite(state.maxWorkdaysOffBudget)) {
         payload.max_workdays_off = state.maxWorkdaysOffBudget;
       }
-      if (holidayVal === 'BEST_YEAR_MAXIMIZER') {
-        payload.as_of_date = getAsOfOverrideIso() || refIso;
-      }
+    }
+    if (holidayVal === 'BEST_YEAR_MAXIMIZER') {
+      payload.as_of_date = getAsOfOverrideIso() || refIso;
     }
 
     state.validationErrorHe = null;

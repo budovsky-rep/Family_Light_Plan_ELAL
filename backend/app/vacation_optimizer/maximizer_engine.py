@@ -903,6 +903,120 @@ class VacationMaximizerEngine:
     ) -> list[CandidateVacationWindow]:
         if is_workplace_mode_profile(profile):
             return self._generate_mode3_workplace_holiday_direct(query, profile)
+
+        min_nights = int(query.min_trip_nights)
+        max_nights = int(query.max_trip_nights)
+        b_max = int(query.max_bridge_days_shift)
+
+        child_fws = {
+            (
+                c.framework_type.value
+                if isinstance(c.framework_type, MoEFrameworkType)
+                else str(c.framework_type)
+            )
+            for c in profile.children
+            if c.framework_type is not None
+        }
+
+        if query.direct_holiday_code and str(query.direct_holiday_code).strip().upper() == "BEST_YEAR_MAXIMIZER":
+            ref_date = query.as_of_date or datetime.now(UTC).date()
+            try:
+                win_end = ref_date.replace(year=ref_date.year + 1)
+            except ValueError:
+                win_end = ref_date + timedelta(days=365)
+
+            upcoming_items = self.calendar_service.get_upcoming_holidays_for_rolling_year(
+                as_of_date=ref_date,
+                profile=profile,
+            )
+            per_holiday_lists: list[list[CandidateVacationWindow]] = []
+            for item in upcoming_items:
+                h_code = str(item["holiday_code"]).strip().upper()
+                macro_start = date.fromisoformat(str(item["start_date"]))
+                macro_end = date.fromisoformat(str(item["end_date"]))
+                if macro_end < ref_date:
+                    continue
+                if h_code == "SUMMER_AUGUST" and child_fws & {"DAYCARE_SUPERVISED", "SPECIAL_ED"}:
+                    scan_start = max(ref_date, macro_start)
+                else:
+                    scan_start = max(ref_date, macro_start - timedelta(days=max(b_max, 3)))
+                scan_end = min(
+                    win_end + timedelta(days=15),
+                    macro_end + timedelta(days=max(b_max, 3)),
+                )
+                if scan_end < scan_start:
+                    continue
+                total_span = (scan_end - scan_start).days + 1
+                step = 2 if total_span > 40 else 1
+                h_cands: dict[tuple[date, date], CandidateVacationWindow] = {}
+                h_fallback: dict[tuple[date, date], CandidateVacationWindow] = {}
+                for offset_s in range(0, total_span, step):
+                    s_d = scan_start + timedelta(days=offset_s)
+                    if s_d > win_end:
+                        break
+                    if self.calendar_service.is_tlv_airport_closed(s_d):
+                        continue
+                    for nights in range(min_nights, max_nights + 1):
+                        e_d = s_d + timedelta(days=nights)
+                        if e_d > scan_end:
+                            break
+                        if self.calendar_service.is_tlv_airport_closed(e_d):
+                            continue
+                        cand = self.evaluate_window(
+                            profile=profile,
+                            start_date=s_d,
+                            end_date=e_d,
+                            window_set_type="AUTO",
+                            associated_holidays=[h_code],
+                            max_trip_nights=max_nights,
+                        )
+                        if (
+                            cand.has_bagrut_blackout
+                            or cand.has_tlv_airport_closure_on_endpoints
+                        ):
+                            continue
+                        h_fallback[(s_d, e_d)] = cand
+                        if query.overlap_policy == "STRICT_ALL_CHILDREN_OFF":
+                            if cand.max_single_child_school_days_missed > 0:
+                                continue
+                        elif (
+                            h_code != "SUMMER_JUNE_20_30"
+                            and cand.max_single_child_school_days_missed > b_max
+                        ):
+                            continue
+                        h_cands[(s_d, e_d)] = cand
+
+                h_pool = h_cands if h_cands else h_fallback
+                if h_pool:
+                    sorted_h = sorted(
+                        h_pool.values(),
+                        key=lambda w: (
+                            w.holiday_alignment_score,
+                            -w.school_absence_penalty,
+                            -w.max_single_child_school_days_missed,
+                            w.trip_nights,
+                        ),
+                        reverse=True,
+                    )
+                    per_holiday_lists.append(sorted_h[:12])
+
+            interleaved: list[CandidateVacationWindow] = []
+            seen_by_pair: set[tuple[date, date]] = set()
+            max_depth = max((len(lst) for lst in per_holiday_lists), default=0)
+            for depth in range(max_depth):
+                if len(interleaved) >= 96:
+                    break
+                for lst in per_holiday_lists:
+                    if len(interleaved) >= 96:
+                        break
+                    if depth < len(lst):
+                        w = lst[depth]
+                        pair = (w.start_date, w.end_date)
+                        if pair not in seen_by_pair:
+                            seen_by_pair.add(pair)
+                            interleaved.append(w)
+            return interleaved
+
         if query.direct_holiday_code:
             holiday_code = str(query.direct_holiday_code).strip().upper()
             resolved_ty = getattr(query, "_resolved_target_year", None)
