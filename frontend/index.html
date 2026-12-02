@@ -359,13 +359,30 @@
 
           <!-- Mode-Specific Controls (2 spacious columns: Departure & Return) -->
           <div id="controls-specific-dates" class="form-grid form-grid-dates-flex">
-            <div class="form-field">
-              <label for="input-dep-date" data-he="יציאה:" data-en="Departure:">יציאה:</label>
-              <input type="date" id="input-dep-date" value="2026-12-10" dir="ltr" />
+            <div class="form-field date-range-field" data-date-field="dep">
+              <div class="date-field-label-row">
+                <label for="input-dep-date" data-he="יציאה:" data-en="Departure:">יציאה:</label>
+              </div>
+              <div class="date-trigger-shell">
+                <input type="date" id="input-dep-date" value="2026-12-10" dir="ltr" class="date-native-backing" tabindex="-1" aria-hidden="true" />
+                <button type="button" id="btn-dep-date-trigger" class="date-trigger-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="date-range-popover">
+                  <span class="date-trigger-icon" aria-hidden="true">🛫</span>
+                  <span class="date-trigger-value" id="dep-date-display">ה׳, 10 בדצמ׳</span>
+                </button>
+              </div>
             </div>
-            <div class="form-field">
-              <label for="input-ret-date" data-he="חזרה:" data-en="Return:">חזרה:</label>
-              <input type="date" id="input-ret-date" value="2026-12-17" dir="ltr" />
+            <div class="form-field date-range-field" data-date-field="ret">
+              <div class="date-field-label-row">
+                <label for="input-ret-date" data-he="חזרה:" data-en="Return:">חזרה:</label>
+                <span id="dates-nights-pill" class="dates-nights-pill" hidden></span>
+              </div>
+              <div class="date-trigger-shell">
+                <input type="date" id="input-ret-date" value="2026-12-17" dir="ltr" class="date-native-backing" tabindex="-1" aria-hidden="true" />
+                <button type="button" id="btn-ret-date-trigger" class="date-trigger-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="date-range-popover">
+                  <span class="date-trigger-icon" aria-hidden="true">🛬</span>
+                  <span class="date-trigger-value" id="ret-date-display">ה׳, 17 בדצמ׳</span>
+                </button>
+              </div>
             </div>
             <p id="dates-flex-helper-line" class="dates-flex-helper-line" data-he="כולל גמישות של ±2 ימים (ניתן לשנות בסינון נוסף)" data-en="Includes ±2 days flexibility (adjustable in More Filters)">כולל גמישות של ±2 ימים (ניתן לשנות בסינון נוסף)</p>
           </div>
@@ -918,6 +935,7 @@
   <!-- Dedicated Workspace Views, Overlay & Toast Roots -->
   <div id="m6-dedicated-view" class="m6-dedicated-view" hidden></div>
   <div id="m6-overlay-root"></div>
+  <div id="date-range-popover" class="date-range-popover" role="dialog" aria-modal="false" hidden></div>
   <div id="m6-toast-root" class="m6-toast-root" aria-live="polite"></div>
 
   <!-- Legacy Mobile Bottom Navigation (Hidden on Desktop Layout) -->

@@ -691,7 +691,10 @@
     }
     const setVal = (id, v) => {
       const el = document.getElementById(id);
-      if (el && v != null && v !== '') el.value = String(v);
+      if (el && v != null && v !== '') {
+        el.value = String(v);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     };
     setVal('input-dep-date', searchState.depDate);
     setVal('input-ret-date', searchState.retDate);

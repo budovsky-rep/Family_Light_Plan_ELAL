@@ -1208,6 +1208,14 @@
     hasExecutedSearch: false,
     lastActiveMobileZone: 'zone-search',
     isDestPickerOpen: false,
+    isDateRangePickerOpen: false,
+    dateRangeActiveField: 'dep',
+    dateRangeHoverIso: null,
+    dateRangeDraftDep: null,
+    dateRangeDraftRet: null,
+    dateRangeViewYear: null,
+    dateRangeViewMonth: null,
+    dateRangeLastWide: null,
     destFilterQuery: '',
     selectedDestinations: [],
     showAllProposals: false,
@@ -2471,6 +2479,9 @@
 
   function setDestPickerOpen(open) {
     if (open) {
+      if (state.isDateRangePickerOpen) {
+        closeDateRangePicker({ restoreFocus: false });
+      }
       if (state.isCalendarVisible) {
         setCalendarVisibility(false, { restoreFocus: false });
       }
@@ -3239,6 +3250,501 @@
     syncWorkplaceHolidayControlsVisibility();
   }
 
+  const DRP_SHORT_HE_BET = [
+    'בינו׳', 'בפבר׳', 'במרץ', 'באפר׳', 'במאי', 'ביונ׳',
+    'ביול׳', 'באוג׳', 'בספט׳', 'באוק׳', 'בנוב׳', 'בדצמ׳'
+  ];
+  const DRP_SHORT_EN = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
+  const DRP_DAYS_HE = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
+  const DRP_DAYS_EN = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  const DRP_DOW_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  function drpFormatMonthTitle(year, month0, isHe) {
+    try {
+      return new Intl.DateTimeFormat(isHe ? 'he-IL' : 'en-US', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC'
+      }).format(new Date(Date.UTC(year, month0, 15)));
+    } catch (_e) {
+      return `${DRP_SHORT_EN[month0] || month0 + 1} ${year}`;
+    }
+  }
+
+  function drpIsIso(str) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(String(str || '').trim());
+  }
+
+  function drpToIso(year, month0, day) {
+    return `${year}-${String(month0 + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  function drpParseUtc(iso) {
+    if (!drpIsIso(iso)) return null;
+    const parts = iso.split('-').map(Number);
+    return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  }
+
+  function drpDiffDays(startIso, endIso) {
+    const a = drpParseUtc(startIso);
+    const b = drpParseUtc(endIso);
+    if (!a || !b) return 0;
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  }
+
+  function drpGetTodayIso() {
+    return getAsOfOverrideIso() || getReferenceToday();
+  }
+
+  function drpFormatNights(nights, isHe) {
+    if (!Number.isFinite(nights) || nights <= 0) return '';
+    if (isHe) return nights === 1 ? 'לילה 1' : `${nights} לילות`;
+    return nights === 1 ? '1 night' : `${nights} nights`;
+  }
+
+  function drpFormatTriggerDate(iso, isHe) {
+    if (!drpIsIso(iso)) {
+      return isHe ? 'בחרו תאריך' : 'Pick date';
+    }
+    const dt = drpParseUtc(iso);
+    if (!dt) return iso;
+    const d = dt.getUTCDate();
+    const m = dt.getUTCMonth();
+    const y = dt.getUTCFullYear();
+    const dow = dt.getUTCDay();
+    const refDt = drpParseUtc(drpGetTodayIso());
+    const refYear = refDt ? refDt.getUTCFullYear() : y;
+    const yrSuffix = y !== refYear ? ` '${String(y).slice(-2)}` : '';
+    if (isHe) {
+      return `${DRP_DAYS_HE[dow]}, ${d} ${DRP_SHORT_HE_BET[m]}${yrSuffix}`;
+    }
+    return `${DRP_DOW_EN[dow]}, ${DRP_SHORT_EN[m]} ${d}${yrSuffix}`;
+  }
+
+  function drpFormatFullDate(iso, isHe) {
+    if (!drpIsIso(iso)) return '';
+    const dt = drpParseUtc(iso);
+    if (!dt) return iso;
+    const d = dt.getUTCDate();
+    const m = dt.getUTCMonth();
+    const y = dt.getUTCFullYear();
+    const dow = dt.getUTCDay();
+    if (isHe) {
+      return `יום ${DRP_DAYS_HE[dow]}, ${d} ${DRP_SHORT_HE_BET[m]} ${y}`;
+    }
+    return `${DRP_DOW_EN[dow]}, ${DRP_SHORT_EN[m]} ${d}, ${y}`;
+  }
+
+  function drpIsDesktopWide() {
+    return typeof window !== 'undefined' && window.innerWidth >= 768;
+  }
+
+  function syncDateRangeTriggers() {
+    const isHe = state.locale === 'he';
+    const depInput = document.getElementById('input-dep-date');
+    const retInput = document.getElementById('input-ret-date');
+    const depBtn = document.getElementById('btn-dep-date-trigger');
+    const retBtn = document.getElementById('btn-ret-date-trigger');
+    const depDisp = document.getElementById('dep-date-display');
+    const retDisp = document.getElementById('ret-date-display');
+    const nightsPill = document.getElementById('dates-nights-pill');
+
+    const depIso = state.isDateRangePickerOpen
+      ? (state.dateRangeDraftDep || '')
+      : ((depInput && depInput.value) || '');
+    const retIso = state.isDateRangePickerOpen
+      ? (state.dateRangeDraftRet || '')
+      : ((retInput && retInput.value) || '');
+
+    if (depDisp) {
+      depDisp.textContent = drpFormatTriggerDate(depIso, isHe);
+    }
+    if (retDisp) {
+      retDisp.textContent = retIso
+        ? drpFormatTriggerDate(retIso, isHe)
+        : (state.isDateRangePickerOpen && state.dateRangeActiveField === 'ret'
+          ? (isHe ? 'בחרו חזרה...' : 'Pick return...')
+          : drpFormatTriggerDate('', isHe));
+    }
+    if (depBtn) {
+      depBtn.classList.toggle('is-active', Boolean(state.isDateRangePickerOpen && state.dateRangeActiveField === 'dep'));
+      depBtn.classList.toggle('is-empty', !drpIsIso(depIso));
+      depBtn.setAttribute('aria-expanded', state.isDateRangePickerOpen && state.dateRangeActiveField === 'dep' ? 'true' : 'false');
+      depBtn.title = depIso ? drpFormatFullDate(depIso, isHe) : '';
+    }
+    if (retBtn) {
+      retBtn.classList.toggle('is-active', Boolean(state.isDateRangePickerOpen && state.dateRangeActiveField === 'ret'));
+      retBtn.classList.toggle('is-empty', !drpIsIso(retIso));
+      retBtn.setAttribute('aria-expanded', state.isDateRangePickerOpen && state.dateRangeActiveField === 'ret' ? 'true' : 'false');
+      retBtn.title = retIso ? drpFormatFullDate(retIso, isHe) : '';
+    }
+    if (nightsPill) {
+      const previewEnd =
+        state.isDateRangePickerOpen &&
+        state.dateRangeActiveField === 'ret' &&
+        drpIsIso(depIso) &&
+        drpIsIso(state.dateRangeHoverIso) &&
+        state.dateRangeHoverIso > depIso
+          ? state.dateRangeHoverIso
+          : retIso;
+      const nights = drpIsIso(depIso) && drpIsIso(previewEnd) && previewEnd > depIso
+        ? drpDiffDays(depIso, previewEnd)
+        : 0;
+      if (nights > 0) {
+        nightsPill.textContent = `🌙 ${drpFormatNights(nights, isHe)}`;
+        nightsPill.hidden = false;
+      } else {
+        nightsPill.textContent = '';
+        nightsPill.hidden = true;
+      }
+    }
+  }
+
+  function positionDateRangePopover() {
+    const pop = document.getElementById('date-range-popover');
+    const anchorEl = document.getElementById('controls-specific-dates');
+    if (!pop || !anchorEl || !state.isDateRangePickerOpen) return;
+    const anchor = anchorEl.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth || 1024;
+    const vh = document.documentElement.clientHeight || window.innerHeight || 768;
+    const isRtl = document.documentElement.getAttribute('dir') === 'rtl';
+    const wide = drpIsDesktopWide();
+    const popRect = pop.getBoundingClientRect();
+    const popW = popRect.width > 40 ? popRect.width : (wide ? Math.min(588, vw - 24) : Math.min(358, vw - 20));
+    const popH = popRect.height > 40 ? popRect.height : 360;
+
+    let inlineStart;
+    if (!wide) {
+      inlineStart = Math.max(10, Math.round((vw - popW) / 2));
+    } else {
+      const rawStart = isRtl ? (vw - anchor.right) : anchor.left;
+      inlineStart = Math.max(12, Math.min(vw - popW - 12, Math.round(rawStart)));
+    }
+
+    const bottomSafe = vw < 1024 ? 74 : 12;
+    let topPos = Math.round(anchor.bottom + 8);
+    if (topPos + popH > vh - bottomSafe) {
+      const abovePos = Math.round(anchor.top - popH - 8);
+      if (abovePos >= 12) {
+        topPos = abovePos;
+      } else {
+        topPos = Math.max(12, Math.round(vh - popH - bottomSafe));
+      }
+    }
+
+    pop.style.insetInlineStart = `${inlineStart}px`;
+    pop.style.insetInlineEnd = 'auto';
+    pop.style.top = `${topPos}px`;
+  }
+
+  function renderDateRangeMonthHtml(year, month0, ctx) {
+    const { isHe, todayIso, depIso, retIso, previewEnd, activeField } = ctx;
+    const title = drpFormatMonthTitle(year, month0, isHe);
+    const daysHdr = isHe ? DRP_DAYS_HE : DRP_DAYS_EN;
+    const firstDow = new Date(Date.UTC(year, month0, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate();
+
+    const activeEnd = previewEnd || retIso;
+    const hasRange = Boolean(drpIsIso(depIso) && drpIsIso(activeEnd) && activeEnd > depIso);
+
+    let cellsHtml = '';
+    for (let i = 0; i < firstDow; i += 1) {
+      cellsHtml += '<div class="drp-cell" aria-hidden="true"></div>';
+    }
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const iso = drpToIso(year, month0, day);
+      const dow = (firstDow + day - 1) % 7;
+      const isPast = iso < todayIso;
+      const isStart = drpIsIso(depIso) && iso === depIso;
+      const isEnd = !previewEnd && drpIsIso(retIso) && iso === retIso;
+      const isHoverEnd = Boolean(previewEnd && iso === previewEnd);
+      const inRange = hasRange && iso > depIso && iso < activeEnd;
+      const isBeforeDep = Boolean(
+        !isPast && activeField === 'ret' && drpIsIso(depIso) && iso < depIso
+      );
+
+      let cellCls = 'drp-cell';
+      if (hasRange) {
+        if (isStart) cellCls += ' band-start';
+        else if (isEnd || isHoverEnd) cellCls += ' band-end';
+        else if (inRange) cellCls += ' band-mid';
+      }
+
+      let btnCls = 'drp-day';
+      if (isStart) {
+        btnCls += ' is-start';
+        if (activeField === 'ret') btnCls += ' is-dep-anchor';
+      } else if (isEnd) {
+        btnCls += ' is-end';
+      } else if (isHoverEnd) {
+        btnCls += ' is-hover-end';
+      } else if (inRange) {
+        btnCls += previewEnd ? ' is-range-preview' : ' is-in-range';
+      }
+      if (iso === todayIso) btnCls += ' is-today';
+      if (dow === 6) btnCls += ' is-shabbat';
+      if (isBeforeDep) btnCls += ' is-before-dep';
+
+      let tip = '';
+      if (isStart) {
+        tip = isHe ? 'תאריך יציאה' : 'Departure date';
+      } else if (isHoverEnd || isEnd) {
+        const n = drpIsIso(depIso) ? drpDiffDays(depIso, iso) : 0;
+        tip = n > 0 ? drpFormatNights(n, isHe) : '';
+      } else if (isBeforeDep) {
+        tip = isHe ? 'בחירה כיציאה חדשה' : 'Set as new departure';
+      }
+
+      const ariaLabel = `${drpFormatFullDate(iso, isHe)}${tip ? ` — ${tip}` : ''}`;
+      cellsHtml += `<div class="${cellCls}"><button type="button" class="${btnCls}" data-drp-iso="${iso}"${isPast ? ' disabled' : ''} aria-label="${escapeHtml(ariaLabel)}"${tip ? ` title="${escapeHtml(tip)}"` : ''}>${day}</button></div>`;
+    }
+
+    const weekdaysHtml = daysHdr
+      .map((label, idx) => `<div class="drp-weekday${idx === 6 ? ' is-shabbat' : ''}">${label}</div>`)
+      .join('');
+
+    return `
+      <div class="drp-month">
+        <div class="drp-month-title">${escapeHtml(title)}</div>
+        <div class="drp-weekdays" aria-hidden="true">${weekdaysHtml}</div>
+        <div class="drp-days-grid">${cellsHtml}</div>
+      </div>
+    `;
+  }
+
+  function drpComputeStepAndFooter(isHe, activeField, depIso, retIso, previewEnd) {
+    const previewNights = previewEnd
+      ? drpDiffDays(depIso, previewEnd)
+      : (drpIsIso(depIso) && drpIsIso(retIso) && retIso > depIso ? drpDiffDays(depIso, retIso) : 0);
+
+    let stepText = '';
+    let isDurationPill = false;
+    if (activeField === 'dep') {
+      stepText = isHe ? 'שלב 1/2 · בחרו תאריך יציאה' : 'Step 1/2 · Pick departure date';
+    } else if (previewEnd && previewNights > 0) {
+      stepText = isHe
+        ? `משך החופשה: ${drpFormatNights(previewNights, true)}`
+        : `Trip length: ${drpFormatNights(previewNights, false)}`;
+      isDurationPill = true;
+    } else if (previewNights > 0) {
+      stepText = isHe
+        ? `בחרו חזרה · כרגע ${drpFormatNights(previewNights, true)}`
+        : `Pick return · currently ${drpFormatNights(previewNights, false)}`;
+      isDurationPill = true;
+    } else {
+      stepText = isHe ? 'שלב 2/2 · בחרו חזרה (היציאה מסומנת)' : 'Step 2/2 · Pick return (departure marked)';
+    }
+
+    const arrowBetween = isHe ? '←' : '→';
+    const shownEnd = previewEnd || (drpIsIso(retIso) && (!drpIsIso(depIso) || retIso > depIso) ? retIso : '');
+    let footerSummary = '';
+    if (drpIsIso(depIso) && drpIsIso(shownEnd) && shownEnd > depIso) {
+      const n = drpDiffDays(depIso, shownEnd);
+      footerSummary = `${drpFormatFullDate(depIso, isHe)} ${arrowBetween} ${drpFormatFullDate(shownEnd, isHe)} · ${drpFormatNights(n, isHe)}`;
+    } else if (drpIsIso(depIso)) {
+      footerSummary = isHe
+        ? `יציאה: ${drpFormatFullDate(depIso, true)} · בחרו תאריך חזרה`
+        : `Departure: ${drpFormatFullDate(depIso, false)} · Pick return date`;
+    } else {
+      footerSummary = isHe ? 'בחרו תאריך יציאה להתחלה' : 'Pick a departure date to start';
+    }
+
+    return { stepText, isDurationPill, footerSummary };
+  }
+
+  function updateDateRangeHoverUi() {
+    const pop = document.getElementById('date-range-popover');
+    if (!pop || !state.isDateRangePickerOpen) return;
+    const isHe = state.locale === 'he';
+    const depIso = state.dateRangeDraftDep || '';
+    const retIso = state.dateRangeDraftRet || '';
+    const activeField = state.dateRangeActiveField === 'ret' ? 'ret' : 'dep';
+    const previewEnd =
+      activeField === 'ret' &&
+      drpIsIso(depIso) &&
+      drpIsIso(state.dateRangeHoverIso) &&
+      state.dateRangeHoverIso > depIso
+        ? state.dateRangeHoverIso
+        : null;
+    const activeEnd = previewEnd || retIso;
+    const hasRange = Boolean(drpIsIso(depIso) && drpIsIso(activeEnd) && activeEnd > depIso);
+
+    pop.querySelectorAll('button[data-drp-iso]').forEach((btn) => {
+      const iso = btn.getAttribute('data-drp-iso') || '';
+      const cell = btn.parentElement;
+      const isStart = drpIsIso(depIso) && iso === depIso;
+      const isEnd = !previewEnd && drpIsIso(retIso) && iso === retIso;
+      const isHoverEnd = Boolean(previewEnd && iso === previewEnd);
+      const inRange = hasRange && iso > depIso && iso < activeEnd;
+
+      if (cell) {
+        cell.classList.toggle('band-start', Boolean(hasRange && isStart));
+        cell.classList.toggle('band-end', Boolean(hasRange && (isEnd || isHoverEnd)));
+        cell.classList.toggle('band-mid', Boolean(hasRange && inRange));
+      }
+      btn.classList.toggle('is-end', isEnd);
+      btn.classList.toggle('is-hover-end', isHoverEnd);
+      btn.classList.toggle('is-range-preview', Boolean(inRange && previewEnd));
+      btn.classList.toggle('is-in-range', Boolean(inRange && !previewEnd));
+      if (isHoverEnd && drpIsIso(depIso)) {
+        const n = drpDiffDays(depIso, iso);
+        if (n > 0) btn.title = drpFormatNights(n, isHe);
+      }
+    });
+
+    const { stepText, isDurationPill, footerSummary } = drpComputeStepAndFooter(
+      isHe,
+      activeField,
+      depIso,
+      retIso,
+      previewEnd
+    );
+    const pillEl = document.getElementById('drp-step-pill');
+    if (pillEl) {
+      pillEl.textContent = stepText;
+      pillEl.classList.toggle('is-duration', isDurationPill);
+    }
+    const footerEl = document.getElementById('drp-footer-summary');
+    if (footerEl) {
+      footerEl.textContent = footerSummary;
+    }
+    syncDateRangeTriggers();
+  }
+
+  function renderDateRangePopover() {
+    const pop = document.getElementById('date-range-popover');
+    if (!pop) return;
+    if (!state.isDateRangePickerOpen) {
+      pop.hidden = true;
+      return;
+    }
+
+    const isHe = state.locale === 'he';
+    const todayIso = drpGetTodayIso();
+    const todayDt = drpParseUtc(todayIso) || new Date();
+    const minYear = todayDt.getUTCFullYear();
+    const minMonth = todayDt.getUTCMonth();
+    const maxTotalMonths = minYear * 12 + minMonth + 15;
+
+    if (state.dateRangeViewYear == null || state.dateRangeViewMonth == null) {
+      state.dateRangeViewYear = minYear;
+      state.dateRangeViewMonth = minMonth;
+    }
+
+    const curTotalMonths = state.dateRangeViewYear * 12 + state.dateRangeViewMonth;
+    const minTotalMonths = minYear * 12 + minMonth;
+    const clampedTotal = Math.max(minTotalMonths, Math.min(maxTotalMonths, curTotalMonths));
+    state.dateRangeViewYear = Math.floor(clampedTotal / 12);
+    state.dateRangeViewMonth = clampedTotal % 12;
+
+    const depIso = state.dateRangeDraftDep || '';
+    const retIso = state.dateRangeDraftRet || '';
+    const activeField = state.dateRangeActiveField === 'ret' ? 'ret' : 'dep';
+    const previewEnd =
+      activeField === 'ret' &&
+      drpIsIso(depIso) &&
+      drpIsIso(state.dateRangeHoverIso) &&
+      state.dateRangeHoverIso > depIso
+        ? state.dateRangeHoverIso
+        : null;
+
+    const { stepText, isDurationPill, footerSummary } = drpComputeStepAndFooter(
+      isHe,
+      activeField,
+      depIso,
+      retIso,
+      previewEnd
+    );
+
+    const prevArrow = isHe ? '→' : '←';
+    const nextArrow = isHe ? '←' : '→';
+    const prevDisabled = clampedTotal <= minTotalMonths;
+    const nextDisabled = clampedTotal >= maxTotalMonths;
+
+    const wide = drpIsDesktopWide();
+    state.dateRangeLastWide = wide;
+    const ctx = { isHe, todayIso, depIso, retIso, previewEnd, activeField };
+    let monthsHtml = renderDateRangeMonthHtml(state.dateRangeViewYear, state.dateRangeViewMonth, ctx);
+    if (wide) {
+      const m2 = (state.dateRangeViewMonth + 1) % 12;
+      const y2 = state.dateRangeViewYear + (state.dateRangeViewMonth === 11 ? 1 : 0);
+      monthsHtml += renderDateRangeMonthHtml(y2, m2, ctx);
+    }
+
+    pop.setAttribute('dir', isHe ? 'rtl' : 'ltr');
+    pop.setAttribute('aria-label', isHe ? 'בחירת תאריכי יציאה וחזרה' : 'Select departure and return dates');
+    pop.innerHTML = `
+      <div class="drp-header">
+        <div class="drp-nav-group">
+          <button type="button" class="drp-nav-btn" data-drp-nav="prev"${prevDisabled ? ' disabled' : ''} aria-label="${isHe ? 'חודש קודם' : 'Previous month'}">${prevArrow}</button>
+          <button type="button" class="drp-nav-btn" data-drp-nav="next"${nextDisabled ? ' disabled' : ''} aria-label="${isHe ? 'חודש הבא' : 'Next month'}">${nextArrow}</button>
+        </div>
+        <span class="drp-step-pill${isDurationPill ? ' is-duration' : ''}" id="drp-step-pill">${escapeHtml(stepText)}</span>
+      </div>
+      <div class="drp-months-grid">${monthsHtml}</div>
+      <div class="drp-footer">
+        <span class="drp-footer-summary" id="drp-footer-summary">${escapeHtml(footerSummary)}</span>
+        <button type="button" class="drp-footer-close" data-drp-close="1">${isHe ? 'סגירה' : 'Done'}</button>
+      </div>
+    `;
+    pop.hidden = false;
+    positionDateRangePopover();
+    syncDateRangeTriggers();
+  }
+
+  function openDateRangePicker(field) {
+    if (state.isDestPickerOpen) setDestPickerOpen(false);
+    const depInput = document.getElementById('input-dep-date');
+    const retInput = document.getElementById('input-ret-date');
+    const depIso = depInput && drpIsIso(depInput.value) ? depInput.value : '';
+    const retIso = retInput && drpIsIso(retInput.value) ? retInput.value : '';
+    const nextField = field === 'ret' ? 'ret' : 'dep';
+
+    state.dateRangeDraftDep = depIso || null;
+    state.dateRangeDraftRet = retIso || null;
+    state.dateRangeActiveField = nextField;
+    state.dateRangeHoverIso = null;
+    state.isDateRangePickerOpen = true;
+
+    const anchorIso =
+      nextField === 'ret'
+        ? (drpIsIso(depIso) ? depIso : (drpIsIso(retIso) ? retIso : drpGetTodayIso()))
+        : (drpIsIso(depIso) ? depIso : drpGetTodayIso());
+    const anchorDt = drpParseUtc(anchorIso) || drpParseUtc(drpGetTodayIso()) || new Date();
+    state.dateRangeViewYear = anchorDt.getUTCFullYear();
+    state.dateRangeViewMonth = anchorDt.getUTCMonth();
+
+    renderDateRangePopover();
+  }
+
+  function closeDateRangePicker(opts) {
+    if (!state.isDateRangePickerOpen) return;
+    const options = opts || {};
+    const depInput = document.getElementById('input-dep-date');
+    const retInput = document.getElementById('input-ret-date');
+    // Ensure return date stays valid if user picked a departure and dismissed before picking return
+    if (depInput && retInput && drpIsIso(depInput.value)) {
+      if (!drpIsIso(retInput.value) || retInput.value <= depInput.value) {
+        retInput.value = addDaysIso(depInput.value, 7);
+        retInput.dispatchEvent(new Event('input', { bubbles: true }));
+        retInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    state.isDateRangePickerOpen = false;
+    state.dateRangeHoverIso = null;
+    const pop = document.getElementById('date-range-popover');
+    if (pop) pop.hidden = true;
+    syncDateRangeTriggers();
+    if (options.restoreFocus) {
+      const focusId = options.focusField === 'ret' ? 'btn-ret-date-trigger' : 'btn-dep-date-trigger';
+      const btn = document.getElementById(focusId);
+      if (btn && typeof btn.focus === 'function') btn.focus();
+    }
+  }
+
   function initDefaultManualDates() {
     if (state.userEditedManualDates) return;
     const refIso = getReferenceToday();
@@ -3246,6 +3752,7 @@
     const retInput = document.getElementById('input-ret-date');
     if (depInput) depInput.value = addDaysIso(refIso, 21);
     if (retInput) retInput.value = addDaysIso(refIso, 28);
+    syncDateRangeTriggers();
   }
 
   function syncHouseholdDisplaySummary(matmidOverride) {
@@ -7045,6 +7552,7 @@
     if (depEl) depEl.value = depIso;
     if (retEl) retEl.value = retIso;
     state.userEditedManualDates = true;
+    syncDateRangeTriggers();
     syncSearchFiltersSummary();
 
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -8972,6 +9480,10 @@
     if (cSpec) cSpec.style.display = normMode === 'SPECIFIC_DATES' ? 'grid' : 'none';
     if (cDateFlex) cDateFlex.style.display = normMode === 'SPECIFIC_DATES' ? 'flex' : 'none';
 
+    if (normMode !== 'SPECIFIC_DATES' && state.isDateRangePickerOpen) {
+      closeDateRangePicker({ restoreFocus: false });
+    }
+    syncDateRangeTriggers();
     syncWorkplaceHolidayControlsVisibility();
     syncDateFlexPresetsUi();
     syncDurationPresetsUi();
@@ -9174,6 +9686,10 @@
       tuesdayNoticeEl.textContent = isHe
         ? state.tuesdayPrefillNoticeHe
         : state.tuesdayPrefillNoticeEn;
+    }
+    syncDateRangeTriggers();
+    if (state.isDateRangePickerOpen) {
+      renderDateRangePopover();
     }
     if (window.FVP_M6 && typeof window.FVP_M6.onLocaleChanged === 'function') {
       window.FVP_M6.onLocaleChanged(state.locale);
@@ -10005,26 +10521,173 @@
 
     const inputDepDateEl = document.getElementById('input-dep-date');
     const inputRetDateEl = document.getElementById('input-ret-date');
+    const depTriggerBtn = document.getElementById('btn-dep-date-trigger');
+    const retTriggerBtn = document.getElementById('btn-ret-date-trigger');
+    const dateRangePopoverEl = document.getElementById('date-range-popover');
+
     if (inputDepDateEl) {
       inputDepDateEl.addEventListener('change', () => {
         state.userEditedManualDates = true;
-        if (inputRetDateEl && inputDepDateEl.value) {
+        if (!state.isDateRangePickerOpen && inputRetDateEl && inputDepDateEl.value) {
           if (!inputRetDateEl.value || inputRetDateEl.value <= inputDepDateEl.value) {
             inputRetDateEl.value = addDaysIso(inputDepDateEl.value, 7);
           }
         }
+        syncDateRangeTriggers();
       });
       inputDepDateEl.addEventListener('input', () => {
         state.userEditedManualDates = true;
+        syncDateRangeTriggers();
       });
     }
     if (inputRetDateEl) {
       const markRetEdited = () => {
         state.userEditedManualDates = true;
+        syncDateRangeTriggers();
       };
       inputRetDateEl.addEventListener('change', markRetEdited);
       inputRetDateEl.addEventListener('input', markRetEdited);
     }
+
+    if (depTriggerBtn) {
+      depTriggerBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        if (state.isDateRangePickerOpen && state.dateRangeActiveField === 'dep') {
+          closeDateRangePicker({ restoreFocus: false });
+        } else {
+          openDateRangePicker('dep');
+        }
+      });
+    }
+    if (retTriggerBtn) {
+      retTriggerBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        if (state.isDateRangePickerOpen && state.dateRangeActiveField === 'ret') {
+          closeDateRangePicker({ restoreFocus: false });
+        } else {
+          openDateRangePicker('ret');
+        }
+      });
+    }
+    document.querySelectorAll('#controls-specific-dates label[for="input-dep-date"], #controls-specific-dates label[for="input-ret-date"]').forEach((lbl) => {
+      lbl.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        const forId = lbl.getAttribute('for');
+        openDateRangePicker(forId === 'input-ret-date' ? 'ret' : 'dep');
+      });
+    });
+
+    if (dateRangePopoverEl) {
+      dateRangePopoverEl.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const navBtn = ev.target.closest('[data-drp-nav]');
+        if (navBtn && !navBtn.disabled) {
+          const dir = navBtn.getAttribute('data-drp-nav');
+          const delta = dir === 'prev' ? -1 : 1;
+          let m = (state.dateRangeViewMonth || 0) + delta;
+          let y = state.dateRangeViewYear || 2026;
+          if (m < 0) { m = 11; y -= 1; }
+          if (m > 11) { m = 0; y += 1; }
+          state.dateRangeViewYear = y;
+          state.dateRangeViewMonth = m;
+          state.dateRangeHoverIso = null;
+          renderDateRangePopover();
+          return;
+        }
+        if (ev.target.closest('[data-drp-close]')) {
+          closeDateRangePicker({ restoreFocus: true, focusField: state.dateRangeActiveField });
+          return;
+        }
+        const dayBtn = ev.target.closest('button[data-drp-iso]');
+        if (!dayBtn || dayBtn.disabled) return;
+        const iso = dayBtn.getAttribute('data-drp-iso');
+        if (!drpIsIso(iso)) return;
+
+        if (state.dateRangeActiveField === 'dep') {
+          state.dateRangeDraftDep = iso;
+          // Clear draft return so user picks a fresh return with Departure clearly marked
+          state.dateRangeDraftRet = null;
+          if (inputDepDateEl) {
+            inputDepDateEl.value = iso;
+            state.userEditedManualDates = true;
+            inputDepDateEl.dispatchEvent(new Event('input', { bubbles: true }));
+            inputDepDateEl.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          // Auto-advance immediately to Return picker!
+          state.dateRangeActiveField = 'ret';
+          state.dateRangeHoverIso = null;
+          renderDateRangePopover();
+        } else {
+          if (!state.dateRangeDraftDep || iso < state.dateRangeDraftDep) {
+            state.dateRangeDraftDep = iso;
+            state.dateRangeDraftRet = null;
+            if (inputDepDateEl) {
+              inputDepDateEl.value = iso;
+              state.userEditedManualDates = true;
+              inputDepDateEl.dispatchEvent(new Event('input', { bubbles: true }));
+              inputDepDateEl.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            state.dateRangeActiveField = 'ret';
+            state.dateRangeHoverIso = null;
+            renderDateRangePopover();
+          } else if (iso === state.dateRangeDraftDep) {
+            return;
+          } else {
+            state.dateRangeDraftRet = iso;
+            if (inputRetDateEl) {
+              inputRetDateEl.value = iso;
+              state.userEditedManualDates = true;
+              inputRetDateEl.dispatchEvent(new Event('input', { bubbles: true }));
+              inputRetDateEl.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            closeDateRangePicker({ restoreFocus: true, focusField: 'ret' });
+          }
+        }
+      });
+
+      dateRangePopoverEl.addEventListener('mouseover', (ev) => {
+        if (!state.isDateRangePickerOpen || state.dateRangeActiveField !== 'ret' || !state.dateRangeDraftDep) {
+          return;
+        }
+        const dayBtn = ev.target.closest('button[data-drp-iso]');
+        if (!dayBtn || dayBtn.disabled) return;
+        const iso = dayBtn.getAttribute('data-drp-iso');
+        const nextHover = drpIsIso(iso) && iso > state.dateRangeDraftDep ? iso : null;
+        if (nextHover !== state.dateRangeHoverIso) {
+          state.dateRangeHoverIso = nextHover;
+          updateDateRangeHoverUi();
+        }
+      });
+
+      dateRangePopoverEl.addEventListener('mouseleave', () => {
+        if (state.isDateRangePickerOpen && state.dateRangeHoverIso) {
+          state.dateRangeHoverIso = null;
+          updateDateRangeHoverUi();
+        }
+      });
+    }
+
+    window.addEventListener('resize', () => {
+      if (!state.isDateRangePickerOpen) return;
+      const nowWide = drpIsDesktopWide();
+      if (nowWide !== state.dateRangeLastWide) {
+        renderDateRangePopover();
+      } else {
+        positionDateRangePopover();
+      }
+    });
+
+    window.addEventListener(
+      'scroll',
+      () => {
+        if (state.isDateRangePickerOpen) {
+          positionDateRangePopover();
+        }
+      },
+      { passive: true }
+    );
+
+    syncDateRangeTriggers();
 
     document.querySelectorAll('[data-vacation-type]').forEach((pillBtn) => {
       pillBtn.addEventListener('click', () => {
@@ -10562,6 +11225,10 @@
         }
         if (state.isBookingHandoffOpen) {
           closeBookingHandoffModal();
+          return;
+        }
+        if (state.isDateRangePickerOpen) {
+          closeDateRangePicker({ restoreFocus: true, focusField: state.dateRangeActiveField });
           return;
         }
         if (state.isDestPickerOpen) {
@@ -11202,6 +11869,7 @@
           if (depEl) depEl.value = resolvedWindow.start;
           if (retEl) retEl.value = resolvedWindow.end;
           state.userEditedManualDates = true;
+          syncDateRangeTriggers();
           syncSearchFiltersSummary();
         }
         setCalendarVisibility(false, { restoreFocus: false });
@@ -11243,6 +11911,13 @@
       if (state.isDestPickerOpen && !target.closest('#destination-multiselect')) {
         setDestPickerOpen(false);
       }
+      if (
+        state.isDateRangePickerOpen &&
+        !target.closest('#date-range-popover') &&
+        !target.closest('#controls-specific-dates')
+      ) {
+        closeDateRangePicker({ restoreFocus: false });
+      }
       if (state.desktopMenuMode !== 'closed' && !target.closest('#desktop-menu-wrap')) {
         setDesktopMenuMode('closed');
       }
@@ -11270,10 +11945,11 @@
           if (typeof window !== 'undefined' && window.innerWidth < 1024) {
             setMobileActiveTab('search');
           }
-          const depEl = document.getElementById('input-dep-date');
-          if (depEl && typeof depEl.focus === 'function') {
-            depEl.focus();
+          const depTrigger = document.getElementById('btn-dep-date-trigger');
+          if (depTrigger && typeof depTrigger.focus === 'function') {
+            depTrigger.focus();
           }
+          openDateRangePicker('dep');
           return;
         }
         const presetHoliday = String(presearchPresetBtn.getAttribute('data-preset-holiday') || '').trim();
@@ -11672,6 +12348,7 @@
           if (depEl) depEl.value = String(p.departure_date).slice(0, 10);
           if (retEl) retEl.value = String(p.return_date).slice(0, 10);
           if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
+          syncDateRangeTriggers();
         }
         return runVacationSearch();
       },
