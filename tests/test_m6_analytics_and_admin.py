@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v9", r_sw.text)
+            self.assertIn("family-vacation-planner-v10", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -832,16 +832,17 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertEqual(s_def["kpis"]["unique_organic_visitors"], 3)
                 self.assertEqual(s_def["kpis"]["engaged_users"], 3)  # Visitors 3, 4, 5 (NOT 1 or 2)
                 self.assertEqual(s_def["kpis"]["engaged_rate_pct"], 100.0)
-                self.assertEqual(s_def["kpis"]["total_searches"], 2)  # Visitor 2 autoload + Visitor 3 manual (NOT admin)
+                self.assertEqual(s_def["kpis"]["total_searches"], 1)  # Visitor 3 manual ONLY (excludes Visitor 2 autoload & admin)
                 dests_def = [d["destination_iata"] for d in s_def["popular_destinations"]]
                 self.assertIn("ROM", dests_def)
                 self.assertNotIn("TYO", dests_def)
 
-                # Funnel, zero-results, and CSV also exclude admin by default
+                # Funnel, zero-results, and CSV also exclude admin by default (and Step 2 excludes autoload)
                 r_fun_def = owner.get("/api/v1/admin/analytics/funnel?range=30d")
                 self.assertEqual(r_fun_def.status_code, 200)
                 self.assertTrue(r_fun_def.json()["filters"]["exclude_admin"])
                 self.assertEqual(r_fun_def.json()["ordered_steps"][0]["count"], 3)
+                self.assertEqual(r_fun_def.json()["ordered_steps"][1]["count"], 1)  # Only Visitor 3 manual search
 
                 r_zr_def = owner.get("/api/v1/admin/analytics/zero-results?range=30d")
                 self.assertEqual(r_zr_def.status_code, 200)
@@ -859,7 +860,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertFalse(s_inc["filters"]["exclude_admin"])
                 self.assertEqual(s_inc["kpis"]["organic_visits"], 4)
                 self.assertEqual(s_inc["kpis"]["engaged_users"], 4)
-                self.assertEqual(s_inc["kpis"]["total_searches"], 3)
+                self.assertEqual(s_inc["kpis"]["total_searches"], 2)  # Visitor 3 manual + admin manual (excludes autoload)
                 self.assertIn("TYO", [d["destination_iata"] for d in s_inc["popular_destinations"]])
 
                 # Alias exclude_admins=0 also works; invalid value -> 422
@@ -899,7 +900,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     after_cnt = conn.execute("SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"]
                 self.assertEqual(before_cnt, after_cnt)
 
-                # X-Search-Trigger: autoload tags search_executed so it does NOT inflate engaged_users
+                # X-Search-Trigger: autoload tags search_executed so it does NOT inflate engaged_users or total_searches
                 r_auto_s = guest.post(
                     "/api/v1/vacations/search",
                     json={
@@ -914,6 +915,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertEqual(r_auto_s.status_code, 200)
                 s_after_auto = owner.get("/api/v1/admin/analytics/summary?range=30d").json()
                 self.assertEqual(s_after_auto["kpis"]["engaged_users"], 3)
+                self.assertEqual(s_after_auto["kpis"]["total_searches"], 1)
 
     def test_r4_permanent_reset_before_and_all_with_admin_csrf_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1202,7 +1204,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 )
 
             # 5. Legitimate reverse-proxy X-Forwarded-Host from loopback succeeds (204) both without and with PUBLIC_BASE_URL
-            for pub_val in (None, "https://breezyflights.com"):
+            for idx, pub_val in enumerate((None, "https://breezyflights.com")):
                 with _EnvCtx({"PUBLIC_BASE_URL": pub_val}):
                     r_legit = client.post(
                         "/api/v1/analytics/events",
@@ -1210,6 +1212,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                         headers={
                             "Host": "127.0.0.1:8000",
                             "X-Forwarded-Host": "breezyflights.com",
+                            "X-Forwarded-For": f"203.0.113.{10 + idx}",
                             "Origin": "https://breezyflights.com",
                             "Sec-Fetch-Site": "same-origin",
                             "User-Agent": _BROWSER_UA,
@@ -1293,6 +1296,94 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertIn("onOpenProposal(propB, 'direct_book')", app_js)
                 self.assertIn("onOutboundBookingClick(propH, outboundTarget, ctaVariant)", app_js)
                 self.assertIn("type: 'text/plain;charset=UTF-8'", m6_js)
+
+    def test_autoload_excluded_from_search_metrics_and_page_visit_burst_deduped(self) -> None:
+        """Passive autoload searches must not inflate search KPIs/funnel, and scanner page_visit bursts must dedupe."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "autoload_and_burst.db"
+            owner_email = "owner.burst@gmail.com"
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email}):
+                guest = VacationPlannerTestClient(db_path=db_path)
+
+                # 1. Burst of 8 fresh-context page_visit beacons from the same IP within seconds -> deduped to 1 row
+                for _ in range(8):
+                    r = guest.post(
+                        "/api/v1/analytics/events",
+                        json={"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
+                        headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.55"}),
+                        remote_addr="127.0.0.1",
+                    )
+                    self.assertEqual(r.status_code, 204)
+
+                # 2. Meta/Facebook & AI crawler UAs on beacons are silently filtered (0 rows)
+                for crawler_ua in (
+                    "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)",
+                    "Facebot/1.0",
+                    "OAI-SearchBot/1.0 (+https://openai.com/searchbot)",
+                ):
+                    r_bot = guest.post(
+                        "/api/v1/analytics/events",
+                        json={"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
+                        headers=_same_origin_beacon_headers(
+                            user_agent=crawler_ua,
+                            extra={"X-Forwarded-For": "198.51.100.99"},
+                        ),
+                        remote_addr="127.0.0.1",
+                    )
+                    self.assertEqual(r_bot.status_code, 204)
+
+                # 3. Distinct real visitor IP records a 2nd visit, runs an autoload search ONLY
+                r_v2 = guest.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
+                    headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.66"}),
+                    remote_addr="127.0.0.1",
+                )
+                self.assertEqual(r_v2.status_code, 204)
+                r_auto = guest.post(
+                    "/api/v1/vacations/search",
+                    json={
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "airline_selection_mode": "EL_AL_ONLY",
+                        "specific_departure_date": "2027-06-01",
+                        "specific_return_date": "2027-06-08",
+                        "destination_iatas": ["NAP"],
+                    },
+                    headers={
+                        "User-Agent": _BROWSER_UA,
+                        "X-Forwarded-For": "198.51.100.66",
+                        "X-Search-Trigger": "autoload",
+                    },
+                    remote_addr="127.0.0.1",
+                )
+                self.assertEqual(r_auto.status_code, 200)
+
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, owner_email)
+                summary = owner.get("/api/v1/admin/analytics/summary?range=30d").json()
+                funnel = owner.get("/api/v1/admin/analytics/funnel?range=30d").json()
+                zr = owner.get("/api/v1/admin/analytics/zero-results?range=30d").json()
+
+                # Exactly 2 organic visits (8-hit burst collapsed to 1 + visitor 2's 1; crawlers dropped)
+                self.assertEqual(summary["kpis"]["organic_visits"], 2)
+                self.assertEqual(summary["kpis"]["unique_organic_visitors"], 2)
+                # Passive autoload search MUST NOT count in total_searches, daily_searches, destinations, zero-results, or funnel Step 2
+                self.assertEqual(summary["kpis"]["total_searches"], 0)
+                self.assertEqual(summary["kpis"]["engaged_users"], 0)
+                self.assertEqual(summary["daily_searches"], [])
+                self.assertEqual(summary["popular_destinations"], [])
+                self.assertEqual(zr["items"], [])
+                self.assertEqual([s["count"] for s in funnel["ordered_steps"]], [2, 0, 0, 0, 0])
+
+                # 4. Verify initial page load does NOT auto-fire runVacationSearch({ isAutoLoad: true })
+                #    and renders the interactive Pre-Search Departure Showcase instead
+                app_js = guest.get("/src/app.js").text
+                app_css = guest.get("/src/styles/app.css").text
+                self.assertNotIn("await runVacationSearch({ isAutoLoad: true });", app_js)
+                self.assertIn("presearch-departure-showcase", app_js)
+                self.assertIn("btn-presearch-run-now", app_js)
+                self.assertIn("data-presearch-preset", app_js)
+                self.assertIn(".presearch-presets-grid", app_css)
 
 
 if __name__ == "__main__":

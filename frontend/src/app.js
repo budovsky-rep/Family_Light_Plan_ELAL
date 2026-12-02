@@ -1166,6 +1166,7 @@
     tuesdayPrefillNoticeHe: '',
     tuesdayPrefillNoticeEn: '',
     visibleRenderableProposals: [],
+    hasExecutedSearch: false,
     lastActiveMobileZone: 'zone-search',
     isDestPickerOpen: false,
     destFilterQuery: '',
@@ -8643,6 +8644,122 @@
         `;
   }
 
+  function buildPreSearchShowcaseHtml(isHe) {
+    const selectHolidayEl = document.getElementById('select-direct-holiday');
+    const holidayOpts = selectHolidayEl
+      ? Array.from(selectHolidayEl.options || []).filter((o) => o && o.value)
+      : [];
+    const optByCode = (code) => holidayOpts.find((o) => String(o.value).toUpperCase() === code) || null;
+    const cleanOptLabel = (opt, fallbackHe, fallbackEn) => {
+      if (!opt) return isHe ? fallbackHe : fallbackEn;
+      const raw = String(opt.textContent || '').trim();
+      const short = raw.split('—')[0].split('(')[0].trim();
+      return short || (isHe ? fallbackHe : fallbackEn);
+    };
+
+    const bestYearOpt = optByCode('BEST_YEAR_MAXIMIZER');
+    const primaryHolidayOpt = bestYearOpt || holidayOpts[0] || null;
+    const primaryHolidayCode = primaryHolidayOpt ? String(primaryHolidayOpt.value) : 'PESACH';
+    const primaryHolidayYear =
+      primaryHolidayOpt && primaryHolidayOpt.dataset && primaryHolidayOpt.dataset.year
+        ? String(primaryHolidayOpt.dataset.year)
+        : '';
+    const primaryPresetTitle = bestYearOpt
+      ? (isHe ? '✨ הכי מעט ימי חופש בשנה הקרובה' : '✨ Best Value Vacation This Year')
+      : (isHe
+          ? `✈️ ${cleanOptLabel(primaryHolidayOpt, 'החופשה הקרובה', 'Next Holiday')} — כל היעדים`
+          : `✈️ ${cleanOptLabel(primaryHolidayOpt, 'החופשה הקרובה', 'Next Holiday')} — Anywhere`);
+    const primaryPresetHint = bestYearOpt
+      ? (isHe ? 'מיקסום אוטומטי של חגים וגשרים' : 'Auto-ranked bridges & holidays')
+      : (isHe ? 'מושבי בונוס זמינים בכל היעדים' : 'Live bonus seats across all routes');
+
+    const secondaryOpt =
+      holidayOpts.find((o) => String(o.value).toUpperCase() === 'PESACH' && String(o.value) !== primaryHolidayCode) ||
+      holidayOpts.find((o) => String(o.value).toUpperCase() === 'SUKKOT' && String(o.value) !== primaryHolidayCode) ||
+      holidayOpts.find((o) => String(o.value) !== primaryHolidayCode) ||
+      null;
+    const secondaryCode = secondaryOpt ? String(secondaryOpt.value) : 'SUKKOT';
+    const secondaryYear =
+      secondaryOpt && secondaryOpt.dataset && secondaryOpt.dataset.year
+        ? String(secondaryOpt.dataset.year)
+        : '';
+    const secondaryLabelClean = cleanOptLabel(secondaryOpt, 'סוכות', 'Sukkot');
+    const secondaryPresetTitle = isHe
+      ? `🌴 ${secondaryLabelClean} — כל היעדים`
+      : `🌴 ${secondaryLabelClean} — Anywhere`;
+    const secondaryPresetHint = isHe
+      ? 'הצג טיסות בונוס זמינות לחג'
+      : 'Show open bonus flights for this holiday';
+
+    const eyebrow = isHe ? '✈️ ברוכים הבאים ל־breezyflights' : '✈️ Welcome to breezyflights';
+    const headline = isHe ? 'לאן טסים בחופשה הבאה?' : 'Where to for your next getaway?';
+    const subtitle = isHe
+      ? 'בחרו חופשה בטופס או התחילו בלחיצה אחת כדי לראות איפה יש מושבי בונוס זמינים באל על.'
+      : 'Pick a holiday in the search form or start in one click to see live EL AL bonus seat availability.';
+    const ctaLabel = isHe ? '✈️ מצא לי חופשות' : '✈️ Find My Vacations';
+    const quickHeading = isHe ? 'או התחילו מהר בלחיצה אחת:' : 'Or jump right in:';
+    const datesTitle = isHe ? '📅 יש לי כבר תאריכים' : '📅 I already have dates';
+    const datesHint = isHe ? 'חיפוש לפי תאריכי יציאה וחזרה מדויקים' : 'Search exact departure & return dates';
+
+    return `
+      <div
+        class="awaiting-flights-showcase presearch-departure-showcase"
+        id="presearch-departure-showcase"
+        data-showcase-mode="presearch"
+        role="region"
+        aria-label="${escapeHtml(headline)}"
+      >
+        <div class="awaiting-flights-scrim presearch-departure-scrim">
+          <div class="awaiting-flights-badges">
+            <span class="awaiting-flights-pill">${escapeHtml(eyebrow)}</span>
+          </div>
+          <h3 class="awaiting-flights-headline presearch-departure-headline">${escapeHtml(headline)}</h3>
+          <p class="awaiting-flights-sub presearch-departure-sub">${escapeHtml(subtitle)}</p>
+
+          <div class="presearch-cta-row">
+            <button type="button" class="btn-primary btn-presearch-primary" id="btn-presearch-run-now">
+              ${escapeHtml(ctaLabel)}
+            </button>
+          </div>
+
+          <div class="presearch-presets-wrap">
+            <span class="presearch-presets-kicker">${escapeHtml(quickHeading)}</span>
+            <div class="presearch-presets-grid">
+              <button
+                type="button"
+                class="presearch-preset-btn"
+                data-presearch-preset="holiday_primary"
+                data-preset-holiday="${escapeHtml(primaryHolidayCode)}"
+                data-preset-year="${escapeHtml(primaryHolidayYear)}"
+              >
+                <span class="presearch-preset-title">${escapeHtml(primaryPresetTitle)}</span>
+                <span class="presearch-preset-hint">${escapeHtml(primaryPresetHint)}</span>
+              </button>
+              <button
+                type="button"
+                class="presearch-preset-btn"
+                data-presearch-preset="holiday_secondary"
+                data-preset-holiday="${escapeHtml(secondaryCode)}"
+                data-preset-year="${escapeHtml(secondaryYear)}"
+              >
+                <span class="presearch-preset-title">${escapeHtml(secondaryPresetTitle)}</span>
+                <span class="presearch-preset-hint">${escapeHtml(secondaryPresetHint)}</span>
+              </button>
+              <button
+                type="button"
+                class="presearch-preset-btn"
+                data-presearch-preset="specific_dates"
+              >
+                <span class="presearch-preset-title">${escapeHtml(datesTitle)}</span>
+                <span class="presearch-preset-hint">${escapeHtml(datesHint)}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderProposals() {
     const container = document.getElementById('proposals-container');
     if (!container) return;
@@ -8665,6 +8782,12 @@
           </p>
         </div>
       `;
+      return;
+    }
+
+    if (!state.hasExecutedSearch && renderableProposals.length === 0) {
+      state.visibleRenderableProposals = [];
+      container.innerHTML = buildPreSearchShowcaseHtml(isHe);
       return;
     }
 
@@ -9169,6 +9292,7 @@
     state.userEditedMinNights = false;
     state.calendarData = null;
     state.proposals = [];
+    state.hasExecutedSearch = false;
     state.lastSearchProfile = null;
     state.showAllProposals = false;
 
@@ -9178,10 +9302,10 @@
     renderCalendarTable();
     renderWorkplaceCalendarTable();
     renderInventoryFreshnessBanner();
-    renderProposals();
     await refreshUpcomingHolidaysFromServer(true);
     await loadCalendarForSchoolYear();
-    await runVacationSearch({ isAutoLoad: true });
+    renderProposals();
+    syncSearchFiltersSummary();
   }
 
   async function handleDeleteSavedProfile() {
@@ -9452,10 +9576,8 @@
         window.FVP_M6.onAuthLoaded();
       }
       await loadCalendarForSchoolYear(refIso);
-      const currPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-      if (currPath !== '/admin/analytics') {
-        await runVacationSearch({ isAutoLoad: true });
-      }
+      renderProposals();
+      syncSearchFiltersSummary();
     } catch (err) {
       console.error('Initialization error:', err);
     }
@@ -9463,6 +9585,7 @@
 
   async function runVacationSearch(opts) {
     const isAutoLoad = Boolean(opts && opts.isAutoLoad === true);
+    state.hasExecutedSearch = true;
     if (!(opts && opts.preserveTuesdayNotice === true)) {
       clearTuesdayPrefillNotice();
     }
@@ -11086,6 +11209,52 @@
       const focusMatmidBtn = target.closest('[data-focus-matmid]');
       if (focusMatmidBtn) {
         setProfileSheetOpen(true, { focusMatmid: true, opener: focusMatmidBtn });
+        return;
+      }
+      const presearchRunBtn = target.closest('#btn-presearch-run-now');
+      if (presearchRunBtn) {
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
+        runVacationSearch();
+        return;
+      }
+      const presearchPresetBtn = target.closest('[data-presearch-preset]');
+      if (presearchPresetBtn) {
+        const presetKind = String(presearchPresetBtn.getAttribute('data-presearch-preset') || '');
+        if (presetKind === 'specific_dates') {
+          setDateMode('SPECIFIC_DATES');
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            setMobileActiveTab('search');
+          }
+          const depEl = document.getElementById('input-dep-date');
+          if (depEl && typeof depEl.focus === 'function') {
+            depEl.focus();
+          }
+          return;
+        }
+        const presetHoliday = String(presearchPresetBtn.getAttribute('data-preset-holiday') || '').trim();
+        const presetYear = String(presearchPresetBtn.getAttribute('data-preset-year') || '').trim();
+        setDateMode('HOLIDAY_DIRECT_INTENT');
+        state.selectedDestinations = [];
+        syncNativeSelectFromDestState();
+        renderDestinationMultiSelect();
+        const holSel = document.getElementById('select-direct-holiday');
+        if (holSel && presetHoliday) {
+          const matchIdx = Array.from(holSel.options || []).findIndex(
+            (o) =>
+              String(o.value) === presetHoliday &&
+              (!presetYear || !o.dataset || !o.dataset.year || String(o.dataset.year) === presetYear)
+          );
+          if (matchIdx >= 0) {
+            holSel.selectedIndex = matchIdx;
+            state.userSelectedHoliday = true;
+          }
+        }
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
+        runVacationSearch();
         return;
       }
       const clearBudgetEmptyBtn = target.closest('#btn-empty-clear-budget');

@@ -141,6 +141,37 @@ _BOT_UA_TOKENS: tuple[str, ...] = (
     "playwright",
     "puppeteer",
     "selenium",
+    # Meta/Facebook, link-preview & headless/AI crawler tokens
+    "meta-externalagent",
+    "meta-externalfetcher",
+    "facebot",
+    "facebookcatalog",
+    "instagrambot",
+    "twitterbot",
+    "bingpreview",
+    "embedly",
+    "skypeuripreview",
+    "pinterest",
+    "redditbot",
+    "amazonbot",
+    "oai-searchbot",
+    "chatgpt-user",
+    "perplexitybot",
+    "ccbot",
+    "scrapy",
+    "cypress",
+    "phantomjs",
+    "electron/",
+)
+
+_PAGE_VISIT_DEDUPE_MINUTES: int = 30
+_NON_AUTOLOAD_SQL: str = (
+    "COALESCE(CASE WHEN json_valid(metadata_json) "
+    "THEN json_extract(metadata_json, '$.trigger') ELSE '' END, '') != 'autoload'"
+)
+_NON_AUTOLOAD_UE_SQL: str = (
+    "COALESCE(CASE WHEN json_valid(ue.metadata_json) "
+    "THEN json_extract(ue.metadata_json, '$.trigger') ELSE '' END, '') != 'autoload'"
 )
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -757,6 +788,26 @@ class AnalyticsService:
         )
         self._check_beacon_rate_limit(v_hash)
 
+        # Deduplicate bursty headless/scanner page_visit floods from the same visitor within 30 minutes
+        if ev_type == "page_visit":
+            cutoff_iso = (_utc_now() - timedelta(minutes=_PAGE_VISIT_DEDUPE_MINUTES)).isoformat().replace(
+                "+00:00", "Z"
+            )
+            with self.repository.connection() as conn:
+                dup_row = conn.execute(
+                    """
+                    SELECT 1 FROM usage_events
+                    WHERE event_type = 'page_visit'
+                      AND event_date = ?
+                      AND visitor_day_hash = ?
+                      AND datetime(created_at) >= datetime(?)
+                    LIMIT 1
+                    """,
+                    (ev_date, v_hash, cutoff_iso),
+                ).fetchone()
+            if dup_row is not None:
+                return None
+
         return self.record_event(
             event_type=ev_type,
             remote_addr=remote_addr,
@@ -973,22 +1024,14 @@ class AnalyticsService:
                         THEN event_date || ':' || visitor_day_hash END) AS unique_organic_visitors,
                     COUNT(DISTINCT CASE
                         WHEN event_type IN ('open_proposal', 'proposal_saved', 'alert_created')
-                          OR (
-                              event_type = 'search_executed'
-                              AND COALESCE(
-                                  CASE WHEN json_valid(metadata_json)
-                                       THEN json_extract(metadata_json, '$.trigger')
-                                       ELSE '' END,
-                                  ''
-                              ) != 'autoload'
-                          )
+                          OR (event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL})
                         THEN event_date || ':' || visitor_day_hash
                     END) AS engaged_users,
-                    SUM(CASE WHEN event_type = 'search_executed' THEN 1 ELSE 0 END) AS total_searches,
-                    SUM(CASE WHEN event_type = 'search_executed' AND is_authenticated = 0 THEN 1 ELSE 0 END) AS guest_searches,
-                    SUM(CASE WHEN event_type = 'search_executed' AND is_authenticated = 1 THEN 1 ELSE 0 END) AS signed_in_searches,
-                    SUM(CASE WHEN event_type = 'search_executed' AND is_zero_result = 1 THEN 1 ELSE 0 END) AS zero_result_searches,
-                    SUM(CASE WHEN event_type = 'search_executed' AND is_zero_bonus_seats = 1 THEN 1 ELSE 0 END) AS zero_bonus_searches,
+                    SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} THEN 1 ELSE 0 END) AS total_searches,
+                    SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_authenticated = 0 THEN 1 ELSE 0 END) AS guest_searches,
+                    SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_authenticated = 1 THEN 1 ELSE 0 END) AS signed_in_searches,
+                    SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_zero_result = 1 THEN 1 ELSE 0 END) AS zero_result_searches,
+                    SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_zero_bonus_seats = 1 THEN 1 ELSE 0 END) AS zero_bonus_searches,
                     SUM(CASE WHEN event_type = 'proposal_saved' THEN 1 ELSE 0 END) AS proposals_saved,
                     SUM(CASE WHEN event_type = 'alert_created' THEN 1 ELSE 0 END) AS alerts_created,
                     SUM(CASE WHEN event_type = 'alert_triggered' THEN 1 ELSE 0 END) AS alerts_triggered
@@ -999,7 +1042,7 @@ class AnalyticsService:
                 q_args,
             ).fetchone()
 
-            # Metric 1 — Daily searches
+            # Metric 1 — Daily searches (user-initiated only; excludes passive autoload)
             daily_rows = conn.execute(
                 f"""
                 SELECT
@@ -1012,6 +1055,7 @@ class AnalyticsService:
                     SUM(is_zero_bonus_seats) AS zero_bonus_searches
                 FROM usage_events
                 WHERE event_type = 'search_executed'
+                  AND {_NON_AUTOLOAD_SQL}
                   AND event_date BETWEEN :start_date AND :end_date
                   {adm_sql}
                 GROUP BY event_date
@@ -1020,7 +1064,7 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
-            # Metric 2a — Popular holidays
+            # Metric 2a — Popular holidays (user-initiated only)
             holiday_rows = conn.execute(
                 f"""
                 WITH normalized AS (
@@ -1031,6 +1075,7 @@ class AnalyticsService:
                         is_zero_bonus_seats
                     FROM usage_events
                     WHERE event_type = 'search_executed'
+                      AND {_NON_AUTOLOAD_SQL}
                       AND event_date BETWEEN :start_date AND :end_date
                       {adm_sql}
                 )
@@ -1048,7 +1093,7 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
-            # Metric 2b — Popular destinations
+            # Metric 2b — Popular destinations (user-initiated only)
             dest_rows = conn.execute(
                 f"""
                 WITH expanded_dests AS (
@@ -1071,6 +1116,7 @@ class AnalyticsService:
                              END
                          ) je
                     WHERE ue.event_type = 'search_executed'
+                      AND {_NON_AUTOLOAD_UE_SQL}
                       AND ue.event_date BETWEEN :start_date AND :end_date
                       {adm_sql_ue}
                 ),
@@ -1078,6 +1124,7 @@ class AnalyticsService:
                     SELECT COUNT(*) AS total_searches
                     FROM usage_events
                     WHERE event_type = 'search_executed'
+                      AND {_NON_AUTOLOAD_SQL}
                       AND event_date BETWEEN :start_date AND :end_date
                       {adm_sql}
                 )
@@ -1096,7 +1143,7 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
-            # Metric 3 — Airline mode split
+            # Metric 3 — Airline mode split (user-initiated only)
             mode_rows = conn.execute(
                 f"""
                 WITH mode_counts AS (
@@ -1107,6 +1154,7 @@ class AnalyticsService:
                         SUM(CASE WHEN is_authenticated = 0 THEN 1 ELSE 0 END) AS guest_count
                     FROM usage_events
                     WHERE event_type = 'search_executed'
+                      AND {_NON_AUTOLOAD_SQL}
                       AND event_date BETWEEN :start_date AND :end_date
                       {adm_sql}
                     GROUP BY COALESCE(airline_selection_mode, 'EL_AL_ONLY')
@@ -1260,6 +1308,10 @@ class AnalyticsService:
                           'open_proposal',
                           'gmail_signin',
                           'outbound_booking_click'
+                      )
+                      AND (
+                          event_type != 'search_executed'
+                          OR {_NON_AUTOLOAD_SQL}
                       )
                 ),
                 raw_steps AS (
@@ -1468,6 +1520,7 @@ class AnalyticsService:
                              END
                          ) je
                     WHERE ue.event_type = 'search_executed'
+                      AND {_NON_AUTOLOAD_UE_SQL}
                       AND ue.event_date BETWEEN :start_date AND :end_date
                       AND (ue.is_zero_result = 1 OR ue.is_zero_bonus_seats = 1)
                       {adm_sql_ue}
