@@ -3380,7 +3380,7 @@
             ${drop}
             <div class="atc-gate-node">
               <span class="atc-gate-step">${s.step}. ${esc(he ? s.label_he : s.label_en)}</span>
-              <span class="atc-gate-count m6-num" dir="ltr">${Number(s.count || 0).toLocaleString()}</span>
+              <span class="atc-gate-count"><span class="m6-num" dir="ltr">${Number(s.count || 0).toLocaleString()}</span></span>
               <span class="atc-gate-meta"><span class="m6-num" dir="ltr">${s.pct_of_visits}%</span> · ${he ? 'גולמי:' : 'raw:'} <span class="m6-num" dir="ltr">${s.raw_count}</span></span>
             </div>
           `;
@@ -3411,44 +3411,6 @@
       const modes = (summary.airline_mode_split && summary.airline_mode_split.modes) || [];
       const elalMode = modes.find((m) => m.airline_selection_mode === 'EL_AL_ONLY') || { search_count: 0, share_pct: 100 };
       const allMode = modes.find((m) => m.airline_selection_mode === 'ALL_AIRLINES') || { search_count: 0, share_pct: 0 };
-
-      const maxHol = Math.max(1, ...(summary.popular_holidays || []).map((h) => h.search_count));
-      const holHtml = (summary.popular_holidays || [])
-        .slice(0, 8)
-        .map((h) => {
-          const w = Math.round((h.search_count / maxHol) * 100);
-          const hi = m6State.adminCrossFilter && m6State.adminCrossFilter.holiday === h.holiday_bucket;
-          return `
-            <div class="atc-rank-row ${hi ? 'is-highlighted' : ''}">
-              <strong class="m6-num" dir="ltr">${esc(h.holiday_bucket)}</strong>
-              <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-              <span class="m6-num" dir="ltr">${h.search_count}</span>
-            </div>
-          `;
-        })
-        .join('') || `<div style="color:#94A3B8;font-size:0.84rem;">${he ? 'אין נתונים בטווח זה' : 'No data in range'}</div>`;
-
-      const specificDests = (summary.popular_destinations || []).filter((d) => !d.is_anywhere_bucket);
-      const anywhereDest = (summary.popular_destinations || []).find((d) => d.is_anywhere_bucket);
-      const maxDest = Math.max(1, ...specificDests.map((d) => d.search_count));
-      const destHtml =
-        specificDests
-          .slice(0, 10)
-          .map((d) => {
-            const w = Math.round((d.search_count / maxDest) * 100);
-            const hi = m6State.adminCrossFilter && m6State.adminCrossFilter.dest === d.destination_iata;
-            return `
-              <div class="atc-rank-row ${hi ? 'is-highlighted' : ''}">
-                <strong class="m6-num" dir="ltr">${esc(d.destination_iata)}</strong>
-                <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-                <span class="m6-num" dir="ltr">${d.search_count} (${d.share_of_searches_pct}%)</span>
-              </div>
-            `;
-          })
-          .join('') +
-        (anywhereDest
-          ? `<div style="margin-top:0.5rem;font-size:0.8rem;color:#94A3B8;">── "${he ? 'כל היעדים (ANYWHERE)' : 'Anywhere'}": <span class="m6-num" dir="ltr">${anywhereDest.share_of_searches_pct}%</span></div>`
-          : '');
 
       const formatAdminDestLabel = (code) => {
         const norm = String(code || '').trim().toUpperCase();
@@ -3489,6 +3451,44 @@
           return `${m[2]}/${m[1]}`;
         }
       };
+
+      const maxHol = Math.max(1, ...(summary.popular_holidays || []).map((h) => h.search_count));
+      const holHtml = (summary.popular_holidays || [])
+        .slice(0, 8)
+        .map((h) => {
+          const w = Math.round((h.search_count / maxHol) * 100);
+          const hi = m6State.adminCrossFilter && m6State.adminCrossFilter.holiday === h.holiday_bucket;
+          return `
+            <div class="atc-rank-row ${hi ? 'is-highlighted' : ''}">
+              <strong class="atc-rank-label">${esc(formatAdminHolidayLabel(h.holiday_bucket))}</strong>
+              <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
+              <span class="m6-num" dir="ltr">${h.search_count}</span>
+            </div>
+          `;
+        })
+        .join('') || `<div style="color:#94A3B8;font-size:0.84rem;">${he ? 'אין נתונים בטווח זה' : 'No data in range'}</div>`;
+
+      const specificDests = (summary.popular_destinations || []).filter((d) => !d.is_anywhere_bucket);
+      const anywhereDest = (summary.popular_destinations || []).find((d) => d.is_anywhere_bucket);
+      const maxDest = Math.max(1, ...specificDests.map((d) => d.search_count));
+      const destHtml =
+        specificDests
+          .slice(0, 10)
+          .map((d) => {
+            const w = Math.round((d.search_count / maxDest) * 100);
+            const hi = m6State.adminCrossFilter && m6State.adminCrossFilter.dest === d.destination_iata;
+            return `
+              <div class="atc-rank-row ${hi ? 'is-highlighted' : ''}">
+                <strong class="atc-rank-label">${esc(formatAdminDestLabel(d.destination_iata))}</strong>
+                <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
+                <span class="m6-num" dir="ltr">${d.search_count} (${d.share_of_searches_pct}%)</span>
+              </div>
+            `;
+          })
+          .join('') +
+        (anywhereDest
+          ? `<div style="margin-top:0.5rem;font-size:0.8rem;color:#94A3B8;">── ${he ? 'כל היעדים:' : 'Anywhere:'} <span class="m6-num" dir="ltr">${anywhereDest.share_of_searches_pct}%</span></div>`
+          : '');
 
       const zrRowsHtml = (zr.items || [])
         .map((item) => {
@@ -3685,27 +3685,30 @@
             <section class="atc-kpi-strip">
               <div class="atc-kpi-card" id="atc-kpi-organic-visits">
                 <div class="atc-kpi-label">${he ? 'ביקורים אורגניים' : 'Organic Visits'}</div>
-                <div class="atc-kpi-val m6-num" dir="ltr">${organicVisitsVal.toLocaleString()}</div>
+                <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${organicVisitsVal.toLocaleString()}</span></div>
                 <div class="atc-kpi-sub">${he ? 'מבקרים אורגניים ייחודיים:' : 'Unique organic visitors:'} <span class="m6-num" dir="ltr">${uniqueOrganicVal.toLocaleString()}</span></div>
               </div>
               <div class="atc-kpi-card is-engaged" id="atc-kpi-engaged-users">
                 <div class="atc-kpi-label">${he ? 'משתמשים מעורבים' : 'Engaged Users'}</div>
-                <div class="atc-kpi-val m6-num" dir="ltr" style="color:var(--m6-guest-cyan);">${engagedUsersVal.toLocaleString()}</div>
+                <div class="atc-kpi-val" style="color:var(--m6-guest-cyan);"><span class="m6-num" dir="ltr">${engagedUsersVal.toLocaleString()}</span></div>
                 <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement rate:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'חיפוש, פתיחת כרטיס, מועדפים או התראה' : 'Search, card open, favorite or alert'}</div>
               </div>
               <div class="atc-kpi-card">
                 <div class="atc-kpi-label">${he ? 'סה״כ חיפושים' : 'Total Searches'}</div>
-                <div class="atc-kpi-val m6-num" dir="ltr">${Number(k.total_searches || 0).toLocaleString()}</div>
+                <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${Number(k.total_searches || 0).toLocaleString()}</span></div>
                 <div class="atc-kpi-sub">${he ? 'מבקרים יומיים:' : 'Visitor-days:'} <span class="m6-num" dir="ltr">${Number(k.unique_visitor_days || 0).toLocaleString()}</span></div>
               </div>
-              <div class="atc-kpi-card">
-                <div class="atc-kpi-label">${he ? 'אורחים / מחוברים' : 'Guests / Signed-In'}</div>
-                <div class="atc-kpi-val m6-num" dir="ltr">${k.guest_share_pct || 0}% / ${k.signed_in_share_pct || 0}%</div>
-                <div class="atc-kpi-sub m6-num" dir="ltr">${k.guest_searches || 0} / ${k.signed_in_searches || 0}</div>
+              <div class="atc-kpi-card" id="atc-kpi-guest-auth-split">
+                <div class="atc-kpi-label">${he ? 'אורחים מול מחוברים (Gmail)' : 'Guests vs. Signed-In'}</div>
+                <div class="atc-kpi-split-vals">
+                  <span class="atc-split-guest">${he ? 'אורחים:' : 'Guests:'} <strong class="m6-num" dir="ltr">${k.guest_share_pct || 0}%</strong></span>
+                  <span class="atc-split-auth">${he ? 'מחוברים:' : 'Signed-in:'} <strong class="m6-num" dir="ltr">${k.signed_in_share_pct || 0}%</strong></span>
+                </div>
+                <div class="atc-kpi-sub">${he ? 'אורחים:' : 'Guests:'} <span class="m6-num" dir="ltr">${k.guest_searches || 0}</span> · ${he ? 'מחוברים:' : 'Signed-in:'} <span class="m6-num" dir="ltr">${k.signed_in_searches || 0}</span></div>
               </div>
               <div class="atc-kpi-card">
                 <div class="atc-kpi-label">${he ? 'שיעור אפס מושבי בונוס' : 'Zero-Bonus Rate'}</div>
-                <div class="atc-kpi-val m6-num" dir="ltr" style="color:var(--m6-coral-scarcity);">${k.zero_bonus_rate_pct || 0}%</div>
+                <div class="atc-kpi-val" style="color:var(--m6-coral-scarcity);"><span class="m6-num" dir="ltr">${k.zero_bonus_rate_pct || 0}%</span></div>
                 <div class="atc-kpi-sub">${he ? 'מועדפים:' : 'Saved:'} <span class="m6-num" dir="ltr">${k.proposals_saved || 0}</span> · ${he ? 'התראות:' : 'Alerts:'} <span class="m6-num" dir="ltr">${k.alerts_created || 0}</span></div>
               </div>
             </section>
@@ -3732,10 +3735,10 @@
                   <div class="atc-mode-seg-elal" style="width:${elalMode.share_pct}%"></div>
                   <div class="atc-mode-seg-all" style="width:${allMode.share_pct}%"></div>
                 </div>
-                <div style="font-size:0.84rem;display:flex;flex-direction:column;gap:0.35rem;">
-                  <div><span class="m6-num" dir="ltr">EL_AL_ONLY: ${elalMode.search_count} (${elalMode.share_pct}%)</span></div>
-                  <div><span class="m6-num" dir="ltr">ALL_AIRLINES: ${allMode.search_count} (${allMode.share_pct}%)</span></div>
-                  <div style="font-size:0.78rem;color:#94A3B8;margin-top:0.3rem;">ⓘ ${he ? 'ממשק האתר ממוקד ב-EL AL כברירת מחדל.' : 'Frontend defaults to EL_AL_ONLY.'}</div>
+                <div style="font-size:0.84rem;display:flex;flex-direction:column;gap:0.35rem;text-align:start;">
+                  <div>${he ? 'אל על בלבד:' : 'EL AL Only:'} <span class="m6-num" dir="ltr">${elalMode.search_count} (${elalMode.share_pct}%)</span></div>
+                  <div>${he ? 'כל חברות התעופה:' : 'All Airlines:'} <span class="m6-num" dir="ltr">${allMode.search_count} (${allMode.share_pct}%)</span></div>
+                  <div style="font-size:0.78rem;color:#94A3B8;margin-top:0.3rem;">ⓘ ${he ? 'ממשק האתר ממוקד באל על כברירת מחדל.' : 'Frontend defaults to EL AL only.'}</div>
                 </div>
               </div>
             </section>
