@@ -3450,19 +3450,76 @@
           ? `<div style="margin-top:0.5rem;font-size:0.8rem;color:#94A3B8;">── "${he ? 'כל היעדים (ANYWHERE)' : 'Anywhere'}": <span class="m6-num" dir="ltr">${anywhereDest.share_of_searches_pct}%</span></div>`
           : '');
 
+      const formatAdminDestLabel = (code) => {
+        const norm = String(code || '').trim().toUpperCase();
+        if (!norm || norm === 'ANYWHERE') return he ? 'כל היעדים' : 'Anywhere';
+        const dInfo = resolveDestDisplay(norm);
+        if (dInfo && dInfo.name && dInfo.name.toUpperCase() !== norm) {
+          return `${dInfo.name} (${norm})`;
+        }
+        return norm;
+      };
+
+      const formatAdminHolidayLabel = (code) => {
+        const norm = String(code || '').trim().toUpperCase();
+        if (!norm || norm === 'SPECIFIC_DATES') return he ? 'תאריכים מדויקים' : 'Specific Dates';
+        return resolveHolidayDisplayLabel(norm, null, he);
+      };
+
+      const formatAdminCalendarLabel = (mode) => {
+        const norm = String(mode || '').trim().toUpperCase();
+        if (norm === 'MOE') return he ? 'בתי ספר' : 'School (MoE)';
+        if (norm === 'WORKPLACE') return he ? 'ימי עבודה' : 'Workplace';
+        return norm || '—';
+      };
+
+      const formatAdminMonthLabel = (ym) => {
+        const s = String(ym || '').trim();
+        if (!s || s === 'UNSPECIFIED') return '';
+        const m = s.match(/^(\d{4})-(\d{2})$/);
+        if (!m) return s;
+        try {
+          const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 15));
+          return new Intl.DateTimeFormat(he ? 'he-IL' : 'en-US', {
+            month: 'short',
+            year: 'numeric',
+            timeZone: 'UTC'
+          }).format(dt);
+        } catch (_e) {
+          return `${m[2]}/${m[1]}`;
+        }
+      };
+
       const zrRowsHtml = (zr.items || [])
-        .map(
-          (item) => `
+        .map((item) => {
+          const destText = formatAdminDestLabel(item.destination_iata);
+          const holText = formatAdminHolidayLabel(item.holiday_code);
+          const monthText = formatAdminMonthLabel(item.travel_month);
+          const periodHtml = monthText
+            ? `${esc(holText)} <span class="atc-zero-muted">· ${esc(monthText)}</span>`
+            : esc(holText);
+          const calText = formatAdminCalendarLabel(item.calendar_mode);
+          const paxNum = Number(item.avg_seated_pax || 0);
+          const paxStr = Number.isInteger(paxNum) ? String(paxNum) : paxNum.toFixed(1);
+          const paxLabel = he
+            ? `<span class="m6-num" dir="ltr">${esc(paxStr)}</span> נוסעים`
+            : `<span class="m6-num" dir="ltr">${esc(paxStr)}</span> pax`;
+          const cntNum = Number(item.zero_searches_count || 0);
+          const cntLabel = he
+            ? `<span class="m6-num" dir="ltr">${cntNum}</span> ${cntNum === 1 ? 'חיפוש' : 'חיפושים'}`
+            : `<span class="m6-num" dir="ltr">${cntNum}</span>`;
+          const lastSeenText = formatTimestampLocal(item.last_seen_at) || String(item.last_seen_at || '').slice(0, 16);
+          return `
             <tr data-zr-dest="${esc(item.destination_iata)}" data-zr-hol="${esc(item.holiday_code)}">
-              <td class="m6-num" dir="ltr">${esc(item.destination_iata)}</td>
-              <td class="m6-num" dir="ltr">${esc(item.holiday_code)} (${esc(item.travel_month)})</td>
-              <td>${esc(item.calendar_mode)}</td>
-              <td class="m6-num" dir="ltr">${esc(item.avg_seated_pax)}</td>
-              <td class="m6-num" dir="ltr" style="color:var(--m6-coral-scarcity);font-weight:700;">${esc(item.zero_searches_count)}</td>
-              <td class="m6-num" dir="ltr">${esc(String(item.last_seen_at || '').slice(0, 16))}</td>
+              <td class="atc-zero-dest-cell">${esc(destText)}</td>
+              <td>${periodHtml}</td>
+              <td><span class="atc-cal-pill">${esc(calText)}</span></td>
+              <td>${paxLabel}</td>
+              <td class="atc-zero-count-cell">${cntLabel}</td>
+              <td><span class="m6-num atc-zero-time" dir="ltr">${esc(lastSeenText)}</span></td>
             </tr>
-          `
-        )
+          `;
+        })
         .join('') || `<tr><td colspan="6" style="color:#94A3B8;">${he ? 'אין חיפושים ללא תוצאות בטווח שנבחר.' : 'No zero-result searches in selected range.'}</td></tr>`;
 
       const ranges = [
@@ -3696,16 +3753,17 @@
 
             <section class="atc-panel">
               <h3 class="atc-panel-title">⚠️ ${he ? 'חיפושים ללא תוצאות / אפס מושבי בונוס (לתעדוף סנכרון)' : 'Zero-Result & Zero-Bonus Searches (Sync Priority)'}</h3>
+              <p class="atc-panel-sub">${he ? 'יעדים ומועדים שבהם גולשים חיפשו ולא נמצאו מושבי בונוס זמינים (מסודר לפי ביקוש; הזמן מוצג בשעון מקומי).' : 'Destinations and dates where visitors found no available bonus seats (sorted by demand; local time).'}</p>
               <div style="overflow-x:auto;">
                 <table class="atc-zero-table">
                   <thead>
                     <tr>
-                      <th>${he ? 'יעד' : 'Dest'}</th>
-                      <th>${he ? 'חג / חודש' : 'Holiday / Month'}</th>
-                      <th>${he ? 'לוח' : 'Calendar'}</th>
-                      <th>${he ? 'ממוצע נוסעים' : 'Avg Pax'}</th>
-                      <th>${he ? 'חיפושים ריקים' : 'Zero Searches'}</th>
-                      <th>${he ? 'אחרון' : 'Last Seen'}</th>
+                      <th>${he ? 'יעד' : 'Destination'}</th>
+                      <th>${he ? 'חג / תקופה' : 'Holiday / Period'}</th>
+                      <th>${he ? 'לוח חופשות' : 'Calendar'}</th>
+                      <th>${he ? 'הרכב נוסעים' : 'Avg Pax'}</th>
+                      <th>${he ? 'חיפושים ללא תוצאות' : 'Zero Searches'}</th>
+                      <th>${he ? 'חיפוש אחרון' : 'Last Seen'}</th>
                     </tr>
                   </thead>
                   <tbody>${zrRowsHtml}</tbody>

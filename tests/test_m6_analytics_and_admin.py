@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v15", r_sw.text)
+            self.assertIn("family-vacation-planner-v16", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -1387,6 +1387,36 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertIn("btn-presearch-run-now", app_js)
                 self.assertIn("data-presearch-preset", app_js)
                 self.assertIn(".presearch-presets-grid", app_css)
+
+                # 5. HOLIDAY_DIRECT_INTENT zero-result search MUST NOT inherit stale specific_departure_date as travel_month
+                with owner.router.repository.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability")
+                with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "1"}):
+                    live_guest = VacationPlannerTestClient(db_path=db_path)
+                    r_han = live_guest.post(
+                        "/api/v1/vacations/search",
+                        json={
+                            "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                            "airline_selection_mode": "EL_AL_ONLY",
+                            "direct_holiday_code": "HANUKKAH",
+                            "direct_target_year": 2026,
+                            "specific_departure_date": "2027-08-15",
+                            "specific_return_date": "2027-08-22",
+                            "destination_iatas": ["MXP"],
+                        },
+                        headers={"User-Agent": _BROWSER_UA, "X-Forwarded-For": "198.51.100.77"},
+                        remote_addr="127.0.0.1",
+                    )
+                    self.assertEqual(r_han.status_code, 200)
+                zr_after = owner.get("/api/v1/admin/analytics/zero-results?range=30d").json()["items"]
+                mxp_rows = [it for it in zr_after if it["destination_iata"] == "MXP" and it["holiday_code"] == "HANUKKAH"]
+                self.assertTrue(mxp_rows, f"Expected MXP/HANUKKAH zero-result row, got {zr_after}")
+                self.assertNotEqual(mxp_rows[0]["travel_month"], "2027-08")
+
+                # 6. Zero-results table must NOT put dir="ltr" directly on <td> (breaks RTL header-cell alignment)
+                m6_js = guest.get("/src/m6_features.js").text
+                self.assertNotIn('<td class="m6-num" dir="ltr">', m6_js)
+                self.assertIn("atc-zero-dest-cell", m6_js)
 
 
 if __name__ == "__main__":

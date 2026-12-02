@@ -783,22 +783,63 @@ body.m6-dedicated-active #dashboard-shell {
   transition: width 180ms ease;
 }
 
+.atc-panel-sub {
+  margin: -0.35rem 0 0.85rem;
+  font-size: 0.8rem;
+  color: #94A3B8;
+  line-height: 1.45;
+}
+
 .atc-zero-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.84rem;
+  font-size: 0.85rem;
 }
 
 .atc-zero-table th,
 .atc-zero-table td {
-  padding: 0.6rem 0.65rem;
+  padding: 0.65rem 0.75rem;
   border-bottom: 1px solid rgba(148, 163, 184, 0.15);
   text-align: start;
+  vertical-align: middle;
+  white-space: nowrap;
 }
 
 .atc-zero-table th {
   color: #94A3B8;
   font-weight: 700;
+  font-size: 0.78rem;
+}
+
+.atc-zero-dest-cell {
+  font-weight: 700;
+  color: #F8FAFC;
+}
+
+.atc-zero-muted {
+  color: #94A3B8;
+  font-size: 0.8rem;
+}
+
+.atc-cal-pill {
+  display: inline-block;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #E2E8F0;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.atc-zero-count-cell {
+  color: var(--m6-coral-scarcity);
+  font-weight: 800;
+}
+
+.atc-zero-time {
+  color: #CBD5E1;
+  font-size: 0.8rem;
 }
 
 .atc-zero-table tbody tr {

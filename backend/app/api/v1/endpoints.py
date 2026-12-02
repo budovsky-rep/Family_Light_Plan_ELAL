@@ -2628,8 +2628,9 @@ class VacationPlannerAPIRouter:
                     dep_v = getattr(proposals[0].itinerary, "departure_date", None)
                     if dep_v:
                         derived_travel_month = str(dep_v)[:7]
-                elif query.specific_departure_date:
-                    derived_travel_month = str(query.specific_departure_date)[:7]
+                elif query.date_selection_mode.value == "SPECIFIC_DATES":
+                    if query.specific_departure_date:
+                        derived_travel_month = str(query.specific_departure_date)[:7]
                 elif zero_bonus_suggestion and zero_bonus_suggestion.get("window_start_date"):
                     derived_travel_month = str(zero_bonus_suggestion["window_start_date"])[:7]
 
