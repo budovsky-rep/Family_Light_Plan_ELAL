@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.3.1
+// @version      2.4.0
 // @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date) & Tuesday 50% Weekly Points deals from iPhone Safari and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
@@ -48,7 +48,8 @@
 
   const TARGET_CABINS = [
     { name: "Economy", rbd: "E" },
-    { name: "Premium", rbd: "A" }
+    { name: "Premium", rbd: "A" },
+    { name: "Business", rbd: "I" }
   ];
 
   // 16×14-day Israeli Holiday & MoE School Vacation windows (UTC start/end dates before T21:00:00.000Z)
@@ -286,7 +287,10 @@
           const carrier = String(rec.FlightCarrier || "LY").trim().toUpperCase();
           const numPart = String(rec.FlightNumber || "").trim();
           const rbdCode = String(rec.RBD || "E").trim().toUpperCase();
-          if (rbdCode === "I" || rbdCode === "W" || rbdCode === "BUSINESS") continue;
+          const isEconRbd = rbdCode === "E" || rbdCode === "X" || rbdCode === "U";
+          const isPremRbd = rbdCode === "A" || rbdCode === "P" || rbdCode === "R";
+          const isBizRbd = rbdCode === "I" || rbdCode === "W" || rbdCode === "BUSINESS";
+          if (!isEconRbd && !isPremRbd && !isBizRbd) continue;
 
           const depHhMm = extractHhMm(rec.SegmentDepTime);
           const arrHhMm = extractHhMm(rec.SegmentArrTime);
@@ -296,9 +300,9 @@
             direction: dest === "TLV" ? "INBOUND" : "OUTBOUND",
             flight_number: `${carrier}${numPart}`,
             flight_date: fDate,
-            economy_seats: rbdCode === "E" || rbdCode === "X" || rbdCode === "U" ? availRaw : 0,
-            premium_seats: rbdCode === "A" || rbdCode === "P" || rbdCode === "R" ? availRaw : 0,
-            business_seats: 0,
+            economy_seats: isEconRbd ? availRaw : 0,
+            premium_seats: isPremRbd ? availRaw : 0,
+            business_seats: isBizRbd ? availRaw : 0,
             departure_time_local: depHhMm,
             arrival_time_local: arrHhMm,
             SegmentRoute: route,
@@ -614,7 +618,6 @@
 
   function extractVisibleTableRows(explicitCabinUpper) {
     const cabin = explicitCabinUpper || detectSelectedCabinOnPage();
-    if (cabin === "BUSINESS") return [];
     const extracted = [];
     const trList = Array.from(document.querySelectorAll("table tr, .table tr, [role='row']"));
 
@@ -641,7 +644,7 @@
               flight_date: rowDate,
               economy_seats: cabin === "ECONOMY" ? outAvailRaw : 0,
               premium_seats: cabin === "PREMIUM" ? outAvailRaw : 0,
-              business_seats: 0
+              business_seats: cabin === "BUSINESS" ? outAvailRaw : 0
             });
           }
         }
@@ -661,7 +664,7 @@
               flight_date: rowDate,
               economy_seats: cabin === "ECONOMY" ? inAvailRaw : 0,
               premium_seats: cabin === "PREMIUM" ? inAvailRaw : 0,
-              business_seats: 0
+              business_seats: cabin === "BUSINESS" ? inAvailRaw : 0
             });
           }
         }
@@ -741,13 +744,13 @@
     }
 
     if (val === "date") {
-      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~35 שנ')";
-      if (badgePillEl) badgePillEl.textContent = "6 בקשות";
+      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~50 שנ')";
+      if (badgePillEl) badgePillEl.textContent = "9 בקשות";
     } else if (val === "holidays") {
-      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~12 דק')";
+      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~17 דק')";
       if (badgePillEl) badgePillEl.textContent = "16 חלונות";
     } else {
-      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')";
+      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~28 דק')";
       if (badgePillEl) badgePillEl.textContent = "25 חלונות";
     }
     btnEl.style.background = "#10b981";
@@ -1573,16 +1576,16 @@
           השאר את Safari פתוח בחזית בזמן הסנכרון (המסך יישאר ער אוטומטית).
         </div>
         <select id="fvp-mode-select" style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:8px;font-size:16px;width:100%;box-sizing:border-box;">
-          <option value="all" selected>🌍 כל השנה המלאה (350 יום · ~20 דק')</option>
-          <option value="holidays">🏖️ כל חגי וחופשות השנה (~12 דק')</option>
-          <option value="date">🎯 תאריך ספציפי (14 יום · ~35 שנ')</option>
+          <option value="all" selected>🌍 כל השנה המלאה (350 יום · 3 מחלקות · ~28 דק')</option>
+          <option value="holidays">🏖️ כל חגי וחופשות השנה (~17 דק')</option>
+          <option value="date">🎯 תאריך ספציפי (14 יום · ~50 שנ')</option>
         </select>
         <div id="fvp-date-row" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#1e293b;padding:8px;border-radius:8px;border:1px solid #334155;">
           <label for="fvp-target-date" style="font-size:13px;color:#e2e8f0;white-space:nowrap;">תאריך התחלה:</label>
           <input id="fvp-target-date" type="date" value="${defaultDate}" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 8px;font-size:16px;direction:ltr;" />
         </div>
         <button id="fvp-sync-btn" type="button" style="background:#10b981;color:#fff;border:none;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14px;width:100%;">
-          🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')
+          🌍 סנכרן שנה מלאה בקצב בטוח (~28 דק')
         </button>
         <button id="fvp-resume-btn" type="button" style="display:none;background:#0284c7;color:#fff;border:none;border-radius:10px;padding:10px 12px;font-weight:700;cursor:pointer;font-size:13.5px;width:100%;">
           ▶️ המשך מאיפה שעצר

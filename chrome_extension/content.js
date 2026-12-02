@@ -1,13 +1,14 @@
 /**
- * Safe Auto-Pilot & Network/DOM Reader Content Script (`chrome_extension/content.js` — v2.2)
+ * Safe Auto-Pilot & Network/DOM Reader Content Script (`chrome_extension/content.js` — v2.4)
  *
  * Key design for 100% stability and zero Reblaze blocks on `https://www.elal.com/rbddataclients/`:
  * 1. All supported `DESTINATION_CATALOG` IATA codes (`PRIORITY_IATAS`).
- * 2. Uses El Al's genuine calculator RBD codes: `rbd: "E"` for Economy and `rbd: "A"` for Premium.
+ * 2. Uses El Al's genuine calculator RBD codes: `rbd: "E"` for Economy, `rbd: "A"` for Premium,
+ *    and `rbd: "I"` for Business.
  * 3. Supports all 3 manual sync modes directly from the floating RTL widget:
  *    - Full Year (`all`, default): All 25 rolling 14-day windows (350 days) with 45s breather pauses.
  *    - All Holidays (`holidays`): 16 Israeli holiday & MoE vacation windows with 35s breather pauses.
- *    - Specific Date (`date`): Single 14-day window across all supported destinations (~15s).
+ *    - Specific Date (`date`): Single 14-day window across all supported destinations (~50s).
  * 4. Distinguishes transient El Al DPEL gateway hiccups (`502`/`503`/`504`/`TIMEOUT` -> 10s wait +
  *    automatic half-batch split retry) from Reblaze WAAP blocks (`403`/`429`/HTML challenge -> strict
  *    zero-retry Fail-Fast abort), plus one-click Resume from the exact stopped window.
@@ -42,7 +43,8 @@
 
   const TARGET_CABINS = [
     { name: "Economy", rbd: "E" },
-    { name: "Premium", rbd: "A" }
+    { name: "Premium", rbd: "A" },
+    { name: "Business", rbd: "I" }
   ];
 
   // 16×14-day Israeli Holiday & MoE School Vacation windows (UTC start/end dates before T21:00:00.000Z)
@@ -230,7 +232,10 @@
           const carrier = String(rec.FlightCarrier || "LY").trim().toUpperCase();
           const numPart = String(rec.FlightNumber || "").trim();
           const rbdCode = String(rec.RBD || "E").trim().toUpperCase();
-          if (rbdCode === "I" || rbdCode === "W" || rbdCode === "BUSINESS") continue;
+          const isEconRbd = rbdCode === "E" || rbdCode === "X" || rbdCode === "U";
+          const isPremRbd = rbdCode === "A" || rbdCode === "P" || rbdCode === "R";
+          const isBizRbd = rbdCode === "I" || rbdCode === "W" || rbdCode === "BUSINESS";
+          if (!isEconRbd && !isPremRbd && !isBizRbd) continue;
 
           const depHhMm = extractHhMm(rec.SegmentDepTime);
           const arrHhMm = extractHhMm(rec.SegmentArrTime);
@@ -240,9 +245,9 @@
             direction: dest === "TLV" ? "INBOUND" : "OUTBOUND",
             flight_number: `${carrier}${numPart}`,
             flight_date: fDate,
-            economy_seats: rbdCode === "E" || rbdCode === "X" || rbdCode === "U" ? availRaw : 0,
-            premium_seats: rbdCode === "A" || rbdCode === "P" || rbdCode === "R" ? availRaw : 0,
-            business_seats: 0,
+            economy_seats: isEconRbd ? availRaw : 0,
+            premium_seats: isPremRbd ? availRaw : 0,
+            business_seats: isBizRbd ? availRaw : 0,
             departure_time_local: depHhMm,
             arrival_time_local: arrHhMm,
             SegmentRoute: route,
@@ -491,7 +496,6 @@
 
   function extractVisibleTableRows(explicitCabinUpper) {
     const cabin = explicitCabinUpper || detectSelectedCabinOnPage();
-    if (cabin === "BUSINESS") return [];
     const extracted = [];
     const trList = Array.from(document.querySelectorAll("table tr, .table tr, [role='row']"));
 
@@ -518,7 +522,7 @@
               flight_date: rowDate,
               economy_seats: cabin === "ECONOMY" ? outAvailRaw : 0,
               premium_seats: cabin === "PREMIUM" ? outAvailRaw : 0,
-              business_seats: 0
+              business_seats: cabin === "BUSINESS" ? outAvailRaw : 0
             });
           }
         }
@@ -538,7 +542,7 @@
               flight_date: rowDate,
               economy_seats: cabin === "ECONOMY" ? inAvailRaw : 0,
               premium_seats: cabin === "PREMIUM" ? inAvailRaw : 0,
-              business_seats: 0
+              business_seats: cabin === "BUSINESS" ? inAvailRaw : 0
             });
           }
         }
@@ -701,13 +705,13 @@
     }
 
     if (val === "date") {
-      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~35 שנ')";
-      if (badgePillEl) badgePillEl.textContent = "6 בקשות בלבד";
+      btnEl.textContent = "🎯 סנכרן תאריך נבחר לכל היעדים (~50 שנ')";
+      if (badgePillEl) badgePillEl.textContent = "9 בקשות בלבד";
     } else if (val === "holidays") {
-      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~12 דק')";
+      btnEl.textContent = "🏖️ סנכרן את כל חגי וחופשות השנה (~17 דק')";
       if (badgePillEl) badgePillEl.textContent = "16 חלונות + הפסקות";
     } else {
-      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')";
+      btnEl.textContent = "🌍 סנכרן שנה מלאה בקצב בטוח (~28 דק')";
       if (badgePillEl) badgePillEl.textContent = "25 חלונות + הפסקות";
     }
     btnEl.style.background = "#10b981";
@@ -1045,16 +1049,16 @@
         בחר מצב סנכרון למטה (או חפש ידנית בטבלה לסנכרון אוטומטי). כולל הגנת פיצול מול שגיאות 502 של אל על.
       </div>
       <select id="fvp-mode-select" style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:6px 8px;font-size:12px;">
-        <option value="all" selected>🌍 כל השנה המלאה (350 יום) — ברירת מחדל מומלצת (~20 דק')</option>
-        <option value="holidays">🏖️ כל חגי וחופשות השנה — עם הפסקות (~12 דק')</option>
-        <option value="date">🎯 תאריך ספציפי — 14 יום לכל היעדים (~35 שנ')</option>
+        <option value="all" selected>🌍 כל השנה המלאה (350 יום · 3 מחלקות · ~28 דק')</option>
+        <option value="holidays">🏖️ כל חגי וחופשות השנה — עם הפסקות (~17 דק')</option>
+        <option value="date">🎯 תאריך ספציפי — 14 יום לכל היעדים (~50 שנ')</option>
       </select>
       <div id="fvp-date-row" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#1e293b;padding:6px 8px;border-radius:8px;border:1px solid #334155;">
         <label for="fvp-target-date" style="font-size:12px;color:#e2e8f0;white-space:nowrap;">תאריך התחלה (14 יום):</label>
         <input id="fvp-target-date" type="date" value="${defaultDate}" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 6px;font-size:12px;direction:ltr;" />
       </div>
       <button id="fvp-sync-btn" type="button" style="background:#10b981;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;font-size:12.5px;">
-        🌍 סנכרן שנה מלאה בקצב בטוח (~20 דק')
+        🌍 סנכרן שנה מלאה בקצב בטוח (~28 דק')
       </button>
       <button id="fvp-resume-btn" type="button" style="display:none;background:#0284c7;color:#fff;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;font-size:12px;">
         ▶️ המשך מאיפה שעצר
