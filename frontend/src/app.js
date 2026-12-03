@@ -1348,7 +1348,9 @@
     if (cardKey && proposalRegistry.has(cardKey)) {
       return proposalRegistry.get(cardKey);
     }
-    const idxAttr = el.getAttribute('data-proposal-idx');
+    const idxAttr =
+      el.getAttribute('data-proposal-idx') ??
+      (cardEl ? cardEl.getAttribute('data-proposal-idx') : null);
     if (idxAttr !== null && idxAttr !== '') {
       const idx = Number(idxAttr);
       if (Number.isInteger(idx) && idx >= 0 && Array.isArray(state.visibleRenderableProposals)) {
@@ -4935,6 +4937,27 @@
     const orig = String(it.origin_iata || 'TLV').toUpperCase();
     const dest = String(it.destination_iata || 'FCO').toUpperCase();
     const retOrig = String(it.return_origin_iata || dest).toUpperCase();
+    const dirInfo = resolveBonusDirectionInfo(it);
+    if (dirInfo.coverage === 'OUTBOUND_ONLY') {
+      return buildElAlGoogleFlightsOneWayUrl(
+        orig,
+        dest,
+        it.destination_city_en,
+        it.departure_date || it.flight_date,
+        it.primary_cabin,
+        false
+      );
+    }
+    if (dirInfo.coverage === 'INBOUND_ONLY') {
+      return buildElAlGoogleFlightsOneWayUrl(
+        retOrig,
+        orig,
+        null,
+        it.return_date || it.flight_date,
+        it.primary_cabin,
+        false
+      );
+    }
     const origPlace = resolveGoogleFlightsPlace(orig);
     const destPlace = resolveGoogleFlightsPlace(dest, it.destination_city_en);
     const depIso = String(it.departure_date || '2027-04-11');
@@ -4995,6 +5018,27 @@
     const orig = String(it.origin_iata || 'TLV').toUpperCase();
     const dest = String(it.destination_iata || 'FCO').toUpperCase();
     const retOrig = String(it.return_origin_iata || dest).toUpperCase();
+    const dirInfo = resolveBonusDirectionInfo(it);
+    if (dirInfo.coverage === 'OUTBOUND_ONLY') {
+      return buildElAlGoogleFlightsOneWayUrl(
+        orig,
+        dest,
+        it.destination_city_en,
+        it.departure_date || it.flight_date,
+        it.primary_cabin,
+        true
+      );
+    }
+    if (dirInfo.coverage === 'INBOUND_ONLY') {
+      return buildElAlGoogleFlightsOneWayUrl(
+        retOrig,
+        orig,
+        null,
+        it.return_date || it.flight_date,
+        it.primary_cabin,
+        true
+      );
+    }
     const origPlace = resolveGoogleFlightsPlace(orig);
     const destPlace = resolveGoogleFlightsPlace(dest, it.destination_city_en);
     const depIso = String(it.departure_date || '2027-04-11');
@@ -5045,10 +5089,11 @@
     const toCode = String(toIata || 'FCO').trim().toUpperCase();
     const fromPlace = resolveGoogleFlightsPlace(fromCode);
     const toPlace = resolveGoogleFlightsPlace(toCode, toCityEn);
-    const dateIso = String(flightDateIso || '2027-04-11');
+    const dateIso = String(flightDateIso || '').trim();
     const cabinPhrase = resolveGoogleFlightsCabinPhrase(primaryCabin);
     const paxPhrase = buildElAlGoogleFlightsPaxPhrase(Boolean(singleAdultOnly));
-    const qStr = `One way flights to ${toPlace} from ${fromPlace} on ${dateIso} with ${paxPhrase}${cabinPhrase} nonstop`;
+    const dateClause = dateIso ? ` on ${dateIso}` : '';
+    const qStr = `One way flights to ${toPlace} from ${fromPlace}${dateClause} with ${paxPhrase}${cabinPhrase} nonstop`;
     const params = new URLSearchParams();
     params.set('q', qStr);
     params.set('curr', 'USD');
@@ -5059,6 +5104,10 @@
 
   function resolveElAlDirectionalBookingUrl(it, direction, singleAdultOnly) {
     if (!isItineraryBookableOnElAl(it)) return null;
+    const dirInfo = resolveBonusDirectionInfo(it);
+    if (dirInfo.coverage === 'OUTBOUND_ONLY' || dirInfo.coverage === 'INBOUND_ONLY') {
+      return singleAdultOnly ? resolveElAlSingleAdultGoogleFlightsUrl(it) : resolveElAlBookingUrl(it);
+    }
     const orig = String(it.origin_iata || 'TLV').trim().toUpperCase();
     const dest = String(it.destination_iata || '').trim().toUpperCase();
     const retOrig = String(it.return_origin_iata || dest).trim().toUpperCase();
@@ -5152,6 +5201,7 @@
     const isHe = state.locale === 'he';
     const it = proposal.itinerary || {};
     const dirInfo = resolveBonusDirectionInfo(it);
+    const ow = resolveOneWayState(proposal, it, dirInfo);
     const cardProfile = state.lastSearchProfile || state.profile || {};
     const paxInfo = buildHouseholdPassengerSummary(cardProfile, it, isHe);
     const seatedCount = Math.max(1, Number(paxInfo.seatedCount || 1));
@@ -5160,20 +5210,33 @@
     const orig = String(it.origin_iata || 'TLV').trim().toUpperCase();
     const dest = String(it.destination_iata || 'FCO').trim().toUpperCase();
     const retOrig = String(it.return_origin_iata || dest).trim().toUpperCase();
-    const isOpenJaw = retOrig !== dest;
-    const destIcon = DESTINATION_ICONS[dest] || '✈️';
-    const cityTitle = isHe
-      ? (it.destination_city_he || dest)
-      : (it.destination_city_en || dest);
+    const isOpenJaw = !ow.isOneWay && retOrig !== dest;
+    const isDegradedOpenJawInbound = Boolean(ow.isInboundOnly && retOrig && retOrig !== dest);
+    const effectiveOwDest = isDegradedOpenJawInbound ? retOrig : dest;
+    const destIcon =
+      DESTINATION_ICONS[effectiveOwDest] ||
+      DESTINATION_ICONS[CARD_AIRPORT_TO_METRO[effectiveOwDest]] ||
+      '✈️';
+    const cityTitle = isDegradedOpenJawInbound
+      ? resolveLocalizedCityShortName(effectiveOwDest, '', '', isHe)
+      : (isHe
+          ? (it.destination_city_he || dest)
+          : (it.destination_city_en || dest));
     const depIso = String(it.departure_date || '');
     const retIso = String(it.return_date || '');
-    const nightsNum = Math.max(1, Number(it.trip_nights || 1));
-    const nightsText = formatNightsLabel(nightsNum, isHe);
+    const nightsNum = ow.isOneWay ? 0 : Math.max(1, Number(it.trip_nights || 1));
+    const nightsText = ow.isOneWay
+      ? (isHe ? 'כיוון אחד' : 'One way')
+      : formatNightsLabel(nightsNum, isHe);
     const cabinText = formatHandoffCabinLabel(it.primary_cabin, isHe);
 
-    const routeDisplay = isOpenJaw
-      ? `${orig} → ${dest} / ${retOrig} → ${orig}`
-      : `${orig} ⇄ ${dest}`;
+    const routeDisplay = ow.isOutboundOnly
+      ? `${orig} → ${dest}`
+      : ow.isInboundOnly
+        ? `${retOrig} → ${orig}`
+        : isOpenJaw
+          ? `${orig} → ${dest} / ${retOrig} → ${orig}`
+          : `${orig} ⇄ ${dest}`;
     const openJawBadgeHtml = isOpenJaw
       ? `<span class="handoff-openjaw-tag">${isHe ? 'מסלול משולב' : 'Open-jaw'}</span>`
       : '';
@@ -5188,6 +5251,26 @@
     const inLeg = (it.inbound_legs && it.inbound_legs[0]) || null;
     const outCouponHtml = renderHandoffLegCoupon('outbound', dirInfo.outbound, outLeg, orig, dest, isHe);
     const inCouponHtml = renderHandoffLegCoupon('inbound', dirInfo.inbound, inLeg, retOrig, orig, isHe);
+    const oneWayNote = ow.isOutboundOnly
+      ? (isHe
+          ? 'אין כרטיס בונוס בחזור — את טיסת החזור ניתן להזמין בנפרד בתאריך לבחירתך.'
+          : 'No return bonus flight — book your return leg separately on your preferred dates.')
+      : (isHe
+          ? 'אין כרטיס בונוס בהלוך — את טיסת ההלוך ניתן להזמין בנפרד בתאריך לבחירתך.'
+          : 'No outbound bonus flight — book your outbound leg separately on your preferred dates.');
+    const handoffLegsHtml = ow.isOneWay
+      ? `
+        <div class="handoff-legs-grid is-oneway-single">
+          ${ow.isOutboundOnly ? outCouponHtml : inCouponHtml}
+        </div>
+        <div class="handoff-oneway-note">${escapeHtml(oneWayNote)}</div>
+      `
+      : `
+        <div class="handoff-legs-grid">
+          ${outCouponHtml}
+          ${inCouponHtml}
+        </div>
+      `;
 
     const hasSingleSeatBonus =
       (dirInfo.outbound.hasBonus && !dirInfo.outbound.twoPlus && dirInfo.outbound.seats === 1) ||
@@ -5212,10 +5295,16 @@
       step3CalloutHtml = `<div class="handoff-warning-callout" data-handoff-warning="info"><span aria-hidden="true">ℹ️</span> <span>${tipText}</span></div>`;
     }
 
-    const step1Title = isHe ? 'עוברים תחילה ל-Google Flights ובוחרים את הטיסות' : 'Start on Google Flights & pick the EL AL flights';
+    const step1Title = isHe
+      ? (ow.isOneWay ? 'עוברים תחילה ל-Google Flights ובוחרים את טיסת הכיוון האחד' : 'עוברים תחילה ל-Google Flights ובוחרים את הטיסות')
+      : (ow.isOneWay ? 'Start on Google Flights & pick this one-way EL AL flight' : 'Start on Google Flights & pick the EL AL flights');
     const step1Body = isHe
-      ? 'הכפתור למטה פותח תחילה את Google Flights עם היעד והתאריכים ממולאים מראש. בחרו שם את טיסות אל על שמופיעות למעלה והמשיכו דרכן לאתר אל על.'
-      : 'The booking button opens Google Flights pre-filled with your destination and dates. Select the EL AL flights shown above and continue to EL AL\'s site.';
+      ? (ow.isOneWay
+          ? 'הכפתור למטה פותח תחילה את Google Flights עם היעד ותאריך טיסת הכיוון האחד ממולאים מראש. בחרו שם את טיסת אל על שמופיעה למעלה והמשיכו דרכה לאתר אל על.'
+          : 'הכפתור למטה פותח תחילה את Google Flights עם היעד והתאריכים ממולאים מראש. בחרו שם את טיסות אל על שמופיעות למעלה והמשיכו דרכן לאתר אל על.')
+      : (ow.isOneWay
+          ? 'The booking button opens Google Flights pre-filled for this one-way flight. Select the EL AL flight shown above and continue to EL AL\'s site.'
+          : 'The booking button opens Google Flights pre-filled with your destination and dates. Select the EL AL flights shown above and continue to EL AL\'s site.');
 
     const step2Title = isHe ? 'התחברו קודם לחשבון הנוסע המתמיד (Login)' : 'Sign in (Login) to your Matmid account first';
     const step2Body = isHe
@@ -5226,6 +5315,10 @@
     const step3Body = isHe
       ? 'אמתו את זמינות מושבי הבונוס העדכנית (שעלולה להיות נמוכה יותר ממחשבון אל על, במיוחד בטיסות סאן דור) והשלימו את ההזמנה ישירות באתר אל על.'
       : 'Confirm live bonus seat availability (which may be lower than EL AL\'s calculator, especially on Sun d\'Or flights) and complete your booking directly on EL AL.';
+
+    const slipDatesHtml = ow.isOneWay
+      ? `<span class="handoff-slip-dates" dir="ltr">${escapeHtml(ow.flightDateIso)}</span>`
+      : `<span class="handoff-slip-dates" dir="ltr">${escapeHtml(depIso)} → ${escapeHtml(retIso)}</span>`;
 
     bodyEl.innerHTML = `
       <div class="handoff-cheatsheet" id="booking-handoff-cheatsheet" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}">
@@ -5239,7 +5332,7 @@
             <span class="handoff-slip-route" dir="ltr">${escapeHtml(routeDisplay)}</span>
           </div>
           <div class="handoff-slip-meta">
-            <span class="handoff-slip-dates" dir="ltr">${escapeHtml(depIso)} → ${escapeHtml(retIso)}</span>
+            ${slipDatesHtml}
             <span class="handoff-slip-sep" aria-hidden="true">·</span>
             <span class="handoff-slip-nights">${escapeHtml(nightsText)}</span>
             <span class="handoff-slip-sep" aria-hidden="true">·</span>
@@ -5254,10 +5347,7 @@
             <span>${escapeHtml(directionStatement)}</span>
           </span>
         </div>
-        <div class="handoff-legs-grid">
-          ${outCouponHtml}
-          ${inCouponHtml}
-        </div>
+        ${handoffLegsHtml}
       </div>
 
       <ol class="handoff-steps" id="booking-handoff-steps">
@@ -5286,10 +5376,13 @@
       </ol>
     `;
 
-    const handoffDir =
-      isOpenJaw && (state.bookingHandoffDirection === 'outbound' || state.bookingHandoffDirection === 'inbound')
-        ? state.bookingHandoffDirection
-        : null;
+    const handoffDir = ow.isOutboundOnly
+      ? 'outbound'
+      : ow.isInboundOnly
+        ? 'inbound'
+        : isOpenJaw && (state.bookingHandoffDirection === 'outbound' || state.bookingHandoffDirection === 'inbound')
+          ? state.bookingHandoffDirection
+          : null;
     const dirTagHe =
       handoffDir === 'outbound'
         ? `הלוך (\u2066${orig} → ${dest}\u2069)`
@@ -5510,11 +5603,20 @@
     const p = proposal || {};
     const it = p.itinerary || {};
     const isHe = state.locale === 'he';
-    const destName = isHe
-      ? (it.destination_city_he || it.destination_city_en || it.destination_iata || '')
-      : (it.destination_city_en || it.destination_city || it.destination_iata || '');
+    const dirInfo = resolveBonusDirectionInfo(it);
+    const ow = resolveOneWayState(p, it, dirInfo);
     const originIata = String(it.origin_iata || 'TLV').toUpperCase();
     const destIata = String(it.destination_iata || '').toUpperCase();
+    const retOrigIata = String(it.return_origin_iata || destIata).toUpperCase();
+    const isDegradedOpenJawInbound = Boolean(
+      ow.isInboundOnly && retOrigIata && destIata && retOrigIata !== destIata
+    );
+    const effectiveOwDestIata = isDegradedOpenJawInbound ? retOrigIata : destIata;
+    const destName = isDegradedOpenJawInbound
+      ? resolveLocalizedCityShortName(effectiveOwDestIata, '', '', isHe)
+      : (isHe
+          ? (it.destination_city_he || it.destination_city_en || it.destination_iata || '')
+          : (it.destination_city_en || it.destination_city || it.destination_iata || ''));
     const outLeg = Array.isArray(it.outbound_legs) && it.outbound_legs[0] ? it.outbound_legs[0] : {};
     const inLeg = Array.isArray(it.inbound_legs) && it.inbound_legs[0] ? it.inbound_legs[0] : {};
     const fmtLeg = (leg, seats, isTwoPlus) => {
@@ -5523,6 +5625,9 @@
       const arrT = String(leg.arrival_time_local || '').trim();
       const times = depT && arrT ? `${depT}–${arrT}` : '';
       const seatsNum = Number(seats || 0);
+      if (ow.isOneWay && (!fn || fn === 'LY_CASH' || seatsNum < 1)) {
+        return '';
+      }
       let seatsTxt = '';
       if (seatsNum >= 1) {
         const sLabel = isTwoPlus && seatsNum >= 2 ? '\u20662+\u2069' : `\u2066${seatsNum}\u2069`;
@@ -5534,7 +5639,6 @@
       const isolatedFlight = codeAndTimes ? `\u2066${codeAndTimes}\u2069` : '';
       return [isolatedFlight, seatsTxt].filter(Boolean).join(' · ');
     };
-    const dirInfo = resolveBonusDirectionInfo(it);
     const bonusSummary =
       dirInfo.coverage === 'BOTH_DIRECTIONS'
         ? (isHe ? 'בונוס בשני הכיוונים' : 'Bonus seats in both directions')
@@ -5551,7 +5655,7 @@
         : NaN;
     const rawMinPts = it.min_points_per_bonus_ticket ?? it.min_points_per_single_award_ticket ?? 0;
     const minPtsNum = Number(rawMinPts || 0);
-    const rawBasis = String(it.min_points_basis || it.min_points_per_single_award_ticket_scope || 'ROUND_TRIP').trim().toUpperCase();
+    const rawBasis = String(it.min_points_basis || it.min_points_per_single_award_ticket_scope || '').trim().toUpperCase();
     const isRoundTripPts = rawBasis === 'ROUND_TRIP' || (rawBasis !== 'ONE_WAY' && dirInfo.coverage === 'BOTH_DIRECTIONS');
     const sharePtsNum =
       Number.isFinite(shareOneWayNum) && shareOneWayNum > 0
@@ -5575,40 +5679,42 @@
       ? `${adultsCnt} מבוגרים${kidsCnt > 0 ? ` · ${kidsCnt} ילדים` : ' · ללא ילדים'}`
       : `${adultsCnt} Adults${kidsCnt > 0 ? ` · ${kidsCnt} Kids` : ' · No kids'}`;
 
-    const wdCost =
-      p.workplace_vacation_days_cost !== undefined && p.workplace_vacation_days_cost !== null
-        ? Number(p.workplace_vacation_days_cost)
-        : null;
-    const wdSaved =
-      p.workdays_saved_count !== undefined && p.workdays_saved_count !== null
-        ? Number(p.workdays_saved_count)
-        : null;
-    const wdRatio =
-      p.workday_efficiency_ratio !== undefined && p.workday_efficiency_ratio !== null
-        ? Number(p.workday_efficiency_ratio)
-        : null;
     let workdaysSummary = '';
-    if (wdCost !== null && !Number.isNaN(wdCost)) {
-      const costStr = Number.isInteger(wdCost) ? String(wdCost) : wdCost.toFixed(1).replace(/\.0$/, '');
-      const dayUnitHe = wdCost === 1 ? 'יום חופש מהעבודה' : 'ימי חופש מהעבודה';
-      const dayUnitEn = wdCost === 1 ? 'workday off' : 'workdays off';
-      if (isWpCard && wdRatio !== null && wdSaved !== null) {
-        const savedStr = Number.isInteger(wdSaved) ? String(wdSaved) : wdSaved.toFixed(1).replace(/\.0$/, '');
-        workdaysSummary = isHe
-          ? `${costStr} ${dayUnitHe} (נחסכו ${savedStr} ימים · יחס \u2066×${wdRatio.toFixed(1)}\u2069)`
-          : `${costStr} ${dayUnitEn} (${savedStr} saved · ×${wdRatio.toFixed(1)} leverage)`;
-      } else {
-        workdaysSummary = isHe ? `${costStr} ${dayUnitHe}` : `${costStr} ${dayUnitEn}`;
-      }
-    }
-
     let schoolFitSummary = '';
-    if (!isWpCard && p.vacation_window && p.vacation_window.holiday_alignment_score !== undefined) {
-      const hasScore = Number(p.vacation_window.holiday_alignment_score || 0).toFixed(1);
-      const missed = Number(p.vacation_window.total_school_days_missed_across_children || 0);
-      schoolFitSummary = isHe
-        ? `${hasScore}/100 (${missed} חיסורים)`
-        : `${hasScore}/100 (${missed} missed days)`;
+    if (!ow.isOneWay) {
+      const wdCost =
+        p.workplace_vacation_days_cost !== undefined && p.workplace_vacation_days_cost !== null
+          ? Number(p.workplace_vacation_days_cost)
+          : null;
+      const wdSaved =
+        p.workdays_saved_count !== undefined && p.workdays_saved_count !== null
+          ? Number(p.workdays_saved_count)
+          : null;
+      const wdRatio =
+        p.workday_efficiency_ratio !== undefined && p.workday_efficiency_ratio !== null
+          ? Number(p.workday_efficiency_ratio)
+          : null;
+      if (wdCost !== null && !Number.isNaN(wdCost)) {
+        const costStr = Number.isInteger(wdCost) ? String(wdCost) : wdCost.toFixed(1).replace(/\.0$/, '');
+        const dayUnitHe = wdCost === 1 ? 'יום חופש מהעבודה' : 'ימי חופש מהעבודה';
+        const dayUnitEn = wdCost === 1 ? 'workday off' : 'workdays off';
+        if (isWpCard && wdRatio !== null && wdSaved !== null) {
+          const savedStr = Number.isInteger(wdSaved) ? String(wdSaved) : wdSaved.toFixed(1).replace(/\.0$/, '');
+          workdaysSummary = isHe
+            ? `${costStr} ${dayUnitHe} (נחסכו ${savedStr} ימים · יחס \u2066×${wdRatio.toFixed(1)}\u2069)`
+            : `${costStr} ${dayUnitEn} (${savedStr} saved · ×${wdRatio.toFixed(1)} leverage)`;
+        } else {
+          workdaysSummary = isHe ? `${costStr} ${dayUnitHe}` : `${costStr} ${dayUnitEn}`;
+        }
+      }
+
+      if (!isWpCard && p.vacation_window && p.vacation_window.holiday_alignment_score !== undefined) {
+        const hasScore = Number(p.vacation_window.holiday_alignment_score || 0).toFixed(1);
+        const missed = Number(p.vacation_window.total_school_days_missed_across_children || 0);
+        schoolFitSummary = isHe
+          ? `${hasScore}/100 (${missed} חיסורים)`
+          : `${hasScore}/100 (${missed} missed days)`;
+      }
     }
 
     const wm = p.weather_metrics || null;
@@ -5637,8 +5743,9 @@
       }
     }
 
-    const mergedRaw =
-      isWpCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
+    const mergedRaw = ow.isOneWay
+      ? []
+      : isWpCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
         ? p.merged_holidays
         : (isWpCard && it.departure_date && it.return_date
             ? detectMergedWorkplaceHolidaysClient(it.departure_date, it.return_date)
@@ -5657,17 +5764,33 @@
         ? window.location.origin
         : 'https://breezyflights.com';
 
+    const owHolHe = ow.isOneWay ? (resolveOneWaySingleDayHoliday(ow.flightDateIso, p, true) || null) : null;
+    const owHolEn = ow.isOneWay ? (resolveOneWaySingleDayHoliday(ow.flightDateIso, p, false) || null) : null;
+    const owDateContext = ow.isOneWay ? formatOneWayFlightDateContext(ow.flightDateIso, p, isHe) : '';
+
     return {
       destination_name: destName,
       origin_iata: originIata,
-      destination_iata: destIata,
-      departure_date: String(it.departure_date || ''),
-      return_date: String(it.return_date || ''),
-      trip_nights: Number(it.trip_nights || 1),
-      outbound_flight: fmtLeg(outLeg, it.outbound_bonus_seats, it.outbound_bonus_seats_is_two_plus),
-      return_flight: fmtLeg(inLeg, it.inbound_bonus_seats, it.inbound_bonus_seats_is_two_plus),
-      outbound_has_bonus: Number(it.outbound_bonus_seats || 0) >= 1,
-      inbound_has_bonus: Number(it.inbound_bonus_seats || 0) >= 1,
+      destination_iata: effectiveOwDestIata,
+      return_origin_iata: retOrigIata,
+      is_one_way: ow.isOneWay,
+      one_way_direction: ow.oneWayDir,
+      bonus_direction_coverage: dirInfo.coverage,
+      flight_date: ow.isOneWay ? ow.flightDateIso : '',
+      flight_date_holiday_he: owHolHe,
+      flight_date_holiday_en: owHolEn,
+      flight_date_context: owDateContext,
+      departure_date: ow.isOneWay ? (ow.isOutboundOnly ? ow.flightDateIso : '') : String(it.departure_date || ''),
+      return_date: ow.isOneWay ? (ow.isInboundOnly ? ow.flightDateIso : '') : String(it.return_date || ''),
+      trip_nights: ow.isOneWay ? null : Number(it.trip_nights || 1),
+      outbound_flight: ow.isOneWay
+        ? (ow.isOutboundOnly ? fmtLeg(outLeg, it.outbound_bonus_seats, it.outbound_bonus_seats_is_two_plus) : '')
+        : fmtLeg(outLeg, it.outbound_bonus_seats, it.outbound_bonus_seats_is_two_plus),
+      return_flight: ow.isOneWay
+        ? (ow.isInboundOnly ? fmtLeg(inLeg, it.inbound_bonus_seats, it.inbound_bonus_seats_is_two_plus) : '')
+        : fmtLeg(inLeg, it.inbound_bonus_seats, it.inbound_bonus_seats_is_two_plus),
+      outbound_has_bonus: Boolean(dirInfo.outbound && dirInfo.outbound.hasBonus),
+      inbound_has_bonus: Boolean(dirInfo.inbound && dirInfo.inbound.hasBonus),
       bonus_summary: bonusSummary,
       min_points_text: minPointsText,
       workdays_summary: workdaysSummary,
@@ -5683,8 +5806,31 @@
 
   function buildWhatsAppCaption(plan, personalNote, isHe) {
     const note = String(personalNote || '').trim();
-    const nightsLbl = formatNightsLabel(plan.trip_nights, isHe);
     const parts = [];
+    if (plan && plan.is_one_way) {
+      const isInOnly =
+        plan.one_way_direction === 'INBOUND' ||
+        plan.bonus_direction_coverage === 'INBOUND_ONLY' ||
+        (!plan.departure_date && Boolean(plan.return_date));
+      const routeStr = isInOnly
+        ? `${plan.return_origin_iata || plan.destination_iata} → ${plan.origin_iata}`
+        : `${plan.origin_iata} → ${plan.destination_iata}`;
+      const dateStr = plan.flight_date || plan.departure_date || plan.return_date || '';
+      const dirLbl = isInOnly
+        ? (isHe ? 'חזור בלבד' : 'Return only')
+        : (isHe ? 'הלוך בלבד' : 'Outbound only');
+      if (isHe) {
+        parts.push(`✈️ טיסת בונוס בכיוון אחד — ${plan.destination_name} (${routeStr}) · ${dateStr} (${dirLbl})`);
+        if (note) parts.push(`💬 ${note}`);
+        parts.push('📄 מצורף קובץ ה-PDF המעוצב עם פרטי הטיסה ומדריך ההזמנה מ-breezyflights.');
+      } else {
+        parts.push(`✈️ One-Way Bonus Flight — ${plan.destination_name} (${routeStr}) · ${dateStr} (${dirLbl})`);
+        if (note) parts.push(`💬 ${note}`);
+        parts.push('📄 Attached is the styled PDF brochure with flight details & EL AL booking guide from breezyflights.');
+      }
+      return parts.join('\n');
+    }
+    const nightsLbl = formatNightsLabel(plan.trip_nights, isHe);
     if (isHe) {
       parts.push(`✈️ תוכנית חופשה ב${plan.destination_name} (${plan.origin_iata} ⇄ ${plan.destination_iata}) · ${plan.departure_date}–${plan.return_date} (${nightsLbl})`);
       if (note) parts.push(`💬 ${note}`);
@@ -5828,17 +5974,41 @@
     const noteFont = `600 20px ${fontFamily}`;
     const noteLines = noteClean ? wrapTextLines(mCtx, noteClean, innerW - 44, noteFont) : [];
 
+    const isOneWayPlan = Boolean(plan && plan.is_one_way);
+    const isInOnlyPlan =
+      isOneWayPlan &&
+      (plan.one_way_direction === 'INBOUND' ||
+        plan.bonus_direction_coverage === 'INBOUND_ONLY' ||
+        (!plan.departure_date && Boolean(plan.return_date)));
+    const singleDateStr = String(plan.flight_date || plan.departure_date || plan.return_date || '');
+
     const metricCards = [];
+    if (isOneWayPlan) {
+      if (plan.flight_date_context || singleDateStr) {
+        metricCards.push({
+          icon: '🗓️',
+          label: isHe ? 'מועד הטיסה' : 'Flight Date',
+          value: plan.flight_date_context || singleDateStr,
+          tone: 'azure'
+        });
+      }
+      metricCards.push({
+        icon: '🔀',
+        label: isHe ? 'אורך החופשה' : 'Trip Length',
+        value: isHe ? 'גמיש — לבחירתך בכיוון השני' : 'Flexible — your choice',
+        tone: 'neutral'
+      });
+    }
     if (plan.party_summary) {
       metricCards.push({ icon: '👥', label: isHe ? 'הרכב נוסעים' : 'Travelers', value: plan.party_summary, tone: 'neutral' });
     }
-    if (plan.workdays_summary) {
+    if (!isOneWayPlan && plan.workdays_summary) {
       metricCards.push({ icon: '💼', label: isHe ? 'חופשת עבודה' : 'Workdays Off', value: plan.workdays_summary, tone: 'pine' });
     }
-    if (plan.school_fit_summary) {
+    if (!isOneWayPlan && plan.school_fit_summary) {
       metricCards.push({ icon: '🏫', label: isHe ? 'התאמה לחופשת בי"ס' : 'School Fit', value: plan.school_fit_summary, tone: 'azure' });
     }
-    if (plan.merged_holidays_text) {
+    if (!isOneWayPlan && plan.merged_holidays_text) {
       metricCards.push({ icon: '🌉', label: isHe ? 'חגים בחלון' : 'Holidays', value: plan.merged_holidays_text, tone: 'brass' });
     }
     if (plan.climate_summary) {
@@ -5989,12 +6159,21 @@
     setAlignedText(true);
     ctx.fillStyle = '#FFFFFF';
     ctx.font = `800 40px ${fontFamily}`;
-    const routeHeadline = `${plan.destination_name}  ·  ${plan.origin_iata} ⇄ ${plan.destination_iata}`;
+    const retOrigPdf = plan.return_origin_iata || plan.destination_iata;
+    const routePairPdf = isOneWayPlan
+      ? (isInOnlyPlan ? `${retOrigPdf} → ${plan.origin_iata}` : `${plan.origin_iata} → ${plan.destination_iata}`)
+      : `${plan.origin_iata} ⇄ ${plan.destination_iata}`;
+    const routeHeadline = `${plan.destination_name}  ·  ${routePairPdf}`;
     ctx.fillText(routeHeadline, startX, y + 70);
 
     // Date & nights pill inside header
-    const nightsLbl = formatNightsLabel(plan.trip_nights, isHe);
-    const datePillText = `📅  ${plan.departure_date} → ${plan.return_date}  ·  ${nightsLbl}`;
+    const oneWayDirPillPdf = isInOnlyPlan
+      ? (isHe ? 'כיוון אחד · חזור' : 'One-way · Return')
+      : (isHe ? 'כיוון אחד · הלוך' : 'One-way · Outbound');
+    const nightsLbl = isOneWayPlan ? oneWayDirPillPdf : formatNightsLabel(plan.trip_nights, isHe);
+    const datePillText = isOneWayPlan
+      ? `📅  ${singleDateStr}  ·  ${oneWayDirPillPdf}`
+      : `📅  ${plan.departure_date} → ${plan.return_date}  ·  ${nightsLbl}`;
     ctx.font = `700 20px ${fontFamily}`;
     const dpW = Math.min(innerW, ctx.measureText(datePillText).width + 38);
     const dpX = isHe ? startX - dpW : startX;
@@ -6071,51 +6250,91 @@
       y += 52;
     }
 
-    // 5. Two-column Outbound & Return Flight Coupons
-    const colGap = 18;
-    const colW = (innerW - colGap) / 2;
-    const drawFlightCoupon = (xPos, titleStr, detailStr, hasBonus) => {
-      drawRoundedRect(xPos, y, colW, flightsBoxH, 16);
-      ctx.fillStyle = hasBonus ? '#F0FDF4' : '#F8FAFC';
+    // 5. Outbound & Return Flight Coupons (single full-width coupon for one-way)
+    if (isOneWayPlan) {
+      const cX = cardX + pad;
+      drawRoundedRect(cX, y, innerW, flightsBoxH, 16);
+      ctx.fillStyle = '#F0FDF4';
       ctx.fill();
-      ctx.strokeStyle = hasBonus ? '#86EFAC' : '#CBD5E1';
+      ctx.strokeStyle = '#86EFAC';
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      const cStartX = isHe ? xPos + colW - 20 : xPos + 20;
+      const cStartX = isHe ? cX + innerW - 22 : cX + 22;
       setAlignedText(true);
-      ctx.fillStyle = hasBonus ? '#0D7A5F' : '#475569';
+      ctx.fillStyle = '#0D7A5F';
       ctx.font = `800 19px ${fontFamily}`;
-      ctx.fillText(titleStr, cStartX, y + 18);
+      const owTitle = isInOnlyPlan
+        ? (isHe ? `🛬 טיסת חזור (בונוס) · ${singleDateStr}` : `🛬 Return Bonus Flight · ${singleDateStr}`)
+        : (isHe ? `🛫 טיסת הלוך (בונוס) · ${singleDateStr}` : `🛫 Outbound Bonus Flight · ${singleDateStr}`);
+      ctx.fillText(owTitle, cStartX, y + 18);
 
+      const owDetail = isInOnlyPlan ? plan.return_flight : plan.outbound_flight;
       const detailLines = wrapTextLines(
         ctx,
-        detailStr || (isHe ? 'פרטי טיסה זמינים בקישור ההזמנה' : 'Flight details via booking link'),
-        colW - 40,
+        owDetail || (isHe ? 'פרטי טיסה זמינים בקישור ההזמנה' : 'Flight details via booking link'),
+        innerW - 44,
         `700 20px ${fontFamily}`
       );
       ctx.fillStyle = '#0B1F3A';
       ctx.font = `700 20px ${fontFamily}`;
-      detailLines.slice(0, 3).forEach((ln, idx) => {
-        ctx.fillText(ln, cStartX, y + 54 + idx * 28);
+      detailLines.slice(0, 2).forEach((ln, idx) => {
+        ctx.fillText(ln, cStartX, y + 52 + idx * 28);
       });
-    };
 
-    const outColX = isHe ? cardX + pad + colW + colGap : cardX + pad;
-    const inColX = isHe ? cardX + pad : cardX + pad + colW + colGap;
-    drawFlightCoupon(
-      outColX,
-      isHe ? `🛫 טיסת הלוך · ${plan.departure_date}` : `🛫 Outbound · ${plan.departure_date}`,
-      plan.outbound_flight,
-      plan.outbound_has_bonus
-    );
-    drawFlightCoupon(
-      inColX,
-      isHe ? `🛬 טיסת חזור · ${plan.return_date}` : `🛬 Return · ${plan.return_date}`,
-      plan.return_flight,
-      plan.inbound_has_bonus
-    );
-    y += flightsBoxH + 22;
+      const owOtherNote = isInOnlyPlan
+        ? (isHe ? 'אין טיסת בונוס בהלוך — להזמנה נפרדת בתאריך לבחירתך' : 'No outbound bonus flight — book separately on your dates')
+        : (isHe ? 'אין טיסת בונוס בחזור — להזמנה נפרדת בתאריך לבחירתך' : 'No return bonus flight — book separately on your dates');
+      ctx.fillStyle = '#475569';
+      ctx.font = `600 16px ${fontFamily}`;
+      ctx.fillText(owOtherNote, cStartX, y + flightsBoxH - 28);
+      y += flightsBoxH + 22;
+    } else {
+      const colGap = 18;
+      const colW = (innerW - colGap) / 2;
+      const drawFlightCoupon = (xPos, titleStr, detailStr, hasBonus) => {
+        drawRoundedRect(xPos, y, colW, flightsBoxH, 16);
+        ctx.fillStyle = hasBonus ? '#F0FDF4' : '#F8FAFC';
+        ctx.fill();
+        ctx.strokeStyle = hasBonus ? '#86EFAC' : '#CBD5E1';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const cStartX = isHe ? xPos + colW - 20 : xPos + 20;
+        setAlignedText(true);
+        ctx.fillStyle = hasBonus ? '#0D7A5F' : '#475569';
+        ctx.font = `800 19px ${fontFamily}`;
+        ctx.fillText(titleStr, cStartX, y + 18);
+
+        const detailLines = wrapTextLines(
+          ctx,
+          detailStr || (isHe ? 'פרטי טיסה זמינים בקישור ההזמנה' : 'Flight details via booking link'),
+          colW - 40,
+          `700 20px ${fontFamily}`
+        );
+        ctx.fillStyle = '#0B1F3A';
+        ctx.font = `700 20px ${fontFamily}`;
+        detailLines.slice(0, 3).forEach((ln, idx) => {
+          ctx.fillText(ln, cStartX, y + 54 + idx * 28);
+        });
+      };
+
+      const outColX = isHe ? cardX + pad + colW + colGap : cardX + pad;
+      const inColX = isHe ? cardX + pad : cardX + pad + colW + colGap;
+      drawFlightCoupon(
+        outColX,
+        isHe ? `🛫 טיסת הלוך · ${plan.departure_date}` : `🛫 Outbound · ${plan.departure_date}`,
+        plan.outbound_flight,
+        plan.outbound_has_bonus
+      );
+      drawFlightCoupon(
+        inColX,
+        isHe ? `🛬 טיסת חזור · ${plan.return_date}` : `🛬 Return · ${plan.return_date}`,
+        plan.return_flight,
+        plan.inbound_has_bonus
+      );
+      y += flightsBoxH + 22;
+    }
 
     // 6. Trip Metrics 2-Column Grid
     if (metricCards.length > 0) {
@@ -6286,7 +6505,7 @@
 
     const pdfBytes = buildSinglePagePdfBytes(jpegBytes, W, H, ctaRect, plan.booking_url);
     const safeDest = String(plan.destination_iata || 'TRIP').replace(/[^A-Z0-9_-]/gi, '');
-    const safeDep = String(plan.departure_date || 'plan').replace(/[^0-9-]/g, '');
+    const safeDep = String(plan.flight_date || plan.departure_date || plan.return_date || 'plan').replace(/[^0-9-]/g, '');
     const filename = `breezyflights_${safeDest}_${safeDep}.pdf`;
     const blob = new Blob([pdfBytes], { type: 'application/pdf' });
     let file = null;
@@ -6420,18 +6639,38 @@
       closeBtn.setAttribute('aria-label', isHe ? 'סגירת חלון השיתוף' : 'Close share dialog');
     }
 
+    const isOneWayShare = Boolean(plan && plan.is_one_way);
+    const isInOnlyShare =
+      isOneWayShare &&
+      (plan.one_way_direction === 'INBOUND' ||
+        plan.bonus_direction_coverage === 'INBOUND_ONLY' ||
+        (!plan.departure_date && Boolean(plan.return_date)));
+    const singleDateShare = String(plan.flight_date || plan.departure_date || plan.return_date || '');
+    const routeShareStr = isOneWayShare
+      ? (isInOnlyShare
+          ? `${plan.return_origin_iata || plan.destination_iata} → ${plan.origin_iata}`
+          : `${plan.origin_iata} → ${plan.destination_iata}`)
+      : `${plan.origin_iata} ⇄ ${plan.destination_iata}`;
+    const datesPillHtml = isOneWayShare
+      ? `<span dir="ltr">${escapeHtml(singleDateShare)}</span> · ${escapeHtml(isInOnlyShare ? (isHe ? 'כיוון אחד · חזור' : 'One-way · Return') : (isHe ? 'כיוון אחד · הלוך' : 'One-way · Outbound'))}`
+      : `<span dir="ltr">${escapeHtml(plan.departure_date)} → ${escapeHtml(plan.return_date)}</span> · ${escapeHtml(formatNightsLabel(plan.trip_nights, isHe))}`;
+
     const summaryChips = [];
     if (plan.bonus_summary) summaryChips.push(`🎫 ${plan.bonus_summary}`);
-    if (plan.workdays_summary) summaryChips.push(`💼 ${plan.workdays_summary}`);
-    if (plan.school_fit_summary) summaryChips.push(`🏫 ${plan.school_fit_summary}`);
-    if (plan.merged_holidays_text) summaryChips.push(`🌉 ${plan.merged_holidays_text}`);
+    if (isOneWayShare) {
+      if (plan.flight_date_context) summaryChips.push(`🗓️ ${plan.flight_date_context}`);
+      summaryChips.push(`🔀 ${isHe ? 'אורך חופשה גמיש' : 'Flexible trip length'}`);
+    }
+    if (!isOneWayShare && plan.workdays_summary) summaryChips.push(`💼 ${plan.workdays_summary}`);
+    if (!isOneWayShare && plan.school_fit_summary) summaryChips.push(`🏫 ${plan.school_fit_summary}`);
+    if (!isOneWayShare && plan.merged_holidays_text) summaryChips.push(`🌉 ${plan.merged_holidays_text}`);
     if (plan.climate_summary) summaryChips.push(`☀️ ${plan.climate_summary}`);
 
     const summaryHtml = `
       <div class="share-plan-summary-card">
         <div class="share-plan-summary-head">
-          <span class="share-plan-dest-title">${escapeHtml(plan.destination_name)} · <span dir="ltr">${escapeHtml(plan.origin_iata)} ⇄ ${escapeHtml(plan.destination_iata)}</span></span>
-          <span class="share-plan-dates-pill"><span dir="ltr">${escapeHtml(plan.departure_date)} → ${escapeHtml(plan.return_date)}</span> · ${escapeHtml(formatNightsLabel(plan.trip_nights, isHe))}</span>
+          <span class="share-plan-dest-title">${escapeHtml(plan.destination_name)} · <span dir="ltr">${escapeHtml(routeShareStr)}</span></span>
+          <span class="share-plan-dates-pill">${datesPillHtml}</span>
         </div>
         <div class="share-plan-summary-meta">
           ${summaryChips.map((chip) => `<span class="share-plan-meta-chip">${escapeHtml(chip)}</span>`).join('')}
@@ -7753,6 +7992,63 @@
     };
   }
 
+  const WEEKDAYS_HE_MON0 = ['יום ב׳', 'יום ג׳', 'יום ד׳', 'יום ה׳', 'יום ו׳', 'שבת', 'יום א׳'];
+  const WEEKDAYS_EN_MON0 = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  function resolveOneWayState(proposal, itineraryObj, dirInfoOpt) {
+    const p = proposal || {};
+    const it = itineraryObj || p.itinerary || {};
+    const dirInfo = dirInfoOpt || resolveBonusDirectionInfo(it);
+    const isOutboundOnly = dirInfo.coverage === 'OUTBOUND_ONLY';
+    const isInboundOnly = dirInfo.coverage === 'INBOUND_ONLY';
+    const isOneWay = isOutboundOnly || isInboundOnly;
+    const oneWayDir = isOutboundOnly ? 'OUTBOUND' : (isInboundOnly ? 'INBOUND' : null);
+    const missingAlertDirection = isOutboundOnly
+      ? 'INBOUND_ONLY'
+      : (isInboundOnly ? 'OUTBOUND_ONLY' : null);
+    const flightDateIso = isOutboundOnly
+      ? String(p.flight_date || it.flight_date || it.departure_date || '').trim()
+      : isInboundOnly
+        ? String(p.flight_date || it.flight_date || it.return_date || '').trim()
+        : '';
+    return {
+      isOneWay,
+      isOutboundOnly,
+      isInboundOnly,
+      oneWayDir,
+      missingAlertDirection,
+      flightDateIso
+    };
+  }
+
+  function resolveOneWaySingleDayHoliday(flightDateIso, proposal, isHe) {
+    const p = proposal || {};
+    const direct = isHe ? p.flight_date_holiday_he : p.flight_date_holiday_en;
+    if (direct && String(direct).trim()) {
+      return String(direct).trim();
+    }
+    const iso = String(flightDateIso || '').trim();
+    if (!parseIsoParts(iso)) return '';
+    const hits = detectMergedWorkplaceHolidaysClient(iso, iso);
+    if (Array.isArray(hits) && hits.length > 0) {
+      const h = hits[0];
+      return String(isHe ? (h.short_name_he || h.name_he || '') : (h.short_name_en || h.name_en || '')).trim();
+    }
+    return '';
+  }
+
+  function formatOneWayFlightDateContext(flightDateIso, proposal, isHe) {
+    const iso = String(flightDateIso || '').trim();
+    const parts = parseIsoParts(iso);
+    if (!parts) return iso;
+    const wdIdx = utcWeekdayMon0(iso);
+    const baseText = isHe
+      ? `${WEEKDAYS_HE_MON0[wdIdx] || ''} · ${parts.d} ${FULL_MONTHS_HE_WITH_BET[(parts.m - 1) % 12] || ''}`
+      : `${WEEKDAYS_EN_MON0[wdIdx] || ''} · ${SHORT_MONTHS_EN[(parts.m - 1) % 12] || ''} ${parts.d}`;
+    const holName = resolveOneWaySingleDayHoliday(iso, proposal, isHe);
+    return holName ? `${baseText} (${holName})` : baseText;
+  }
+
   function getRenderableBonusProposals(proposalsList) {
     if (!Array.isArray(proposalsList)) return [];
     return proposalsList.filter((p) => {
@@ -7789,10 +8085,14 @@
 
   function formatDrawerFlightValueHtml(leg, hasBonus, isHe) {
     const fn = leg && leg.flight_number ? String(leg.flight_number).trim() : '';
-    if (!hasBonus || !fn || fn === 'LY_CASH') {
-      const fallbackText = !hasBonus
-        ? (isHe ? 'טיסה רגילה של אל על (ללא בונוס)' : 'Regular EL AL flight (no bonus)')
-        : (isHe ? 'טיסת אל על ישירה' : 'Direct EL AL flight');
+    if (!hasBonus) {
+      const missingText = isHe
+        ? 'אין טיסת בונוס בכיוון זה — להשלמה עצמאית'
+        : 'No bonus flight on this leg — book separately';
+      return `<span class="bf-details-val bf-details-val-muted">${escapeHtml(missingText)}</span>`;
+    }
+    if (!fn || fn === 'LY_CASH') {
+      const fallbackText = isHe ? 'טיסת אל על ישירה' : 'Direct EL AL flight';
       return `<span class="bf-details-val">${escapeHtml(fallbackText)}</span>`;
     }
     const depT = leg.departure_time_local ? String(leg.departure_time_local).slice(0, 5) : '';
@@ -7820,6 +8120,9 @@
       isHe
     } = params;
 
+    const isOneWay = Boolean(
+      dirInfo && (dirInfo.coverage === 'OUTBOUND_ONLY' || dirInfo.coverage === 'INBOUND_ONLY')
+    );
     const outFlightHtml = formatDrawerFlightValueHtml(outLeg, Boolean(dirInfo.outbound && dirInfo.outbound.hasBonus), isHe);
     const inFlightHtml = formatDrawerFlightValueHtml(inLeg, Boolean(dirInfo.inbound && dirInfo.inbound.hasBonus), isHe);
 
@@ -7844,7 +8147,7 @@
     }
 
     let schoolRowHtml = '';
-    if (hasChildrenInSearch) {
+    if (hasChildrenInSearch && !isOneWay) {
       const schoolSummaryText =
         schoolMissed === 0
           ? (isHe ? '0 ימי חיסור' : '0 missed days')
@@ -7901,6 +8204,9 @@
     const effText = isZeroWorkday
       ? (isHe ? '0 ימי חופש' : '0d off')
       : `×${effRatioDisplay}`;
+    const effSpanHtml = isOneWay
+      ? ''
+      : `<span class="bf-details-eff">(${escapeHtml(isHe ? 'יעילות' : 'efficiency')} <span dir="ltr">${escapeHtml(effText)}</span>)</span>`;
 
     return `
       <div class="bf-details-section">
@@ -7943,7 +8249,7 @@
               <span class="bf-details-label">⭐ ${isHe ? 'דירוג משוקלל' : 'Weighted rating'}</span>
               <span class="bf-details-val">
                 <strong class="bf-details-score-val" dir="ltr">${escapeHtml(rating.score10Str)}/10</strong>
-                <span class="bf-details-eff">(${escapeHtml(isHe ? 'יעילות' : 'efficiency')} <span dir="ltr">${escapeHtml(effText)}</span>)</span>
+                ${effSpanHtml}
               </span>
             </div>
             <div class="bf-details-score-track" aria-hidden="true">
@@ -8210,32 +8516,46 @@
 
   function renderCtosTooltipHtml(tooltipId, p, hasValNum, fbvsValNum, climatePres, isWorkplaceCard, isHe) {
     const bd = p && p.ctos_breakdown && typeof p.ctos_breakdown === 'object' ? p.ctos_breakdown : null;
+    const modeRaw = bd
+      ? String(bd.mode || '').toUpperCase()
+      : (climatePres && climatePres.mode === 'MISSING_DATA' ? 'NO_CLIMATE_DATA' : 'ANY_WITH_CLIMATE');
+    const owCtosState = resolveOneWayState(p, p && p.itinerary, null);
+    const isOneWayCtos = Boolean(
+      (p && p.is_one_way) ||
+        owCtosState.isOneWay ||
+        modeRaw.startsWith('ONE_WAY_') ||
+        (bd && bd.calendar_weight !== null && bd.calendar_weight !== undefined && Number(bd.calendar_weight) === 0)
+    );
     const isMissingClimate =
       (climatePres && climatePres.mode === 'MISSING_DATA') ||
-      (bd && String(bd.mode || '').toUpperCase() === 'NO_CLIMATE_DATA');
+      modeRaw === 'NO_CLIMATE_DATA' ||
+      modeRaw === 'ONE_WAY_NO_CLIMATE_DATA';
     const isStyleMismatch = Boolean(climatePres && climatePres.mode === 'STYLE_MISMATCH');
 
-    const modeRaw = bd ? String(bd.mode || '').toUpperCase() : (isMissingClimate ? 'NO_CLIMATE_DATA' : 'ANY_WITH_CLIMATE');
-    const calWeight = bd && Number.isFinite(Number(bd.calendar_weight))
+    const calWeight = bd && bd.calendar_weight !== null && bd.calendar_weight !== undefined && Number.isFinite(Number(bd.calendar_weight))
       ? Number(bd.calendar_weight)
-      : (isMissingClimate ? 0.55 : 0.45);
-    const fltWeight = bd && Number.isFinite(Number(bd.flight_weight))
+      : (isOneWayCtos ? 0 : (isMissingClimate ? 0.55 : 0.45));
+    const fltWeight = bd && bd.flight_weight !== null && bd.flight_weight !== undefined && Number.isFinite(Number(bd.flight_weight))
       ? Number(bd.flight_weight)
-      : (isMissingClimate ? 0.45 : 0.40);
-    const weatherWeight = bd && Number.isFinite(Number(bd.weather_weight))
+      : (isOneWayCtos ? (isMissingClimate ? 1.0 : 0.75) : (isMissingClimate ? 0.45 : 0.40));
+    const weatherWeight = bd && bd.weather_weight !== null && bd.weather_weight !== undefined && Number.isFinite(Number(bd.weather_weight))
       ? Number(bd.weather_weight)
-      : (isMissingClimate ? 0 : 0.15);
+      : (isOneWayCtos ? (isMissingClimate ? 0 : 0.25) : (isMissingClimate ? 0 : 0.15));
 
     const calWeightPct = Math.round(calWeight * 100);
     const fltWeightPct = Math.round(fltWeight * 100);
     const weatherWeightPct = Math.round(weatherWeight * 100);
 
-    const calScore = bd && Number.isFinite(Number(bd.calendar_score)) ? Number(bd.calendar_score) : Number(hasValNum || 0);
-    const fltScore = bd && Number.isFinite(Number(bd.flight_score)) ? Number(bd.flight_score) : Number(fbvsValNum || 0);
-    const calContrib = bd && Number.isFinite(Number(bd.calendar_contribution))
+    const calScore = bd && bd.calendar_score !== null && bd.calendar_score !== undefined && Number.isFinite(Number(bd.calendar_score))
+      ? Number(bd.calendar_score)
+      : Number(hasValNum || 0);
+    const fltScore = bd && bd.flight_score !== null && bd.flight_score !== undefined && Number.isFinite(Number(bd.flight_score))
+      ? Number(bd.flight_score)
+      : Number(fbvsValNum || 0);
+    const calContrib = bd && bd.calendar_contribution !== null && bd.calendar_contribution !== undefined && Number.isFinite(Number(bd.calendar_contribution))
       ? Number(bd.calendar_contribution)
       : Math.round(calScore * calWeight * 10) / 10;
-    const fltContrib = bd && Number.isFinite(Number(bd.flight_contribution))
+    const fltContrib = bd && bd.flight_contribution !== null && bd.flight_contribution !== undefined && Number.isFinite(Number(bd.flight_contribution))
       ? Number(bd.flight_contribution)
       : Math.round(fltScore * fltWeight * 10) / 10;
 
@@ -8245,13 +8565,14 @@
     const hasClimateInFormula =
       !isMissingClimate &&
       modeRaw !== 'NO_CLIMATE_DATA' &&
+      modeRaw !== 'ONE_WAY_NO_CLIMATE_DATA' &&
       weatherWeightPct > 0 &&
       rawWeatherScore !== null &&
       Number.isFinite(rawWeatherScore);
-    const weatherContrib = bd && Number.isFinite(Number(bd.weather_contribution))
+    const weatherContrib = bd && bd.weather_contribution !== null && bd.weather_contribution !== undefined && Number.isFinite(Number(bd.weather_contribution))
       ? Number(bd.weather_contribution)
       : (hasClimateInFormula ? Math.round(rawWeatherScore * weatherWeight * 10) / 10 : 0);
-    const weatherPenalty = bd && Number.isFinite(Number(bd.weather_penalty))
+    const weatherPenalty = bd && bd.weather_penalty !== null && bd.weather_penalty !== undefined && Number.isFinite(Number(bd.weather_penalty))
       ? Number(bd.weather_penalty)
       : 0;
 
@@ -8261,19 +8582,38 @@
     const fltLabel = isHe ? 'זמינות מושבי בונוס' : 'Bonus Seats';
     const weatherLabel = isHe ? 'התאמת אקלים' : 'Climate Fit';
 
-    const fallbackFormulaHe = hasClimateInFormula
-      ? `${calWeightPct}% ימי חופש + ${fltWeightPct}% מושבי בונוס + ${weatherWeightPct}% אקלים`
-      : `${calWeightPct}% ימי חופש + ${fltWeightPct}% מושבי בונוס`;
-    const fallbackFormulaEn = hasClimateInFormula
-      ? `${calWeightPct}% Calendar + ${fltWeightPct}% Bonus Seats + ${weatherWeightPct}% Climate`
-      : `${calWeightPct}% Calendar + ${fltWeightPct}% Bonus Seats`;
+    const fallbackFormulaHe = isOneWayCtos
+      ? (hasClimateInFormula
+          ? `${fltWeightPct}% מושבי בונוס + ${weatherWeightPct}% אקלים`
+          : '100% מושבי בונוס')
+      : (hasClimateInFormula
+          ? `${calWeightPct}% ימי חופש + ${fltWeightPct}% מושבי בונוס + ${weatherWeightPct}% אקלים`
+          : `${calWeightPct}% ימי חופש + ${fltWeightPct}% מושבי בונוס`);
+    const fallbackFormulaEn = isOneWayCtos
+      ? (hasClimateInFormula
+          ? `${fltWeightPct}% Bonus Seats + ${weatherWeightPct}% Climate`
+          : '100% Bonus Seats')
+      : (hasClimateInFormula
+          ? `${calWeightPct}% Calendar + ${fltWeightPct}% Bonus Seats + ${weatherWeightPct}% Climate`
+          : `${calWeightPct}% Calendar + ${fltWeightPct}% Bonus Seats`);
     const formulaText = isHe
       ? ((bd && bd.formula_he) || fallbackFormulaHe)
       : ((bd && bd.formula_en) || fallbackFormulaEn);
 
-    const titleText = isHe
-      ? (isWorkplaceCard ? '⭐ פירוט ציון מיקסום חופשה' : '⭐ פירוט ציון החופשה')
-      : (isWorkplaceCard ? '⭐ Trip Maximization Breakdown' : '⭐ Trip Score Breakdown');
+    const titleText = isOneWayCtos
+      ? (isHe ? '⭐ פירוט ציון טיסת הבונוס' : '⭐ One-Way Bonus Score Breakdown')
+      : isHe
+        ? (isWorkplaceCard ? '⭐ פירוט ציון מיקסום חופשה' : '⭐ פירוט ציון החופשה')
+        : (isWorkplaceCard ? '⭐ Trip Maximization Breakdown' : '⭐ Trip Score Breakdown');
+
+    const calendarRowHtml =
+      !isOneWayCtos && calWeightPct > 0
+        ? `
+          <div class="ctos-breakdown-row">
+            <span class="ctos-row-label">${escapeHtml(calLabel)} (${calWeightPct}%)</span>
+            <span class="ctos-row-val num" dir="ltr">${calScore.toFixed(1)} (+${calContrib.toFixed(1)})</span>
+          </div>`
+        : '';
 
     let weatherRowHtml = '';
     if (hasClimateInFormula) {
@@ -8300,9 +8640,13 @@
 
     const noClimateNoteHtml = !hasClimateInFormula
       ? `<p class="kpi-tooltip-line ctos-no-climate-note">${escapeHtml(
-          isHe
-            ? 'אין נתוני אקלים זמינים ליעד זה — הציון מבוסס על 55% חופש ו-45% מושבי בונוס.'
-            : 'No climate data available for this destination — scored on 55% calendar + 45% bonus seats.'
+          isOneWayCtos
+            ? (isHe
+                ? 'אין נתוני אקלים זמינים ליעד זה — הציון מבוסס על 100% מושבי בונוס בכיוון הקיים.'
+                : 'No climate data available for this destination — scored on 100% bonus seat availability for this leg.')
+            : (isHe
+                ? 'אין נתוני אקלים זמינים ליעד זה — הציון מבוסס על 55% חופש ו-45% מושבי בונוס.'
+                : 'No climate data available for this destination — scored on 55% calendar + 45% bonus seats.')
         )}</p>`
       : '';
 
@@ -8311,10 +8655,7 @@
         <strong class="kpi-tooltip-title">${escapeHtml(titleText)}</strong>
         <p class="kpi-tooltip-line ctos-formula-line">${escapeHtml(formulaText)}</p>
         <div class="ctos-breakdown-list">
-          <div class="ctos-breakdown-row">
-            <span class="ctos-row-label">${escapeHtml(calLabel)} (${calWeightPct}%)</span>
-            <span class="ctos-row-val num" dir="ltr">${calScore.toFixed(1)} (+${calContrib.toFixed(1)})</span>
-          </div>
+          ${calendarRowHtml}
           <div class="ctos-breakdown-row">
             <span class="ctos-row-label">${escapeHtml(fltLabel)} (${fltWeightPct}%)</span>
             <span class="ctos-row-val num" dir="ltr">${fltScore.toFixed(1)} (+${fltContrib.toFixed(1)})</span>
@@ -8542,6 +8883,9 @@
 
   function renderRouteFlightLineHtml(leg, hasBonus, isHe) {
     const fn = leg && leg.flight_number ? String(leg.flight_number).trim() : '';
+    if (!hasBonus && (!leg || !fn || fn === 'LY_CASH')) {
+      return '';
+    }
     if (!hasBonus || !fn || fn === 'LY_CASH') {
       const plainText = !hasBonus
         ? (isHe ? 'טיסה רגילה' : 'Regular flight')
@@ -8570,6 +8914,49 @@
     return `<span class="route-seat-chip" data-direction="${directionKey}" data-seats="${seatsNum}" data-two-plus="${twoPlus ? 'true' : 'false'}" title="${escapeHtml(titleTxt)}"><span class="route-seat-count" dir="ltr">${escapeHtml(countTxt)}</span> <span class="route-seat-unit">${isHe ? 'בונוס' : 'bonus'}</span></span>`;
   }
 
+  function renderMissingLegHtml(cityLabel, missingKind, missingAlertDir, idx, keyAttr, isHe) {
+    const isOutboundMissing = missingKind === 'outbound';
+    const statusWide = isOutboundMissing
+      ? (isHe ? 'אין בונוס בהלוך' : 'No outbound bonus')
+      : (isHe ? 'אין בונוס בחזור' : 'No return bonus');
+    const statusNarrow = isHe ? '— אין בונוס' : '— No bonus';
+    const subWide = isHe ? 'להזמנה נפרדת בתאריך לבחירתך' : 'Book separately on your dates';
+    const subNarrow = isHe ? 'להשלמה עצמאית' : 'Book separately';
+    const alertWide = isHe ? 'התראה לכיוון זה' : 'Alert for this leg';
+    const alertNarrow = isHe ? 'התראה' : 'Alert';
+    const alertAria = isOutboundMissing
+      ? (isHe ? 'הגדרת התראה כשייפתחו מושבי בונוס בכיוון ההלוך' : 'Set alert when outbound bonus seats open')
+      : (isHe ? 'הגדרת התראה כשייפתחו מושבי בונוס בכיוון החזור' : 'Set alert when return bonus seats open');
+
+    return `
+      <div class="route-empty-leg" data-empty-leg="${escapeHtml(missingKind)}">
+        <span class="route-empty-city">${escapeHtml(cityLabel)}</span>
+        <span class="route-empty-status">
+          <span class="ow-copy-wide">${escapeHtml(statusWide)}</span>
+          <span class="ow-copy-narrow">${escapeHtml(statusNarrow)}</span>
+        </span>
+        <span class="route-empty-sub">
+          <span class="ow-copy-wide">${escapeHtml(subWide)}</span>
+          <span class="ow-copy-narrow">${escapeHtml(subNarrow)}</span>
+        </span>
+        <button
+          type="button"
+          class="route-alert-trigger"
+          data-oneway-alert-trigger="true"
+          data-missing-direction="${escapeHtml(missingAlertDir)}"
+          data-proposal-idx="${idx}"${keyAttr}
+          aria-label="${escapeHtml(alertAria)}"
+          aria-haspopup="dialog"
+          aria-controls="m6-oneway-alert-modal"
+        >
+          <span class="route-alert-bell" aria-hidden="true">🔔</span>
+          <span class="ow-copy-wide">${escapeHtml(alertWide)}</span>
+          <span class="ow-copy-narrow">${escapeHtml(alertNarrow)}</span>
+        </button>
+      </div>
+    `;
+  }
+
   function renderProposalCardHtml(p, opts) {
     if (!p || typeof p !== 'object') return '';
     const options = opts || {};
@@ -8584,6 +8971,7 @@
     const extraClass = options.extraClass ? ` ${String(options.extraClass).trim()}` : '';
     const it = p.itinerary || {};
     const dirInfo = resolveBonusDirectionInfo(it);
+    const ow = resolveOneWayState(p, it, dirInfo);
     const wm = p.weather_metrics || null;
     const activeStyles =
       options.idPrefix === 'fav'
@@ -8594,13 +8982,27 @@
     const climatePres = resolveClimateBadgePresentation(p, wm, activeStyles, isHe);
     const wssVal = climatePres.score !== null ? Number(climatePres.score) : 0;
 
-    const destIcon = DESTINATION_ICONS[it.destination_iata] || '✈️';
-    const rawCityTitle = isHe
-      ? (it.destination_city_he || '')
-      : (it.destination_city_en || it.destination_city || '');
-    const cleanedCityTitle = stripIataFromCityLabel(rawCityTitle, it.destination_iata);
+    const cardDestCodeUpper = String(it.destination_iata || '').trim().toUpperCase();
+    const cardRetOrigCodeUpper = String(it.return_origin_iata || cardDestCodeUpper).trim().toUpperCase();
+    const isDegradedOpenJawInbound = Boolean(
+      ow.isInboundOnly &&
+        cardRetOrigCodeUpper &&
+        cardDestCodeUpper &&
+        cardRetOrigCodeUpper !== cardDestCodeUpper
+    );
+    const effectiveOwDestCode = isDegradedOpenJawInbound ? cardRetOrigCodeUpper : cardDestCodeUpper;
+    const destIcon =
+      DESTINATION_ICONS[effectiveOwDestCode] ||
+      DESTINATION_ICONS[CARD_AIRPORT_TO_METRO[effectiveOwDestCode]] ||
+      '✈️';
+    const rawCityTitle = isDegradedOpenJawInbound
+      ? ''
+      : (isHe
+          ? (it.destination_city_he || '')
+          : (it.destination_city_en || it.destination_city || ''));
+    const cleanedCityTitle = stripIataFromCityLabel(rawCityTitle, effectiveOwDestCode);
     const cityTitle =
-      cleanedCityTitle || resolveLocalizedCityShortName(it.destination_iata, '', '', isHe);
+      cleanedCityTitle || resolveLocalizedCityShortName(effectiveOwDestCode, '', '', isHe);
 
     const cardProfile = state.lastSearchProfile || state.profile;
     const hasChildrenInSearch =
@@ -8679,113 +9081,132 @@
     const paxInfo = buildHouseholdPassengerSummary(cardProfile, it, isHe);
     const seatedCount = paxInfo.seatedCount;
 
-    const wpFallback =
-      p &&
-      p.workplace_vacation_days_cost !== undefined &&
-      p.workplace_vacation_days_cost !== null
-        ? {
-            workplace_vacation_days_cost: Number(p.workplace_vacation_days_cost),
-            regular_workdays_count: Number(p.regular_workdays_count ?? 0),
-            chol_hamoed_workdays_count: Number(p.chol_hamoed_workdays_count ?? 0),
-            official_holiday_workdays_saved_count: Number(
-              p.official_holiday_workdays_saved_count ?? 0
-            ),
-            weekend_days_count: Number(p.weekend_days_count ?? 0),
-            holiday_or_weekend_days_count: Number(
-              p.holiday_or_weekend_days_count ??
-                Number(p.official_holiday_workdays_saved_count ?? 0) +
-                  Number(p.weekend_days_count ?? 0)
-            )
-          }
-        : computeTripWorkdaysClient(it.departure_date, it.return_date);
-    const wCost = Number(wpFallback.workplace_vacation_days_cost || 0);
-    const workdaysStr = Number.isInteger(wCost) ? String(wCost) : wCost.toFixed(1);
-
-    const tripDays =
-      p && p.trip_calendar_days !== undefined && p.trip_calendar_days !== null
-        ? Math.max(1, Number(p.trip_calendar_days))
-        : Math.max(1, diffDaysIso(it.departure_date, it.return_date) + 1);
-    const workdaysSaved =
-      p && p.workdays_saved_count !== undefined && p.workdays_saved_count !== null
-        ? Math.max(0, Math.round(Number(p.workdays_saved_count) * 10) / 10)
-        : Math.max(0, Math.round((tripDays - wCost) * 10) / 10);
-    const isZeroWorkday =
-      p && p.is_zero_workday_trip !== undefined && p.is_zero_workday_trip !== null
-        ? Boolean(p.is_zero_workday_trip)
-        : wCost === 0;
-    const effRatioRaw =
-      p && p.workday_efficiency_ratio !== undefined && p.workday_efficiency_ratio !== null
-        ? Number(p.workday_efficiency_ratio)
-        : Math.round((tripDays / Math.max(0.5, wCost)) * 100) / 100;
-    const effRatioDisplay = effRatioRaw.toFixed(1);
-    const effRatioAttr = effRatioRaw.toFixed(2);
-    const savedStr = Number.isInteger(workdaysSaved)
-      ? String(workdaysSaved)
-      : workdaysSaved.toFixed(1);
-
-    const leverageInfo = {
-      isWorkplaceCard,
-      tripDays,
-      workdaysSaved,
-      effRatioDisplay,
-      isZeroWorkday,
-      savedStr
-    };
-
     const tierCode = p.recommendation_tier || (idx === 0 ? 'RECOMMENDED' : idx < 4 ? 'TOP_CHOICE' : 'ALTERNATIVE');
     const fbvsVal = p.flight_bonus_value_score ?? p.family_bonus_value_score ?? 0;
     const hasVal = Number(p.holiday_alignment_score ?? 0).toFixed(1);
-    const schoolMissed = Number(p.total_school_days_missed_across_children || 0);
-    const missedParenText = isHe
-      ? (schoolMissed === 1 ? 'חיסור 1' : `${schoolMissed} חיסורים`)
-      : `${schoolMissed} missed`;
-    const missedParenCls =
-      schoolMissed === 0 ? 'kpi-missed-paren kpi-missed-zero' : 'kpi-missed-paren';
+    const schoolMissed = ow.isOneWay ? 0 : Number(p.total_school_days_missed_across_children || 0);
 
-    const kpiInfo = buildKpiExplanations(
-      p,
-      it,
-      dirInfo,
-      seatedCount,
-      hasVal,
-      schoolMissed,
-      fbvsVal,
-      wpFallback,
-      isHe,
-      leverageInfo
-    );
-    const tipIdWork = `kpi-tip-work-${tipKey}`;
-    const workdaysTooltipHtml = renderKpiTooltipHtml(
-      tipIdWork,
-      kpiInfo.workdaysCost.title,
-      kpiInfo.workdaysCost.calc,
-      kpiInfo.workdaysCost.meaning,
-      isHe
-    );
-    const workUnitTxt = isHe
-      ? (wCost === 1 ? 'יום חופש' : 'ימי חופש')
-      : (wCost === 1 ? 'day' : 'days');
-    const effPillCls = isZeroWorkday
-      ? 'kpi-efficiency-pill kpi-efficiency-pill-zero'
-      : 'kpi-efficiency-pill';
-    const effPillText = isZeroWorkday
-      ? (isHe ? '✨ 0 ימי חופש' : '✨ 0 Workdays')
-      : `×${effRatioDisplay}`;
-    const effPillHtml = isWorkplaceCard
-      ? `<span class="${effPillCls}" data-kpi-efficiency="true" data-workday-ratio="${escapeHtml(effRatioAttr)}"${isZeroWorkday ? '' : ' dir="ltr"'}>${escapeHtml(effPillText)}</span>`
-      : '';
-    const savedParenCls =
-      workdaysSaved > 0 ? 'kpi-saved-paren kpi-saved-positive' : 'kpi-saved-paren';
-    const savedParenText =
-      workdaysSaved > 0
-        ? (isHe
-            ? (workdaysSaved === 1 ? 'נחסך יום 1' : `נחסכו ${savedStr} ימים`)
-            : `${savedStr} saved`)
-        : (isHe ? '0 נחסכו' : '0 saved');
-    const savedParenHtml = isWorkplaceCard
-      ? ` <span class="${savedParenCls}" data-workdays-saved="${escapeHtml(savedStr)}">(${escapeHtml(savedParenText)})</span>`
-      : '';
-    const workdaysCellHtml = `
+    let isZeroWorkday = false;
+    let effRatioDisplay = '';
+    let pairedVacationAttr = '';
+    let factCellsHtml = '';
+    let oneWayFactCellsHtml = '';
+
+    if (ow.isOneWay) {
+      const flightDateContextText = formatOneWayFlightDateContext(ow.flightDateIso, p, isHe);
+      oneWayFactCellsHtml = `
+                  <div class="oneway-fact-cell" data-oneway-fact="flight-date">
+                    <span class="oneway-fact-label">🗓️ ${isHe ? 'מועד הטיסה' : 'Flight Date'}</span>
+                    <strong class="oneway-fact-val">${escapeHtml(flightDateContextText)}</strong>
+                  </div>
+                  <div class="oneway-fact-cell" data-oneway-fact="trip-length">
+                    <span class="oneway-fact-label">🔀 ${isHe ? 'אורך החופשה' : 'Trip Length'}</span>
+                    <strong class="oneway-fact-val is-muted">
+                      <span class="ow-copy-wide">${escapeHtml(isHe ? 'גמיש — לבחירתך בכיוון השני' : 'Flexible — your choice')}</span>
+                      <span class="ow-copy-narrow">${escapeHtml(isHe ? 'גמיש — לבחירתך' : 'Flexible — your choice')}</span>
+                    </strong>
+                  </div>`;
+    } else {
+      const wpFallback =
+        p &&
+        p.workplace_vacation_days_cost !== undefined &&
+        p.workplace_vacation_days_cost !== null
+          ? {
+              workplace_vacation_days_cost: Number(p.workplace_vacation_days_cost),
+              regular_workdays_count: Number(p.regular_workdays_count ?? 0),
+              chol_hamoed_workdays_count: Number(p.chol_hamoed_workdays_count ?? 0),
+              official_holiday_workdays_saved_count: Number(
+                p.official_holiday_workdays_saved_count ?? 0
+              ),
+              weekend_days_count: Number(p.weekend_days_count ?? 0),
+              holiday_or_weekend_days_count: Number(
+                p.holiday_or_weekend_days_count ??
+                  Number(p.official_holiday_workdays_saved_count ?? 0) +
+                    Number(p.weekend_days_count ?? 0)
+              )
+            }
+          : computeTripWorkdaysClient(it.departure_date, it.return_date);
+      const wCost = Number(wpFallback.workplace_vacation_days_cost || 0);
+      const workdaysStr = Number.isInteger(wCost) ? String(wCost) : wCost.toFixed(1);
+
+      const tripDays =
+        p && p.trip_calendar_days !== undefined && p.trip_calendar_days !== null
+          ? Math.max(1, Number(p.trip_calendar_days))
+          : Math.max(1, diffDaysIso(it.departure_date, it.return_date) + 1);
+      const workdaysSaved =
+        p && p.workdays_saved_count !== undefined && p.workdays_saved_count !== null
+          ? Math.max(0, Math.round(Number(p.workdays_saved_count) * 10) / 10)
+          : Math.max(0, Math.round((tripDays - wCost) * 10) / 10);
+      isZeroWorkday =
+        p && p.is_zero_workday_trip !== undefined && p.is_zero_workday_trip !== null
+          ? Boolean(p.is_zero_workday_trip)
+          : wCost === 0;
+      const effRatioRaw =
+        p && p.workday_efficiency_ratio !== undefined && p.workday_efficiency_ratio !== null
+          ? Number(p.workday_efficiency_ratio)
+          : Math.round((tripDays / Math.max(0.5, wCost)) * 100) / 100;
+      effRatioDisplay = effRatioRaw.toFixed(1);
+      const effRatioAttr = effRatioRaw.toFixed(2);
+      const savedStr = Number.isInteger(workdaysSaved)
+        ? String(workdaysSaved)
+        : workdaysSaved.toFixed(1);
+
+      const leverageInfo = {
+        isWorkplaceCard,
+        tripDays,
+        workdaysSaved,
+        effRatioDisplay,
+        isZeroWorkday,
+        savedStr
+      };
+
+      const missedParenCls =
+        schoolMissed === 0 ? 'kpi-missed-paren kpi-missed-zero' : 'kpi-missed-paren';
+
+      const kpiInfo = buildKpiExplanations(
+        p,
+        it,
+        dirInfo,
+        seatedCount,
+        hasVal,
+        schoolMissed,
+        fbvsVal,
+        wpFallback,
+        isHe,
+        leverageInfo
+      );
+      const tipIdWork = `kpi-tip-work-${tipKey}`;
+      const workdaysTooltipHtml = renderKpiTooltipHtml(
+        tipIdWork,
+        kpiInfo.workdaysCost.title,
+        kpiInfo.workdaysCost.calc,
+        kpiInfo.workdaysCost.meaning,
+        isHe
+      );
+      const workUnitTxt = isHe
+        ? (wCost === 1 ? 'יום חופש' : 'ימי חופש')
+        : (wCost === 1 ? 'day' : 'days');
+      const effPillCls = isZeroWorkday
+        ? 'kpi-efficiency-pill kpi-efficiency-pill-zero'
+        : 'kpi-efficiency-pill';
+      const effPillText = isZeroWorkday
+        ? (isHe ? '✨ 0 ימי חופש' : '✨ 0 Workdays')
+        : `×${effRatioDisplay}`;
+      const effPillHtml = isWorkplaceCard
+        ? `<span class="${effPillCls}" data-kpi-efficiency="true" data-workday-ratio="${escapeHtml(effRatioAttr)}"${isZeroWorkday ? '' : ' dir="ltr"'}>${escapeHtml(effPillText)}</span>`
+        : '';
+      const savedParenCls =
+        workdaysSaved > 0 ? 'kpi-saved-paren kpi-saved-positive' : 'kpi-saved-paren';
+      const savedParenText =
+        workdaysSaved > 0
+          ? (isHe
+              ? (workdaysSaved === 1 ? 'נחסך יום 1' : `נחסכו ${savedStr} ימים`)
+              : `${savedStr} saved`)
+          : (isHe ? '0 נחסכו' : '0 saved');
+      const savedParenHtml = isWorkplaceCard
+        ? ` <span class="${savedParenCls}" data-workdays-saved="${escapeHtml(savedStr)}">(${escapeHtml(savedParenText)})</span>`
+        : '';
+      const workdaysCellHtml = `
                   <div class="score-pill kpi-cell" data-kpi="workdays-cost" data-workdays="${escapeHtml(workdaysStr)}" tabindex="0" aria-describedby="${tipIdWork}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">💼 ${isHe ? 'חופשת עבודה' : 'Workdays Off'}</span>
@@ -8794,29 +9215,29 @@
                     <strong class="kpi-cell-val"><span class="num" dir="ltr">${escapeHtml(workdaysStr)}</span> <span class="kpi-workdays-unit">${escapeHtml(workUnitTxt)}</span>${savedParenHtml}</strong>
                     ${workdaysTooltipHtml}
                   </div>`;
-    const pairedVacationAttr = hasChildrenInSearch ? ' data-paired-vacation="true"' : '';
-    let factCellsHtml = workdaysCellHtml;
-    if (hasChildrenInSearch) {
-      const tipIdFit = `kpi-tip-fit-${tipKey}`;
-      const schoolFitTooltipHtml = renderKpiTooltipHtml(
-        tipIdFit,
-        kpiInfo.schoolFit.title,
-        kpiInfo.schoolFit.calc,
-        kpiInfo.schoolFit.meaning,
-        isHe
-      );
-      const schoolFrontText = isHe
-        ? (schoolMissed === 0
-            ? '0 חיסורים מבי״ס'
-            : schoolMissed === 1
-              ? 'יום חיסור 1 מבי״ס'
-              : `${schoolMissed} ימי חיסור מבי״ס`)
-        : (schoolMissed === 0
-            ? '0 school days missed'
-            : schoolMissed === 1
-              ? '1 school day missed'
-              : `${schoolMissed} school days missed`);
-      factCellsHtml += `
+      pairedVacationAttr = hasChildrenInSearch ? ' data-paired-vacation="true"' : '';
+      factCellsHtml = workdaysCellHtml;
+      if (hasChildrenInSearch) {
+        const tipIdFit = `kpi-tip-fit-${tipKey}`;
+        const schoolFitTooltipHtml = renderKpiTooltipHtml(
+          tipIdFit,
+          kpiInfo.schoolFit.title,
+          kpiInfo.schoolFit.calc,
+          kpiInfo.schoolFit.meaning,
+          isHe
+        );
+        const schoolFrontText = isHe
+          ? (schoolMissed === 0
+              ? '0 חיסורים מבי״ס'
+              : schoolMissed === 1
+                ? 'יום חיסור 1 מבי״ס'
+                : `${schoolMissed} ימי חיסור מבי״ס`)
+          : (schoolMissed === 0
+              ? '0 school days missed'
+              : schoolMissed === 1
+                ? '1 school day missed'
+                : `${schoolMissed} school days missed`);
+        factCellsHtml += `
                   <div class="score-pill kpi-cell" data-kpi="school-fit" data-school-missed="${schoolMissed}" tabindex="0" aria-describedby="${tipIdFit}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי״ס' : 'School Break Fit'}</span>
@@ -8824,6 +9245,7 @@
                     <strong class="kpi-cell-val"><span class="${missedParenCls}">${escapeHtml(schoolFrontText)}</span></strong>
                     ${schoolFitTooltipHtml}
                   </div>`;
+      }
     }
 
     const strategyCode = String(it.fulfillment_strategy || 'FULL_BONUS_SAME_CABIN');
@@ -8837,17 +9259,21 @@
     const inSeatChipHtml = renderRouteSeatChipHtml('inbound', dirInfo.inbound, isHe);
 
     /* Layout: a mouse desktop gets the flight line under each date; a wide touch screen gets that line only
-       where the direction has no bonus ("Regular flight") and keeps flight numbers in the drawer; a narrow
+       where the direction has no bonus on round-trips and keeps flight numbers in the drawer; a narrow
        screen gets no line. Both wide layouts get the facts strip. */
     const deskCompact = isDeskCompactLayout();
     const factsStrip = deskCompact || isWideCardLayout();
     const layoutClass = `${deskCompact ? ' is-desk-compact' : ''}${factsStrip ? ' has-facts-strip' : ''}`;
-    const outRouteFlightHtml = deskCompact
-      ? renderRouteFlightLineHtml(outLeg, outHasBonus, isHe)
-      : (factsStrip && !outHasBonus ? renderRouteFlightLineHtml(outLeg, false, isHe) : '');
-    const inRouteFlightHtml = deskCompact
-      ? renderRouteFlightLineHtml(inLeg, inHasBonus, isHe)
-      : (factsStrip && !inHasBonus ? renderRouteFlightLineHtml(inLeg, false, isHe) : '');
+    const outRouteFlightHtml = ow.isInboundOnly
+      ? ''
+      : deskCompact
+        ? renderRouteFlightLineHtml(outLeg, outHasBonus, isHe)
+        : (!ow.isOneWay && factsStrip && !outHasBonus ? renderRouteFlightLineHtml(outLeg, false, isHe) : '');
+    const inRouteFlightHtml = ow.isOutboundOnly
+      ? ''
+      : deskCompact
+        ? renderRouteFlightLineHtml(inLeg, inHasBonus, isHe)
+        : (!ow.isOneWay && factsStrip && !inHasBonus ? renderRouteFlightLineHtml(inLeg, false, isHe) : '');
 
     /* Points for one bonus ticket, always for one direction. A result with bonus in one direction already
        carries that direction's price (basis ONE_WAY). A result with bonus in both directions carries the sum of
@@ -8906,7 +9332,8 @@
       : '';
 
     const isOpenJawCard = Boolean(
-      it.return_origin_iata &&
+      !ow.isOneWay &&
+        it.return_origin_iata &&
         it.destination_iata &&
         String(it.return_origin_iata).trim().toUpperCase() !==
           String(it.destination_iata).trim().toUpperCase()
@@ -8920,15 +9347,17 @@
         ? resolveElAlDirectionalBookingUrl(it, 'inbound', false)
         : null;
     const originCodeUpper = String(it.origin_iata || 'TLV').trim().toUpperCase();
-    const destCodeUpper = String(it.destination_iata || '').trim().toUpperCase();
-    const retOrigCodeUpper = String(it.return_origin_iata || destCodeUpper).trim().toUpperCase();
+    const destCodeUpper = cardDestCodeUpper;
+    const retOrigCodeUpper = cardRetOrigCodeUpper;
     const originCityShort = resolveLocalizedCityShortName(originCodeUpper, 'תל אביב', 'Tel Aviv', isHe);
-    const destCityShort = resolveLocalizedCityShortName(
-      destCodeUpper,
-      it.destination_city_he || cityTitle,
-      it.destination_city_en || it.destination_city || cityTitle,
-      isHe
-    );
+    const destCityShort = isDegradedOpenJawInbound
+      ? resolveLocalizedCityShortName(effectiveOwDestCode, cityTitle, cityTitle, isHe)
+      : resolveLocalizedCityShortName(
+          destCodeUpper,
+          it.destination_city_he || cityTitle,
+          it.destination_city_en || it.destination_city || cityTitle,
+          isHe
+        );
     const retOrigCityShort = isOpenJawCard
       ? resolveLocalizedCityShortName(retOrigCodeUpper, '', '', isHe)
       : destCityShort;
@@ -8966,7 +9395,7 @@
             `
         : effectiveBookable && elalBookUrl
           ? `
-              <a class="btn-elal-book" href="${escapeHtml(elalBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true" data-proposal-idx="${idx}"${keyAttr} title="${isHe ? 'פתיחת מדריך ההזמנה ובדיקת זמינות מושבי הבונוס' : 'Open the booking guide and check bonus seat availability'}">
+              <a class="btn-elal-book" href="${escapeHtml(elalBookUrl)}" target="_blank" rel="noopener noreferrer" data-elal-book-link="true"${ow.isOneWay ? ` data-elal-book-direction="${ow.isInboundOnly ? 'inbound' : 'outbound'}"` : ''} data-proposal-idx="${idx}"${keyAttr} title="${escapeHtml(ow.isOneWay ? (isHe ? 'פתיחת מדריך ההזמנה לטיסת הכיוון האחד ובדיקת זמינות מושבי הבונוס' : 'Open the one-way booking guide and check bonus seat availability') : (isHe ? 'פתיחת מדריך ההזמנה ובדיקת זמינות מושבי הבונוס' : 'Open the booking guide and check bonus seat availability'))}">
                 <span>✈️ ${isHe ? 'המשך להזמנה' : 'Continue to Booking'}</span>
                 <span dir="ltr" aria-hidden="true">↗</span>
               </a>
@@ -9043,23 +9472,22 @@
       effRatioDisplay,
       isHe
     });
-    const accentCls =
-      dirInfo.coverage === 'OUTBOUND_ONLY' || dirInfo.coverage === 'INBOUND_ONLY'
-        ? ' bp-accent-amber'
-        : dirInfo.coverage === 'BOTH_DIRECTIONS' || tierCode === 'RECOMMENDED'
-          ? ' bp-accent-pine'
-          : rating.tierKey === 'basic'
-            ? ' bp-accent-slate'
-            : ' bp-accent-azure';
+    const accentCls = ow.isOneWay
+      ? ' is-oneway'
+      : dirInfo.coverage === 'BOTH_DIRECTIONS' || tierCode === 'RECOMMENDED'
+        ? ' bp-accent-pine'
+        : rating.tierKey === 'basic'
+          ? ' bp-accent-slate'
+          : ' bp-accent-azure';
 
     const mergedHolidaysRaw =
-      isWorkplaceCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
+      !ow.isOneWay && isWorkplaceCard && Array.isArray(p.merged_holidays) && p.merged_holidays.length > 0
         ? p.merged_holidays
-        : (isWorkplaceCard && it.departure_date && it.return_date
+        : (!ow.isOneWay && isWorkplaceCard && it.departure_date && it.return_date
             ? detectMergedWorkplaceHolidaysClient(it.departure_date, it.return_date)
             : []);
     const mergedStripHtml =
-      isWorkplaceCard && mergedHolidaysRaw.length > 0
+      !ow.isOneWay && isWorkplaceCard && mergedHolidaysRaw.length > 0
         ? (() => {
             const isMergedCombo = mergedHolidaysRaw.length >= 2;
             const spansYkAbroad = mergedHolidaysRaw.some((m) => Boolean(m.is_stay_abroad_holiday));
@@ -9090,25 +9518,106 @@
     const topBannerHtml = options.topBannerHtml ? String(options.topBannerHtml) : '';
     const footerExtraHtml = options.footerExtraHtml ? String(options.footerExtraHtml) : '';
 
-    /* Wide: one strip at the bottom of the pass body, behind a tear line, with the workdays fact, the
-       school-break fact (searches with children) and the points figure. Narrow: the facts stay on the stub and
-       the points figure sits under the route. */
+    /* Wide: one strip at the bottom of the pass body, behind a tear line, with honest facts + points figure.
+       Narrow: round-trip facts stay on the stub; one-way facts sit honestly under the route bar with no stub KPI grid. */
     const factsStripHtml = factsStrip
-      ? `
-                <div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}${minPointsRowHtml}
+      ? (ow.isOneWay
+          ? `
+                <div class="pass-facts-strip is-oneway-strip" data-oneway-facts="true">${oneWayFactCellsHtml}${minPointsRowHtml}
                 </div>`
+          : `
+                <div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}${minPointsRowHtml}
+                </div>`)
       : '';
-    const narrowPointsHtml =
-      !factsStrip && minPointsRowHtml
-        ? `
+    const narrowPointsHtml = !factsStrip
+      ? (ow.isOneWay
+          ? `
+                <div class="oneway-narrow-facts" data-oneway-facts="true">
+                  <div class="oneway-narrow-facts-grid">${oneWayFactCellsHtml}
+                  </div>
+                  ${minPointsRowHtml ? `<div class="bonus-direction-block"><div class="bonus-direction-header">${minPointsRowHtml}</div></div>` : ''}
+                </div>`
+          : minPointsRowHtml
+            ? `
                 <div class="bonus-direction-block">
                   <div class="bonus-direction-header">${minPointsRowHtml}
                   </div>
                 </div>`
-        : '';
+            : '')
+      : '';
+
+    const outboundEndpointHtml = ow.isInboundOnly
+      ? renderMissingLegHtml(originCityShort, 'outbound', ow.missingAlertDirection, idx, keyAttr, isHe)
+      : `
+                    <span class="route-city">${escapeHtml(originCityShort)}</span>
+                    <span class="route-date-line">
+                      <span class="route-date" data-iso-date="${escapeHtml(it.departure_date || '')}">${escapeHtml(depShortDate)}</span>
+                      ${outSeatChipHtml}
+                    </span>
+                    ${outRouteFlightHtml}`;
+
+    const inboundEndpointHtml = ow.isOutboundOnly
+      ? renderMissingLegHtml(destEndpointLabel, 'inbound', ow.missingAlertDirection, idx, keyAttr, isHe)
+      : `
+                    <span class="route-city">${escapeHtml(destEndpointLabel)}</span>
+                    <span class="route-date-line">
+                      <span class="route-date" data-iso-date="${escapeHtml(it.return_date || '')}">${escapeHtml(retShortDate)}</span>
+                      ${inSeatChipHtml}
+                    </span>
+                    ${inRouteFlightHtml}`;
+
+    let routeArcHtml = '';
+    if (ow.isOneWay) {
+      const pillWide = ow.isInboundOnly
+        ? (isHe ? 'כיוון אחד · חזור' : 'One-way · Return')
+        : (isHe ? 'כיוון אחד · הלוך' : 'One-way · Outbound');
+      const pillNarrow = ow.isInboundOnly
+        ? (isHe ? 'חזור בלבד' : 'Return only')
+        : (isHe ? 'הלוך בלבד' : 'Outbound only');
+      const startDotCls = ow.isInboundOnly ? 'route-arc-dot is-hollow' : 'route-arc-dot is-filled';
+      const endDotCls = ow.isInboundOnly ? 'route-arc-dot is-filled' : 'route-arc-dot is-hollow';
+      const startSegCls = ow.isInboundOnly ? 'route-arc-seg is-faded' : 'route-arc-seg is-solid-bonus';
+      const endSegCls = ow.isInboundOnly ? 'route-arc-seg is-solid-bonus' : 'route-arc-seg is-faded';
+      const arcDirCls = ow.isInboundOnly ? 'is-dir-inbound' : 'is-dir-outbound';
+      const arrowChar = (isHe !== ow.isInboundOnly) ? '←' : '→';
+      const arcDirData = ow.isInboundOnly ? 'inbound' : 'outbound';
+      routeArcHtml = `
+                  <div class="route-arc-Track">
+                    <span class="route-nights-pill is-oneway" data-oneway-pill="${arcDirData}">
+                      <span class="ow-copy-wide">${escapeHtml(pillWide)}</span>
+                      <span class="ow-copy-narrow">${escapeHtml(pillNarrow)}</span>
+                    </span>
+                    <div class="route-arc-line is-oneway" data-oneway-arc="${arcDirData}">
+                      <span class="${startDotCls}" aria-hidden="true"></span>
+                      <span class="${startSegCls}" aria-hidden="true"></span>
+                      <span class="route-arc-direction ${arcDirCls}" data-arc-direction="${arcDirData}" aria-hidden="true">
+                        <span class="route-arc-plane">✈️</span>
+                        <span class="route-arc-arrow">${arrowChar}</span>
+                      </span>
+                      <span class="${endSegCls}" aria-hidden="true"></span>
+                      <span class="${endDotCls}" aria-hidden="true"></span>
+                    </div>
+                  </div>`;
+    } else {
+      routeArcHtml = `
+                  <div class="route-arc-Track">
+                    <span class="route-nights-pill" dir="auto">${escapeHtml(formatNightsLabel(it.trip_nights, isHe))}</span>
+                    <div class="route-arc-line">
+                      <span>●</span>
+                      <span class="route-arc-dash"></span>
+                      <span class="route-arc-plane" aria-hidden="true">✈️</span>
+                      <span class="route-arc-dash"></span>
+                      <span>●</span>
+                    </div>
+                  </div>`;
+    }
+
+    const oneWayArticleAttrs = ow.isOneWay
+      ? ` data-oneway="true" data-oneway-direction="${escapeHtml(ow.oneWayDir)}"`
+      : '';
 
     return `
-          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}>
+          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}${oneWayArticleAttrs}>
             <div class="proposal-pass-grid">
               <div class="proposal-pass-main">
                 <div class="proposal-top-bar">
@@ -9124,30 +9633,11 @@
 
                 <div class="boarding-route-bar">
                   <div class="route-endpoint">
-                    <span class="route-city">${escapeHtml(originCityShort)}</span>
-                    <span class="route-date-line">
-                      <span class="route-date" data-iso-date="${escapeHtml(it.departure_date)}">${escapeHtml(depShortDate)}</span>
-                      ${outSeatChipHtml}
-                    </span>
-                    ${outRouteFlightHtml}
+                    ${outboundEndpointHtml}
                   </div>
-                  <div class="route-arc-Track">
-                    <span class="route-nights-pill" dir="auto">${escapeHtml(formatNightsLabel(it.trip_nights, isHe))}</span>
-                    <div class="route-arc-line">
-                      <span>●</span>
-                      <span class="route-arc-dash"></span>
-                      <span class="route-arc-plane" aria-hidden="true">✈️</span>
-                      <span class="route-arc-dash"></span>
-                      <span>●</span>
-                    </div>
-                  </div>
+                  ${routeArcHtml}
                   <div class="route-endpoint route-endpoint-end">
-                    <span class="route-city">${escapeHtml(destEndpointLabel)}</span>
-                    <span class="route-date-line">
-                      <span class="route-date" data-iso-date="${escapeHtml(it.return_date)}">${escapeHtml(retShortDate)}</span>
-                      ${inSeatChipHtml}
-                    </span>
-                    ${inRouteFlightHtml}
+                    ${inboundEndpointHtml}
                   </div>
                   ${mergedStripHtml}
                 </div>
@@ -9181,7 +9671,7 @@
                 </div>
                 ${stubWeatherHtml}
 
-                ${factsStrip ? '' : `<div class="stub-kpi-grid"${pairedVacationAttr}>${factCellsHtml}
+                ${factsStrip || ow.isOneWay ? '' : `<div class="stub-kpi-grid"${pairedVacationAttr}>${factCellsHtml}
                 </div>`}
 
                 <div class="stub-actions-stack">
@@ -12251,6 +12741,11 @@
       getProposalByKey,
       clearProposalRegistryPrefix,
       resolveProposalFromTrigger,
+      resolveBonusDirectionInfo,
+      resolveOneWayState,
+      addDaysIso,
+      formatCardShortDate,
+      formatIsoToDdMmYy,
       openSharePlanModal: (proposalOrKey, opts) => {
         const p = typeof proposalOrKey === 'string' ? getProposalByKey(proposalOrKey) : proposalOrKey;
         if (p) openSharePlanModal(p, opts || {});
@@ -12345,8 +12840,36 @@
           const depEl = document.getElementById('input-dep-date');
           const retEl = document.getElementById('input-ret-date');
           const flexEl = document.getElementById('input-flex-days');
-          if (depEl) depEl.value = String(p.departure_date).slice(0, 10);
-          if (retEl) retEl.value = String(p.return_date).slice(0, 10);
+          const depIso = String(p.departure_date).slice(0, 10);
+          let retIso = String(p.return_date).slice(0, 10);
+          if (depIso && retIso && retIso <= depIso) {
+            retIso = addDaysIso(depIso, 1);
+          }
+          if (depEl) depEl.value = depIso;
+          if (retEl) retEl.value = retIso;
+          if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
+          syncDateRangeTriggers();
+        } else if (p.departure_date || p.return_date) {
+          setDateMode('SPECIFIC_DATES');
+          const depEl = document.getElementById('input-dep-date');
+          const retEl = document.getElementById('input-ret-date');
+          const flexEl = document.getElementById('input-flex-days');
+          const todayIso = getReferenceToday();
+          let retIso = p.return_date
+            ? String(p.return_date).slice(0, 10)
+            : addDaysIso(String(p.departure_date).slice(0, 10), 5);
+          let depIso = p.departure_date
+            ? String(p.departure_date).slice(0, 10)
+            : addDaysIso(retIso, -5);
+          if (!p.departure_date && retIso) {
+            const clampedDep = depIso && depIso >= todayIso ? depIso : todayIso;
+            depIso = clampedDep > retIso ? retIso : clampedDep;
+          }
+          if (depIso && retIso && retIso <= depIso) {
+            retIso = addDaysIso(depIso, 1);
+          }
+          if (depEl) depEl.value = depIso;
+          if (retEl) retEl.value = retIso;
           if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
           syncDateRangeTriggers();
         }

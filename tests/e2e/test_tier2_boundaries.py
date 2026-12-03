@@ -1726,19 +1726,19 @@ class TestTier2F17ElAlOnlyShabbatYomKippurBoundaries(Tier2BoundaryTestBase):
     def test_f17_01_shabbat_friday_afternoon_and_saturday_daytime_flights_rejected(self) -> None:
         repo, db_path = self.create_temp_repo(auto_seed=False)
         conn = self.get_raw_conn(db_path)
-        for fid, fdate, dep_t in (
-            ("LY_FRI_LATE", "2027-04-16", "16:30"),
-            ("LY_SAT_DAY", "2027-04-17", "11:00"),
-            ("LY_FRI_AM", "2027-04-16", "07:30"),
-            ("LY_SAT_NIGHT", "2027-04-17", "21:45"),
+        for fid, fdate, dep_t, arr_t in (
+            ("LY_FRI_LATE", "2027-04-16", "16:30", "19:15"),
+            ("LY_SAT_DAY", "2027-04-17", "11:00", "13:45"),
+            ("LY_FRI_AM", "2027-04-16", "07:30", "10:15"),
+            ("LY_SAT_NIGHT", "2027-04-17", "21:45", "00:30"),
         ):
             conn.execute(
                 """INSERT INTO elal_bonus_availability (
                     id, origin_iata, destination_iata, direction, flight_number, operating_carrier,
                     flight_date, departure_time_local, arrival_time_local, economy_award_seats,
                     economy_seats_is_two_plus, economy_points_per_pax, taxes_usd_per_pax, expires_at
-                ) VALUES (?, 'TLV', 'FCO', 'OUTBOUND', ?, 'LY', ?, ?, '23:55', 2, 1, 15000, 50.0, '2029-01-01T00:00:00Z')""",
-                (fid, fid, fdate, dep_t),
+                ) VALUES (?, 'TLV', 'FCO', 'OUTBOUND', ?, 'LY', ?, ?, ?, 2, 1, 15000, 50.0, '2029-01-01T00:00:00Z')""",
+                (fid, fid, fdate, dep_t, arr_t),
             )
         conn.commit()
         elal = self.get_elal_adapter(repo)

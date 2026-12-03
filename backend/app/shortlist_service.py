@@ -25,6 +25,9 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from backend.app.analytics_service import AnalyticsService
+from backend.app.calendar_engine.moe_calendar_service import (
+    IsraeliWorkplaceCalendarService,
+)
 from backend.app.planner_synthesizer.bonus_planner_service import (
     BonusVacationPlannerService,
     _bonus_direction_coverage,
@@ -142,9 +145,112 @@ class ShortlistError(Exception):
 
 def _normalize_flight_number(raw: Any) -> Optional[str]:
     clean = _clean_single_line(raw or "", 24).upper()
-    if not clean or clean == "LY_CASH":
+    if not clean:
         return None
     return clean
+
+
+def _first_present_value(*values: Any) -> Any:
+    for val in values:
+        if val is not None and str(val).strip() != "":
+            return val
+    return None
+
+
+def _parse_optional_iso_date(
+    raw_val: Any, field_name: str
+) -> tuple[Optional[str], Optional[date]]:
+    if raw_val is None:
+        return None, None
+    if isinstance(raw_val, datetime):
+        d = raw_val.date()
+        return d.isoformat(), d
+    if isinstance(raw_val, date):
+        return raw_val.isoformat(), raw_val
+    if not isinstance(raw_val, str):
+        raise ShortlistError(
+            422,
+            f"proposal_snapshot.{field_name} must be a valid YYYY-MM-DD date.",
+            error_code="invalid_snapshot",
+        )
+    cleaned = raw_val.strip()
+    if not cleaned:
+        return None, None
+    if len(cleaned) > 64:
+        raise ShortlistError(
+            422,
+            f"Invalid {field_name}: expected YYYY-MM-DD.",
+            error_code="invalid_snapshot",
+        )
+    if len(cleaned) > 10:
+        if cleaned[10] not in ("T", "t", " ") or not _ISO_DATE_RE.match(cleaned[:10]):
+            raise ShortlistError(
+                422,
+                f"Invalid {field_name}: expected YYYY-MM-DD.",
+                error_code="invalid_snapshot",
+            )
+        try:
+            dt = datetime.fromisoformat(
+                cleaned.replace("Z", "+00:00").replace("z", "+00:00")
+            )
+        except ValueError as exc:
+            raise ShortlistError(
+                422,
+                f"Invalid {field_name}: expected YYYY-MM-DD.",
+                error_code="invalid_snapshot",
+            ) from exc
+        d = dt.date()
+        return d.isoformat(), d
+    if not _ISO_DATE_RE.match(cleaned):
+        raise ShortlistError(
+            422,
+            f"Invalid {field_name}: expected YYYY-MM-DD.",
+            error_code="invalid_snapshot",
+        )
+    try:
+        return cleaned, date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise ShortlistError(
+            422,
+            f"Invalid {field_name}: {cleaned} is not a valid calendar date.",
+            error_code="invalid_snapshot",
+        ) from exc
+
+
+def _normalize_yk_legs(
+    raw_legs: Any,
+    *,
+    default_origin: str,
+    default_dest: str,
+    default_date: Optional[date],
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_legs, list) or default_date is None:
+        return []
+    normalized: list[dict[str, Any]] = []
+    for leg in raw_legs:
+        if not isinstance(leg, dict):
+            continue
+        raw_ld = leg.get("flight_date") or leg.get("departure_date")
+        eff_ld: date = default_date
+        if isinstance(raw_ld, datetime):
+            eff_ld = raw_ld.date()
+        elif isinstance(raw_ld, date):
+            eff_ld = raw_ld
+        elif isinstance(raw_ld, str) and len(raw_ld.strip()) >= 10:
+            try:
+                eff_ld = date.fromisoformat(raw_ld.strip()[:10])
+            except ValueError:
+                eff_ld = default_date
+        normalized.append(
+            {
+                "origin_iata": str(leg.get("origin_iata") or default_origin).upper(),
+                "destination_iata": str(leg.get("destination_iata") or default_dest).upper(),
+                "flight_date": eff_ld,
+                "departure_time_local": str(leg.get("departure_time_local") or ""),
+                "arrival_time_local": str(leg.get("arrival_time_local") or ""),
+            }
+        )
+    return normalized
 
 
 def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
@@ -164,6 +270,7 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
         raw_snap.get("origin_iata")
         or it.get("origin_iata")
         or first_out.get("origin_iata")
+        or first_in.get("destination_iata")
         or "TLV",
         8,
     ).upper()
@@ -171,6 +278,9 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
         raw_snap.get("destination_iata")
         or it.get("destination_iata")
         or first_out.get("destination_iata")
+        or raw_snap.get("return_origin_iata")
+        or it.get("return_origin_iata")
+        or first_in.get("origin_iata")
         or "",
         8,
     ).upper()
@@ -182,51 +292,89 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
         8,
     ).upper() or dest_iata
 
-    dep_date = _clean_single_line(
-        raw_snap.get("departure_date")
-        or it.get("departure_date")
-        or first_out.get("flight_date")
-        or first_out.get("departure_date")
-        or "",
-        16,
-    )[:10]
-    ret_date = _clean_single_line(
-        raw_snap.get("return_date")
-        or it.get("return_date")
-        or first_in.get("flight_date")
-        or first_in.get("departure_date")
-        or "",
-        16,
-    )[:10]
+    raw_dep_val = _first_present_value(
+        raw_snap.get("departure_date"),
+        it.get("departure_date"),
+        first_out.get("flight_date"),
+        first_out.get("departure_date"),
+    )
+    raw_ret_val = _first_present_value(
+        raw_snap.get("return_date"),
+        it.get("return_date"),
+        first_in.get("flight_date"),
+        first_in.get("departure_date"),
+    )
+    dep_str, dep_d = _parse_optional_iso_date(raw_dep_val, "departure_date")
+    ret_str, ret_d = _parse_optional_iso_date(raw_ret_val, "return_date")
 
-    if not dest_iata or not _ISO_DATE_RE.match(dep_date) or not _ISO_DATE_RE.match(ret_date):
+    if dep_d is None and ret_d is None:
+        raw_flight_date = _first_present_value(
+            raw_snap.get("flight_date"),
+            it.get("flight_date"),
+        )
+        if raw_flight_date is not None:
+            dir_hint = _clean_single_line(
+                raw_snap.get("one_way_direction")
+                or it.get("one_way_direction")
+                or raw_snap.get("bonus_direction_coverage")
+                or it.get("bonus_direction_coverage")
+                or "",
+                24,
+            ).upper()
+            if dir_hint in ("OUTBOUND", "OUTBOUND_ONLY"):
+                dep_str, dep_d = _parse_optional_iso_date(raw_flight_date, "flight_date")
+            elif dir_hint in ("INBOUND", "INBOUND_ONLY"):
+                ret_str, ret_d = _parse_optional_iso_date(raw_flight_date, "flight_date")
+
+    if not dest_iata or (dep_d is None and ret_d is None):
         raise ShortlistError(
             422,
-            "proposal_snapshot must include destination_iata, departure_date (YYYY-MM-DD), and return_date (YYYY-MM-DD).",
+            "proposal_snapshot must include destination_iata and at least one of departure_date or return_date (YYYY-MM-DD).",
             error_code="invalid_snapshot",
         )
 
-    try:
-        dep_d = date.fromisoformat(dep_date)
-        ret_d = date.fromisoformat(ret_date)
-    except ValueError as exc:
-        raise ShortlistError(
-            422, "Invalid departure_date or return_date.", error_code="invalid_snapshot"
-        ) from exc
+    explicit_one_way = (raw_snap.get("is_one_way") is True) or (it.get("is_one_way") is True)
+    if explicit_one_way and dep_d is not None and ret_d is not None:
+        raw_ow_dir = _clean_single_line(
+            raw_snap.get("one_way_direction") or it.get("one_way_direction") or "",
+            16,
+        ).upper()
+        raw_ow_cov = _clean_single_line(
+            raw_snap.get("bonus_direction_coverage") or it.get("bonus_direction_coverage") or "",
+            24,
+        ).upper()
+        if raw_ow_dir == "INBOUND" or (not raw_ow_dir and raw_ow_cov == "INBOUND_ONLY"):
+            dep_str, dep_d = None, None
+        elif raw_ow_dir == "OUTBOUND" or (not raw_ow_dir and raw_ow_cov == "OUTBOUND_ONLY"):
+            ret_str, ret_d = None, None
+        elif raw_ow_cov == "INBOUND_ONLY":
+            dep_str, dep_d = None, None
+        else:
+            ret_str, ret_d = None, None
 
-    if ret_d < dep_d:
+    if dep_d is not None and ret_d is not None and ret_d < dep_d:
         raise ShortlistError(
             422,
             "return_date must be on or after departure_date.",
             error_code="invalid_snapshot",
         )
 
-    computed_nights = max(1, (ret_d - dep_d).days)
-    raw_nights = raw_snap.get("trip_nights") or it.get("trip_nights") or computed_nights
-    try:
-        trip_nights = max(1, min(60, int(raw_nights)))
-    except (TypeError, ValueError):
-        trip_nights = computed_nights
+    is_one_way = (dep_d is None) != (ret_d is None)
+    one_way_direction: Optional[str] = (
+        ("OUTBOUND" if dep_d is not None else "INBOUND") if is_one_way else None
+    )
+
+    trip_nights: Optional[int]
+    if is_one_way:
+        trip_nights = None
+    else:
+        assert dep_d is not None and ret_d is not None
+        computed_nights = max(1, (ret_d - dep_d).days)
+        raw_nights = raw_snap.get("trip_nights") or it.get("trip_nights") or computed_nights
+        try:
+            trip_nights = max(1, min(60, int(raw_nights)))
+        except (TypeError, ValueError):
+            trip_nights = computed_nights
 
     cat_entry = DESTINATION_CATALOG.get(dest_iata) or {}
     city_he = _clean_single_line(
@@ -252,6 +400,13 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
         or (holidays[0] if isinstance(holidays, list) and holidays else ""),
         64,
     ).upper() or None
+
+    flight_date_holiday_he = (
+        _clean_single_line(raw_snap.get("flight_date_holiday_he") or "", 160) or None
+    )
+    flight_date_holiday_en = (
+        _clean_single_line(raw_snap.get("flight_date_holiday_en") or "", 160) or None
+    )
 
     outbound_bonus_id = _clean_single_line(
         raw_snap.get("outbound_bonus_id") or it.get("outbound_bonus_id") or "", 128
@@ -294,21 +449,37 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
     saved_outbound_seats = _clamp_non_negative_seats(raw_out_seats)
     saved_inbound_seats = _clamp_non_negative_seats(raw_in_seats)
 
+    if is_one_way:
+        if one_way_direction == "OUTBOUND":
+            in_flt = None
+            inbound_bonus_id = None
+            saved_inbound_seats = None
+        else:
+            out_flt = None
+            outbound_bonus_id = None
+            saved_outbound_seats = None
+
     raw_cov = _clean_single_line(
         raw_snap.get("bonus_direction_coverage") or it.get("bonus_direction_coverage") or "",
         24,
     ).upper()
-    if raw_cov in _VALID_COVERAGES:
+    if is_one_way:
+        expected_cov = "OUTBOUND_ONLY" if one_way_direction == "OUTBOUND" else "INBOUND_ONLY"
+        cov = raw_cov if raw_cov in (expected_cov, "NONE") else expected_cov
+    elif raw_cov in _VALID_COVERAGES:
         cov = raw_cov
     elif saved_outbound_seats is not None or saved_inbound_seats is not None:
         cov = _bonus_direction_coverage(saved_outbound_seats, saved_inbound_seats)
     else:
         cov = "BOTH_DIRECTIONS"
 
+    default_strategy = (
+        "ONE_WAY_BONUS_ONE_WAY_CASH" if is_one_way else "FULL_BONUS_SAME_CABIN"
+    )
     strategy = _clean_single_line(
         raw_snap.get("fulfillment_strategy")
         or it.get("fulfillment_strategy")
-        or "FULL_BONUS_SAME_CABIN",
+        or default_strategy,
         48,
     ).upper()
 
@@ -358,17 +529,18 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
             saved_min_pts = est
     min_pts_legacy = int(saved_min_pts) if saved_min_pts is not None else 0
 
-    raw_wd = raw_snap.get("workplace_vacation_days_cost")
-    if raw_wd is None:
-        raw_wd = raw_snap.get("workdays_off_required")
-    if raw_wd is None and isinstance(raw_snap.get("workplace_metrics"), dict):
-        raw_wd = raw_snap["workplace_metrics"].get("workdays_off_required")
     workdays_off: Optional[float] = None
-    if raw_wd is not None and raw_wd != "":
-        try:
-            workdays_off = round(max(0.0, float(raw_wd)), 2)
-        except (TypeError, ValueError):
-            workdays_off = None
+    if not is_one_way:
+        raw_wd = raw_snap.get("workplace_vacation_days_cost")
+        if raw_wd is None:
+            raw_wd = raw_snap.get("workdays_off_required")
+        if raw_wd is None and isinstance(raw_snap.get("workplace_metrics"), dict):
+            raw_wd = raw_snap["workplace_metrics"].get("workdays_off_required")
+        if raw_wd is not None and raw_wd != "":
+            try:
+                workdays_off = round(max(0.0, float(raw_wd)), 2)
+            except (TypeError, ValueError):
+                workdays_off = None
 
     try:
         ctos = float(raw_snap.get("combined_trip_optimization_score") or 0.0)
@@ -376,9 +548,9 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         ctos = 0.0
 
-    # Include return_origin_iata so Open-Jaw and round-trip fingerprints never collide
+    # Include return_origin_iata and null-safe date slots so Open-Jaw, RT, and one-way never collide
     fp_raw = (
-        f"{origin_iata}|{dest_iata}|{return_origin_iata}|{dep_date}|{ret_date}|"
+        f"{origin_iata}|{dest_iata}|{return_origin_iata}|{dep_str or ''}|{ret_str or ''}|"
         f"{out_flt or ''}|{in_flt or ''}|{cabin}|{strategy}"
     )
     fingerprint = _sha256_hex(fp_raw)
@@ -390,9 +562,13 @@ def _extract_snapshot_fields(raw_snap: dict[str, Any]) -> dict[str, Any]:
         "return_origin_iata": return_origin_iata,
         "destination_city_he": city_he,
         "destination_city_en": city_en,
-        "departure_date": dep_date,
-        "return_date": ret_date,
+        "departure_date": dep_str,
+        "return_date": ret_str,
         "trip_nights": trip_nights,
+        "is_one_way": is_one_way,
+        "one_way_direction": one_way_direction,
+        "flight_date_holiday_he": flight_date_holiday_he,
+        "flight_date_holiday_en": flight_date_holiday_en,
         "holiday_code": holiday_code,
         "outbound_flight_number": out_flt,
         "inbound_flight_number": in_flt,
@@ -567,7 +743,7 @@ def _compute_live_changes(
     summary_he = ""
     if not is_bookable:
         if canonical_status == "DATE_PASSED":
-            summary_he = "תאריך היציאה כבר חלף — ההצעה אינה זמינה עוד להזמנה"
+            summary_he = "תאריך הטיסה כבר חלף — ההצעה אינה זמינה עוד להזמנה"
         elif canonical_status == "SOLD_OUT":
             summary_he = "מושבי הבונוס אזלו בסנכרון האחרון — ההצעה אינה זמינה עוד להזמנה"
         else:
@@ -756,9 +932,9 @@ class ShortlistService:
         origin_iata: str,
         dest_iata: str,
         return_origin_iata: str,
-        dep_date: date,
-        ret_date: date,
-        trip_nights: int,
+        dep_date: Optional[date],
+        ret_date: Optional[date],
+        trip_nights: Optional[int],
         city_he: str,
         city_en: str,
         saved_cabin: str,
@@ -771,6 +947,7 @@ class ShortlistService:
         out_two_plus: bool,
         in_two_plus: bool,
         live_coverage: str,
+        saved_is_one_way: bool = False,
     ) -> FlightItinerary:
         """Build a canonical live `FlightItinerary` via `wallet_engine` + deterministic fallback."""
         wallet_engine = self.planner_service.wallet_engine
@@ -784,6 +961,12 @@ class ShortlistService:
             else saved_strategy
         )
         is_open_jaw = return_origin_iata != dest_iata
+        is_live_one_way = live_coverage in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+        eff_dep_date: Optional[date] = dep_date if live_coverage != "INBOUND_ONLY" else None
+        eff_ret_date: Optional[date] = ret_date if live_coverage != "OUTBOUND_ONLY" else None
+        eff_trip_nights: Optional[int] = (
+            trip_nights if live_coverage == "BOTH_DIRECTIONS" else None
+        )
 
         if live_coverage == "BOTH_DIRECTIONS":
             if is_open_jaw:
@@ -818,8 +1001,8 @@ class ShortlistService:
                 cash_benchmark_per_pax=0.0,
                 strategy=strat,
                 preferred_cabins=pref_cabins,
-                fallback_departure_date=dep_date,
-                fallback_return_date=ret_date,
+                fallback_departure_date=eff_dep_date,
+                fallback_return_date=eff_ret_date,
             )
             if res is not None:
                 allocated_dict = res
@@ -840,7 +1023,7 @@ class ShortlistService:
                     min_points=calc_min_pts,
                     min_points_basis=calc_basis,
                 )
-            # Explicitly restore Open-Jaw metadata & URLs when one leg is None
+            # Explicitly restore Open-Jaw metadata & honest one-way URLs when one leg is None
             if is_open_jaw and (out_award is None or in_award is None):
                 meta_dest = DESTINATION_CATALOG.get(dest_iata, {})
                 itinerary.destination_iata = dest_iata
@@ -854,8 +1037,9 @@ class ShortlistService:
                     origin_iata=origin_iata,
                     dest_iata=dest_iata,
                     return_origin_iata=return_origin_iata,
-                    dep_date=dep_date,
-                    ret_date=ret_date,
+                    dep_date=eff_dep_date,
+                    ret_date=eff_ret_date,
+                    is_one_way=True,
                 )
                 itinerary.outbound_legs = out_legs_fixed
                 itinerary.inbound_legs = in_legs_fixed
@@ -863,8 +1047,8 @@ class ShortlistService:
                     origin_iata=origin_iata,
                     dest_iata=dest_iata,
                     return_origin_iata=return_origin_iata,
-                    dep_date=dep_date,
-                    ret_date=ret_date,
+                    dep_date=eff_dep_date,
+                    ret_date=eff_ret_date,
                     passengers=passengers,
                     primary_cabin=itinerary.primary_cabin,
                 )
@@ -872,14 +1056,22 @@ class ShortlistService:
                     origin_iata=origin_iata,
                     dest_iata=dest_iata,
                     return_origin_iata=return_origin_iata,
-                    dep_date=dep_date,
-                    ret_date=ret_date,
+                    dep_date=eff_dep_date,
+                    ret_date=eff_ret_date,
                     passengers=passengers,
                     primary_cabin=itinerary.primary_cabin,
                     single_adult_only=True,
                 )
-            itinerary.outbound_bonus_seats = live_out_seats
-            itinerary.inbound_bonus_seats = live_in_seats
+            if saved_is_one_way:
+                itinerary.outbound_bonus_seats = (
+                    live_out_seats if live_coverage == "OUTBOUND_ONLY" else None
+                )
+                itinerary.inbound_bonus_seats = (
+                    live_in_seats if live_coverage == "INBOUND_ONLY" else None
+                )
+            else:
+                itinerary.outbound_bonus_seats = live_out_seats
+                itinerary.inbound_bonus_seats = live_in_seats
             itinerary.outbound_bonus_seats_is_two_plus = bool(out_two_plus)
             itinerary.inbound_bonus_seats_is_two_plus = bool(in_two_plus)
             itinerary.bonus_direction_coverage = live_coverage
@@ -894,13 +1086,22 @@ class ShortlistService:
             origin_iata=origin_iata,
             dest_iata=dest_iata,
             return_origin_iata=return_origin_iata,
-            dep_date=dep_date,
-            ret_date=ret_date,
+            dep_date=eff_dep_date,
+            ret_date=eff_ret_date,
+            is_one_way=is_live_one_way,
         )
         primary_carrier = (
-            out_award.operating_carrier
-            if out_award is not None
-            else (in_award.operating_carrier if in_award is not None else "LY")
+            out_legs[0].operating_carrier
+            if out_legs
+            else (
+                in_legs[0].operating_carrier
+                if in_legs
+                else (
+                    out_award.operating_carrier
+                    if out_award is not None
+                    else (in_award.operating_carrier if in_award is not None else "LY")
+                )
+            )
         )
         is_elal = primary_carrier in ("LY", "2U")
         eff_cabin = saved_cabin if saved_cabin in _VALID_CABINS else "ECONOMY"
@@ -916,6 +1117,16 @@ class ShortlistService:
         )
         bonus_cnt = min(n_seated, max(1, avail_slots))
         cash_cnt = max(0, n_seated - bonus_cnt)
+        eff_out_seats: Optional[int] = (
+            (live_out_seats if live_coverage == "OUTBOUND_ONLY" else None)
+            if saved_is_one_way
+            else live_out_seats
+        )
+        eff_in_seats: Optional[int] = (
+            (live_in_seats if live_coverage == "INBOUND_ONLY" else None)
+            if saved_is_one_way
+            else live_in_seats
+        )
         return FlightItinerary(
             id=str(uuid.uuid4()),
             origin_iata=origin_iata,
@@ -923,9 +1134,9 @@ class ShortlistService:
             return_origin_iata=return_origin_iata,
             destination_city_he=city_he,
             destination_city_en=city_en,
-            departure_date=dep_date,
-            return_date=ret_date,
-            trip_nights=trip_nights,
+            departure_date=eff_dep_date,
+            return_date=eff_ret_date,
+            trip_nights=eff_trip_nights,
             primary_carrier_iata=primary_carrier,
             is_elal_flight=is_elal,
             utilizes_elal_bonus=True,
@@ -948,8 +1159,8 @@ class ShortlistService:
                     origin_iata=origin_iata,
                     dest_iata=dest_iata,
                     return_origin_iata=return_origin_iata,
-                    dep_date=dep_date,
-                    ret_date=ret_date,
+                    dep_date=eff_dep_date,
+                    ret_date=eff_ret_date,
                     passengers=passengers,
                     primary_cabin=eff_cabin,
                 )
@@ -961,8 +1172,8 @@ class ShortlistService:
                     origin_iata=origin_iata,
                     dest_iata=dest_iata,
                     return_origin_iata=return_origin_iata,
-                    dep_date=dep_date,
-                    ret_date=ret_date,
+                    dep_date=eff_dep_date,
+                    ret_date=eff_ret_date,
                     passengers=passengers,
                     primary_cabin=eff_cabin,
                     single_adult_only=True,
@@ -971,8 +1182,8 @@ class ShortlistService:
                 else None
             ),
             bonus_direction_coverage=live_coverage,
-            outbound_bonus_seats=live_out_seats,
-            inbound_bonus_seats=live_in_seats,
+            outbound_bonus_seats=eff_out_seats,
+            inbound_bonus_seats=eff_in_seats,
             outbound_bonus_seats_is_two_plus=bool(out_two_plus),
             inbound_bonus_seats_is_two_plus=bool(in_two_plus),
             min_points_per_bonus_ticket=calc_min_pts,
@@ -994,9 +1205,9 @@ class ShortlistService:
         origin_iata: str,
         dest_iata: str,
         return_origin_iata: str,
-        dep_date: date,
-        ret_date: date,
-        trip_nights: int,
+        dep_date: Optional[date],
+        ret_date: Optional[date],
+        trip_nights: Optional[int],
         city_he: str,
         city_en: str,
         saved_cabin: str,
@@ -1016,19 +1227,28 @@ class ShortlistService:
             flt_fallback: Optional[str],
             orig: str,
             dest: str,
-            f_date: date,
+            f_date: Optional[date],
             meta: dict[str, Any],
         ) -> list[FlightLeg]:
+            if f_date is None:
+                return []
             if isinstance(legs_list, list) and legs_list and isinstance(legs_list[0], dict):
                 raw_l = legs_list[0]
+                flt_num = (
+                    _normalize_flight_number(raw_l.get("flight_number"))
+                    or _normalize_flight_number(flt_fallback)
+                    or ""
+                )
+                inferred_carrier = (
+                    "2U"
+                    if flt_num.startswith("2U")
+                    else str(meta.get("operating_carrier", "LY"))
+                )
                 return [
                     FlightLeg(
-                        flight_number=str(
-                            raw_l.get("flight_number") or flt_fallback or "LY_CASH"
-                        ),
+                        flight_number=flt_num,
                         operating_carrier=str(
-                            raw_l.get("operating_carrier")
-                            or meta.get("operating_carrier", "LY")
+                            raw_l.get("operating_carrier") or inferred_carrier
                         ),
                         origin_iata=str(raw_l.get("origin_iata") or orig).upper(),
                         destination_iata=str(raw_l.get("destination_iata") or dest).upper(),
@@ -1044,20 +1264,28 @@ class ShortlistService:
                         is_direct=bool(raw_l.get("is_direct", True)),
                     )
                 ]
-            return [
-                FlightLeg(
-                    flight_number=flt_fallback or "LY_CASH",
-                    operating_carrier=str(meta.get("operating_carrier", "LY")),
-                    origin_iata=orig,
-                    destination_iata=dest,
-                    flight_date=f_date,
-                    departure_time_local="",
-                    arrival_time_local="",
-                    aircraft_type=str(meta.get("aircraft_type", "789")),
-                    duration_minutes=int(meta.get("duration_minutes", 225)),
-                    is_direct=True,
+            norm_fallback = _normalize_flight_number(flt_fallback)
+            if norm_fallback:
+                inferred_carrier = (
+                    "2U"
+                    if norm_fallback.startswith("2U")
+                    else str(meta.get("operating_carrier", "LY"))
                 )
-            ]
+                return [
+                    FlightLeg(
+                        flight_number=norm_fallback,
+                        operating_carrier=inferred_carrier,
+                        origin_iata=orig,
+                        destination_iata=dest,
+                        flight_date=f_date,
+                        departure_time_local="",
+                        arrival_time_local="",
+                        aircraft_type=str(meta.get("aircraft_type", "789")),
+                        duration_minutes=int(meta.get("duration_minutes", 225)),
+                        is_direct=True,
+                    )
+                ]
+            return []
 
         out_legs = _leg_from_snap(
             snap_it.get("outbound_legs"),
@@ -1075,6 +1303,12 @@ class ShortlistService:
             f_date=ret_date,
             meta=meta_in,
         )
+        primary_carrier = (
+            out_legs[0].operating_carrier
+            if out_legs
+            else (in_legs[0].operating_carrier if in_legs else "LY")
+        )
+        is_elal = primary_carrier in ("LY", "2U")
         eff_cabin = saved_cabin if saved_cabin in _VALID_CABINS else "ECONOMY"
         return FlightItinerary(
             id=str(uuid.uuid4()),
@@ -1086,8 +1320,8 @@ class ShortlistService:
             departure_date=dep_date,
             return_date=ret_date,
             trip_nights=trip_nights,
-            primary_carrier_iata=out_legs[0].operating_carrier if out_legs else "LY",
-            is_elal_flight=True,
+            primary_carrier_iata=primary_carrier,
+            is_elal_flight=is_elal,
             utilizes_elal_bonus=False,
             fulfillment_strategy=FulfillmentStrategy.COMMERCIAL_CASH_ONLY,
             outbound_legs=out_legs,
@@ -1172,11 +1406,25 @@ class ShortlistService:
             or dest_iata
         ).upper() or dest_iata
 
-        dep_str = str(row_dict.get("departure_date") or "")[:10]
-        ret_str = str(row_dict.get("return_date") or "")[:10]
-        dep_date = date.fromisoformat(dep_str)
-        ret_date = date.fromisoformat(ret_str)
-        trip_nights = max(1, int(row_dict.get("trip_nights") or (ret_date - dep_date).days or 1))
+        raw_dep_str = str(row_dict.get("departure_date") or "").strip()[:10]
+        raw_ret_str = str(row_dict.get("return_date") or "").strip()[:10]
+        dep_str: Optional[str] = raw_dep_str if raw_dep_str else None
+        ret_str: Optional[str] = raw_ret_str if raw_ret_str else None
+        dep_date: Optional[date] = date.fromisoformat(dep_str) if dep_str else None
+        ret_date: Optional[date] = date.fromisoformat(ret_str) if ret_str else None
+        saved_is_one_way = (dep_date is None) != (ret_date is None)
+        saved_one_way_dir: Optional[str] = (
+            ("OUTBOUND" if dep_date is not None else "INBOUND") if saved_is_one_way else None
+        )
+        saved_flight_date: Optional[date] = (
+            (dep_date or ret_date) if saved_is_one_way else None
+        )
+        trip_nights: Optional[int]
+        if saved_is_one_way:
+            trip_nights = None
+        else:
+            assert dep_date is not None and ret_date is not None
+            trip_nights = max(1, int(row_dict.get("trip_nights") or (ret_date - dep_date).days or 1))
 
         cat_entry = DESTINATION_CATALOG.get(dest_iata) or {}
         city_he = str(
@@ -1189,19 +1437,34 @@ class ShortlistService:
         saved_cabin = str(row_dict.get("primary_cabin") or "ECONOMY").upper()
         if saved_cabin not in _VALID_CABINS:
             saved_cabin = "ECONOMY"
-        saved_coverage = str(row_dict.get("bonus_direction_coverage") or "BOTH_DIRECTIONS").upper()
+        default_saved_cov = (
+            ("OUTBOUND_ONLY" if saved_one_way_dir == "OUTBOUND" else "INBOUND_ONLY")
+            if saved_is_one_way
+            else "BOTH_DIRECTIONS"
+        )
+        saved_coverage = str(row_dict.get("bonus_direction_coverage") or default_saved_cov).upper()
         if saved_coverage not in _VALID_COVERAGES:
-            saved_coverage = "BOTH_DIRECTIONS"
+            saved_coverage = default_saved_cov
+        default_saved_strategy = (
+            "ONE_WAY_BONUS_ONE_WAY_CASH" if saved_is_one_way else "FULL_BONUS_SAME_CABIN"
+        )
         saved_strategy = str(
             snap_it.get("fulfillment_strategy")
             or snap.get("fulfillment_strategy")
-            or "FULL_BONUS_SAME_CABIN"
+            or default_saved_strategy
         ).upper()
 
         saved_out_bonus_id = row_dict.get("outbound_bonus_id") or snap_it.get("outbound_bonus_id")
         saved_in_bonus_id = row_dict.get("inbound_bonus_id") or snap_it.get("inbound_bonus_id")
         saved_out_flt = _normalize_flight_number(row_dict.get("outbound_flight_number"))
         saved_in_flt = _normalize_flight_number(row_dict.get("inbound_flight_number"))
+        if saved_is_one_way:
+            if saved_one_way_dir == "OUTBOUND":
+                saved_in_bonus_id = None
+                saved_in_flt = None
+            else:
+                saved_out_bonus_id = None
+                saved_out_flt = None
 
         # Baselines from the 6 M1 columns, falling back to snapshot JSON for pre-M1 rows
         saved_min_pts = _parse_optional_int(row_dict.get("saved_min_points_per_bonus_ticket"))
@@ -1217,11 +1480,19 @@ class ShortlistService:
                     saved_min_pts = p_val
                     break
 
-        saved_out_seats = _parse_optional_int(row_dict.get("saved_outbound_seats"))
-        if saved_out_seats is None:
+        saved_out_seats = (
+            _parse_optional_int(row_dict.get("saved_outbound_seats"))
+            if dep_date is not None
+            else None
+        )
+        if dep_date is not None and saved_out_seats is None:
             saved_out_seats = _parse_optional_int(snap_it.get("outbound_bonus_seats"))
-        saved_in_seats = _parse_optional_int(row_dict.get("saved_inbound_seats"))
-        if saved_in_seats is None:
+        saved_in_seats = (
+            _parse_optional_int(row_dict.get("saved_inbound_seats"))
+            if ret_date is not None
+            else None
+        )
+        if ret_date is not None and saved_in_seats is None:
             saved_in_seats = _parse_optional_int(snap_it.get("inbound_bonus_seats"))
 
         # Resolve tracked cabins: honor explicit preferred_cabins if provided in snapshot
@@ -1257,16 +1528,20 @@ class ShortlistService:
         if not assoc_holidays and row_dict.get("holiday_code"):
             assoc_holidays = [str(row_dict["holiday_code"]).upper()]
 
+        win_start = dep_date if dep_date is not None else saved_flight_date
+        win_end = ret_date if ret_date is not None else saved_flight_date
+        assert win_start is not None and win_end is not None
         window = self.planner_service.maximizer.evaluate_window(
             profile=profile,
-            start_date=dep_date,
-            end_date=ret_date,
+            start_date=win_start,
+            end_date=win_end,
             window_set_type="SPECIFIC_USER_WINDOW",
             associated_holidays=assoc_holidays or None,
         )
 
         passengers = _build_passenger_specs(profile)
         n_seated = max(1, sum(1 for p in passengers if p.requires_seat))
+        query_nights = trip_nights if trip_nights is not None else 1
         synth_query = FlightSearchQuery(
             id=f"fav-live-{fav_id}",
             family_profile_id=profile.id,
@@ -1278,51 +1553,89 @@ class ShortlistService:
             destination_iatas=[dest_iata],
             specific_departure_date=dep_date,
             specific_return_date=ret_date,
-            min_trip_nights=trip_nights,
-            max_trip_nights=trip_nights,
+            min_trip_nights=query_nights,
+            max_trip_nights=query_nights,
             preferred_cabins=list(pref_cabins),
         )
 
         # Step 3: Check DATE_PASSED (Israel local date)
         canonical_status: Optional[str] = None
-        if dep_date < today_il:
+        effective_check_date = dep_date if dep_date is not None else ret_date
+        if effective_check_date is not None and effective_check_date < today_il:
             canonical_status = "DATE_PASSED"
         # Step 4: Check non-bonus or TLV Yom Kippur airport closure
         elif (
             saved_strategy == "COMMERCIAL_CASH_ONLY"
             or saved_coverage == "NONE"
-            or self.planner_service.calendar_service.is_tlv_airport_closed(dep_date)
-            or self.planner_service.calendar_service.is_tlv_airport_closed(ret_date)
+            or (
+                dep_date is not None
+                and self.planner_service.calendar_service.is_tlv_airport_closed(dep_date)
+            )
+            or (
+                ret_date is not None
+                and self.planner_service.calendar_service.is_tlv_airport_closed(ret_date)
+            )
         ):
             canonical_status = "UNAVAILABLE"
 
         out_award: Optional[ElAlBonusAvailability] = None
         in_award: Optional[ElAlBonusAvailability] = None
         if canonical_status is None:
-            out_award = self._lookup_live_leg(
-                conn,
-                direction="OUTBOUND",
+            if dep_str is not None:
+                out_award = self._lookup_live_leg(
+                    conn,
+                    direction="OUTBOUND",
+                    origin_iata=origin_iata,
+                    dest_iata=dest_iata,
+                    flight_date=dep_str,
+                    bonus_id=str(saved_out_bonus_id) if saved_out_bonus_id else None,
+                    flight_number=saved_out_flt,
+                    pref_cabins=pref_cabins,
+                    now_iso=now_iso,
+                    has_any_live_row=has_any_live_row,
+                )
+            if ret_str is not None:
+                in_award = self._lookup_live_leg(
+                    conn,
+                    direction="INBOUND",
+                    origin_iata=return_origin_iata,
+                    dest_iata=origin_iata,
+                    flight_date=ret_str,
+                    bonus_id=str(saved_in_bonus_id) if saved_in_bonus_id else None,
+                    flight_number=saved_in_flt,
+                    pref_cabins=pref_cabins,
+                    now_iso=now_iso,
+                    has_any_live_row=has_any_live_row,
+                )
+            # Enforce timed & overnight Ben Gurion Yom Kippur closure on live/snapshot legs
+            yk_out_legs: Any = (
+                [out_award]
+                if out_award is not None
+                else _normalize_yk_legs(
+                    snap_it.get("outbound_legs"),
+                    default_origin=origin_iata,
+                    default_dest=dest_iata,
+                    default_date=dep_date,
+                )
+            )
+            yk_in_legs: Any = (
+                [in_award]
+                if in_award is not None
+                else _normalize_yk_legs(
+                    snap_it.get("inbound_legs"),
+                    default_origin=return_origin_iata,
+                    default_dest=origin_iata,
+                    default_date=ret_date,
+                )
+            )
+            if IsraeliWorkplaceCalendarService.is_itinerary_blocked_by_tlv_yom_kippur(
+                dep_date=dep_date,
+                ret_date=ret_date,
+                outbound_legs=yk_out_legs,
+                inbound_legs=yk_in_legs,
                 origin_iata=origin_iata,
-                dest_iata=dest_iata,
-                flight_date=dep_str,
-                bonus_id=str(saved_out_bonus_id) if saved_out_bonus_id else None,
-                flight_number=saved_out_flt,
-                pref_cabins=pref_cabins,
-                now_iso=now_iso,
-                has_any_live_row=has_any_live_row,
-            )
-            in_award = self._lookup_live_leg(
-                conn,
-                direction="INBOUND",
-                origin_iata=return_origin_iata,
-                dest_iata=origin_iata,
-                flight_date=ret_str,
-                bonus_id=str(saved_in_bonus_id) if saved_in_bonus_id else None,
-                flight_number=saved_in_flt,
-                pref_cabins=pref_cabins,
-                now_iso=now_iso,
-                has_any_live_row=has_any_live_row,
-            )
+            ):
+                canonical_status = "UNAVAILABLE"
 
         out_seats_opt, out_two_plus = _direction_bonus_seats(out_award, pref_cabins)
         in_seats_opt, in_two_plus = _direction_bonus_seats(in_award, pref_cabins)
@@ -1363,12 +1676,14 @@ class ShortlistService:
                 out_two_plus=out_two_plus,
                 in_two_plus=in_two_plus,
                 live_coverage=live_coverage,
+                saved_is_one_way=saved_is_one_way,
             )
             proposal = self.planner_service._make_proposal_from_itinerary(
                 query=synth_query,
                 window=window,
                 itinerary=itinerary,
                 n_seated=n_seated,
+                profile=profile,
             )
             live_proposal = proposal.to_dict()
         else:
@@ -1405,6 +1720,7 @@ class ShortlistService:
                 window=window,
                 itinerary=ro_itin,
                 n_seated=n_seated,
+                profile=profile,
             )
             live_proposal = _enforce_unavailable_iron_rule(
                 proposal.to_dict(), canonical_status
@@ -1432,11 +1748,11 @@ class ShortlistService:
         if backfill_null_baselines and is_bookable:
             bf_cols: list[str] = []
             bf_params: list[Any] = []
-            if row_dict.get("saved_outbound_seats") is None:
+            if dep_date is not None and row_dict.get("saved_outbound_seats") is None:
                 saved_out_seats = live_out_seats
                 bf_cols.append("saved_outbound_seats = ?")
                 bf_params.append(_clamp_non_negative_seats(live_out_seats))
-            if row_dict.get("saved_inbound_seats") is None:
+            if ret_date is not None and row_dict.get("saved_inbound_seats") is None:
                 saved_in_seats = live_in_seats
                 bf_cols.append("saved_inbound_seats = ?")
                 bf_params.append(_clamp_non_negative_seats(live_in_seats))
@@ -1447,10 +1763,18 @@ class ShortlistService:
                 bf_params.append(live_min_pts)
                 bf_cols.append("min_points_per_ticket = ?")
                 bf_params.append(live_min_pts)
-            if row_dict.get("outbound_bonus_id") is None and live_it.get("outbound_bonus_id"):
+            if (
+                dep_date is not None
+                and row_dict.get("outbound_bonus_id") is None
+                and live_it.get("outbound_bonus_id")
+            ):
                 bf_cols.append("outbound_bonus_id = ?")
                 bf_params.append(str(live_it["outbound_bonus_id"]))
-            if row_dict.get("inbound_bonus_id") is None and live_it.get("inbound_bonus_id"):
+            if (
+                ret_date is not None
+                and row_dict.get("inbound_bonus_id") is None
+                and live_it.get("inbound_bonus_id")
+            ):
                 bf_cols.append("inbound_bonus_id = ?")
                 bf_params.append(str(live_it["inbound_bonus_id"]))
             if bf_cols:
@@ -1510,6 +1834,11 @@ class ShortlistService:
             "departure_date": dep_str,
             "return_date": ret_str,
             "trip_nights": trip_nights,
+            "is_one_way": saved_is_one_way,
+            "one_way_direction": saved_one_way_dir,
+            "flight_date": (
+                saved_flight_date.isoformat() if saved_flight_date is not None else None
+            ),
             "holiday_code": row_dict.get("holiday_code"),
             "outbound_flight_number": live_out_flt or saved_out_flt,
             "inbound_flight_number": live_in_flt or saved_in_flt,
@@ -1803,6 +2132,8 @@ class ShortlistService:
             )
 
         if created_new and self.analytics_service is not None:
+            flight_iso = item.get("departure_date") or item.get("return_date")
+            travel_month = str(flight_iso)[:7] if flight_iso else None
             self.analytics_service.record_event(
                 event_type="proposal_saved",
                 remote_addr=remote_addr,
@@ -1810,7 +2141,7 @@ class ShortlistService:
                 user_id=user_id,
                 is_authenticated=True,
                 destination_iata=item["destination_iata"],
-                travel_month=item["departure_date"][:7],
+                travel_month=travel_month,
                 holiday_code=item["holiday_code"],
                 proposal_id=item["source_proposal_id"] or item["id"],
             )

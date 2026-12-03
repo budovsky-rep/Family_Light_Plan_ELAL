@@ -33,17 +33,17 @@ def _parse_date(val: Any) -> date:
 
 
 def _parse_optional_date(val: Any) -> Optional[date]:
-    if val is None or val == "":
+    if val is None or (isinstance(val, str) and not val.strip()):
         return None
     return _parse_date(val)
 
 
 def _format_optional_date(val: Optional[date | str]) -> Optional[str]:
-    if val is None or val == "":
+    if val is None or (isinstance(val, str) and not val.strip()):
         return None
     if isinstance(val, (date, datetime)):
         return val.isoformat()[:10]
-    return str(val)[:10]
+    return str(val).strip()[:10]
 
 
 def _parse_bool(val: Any, default: bool = False) -> bool:
@@ -1345,9 +1345,9 @@ class FlightItinerary(_DomainModelBase):
     return_origin_iata: str = "FCO"
     destination_city_he: str = "רומא"
     destination_city_en: str = "Rome"
-    departure_date: date = field(default_factory=lambda: date(2027, 4, 11))
-    return_date: date = field(default_factory=lambda: date(2027, 4, 18))
-    trip_nights: int = 7
+    departure_date: Optional[date] = field(default_factory=lambda: date(2027, 4, 11))
+    return_date: Optional[date] = field(default_factory=lambda: date(2027, 4, 18))
+    trip_nights: Optional[int] = 7
     primary_carrier_iata: str = "LY"
     is_elal_flight: bool = True
     utilizes_elal_bonus: bool = True
@@ -1394,11 +1394,21 @@ class FlightItinerary(_DomainModelBase):
     min_points_one_way: Optional[int] = None
 
     def __post_init__(self) -> None:
-        self.departure_date = _parse_date(self.departure_date)
-        self.return_date = _parse_date(self.return_date)
-        self.trip_nights = int(self.trip_nights)
-        if self.trip_nights < 1:
-            raise ValueError(f"trip_nights must be >= 1, got {self.trip_nights}")
+        self.departure_date = _parse_optional_date(self.departure_date)
+        self.return_date = _parse_optional_date(self.return_date)
+        if self.departure_date is None and self.return_date is None:
+            raise ValueError(
+                "FlightItinerary requires at least one of departure_date or return_date"
+            )
+        if self.departure_date is not None and self.return_date is not None:
+            if self.trip_nights is None:
+                self.trip_nights = max(1, (self.return_date - self.departure_date).days)
+            else:
+                self.trip_nights = int(self.trip_nights)
+                if self.trip_nights < 1:
+                    raise ValueError(f"trip_nights must be >= 1, got {self.trip_nights}")
+        else:
+            self.trip_nights = None
         self.bonus_direction_coverage = (
             str(self.bonus_direction_coverage or "NONE").strip().upper()
         )
@@ -1487,6 +1497,26 @@ class FlightItinerary(_DomainModelBase):
         if self.cents_per_point_value is not None:
             self.cents_per_point_value = float(self.cents_per_point_value)
 
+    @property
+    def is_one_way(self) -> bool:
+        return (self.departure_date is None) != (self.return_date is None)
+
+    @property
+    def one_way_direction(self) -> Optional[str]:
+        if self.departure_date is not None and self.return_date is None:
+            return "OUTBOUND"
+        if self.departure_date is None and self.return_date is not None:
+            return "INBOUND"
+        return None
+
+    @property
+    def flight_date(self) -> Optional[date]:
+        if self.departure_date is not None and self.return_date is None:
+            return self.departure_date
+        if self.departure_date is None and self.return_date is not None:
+            return self.return_date
+        return None
+
     def to_dict(self) -> dict[str, Any]:
         out_legs = [leg.to_dict() for leg in self.outbound_legs]
         in_legs = [leg.to_dict() for leg in self.inbound_legs]
@@ -1498,9 +1528,12 @@ class FlightItinerary(_DomainModelBase):
             "return_origin_iata": self.return_origin_iata,
             "destination_city_he": self.destination_city_he,
             "destination_city_en": self.destination_city_en,
-            "departure_date": self.departure_date.isoformat(),
-            "return_date": self.return_date.isoformat(),
+            "departure_date": _format_optional_date(self.departure_date),
+            "return_date": _format_optional_date(self.return_date),
             "trip_nights": self.trip_nights,
+            "is_one_way": self.is_one_way,
+            "one_way_direction": self.one_way_direction,
+            "flight_date": _format_optional_date(self.flight_date),
             "primary_carrier_iata": self.primary_carrier_iata,
             "is_elal_flight": self.is_elal_flight,
             "utilizes_elal_bonus": self.utilizes_elal_bonus,
@@ -1549,10 +1582,28 @@ class FlightItinerary(_DomainModelBase):
         if wallets is None:
             wallets = data.get("points_used_by_wallet_json", {})
 
-        dep_date = _parse_date(data["departure_date"])
-        ret_date = _parse_date(data["return_date"])
-        nights = int(data.get("trip_nights") or max(1, (ret_date - dep_date).days))
+        dep_date = _parse_optional_date(data.get("departure_date"))
+        ret_date = _parse_optional_date(data.get("return_date"))
+        raw_nights = data.get("trip_nights")
+        if dep_date is not None and ret_date is not None:
+            nights: Optional[int] = (
+                int(raw_nights)
+                if raw_nights is not None and raw_nights != ""
+                else max(1, (ret_date - dep_date).days)
+            )
+        else:
+            nights = None
         dest_iata = str(data.get("destination_iata") or "FCO")
+        utilizes_bonus = _parse_bool(data.get("utilizes_elal_bonus", True))
+        raw_cov = data.get("bonus_direction_coverage")
+        if raw_cov is not None and str(raw_cov).strip():
+            inferred_cov = str(raw_cov).strip().upper()
+        elif utilizes_bonus and dep_date is not None and ret_date is None:
+            inferred_cov = "OUTBOUND_ONLY"
+        elif utilizes_bonus and dep_date is None and ret_date is not None:
+            inferred_cov = "INBOUND_ONLY"
+        else:
+            inferred_cov = "NONE"
         return cls(
             id=str(data.get("id") or uuid.uuid4()),
             search_query_id=str(data.get("search_query_id") or ""),
@@ -1622,7 +1673,7 @@ class FlightItinerary(_DomainModelBase):
                 if data.get("elal_google_flights_single_adult_url")
                 else None
             ),
-            bonus_direction_coverage=str(data.get("bonus_direction_coverage") or "NONE"),
+            bonus_direction_coverage=inferred_cov,
             outbound_bonus_seats=data.get("outbound_bonus_seats"),
             inbound_bonus_seats=data.get("inbound_bonus_seats"),
             outbound_bonus_seats_is_two_plus=_parse_bool(
@@ -1970,18 +2021,23 @@ class VacationOptionProposal(_DomainModelBase):
     combined_trip_optimization_score: float = 0.0
     explanation_summary_he: str = ""
     itinerary: Optional[FlightItinerary] = None
-    workplace_vacation_days_cost: float = 0.0
-    regular_workdays_count: int = 0
-    chol_hamoed_workdays_count: int = 0
-    official_holiday_workdays_saved_count: int = 0
-    weekend_days_count: int = 0
-    holiday_or_weekend_days_count: int = 0
+    workplace_vacation_days_cost: Optional[float] = 0.0
+    regular_workdays_count: Optional[int] = 0
+    chol_hamoed_workdays_count: Optional[int] = 0
+    official_holiday_workdays_saved_count: Optional[int] = 0
+    weekend_days_count: Optional[int] = 0
+    holiday_or_weekend_days_count: Optional[int] = 0
     calendar_mode: Optional[str] = None
-    trip_calendar_days: int = 0
-    workdays_saved_count: float = 0.0
-    workday_efficiency_ratio: float = 0.0
+    trip_calendar_days: Optional[int] = 0
+    workdays_saved_count: Optional[float] = 0.0
+    workday_efficiency_ratio: Optional[float] = 0.0
     workday_efficiency_score: Optional[float] = None
     is_zero_workday_trip: bool = False
+    is_one_way: bool = False
+    one_way_direction: Optional[str] = None
+    flight_date: Optional[date] = None
+    flight_date_holiday_he: Optional[str] = None
+    flight_date_holiday_en: Optional[str] = None
     merged_holidays: list[dict[str, Any]] = field(default_factory=list)
     is_merged_multi_holiday: bool = False
     alternative_strategies: list[dict[str, Any]] = field(default_factory=list)
@@ -2070,7 +2126,165 @@ class VacationOptionProposal(_DomainModelBase):
                 else "MOE"
             )
 
-        if (
+        if self.itinerary is not None and self.itinerary.is_one_way:
+            self.is_one_way = True
+            self.one_way_direction = self.itinerary.one_way_direction
+            self.flight_date = self.itinerary.flight_date
+        else:
+            self.is_one_way = _parse_bool(self.is_one_way, False)
+            if self.is_one_way:
+                self.one_way_direction = (
+                    str(self.one_way_direction).strip().upper()
+                    if self.one_way_direction is not None
+                    and str(self.one_way_direction).strip()
+                    else None
+                )
+                self.flight_date = _parse_optional_date(self.flight_date)
+            else:
+                self.one_way_direction = None
+                self.flight_date = None
+                self.flight_date_holiday_he = None
+                self.flight_date_holiday_en = None
+
+        if self.is_one_way:
+            self.workplace_vacation_days_cost = None
+            self.regular_workdays_count = None
+            self.chol_hamoed_workdays_count = None
+            self.official_holiday_workdays_saved_count = None
+            self.weekend_days_count = None
+            self.holiday_or_weekend_days_count = None
+            self.trip_calendar_days = None
+            self.workdays_saved_count = None
+            self.workday_efficiency_ratio = None
+            self.workday_efficiency_score = None
+            self.is_zero_workday_trip = False
+            self.per_child_impact = []
+            self.total_school_days_missed_across_children = 0
+            self.max_single_child_school_days_missed = 0
+            self.school_absence_penalty = 0.0
+            self.childcare_coverage_gain = 0.0
+            self.holiday_alignment_score = 0.0
+            self.merged_holidays = [
+                dict(m)
+                for m in _parse_json_list(self.merged_holidays, [])
+                if isinstance(m, dict)
+            ]
+            self.is_merged_multi_holiday = False
+            self.flight_date_holiday_he = (
+                str(self.flight_date_holiday_he).strip() or None
+                if self.flight_date_holiday_he is not None
+                else None
+            )
+            self.flight_date_holiday_en = (
+                str(self.flight_date_holiday_en).strip() or None
+                if self.flight_date_holiday_en is not None
+                else None
+            )
+            _code_labels: dict[str, tuple[str, str]] = {
+                "ROSH_HASHANAH": ("ראש השנה", "Rosh Hashanah"),
+                "YOM_KIPPUR": ("יום כיפור", "Yom Kippur"),
+                "YOM_KIPPUR_SUKKOT": ("סוכות", "Sukkot"),
+                "YOM_KIPPUR_SUKKOT_BRIDGE": ("גשר יום כיפור–סוכות", "Yom Kippur–Sukkot Bridge"),
+                "SUKKOT": ("סוכות", "Sukkot"),
+                "HANUKKAH": ("חנוכה", "Hanukkah"),
+                "PURIM": ("פורים", "Purim"),
+                "PESACH": ("פסח", "Passover"),
+                "YOM_HAATZMAUT": ("יום העצמאות", "Independence Day"),
+                "SHAVUOT": ("שבועות", "Shavuot"),
+                "SUMMER_JUNE_20_30": ("החופש הגדול", "Summer Break"),
+                "SUMMER_JULY": ("החופש הגדול", "Summer Break"),
+                "SUMMER_AUGUST": ("החופש הגדול", "Summer Break"),
+            }
+            if (
+                self.flight_date is not None
+                and not self.merged_holidays
+                and self.associated_holiday_codes
+            ):
+                from backend.app.calendar_engine.moe_calendar_service import (
+                    IsraeliWorkplaceCalendarService,
+                )
+
+                assoc_upper = {
+                    str(c).strip().upper()
+                    for c in self.associated_holiday_codes
+                    if str(c).strip()
+                }
+                wp_hits = IsraeliWorkplaceCalendarService.detect_merged_workplace_holidays(
+                    self.flight_date, self.flight_date
+                )
+                matched_wp = [
+                    h
+                    for h in wp_hits
+                    if str(h.get("code") or "").strip().upper() in assoc_upper
+                ]
+                if matched_wp:
+                    self.merged_holidays = matched_wp
+                else:
+                    f_iso = self.flight_date.isoformat()
+                    synth_hits: list[dict[str, Any]] = []
+                    seen_synth: set[str] = set()
+                    for raw_code in self.associated_holiday_codes:
+                        code_u = str(raw_code).strip().upper()
+                        if not code_u or code_u in seen_synth:
+                            continue
+                        lbl = _code_labels.get(code_u)
+                        if lbl is None:
+                            continue
+                        seen_synth.add(code_u)
+                        synth_hits.append(
+                            {
+                                "code": code_u,
+                                "name_he": lbl[0],
+                                "name_en": lbl[1],
+                                "short_name_he": lbl[0],
+                                "short_name_en": lbl[1],
+                                "start_date": f_iso,
+                                "end_date": f_iso,
+                            }
+                        )
+                    self.merged_holidays = synth_hits
+            elif (
+                self.flight_date is not None
+                and not self.merged_holidays
+                and not self.associated_holiday_codes
+                and self.flight_date_holiday_he is None
+                and self.calendar_mode == "WORKPLACE"
+            ):
+                from backend.app.calendar_engine.moe_calendar_service import (
+                    IsraeliWorkplaceCalendarService,
+                )
+
+                self.merged_holidays = (
+                    IsraeliWorkplaceCalendarService.detect_merged_workplace_holidays(
+                        self.flight_date, self.flight_date
+                    )
+                )
+            if self.merged_holidays:
+                first_h = self.merged_holidays[0]
+                if self.flight_date_holiday_he is None:
+                    self.flight_date_holiday_he = (
+                        str(first_h.get("short_name_he") or first_h.get("name_he") or "").strip()
+                        or None
+                    )
+                if self.flight_date_holiday_en is None:
+                    self.flight_date_holiday_en = (
+                        str(first_h.get("short_name_en") or first_h.get("name_en") or "").strip()
+                        or None
+                    )
+                if not self.associated_holiday_codes:
+                    self.associated_holiday_codes = [
+                        str(m["code"]) for m in self.merged_holidays if m.get("code")
+                    ]
+            elif (
+                self.flight_date_holiday_he is None
+                and self.associated_holiday_codes
+            ):
+                lbl = _code_labels.get(str(self.associated_holiday_codes[0]).strip().upper())
+                if lbl is not None:
+                    self.flight_date_holiday_he = lbl[0]
+                    if self.flight_date_holiday_en is None:
+                        self.flight_date_holiday_en = lbl[1]
+        elif (
             self.itinerary is not None
             and self.itinerary.departure_date is not None
             and self.itinerary.return_date is not None
@@ -2264,6 +2478,11 @@ class VacationOptionProposal(_DomainModelBase):
             "workday_efficiency_ratio": self.workday_efficiency_ratio,
             "workday_efficiency_score": self.workday_efficiency_score,
             "is_zero_workday_trip": self.is_zero_workday_trip,
+            "is_one_way": self.is_one_way,
+            "one_way_direction": self.one_way_direction,
+            "flight_date": _format_optional_date(self.flight_date),
+            "flight_date_holiday_he": self.flight_date_holiday_he,
+            "flight_date_holiday_en": self.flight_date_holiday_en,
             "merged_holidays": [dict(m) for m in self.merged_holidays],
             "is_merged_multi_holiday": self.is_merged_multi_holiday,
             "alternative_strategies": alt_list,
@@ -2368,25 +2587,51 @@ class VacationOptionProposal(_DomainModelBase):
             ),
             explanation_summary_he=str(data.get("explanation_summary_he") or ""),
             itinerary=itin,
-            workplace_vacation_days_cost=float(
-                data.get("workplace_vacation_days_cost", 0.0) or 0.0
+            workplace_vacation_days_cost=(
+                float(data["workplace_vacation_days_cost"])
+                if data.get("workplace_vacation_days_cost") is not None
+                else None
             ),
-            regular_workdays_count=int(data.get("regular_workdays_count", 0) or 0),
-            chol_hamoed_workdays_count=int(
-                data.get("chol_hamoed_workdays_count", 0) or 0
+            regular_workdays_count=(
+                int(data["regular_workdays_count"])
+                if data.get("regular_workdays_count") is not None
+                else None
             ),
-            official_holiday_workdays_saved_count=int(
-                data.get("official_holiday_workdays_saved_count", 0) or 0
+            chol_hamoed_workdays_count=(
+                int(data["chol_hamoed_workdays_count"])
+                if data.get("chol_hamoed_workdays_count") is not None
+                else None
             ),
-            weekend_days_count=int(data.get("weekend_days_count", 0) or 0),
-            holiday_or_weekend_days_count=int(
-                data.get("holiday_or_weekend_days_count", 0) or 0
+            official_holiday_workdays_saved_count=(
+                int(data["official_holiday_workdays_saved_count"])
+                if data.get("official_holiday_workdays_saved_count") is not None
+                else None
+            ),
+            weekend_days_count=(
+                int(data["weekend_days_count"])
+                if data.get("weekend_days_count") is not None
+                else None
+            ),
+            holiday_or_weekend_days_count=(
+                int(data["holiday_or_weekend_days_count"])
+                if data.get("holiday_or_weekend_days_count") is not None
+                else None
             ),
             calendar_mode=data.get("calendar_mode"),
-            trip_calendar_days=int(data.get("trip_calendar_days", 0) or 0),
-            workdays_saved_count=float(data.get("workdays_saved_count", 0.0) or 0.0),
-            workday_efficiency_ratio=float(
-                data.get("workday_efficiency_ratio", 0.0) or 0.0
+            trip_calendar_days=(
+                int(data["trip_calendar_days"])
+                if data.get("trip_calendar_days") is not None
+                else None
+            ),
+            workdays_saved_count=(
+                float(data["workdays_saved_count"])
+                if data.get("workdays_saved_count") is not None
+                else None
+            ),
+            workday_efficiency_ratio=(
+                float(data["workday_efficiency_ratio"])
+                if data.get("workday_efficiency_ratio") is not None
+                else None
             ),
             workday_efficiency_score=(
                 float(data["workday_efficiency_score"])
@@ -2396,6 +2641,11 @@ class VacationOptionProposal(_DomainModelBase):
             is_zero_workday_trip=_parse_bool(
                 data.get("is_zero_workday_trip", False), False
             ),
+            is_one_way=_parse_bool(data.get("is_one_way", False), False),
+            one_way_direction=data.get("one_way_direction"),
+            flight_date=_parse_optional_date(data.get("flight_date")),
+            flight_date_holiday_he=data.get("flight_date_holiday_he"),
+            flight_date_holiday_en=data.get("flight_date_holiday_en"),
             merged_holidays=_parse_json_list(data.get("merged_holidays"), []),
             is_merged_multi_holiday=_parse_bool(
                 data.get("is_merged_multi_holiday", False), False

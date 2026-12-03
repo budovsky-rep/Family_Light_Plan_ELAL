@@ -452,6 +452,98 @@ class SQLiteRepository:
                     "ALTER TABLE flight_itineraries DROP COLUMN family_ticket_allocation_json"
                 )
 
+            # One-way honest representation migration: make departure_date, return_date,
+            # and trip_nights nullable on flight_itineraries for OUTBOUND_ONLY / INBOUND_ONLY.
+            fi_info = conn.execute("PRAGMA table_info(flight_itineraries)").fetchall()
+            fi_needs_nullable = any(
+                str(r["name"]) in ("departure_date", "return_date", "trip_nights")
+                and int(r["notnull"]) == 1
+                for r in fi_info
+            )
+            if fi_needs_nullable:
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.executescript(
+                    """
+                    DROP TABLE IF EXISTS flight_itineraries__ow_mig;
+                    CREATE TABLE flight_itineraries__ow_mig (
+                        id TEXT PRIMARY KEY,
+                        search_query_id TEXT NOT NULL REFERENCES flight_search_queries(id) ON DELETE CASCADE,
+                        origin_iata TEXT NOT NULL,
+                        destination_iata TEXT NOT NULL,
+                        return_origin_iata TEXT NOT NULL,
+                        destination_city_he TEXT NOT NULL,
+                        destination_city_en TEXT NOT NULL,
+                        departure_date TEXT,
+                        return_date TEXT,
+                        trip_nights INTEGER CHECK (trip_nights IS NULL OR trip_nights >= 1),
+                        primary_carrier_iata TEXT NOT NULL,
+                        is_elal_flight INTEGER NOT NULL CHECK (is_elal_flight IN (0, 1)),
+                        utilizes_elal_bonus INTEGER NOT NULL CHECK (utilizes_elal_bonus IN (0, 1)),
+                        fulfillment_strategy TEXT NOT NULL CHECK (fulfillment_strategy IN (
+                            'FULL_BONUS_SAME_CABIN',
+                            'SPLIT_CABIN_BONUS',
+                            'HYBRID_BONUS_PLUS_CASH',
+                            'ONE_WAY_BONUS_ONE_WAY_CASH',
+                            'CASH_AND_POINTS',
+                            'MULTI_CLUB_PER_PASSENGER_SPLIT',
+                            'COMMERCIAL_CASH_ONLY'
+                        )),
+                        outbound_legs_json TEXT NOT NULL,
+                        inbound_legs_json TEXT NOT NULL,
+                        outbound_bonus_id TEXT REFERENCES elal_bonus_availability(id),
+                        inbound_bonus_id TEXT REFERENCES elal_bonus_availability(id),
+                        seated_passengers_count INTEGER NOT NULL DEFAULT 1 CHECK (seated_passengers_count >= 1),
+                        bonus_tickets_count INTEGER NOT NULL DEFAULT 0 CHECK (bonus_tickets_count >= 0),
+                        cash_tickets_count INTEGER NOT NULL DEFAULT 0 CHECK (cash_tickets_count >= 0),
+                        primary_cabin TEXT NOT NULL DEFAULT 'ECONOMY' CHECK (primary_cabin IN ('ECONOMY', 'PREMIUM', 'BUSINESS')),
+                        points_used_by_wallet_json TEXT NOT NULL DEFAULT '{}',
+                        requires_two_plus_seat_verification INTEGER NOT NULL DEFAULT 0 CHECK (requires_two_plus_seat_verification IN (0, 1)),
+                        total_matmid_points INTEGER NOT NULL DEFAULT 0 CHECK (total_matmid_points >= 0),
+                        total_taxes_and_fees_usd REAL NOT NULL DEFAULT 0.0 CHECK (total_taxes_and_fees_usd >= 0.0),
+                        total_supplemental_cash_fares_usd REAL NOT NULL DEFAULT 0.0 CHECK (total_supplemental_cash_fares_usd >= 0.0),
+                        total_baggage_fees_usd REAL NOT NULL DEFAULT 0.0 CHECK (total_baggage_fees_usd >= 0.0),
+                        total_out_of_pocket_cash_usd REAL NOT NULL CHECK (total_out_of_pocket_cash_usd >= 0.0),
+                        full_cash_benchmark_usd REAL NOT NULL CHECK (full_cash_benchmark_usd >= 0.0),
+                        net_cash_saved_usd REAL NOT NULL DEFAULT 0.0,
+                        cents_per_point_value REAL,
+                        rbddataclients_verify_url TEXT,
+                        booking_deep_link_url TEXT NOT NULL
+                    );
+                    INSERT INTO flight_itineraries__ow_mig (
+                        id, search_query_id, origin_iata, destination_iata, return_origin_iata,
+                        destination_city_he, destination_city_en, departure_date, return_date,
+                        trip_nights, primary_carrier_iata, is_elal_flight, utilizes_elal_bonus,
+                        fulfillment_strategy, outbound_legs_json, inbound_legs_json,
+                        outbound_bonus_id, inbound_bonus_id, seated_passengers_count,
+                        bonus_tickets_count, cash_tickets_count, primary_cabin,
+                        points_used_by_wallet_json, requires_two_plus_seat_verification,
+                        total_matmid_points, total_taxes_and_fees_usd,
+                        total_supplemental_cash_fares_usd, total_baggage_fees_usd,
+                        total_out_of_pocket_cash_usd, full_cash_benchmark_usd,
+                        net_cash_saved_usd, cents_per_point_value,
+                        rbddataclients_verify_url, booking_deep_link_url
+                    )
+                    SELECT
+                        id, search_query_id, origin_iata, destination_iata, return_origin_iata,
+                        destination_city_he, destination_city_en, departure_date, return_date,
+                        trip_nights, primary_carrier_iata, is_elal_flight, utilizes_elal_bonus,
+                        fulfillment_strategy, outbound_legs_json, inbound_legs_json,
+                        outbound_bonus_id, inbound_bonus_id, seated_passengers_count,
+                        bonus_tickets_count, cash_tickets_count, primary_cabin,
+                        points_used_by_wallet_json, requires_two_plus_seat_verification,
+                        total_matmid_points, total_taxes_and_fees_usd,
+                        total_supplemental_cash_fares_usd, total_baggage_fees_usd,
+                        total_out_of_pocket_cash_usd, full_cash_benchmark_usd,
+                        net_cash_saved_usd, cents_per_point_value,
+                        rbddataclients_verify_url, booking_deep_link_url
+                    FROM flight_itineraries;
+                    DROP TABLE flight_itineraries;
+                    ALTER TABLE flight_itineraries__ow_mig RENAME TO flight_itineraries;
+                    """
+                )
+                conn.execute("PRAGMA foreign_keys = ON;")
+
             # R2 + weather migration on vacation_option_proposals
             p_cols = {
                 str(r["name"])
@@ -520,13 +612,19 @@ class SQLiteRepository:
                         f"ALTER TABLE saved_proposals ADD COLUMN {col_name} {col_ddl}"
                     )
 
-            # M3 idempotent table-rebuild migration: widen saved_proposals.live_availability_status CHECK
-            # to include 'PARTIAL_AVAILABLE' and 'UNAVAILABLE' on pre-M3 databases.
+            # M3 + One-Way idempotent table-rebuild migration: widen saved_proposals.live_availability_status CHECK
+            # to include 'PARTIAL_AVAILABLE' and 'UNAVAILABLE' and make departure_date, return_date, trip_nights nullable.
             sp_master_row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'saved_proposals'"
             ).fetchone()
             sp_sql = str(sp_master_row["sql"] or "") if sp_master_row is not None else ""
-            if sp_sql and ("PARTIAL_AVAILABLE" not in sp_sql or "UNAVAILABLE" not in sp_sql):
+            sp_info = conn.execute("PRAGMA table_info(saved_proposals)").fetchall()
+            sp_needs_nullable = any(
+                str(r["name"]) in ("departure_date", "return_date", "trip_nights")
+                and int(r["notnull"]) == 1
+                for r in sp_info
+            )
+            if sp_sql and ("PARTIAL_AVAILABLE" not in sp_sql or "UNAVAILABLE" not in sp_sql or sp_needs_nullable):
                 conn.commit()
                 conn.execute("PRAGMA foreign_keys = OFF;")
                 conn.executescript(
@@ -541,9 +639,9 @@ class SQLiteRepository:
                         destination_iata TEXT NOT NULL,
                         destination_city_he TEXT NOT NULL,
                         destination_city_en TEXT NOT NULL,
-                        departure_date TEXT NOT NULL,
-                        return_date TEXT NOT NULL,
-                        trip_nights INTEGER NOT NULL CHECK (trip_nights >= 1),
+                        departure_date TEXT,
+                        return_date TEXT,
+                        trip_nights INTEGER CHECK (trip_nights IS NULL OR trip_nights >= 1),
                         holiday_code TEXT,
                         outbound_flight_number TEXT,
                         inbound_flight_number TEXT,
@@ -624,6 +722,88 @@ class SQLiteRepository:
                     conn.execute(
                         f"ALTER TABLE saved_alerts ADD COLUMN {col_name} {col_ddl}"
                     )
+
+            # One-way alert migration: widen saved_alerts.match_direction CHECK to include 'INBOUND_ONLY'.
+            sa_master_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'saved_alerts'"
+            ).fetchone()
+            sa_sql = str(sa_master_row["sql"] or "") if sa_master_row is not None else ""
+            if sa_sql and "INBOUND_ONLY" not in sa_sql:
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.executescript(
+                    """
+                    DROP TABLE IF EXISTS saved_alerts__ow_mig;
+                    CREATE TABLE saved_alerts__ow_mig (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        alert_name TEXT NOT NULL DEFAULT '' CHECK (length(alert_name) <= 120),
+                        origin_iata TEXT NOT NULL DEFAULT 'TLV',
+                        destination_iatas_json TEXT NOT NULL CHECK (json_valid(destination_iatas_json)),
+                        expanded_airport_iatas_json TEXT NOT NULL CHECK (json_valid(expanded_airport_iatas_json)),
+                        date_selection_mode TEXT NOT NULL CHECK (date_selection_mode IN ('SPECIFIC_DATES', 'HOLIDAY_DIRECT_INTENT')),
+                        holiday_code TEXT,
+                        target_year INTEGER CHECK (target_year IS NULL OR target_year BETWEEN 2025 AND 2035),
+                        window_start_date TEXT NOT NULL,
+                        window_end_date TEXT NOT NULL,
+                        min_trip_nights INTEGER NOT NULL DEFAULT 4 CHECK (min_trip_nights >= 1),
+                        max_trip_nights INTEGER NOT NULL DEFAULT 10 CHECK (max_trip_nights >= min_trip_nights),
+                        required_seats INTEGER NOT NULL DEFAULT 2 CHECK (required_seats BETWEEN 1 AND 8),
+                        match_direction TEXT NOT NULL DEFAULT 'BOTH_DIRECTIONS' CHECK (match_direction IN (
+                            'BOTH_DIRECTIONS', 'ANY_DIRECTION', 'OUTBOUND_ONLY', 'INBOUND_ONLY'
+                        )),
+                        preferred_cabins_json TEXT NOT NULL DEFAULT '["ECONOMY"]',
+                        allow_split_cabin INTEGER NOT NULL DEFAULT 1 CHECK (allow_split_cabin IN (0, 1)),
+                        include_sundor_flights INTEGER NOT NULL DEFAULT 1 CHECK (include_sundor_flights IN (0, 1)),
+                        avoid_shabbat_and_yom_kippur INTEGER NOT NULL DEFAULT 0 CHECK (avoid_shabbat_and_yom_kippur IN (0, 1)),
+                        max_points_per_ticket INTEGER CHECK (max_points_per_ticket IS NULL OR max_points_per_ticket > 0),
+                        created_from_zero_bonus INTEGER NOT NULL DEFAULT 0 CHECK (created_from_zero_bonus IN (0, 1)),
+                        status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PAUSED', 'TRIGGERED', 'EXPIRED')),
+                        cooldown_hours INTEGER NOT NULL DEFAULT 24 CHECK (cooldown_hours BETWEEN 1 AND 168),
+                        last_checked_at TEXT,
+                        last_matched_fingerprint TEXT,
+                        last_notified_at TEXT,
+                        notification_count INTEGER NOT NULL DEFAULT 0 CHECK (notification_count >= 0),
+                        unsubscribe_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(unsubscribe_token_sha256) = 64),
+                        notify_email INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1)),
+                        last_seen_match_fingerprint TEXT,
+                        live_matches_count INTEGER NOT NULL DEFAULT 0,
+                        last_matched_at TEXT,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                    INSERT INTO saved_alerts__ow_mig (
+                        id, user_id, alert_name, origin_iata, destination_iatas_json,
+                        expanded_airport_iatas_json, date_selection_mode, holiday_code,
+                        target_year, window_start_date, window_end_date, min_trip_nights,
+                        max_trip_nights, required_seats, match_direction, preferred_cabins_json,
+                        allow_split_cabin, include_sundor_flights, avoid_shabbat_and_yom_kippur,
+                        max_points_per_ticket, created_from_zero_bonus, status, cooldown_hours,
+                        last_checked_at, last_matched_fingerprint, last_notified_at,
+                        notification_count, unsubscribe_token_sha256, notify_email,
+                        last_seen_match_fingerprint, live_matches_count, last_matched_at,
+                        created_at, updated_at
+                    )
+                    SELECT
+                        id, user_id, alert_name, origin_iata, destination_iatas_json,
+                        expanded_airport_iatas_json, date_selection_mode, holiday_code,
+                        target_year, window_start_date, window_end_date, min_trip_nights,
+                        max_trip_nights, required_seats, match_direction, preferred_cabins_json,
+                        allow_split_cabin, include_sundor_flights, avoid_shabbat_and_yom_kippur,
+                        max_points_per_ticket, created_from_zero_bonus, status, cooldown_hours,
+                        last_checked_at, last_matched_fingerprint, last_notified_at,
+                        notification_count, unsubscribe_token_sha256, notify_email,
+                        last_seen_match_fingerprint, live_matches_count, last_matched_at,
+                        created_at, updated_at
+                    FROM saved_alerts;
+                    DROP TABLE saved_alerts;
+                    ALTER TABLE saved_alerts__ow_mig RENAME TO saved_alerts;
+                    CREATE INDEX IF NOT EXISTS idx_saved_alerts_user_status ON saved_alerts(user_id, status, updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_saved_alerts_active_window ON saved_alerts(status, window_start_date, window_end_date)
+                        WHERE status IN ('ACTIVE', 'TRIGGERED');
+                    """
+                )
+                conn.execute("PRAGMA foreign_keys = ON;")
 
             # M4 idempotent partial-index migration: idx_saved_alerts_active_window must cover ACTIVE and TRIGGERED
             sa_idx_row = conn.execute(
@@ -1587,7 +1767,7 @@ class SQLiteRepository:
                 prop.max_single_child_school_days_missed,
                 prop.holiday_alignment_score,
                 prop.flight_bonus_value_score,
-                prop.weather_suitability_score,
+                float(prop.weather_suitability_score) if prop.weather_suitability_score is not None else 0.0,
                 pd["vacation_type_scores_json"],
                 pd["weather_metrics_json"],
                 pd["alternative_strategies_json"],
@@ -1693,7 +1873,7 @@ class SQLiteRepository:
             FROM flight_itineraries i
             LEFT JOIN flight_search_queries q ON i.search_query_id = q.id
             {where_sql}
-            ORDER BY i.departure_date ASC, i.id ASC
+            ORDER BY COALESCE(i.departure_date, i.return_date) ASC, i.id ASC
         """
         now_dt = datetime.now(UTC).replace(microsecond=0)
         with self.connection() as conn:

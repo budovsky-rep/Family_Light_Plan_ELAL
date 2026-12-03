@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -677,8 +678,8 @@ class IsraeliWorkplaceCalendarService:
     @classmethod
     def is_itinerary_blocked_by_tlv_yom_kippur(
         cls,
-        dep_date: date | datetime | str,
-        ret_date: date | datetime | str,
+        dep_date: Optional[date | datetime | str],
+        ret_date: Optional[date | datetime | str],
         outbound_legs: Any = (),
         inbound_legs: Any = (),
         origin_iata: str = "TLV",
@@ -689,11 +690,16 @@ class IsraeliWorkplaceCalendarService:
         Departing or landing at TLV during closure (date-only `yk_eve`/`yk_day`, timed
         `yk_eve >= 13:00` or `yk_day <= 22:30`, including overnight inbound flights crossing
         midnight into `yk_eve`/`yk_day`) is strictly REJECTED.
+        Supports one-way itineraries where `dep_date` or `ret_date` is `None`.
         """
-        dep_d = cls._coerce_date(dep_date)
-        ret_d = cls._coerce_date(ret_date)
-        if cls.is_tlv_yom_kippur_closure(dep_d) or cls.is_tlv_yom_kippur_closure(ret_d):
-            return True
+        if dep_date is not None and dep_date != "":
+            dep_d = cls._coerce_date(dep_date)
+            if cls.is_tlv_yom_kippur_closure(dep_d):
+                return True
+        if ret_date is not None and ret_date != "":
+            ret_d = cls._coerce_date(ret_date)
+            if cls.is_tlv_yom_kippur_closure(ret_d):
+                return True
 
         orig_u = str(origin_iata or "TLV").strip().upper()
         for leg in outbound_legs or ():
@@ -1614,6 +1620,148 @@ class MoECalendarService:
     def get_calendar_metadata(self, school_year: str) -> dict[str, Any]:
         norm_year = normalize_school_year(school_year)
         return self.auto_updater.load_or_project_calendar_doc(norm_year)
+
+    SINGLE_DATE_HOLIDAY_SHORT_NAMES: dict[str, tuple[str, str]] = {
+        "ROSH_HASHANAH": ("ראש השנה", "Rosh Hashanah"),
+        "YOM_KIPPUR": ("יום כיפור", "Yom Kippur"),
+        "YOM_KIPPUR_SUKKOT": ("סוכות", "Sukkot"),
+        "YOM_KIPPUR_SUKKOT_BRIDGE": ("גשר יום כיפור–סוכות", "Yom Kippur–Sukkot Bridge"),
+        "SUKKOT": ("סוכות", "Sukkot"),
+        "HANUKKAH": ("חנוכה", "Hanukkah"),
+        "PURIM": ("פורים", "Purim"),
+        "PESACH": ("פסח", "Passover"),
+        "YOM_HAATZMAUT": ("יום העצמאות", "Independence Day"),
+        "SHAVUOT": ("שבועות", "Shavuot"),
+        "SUMMER_JUNE_20_30": ("החופש הגדול", "Summer Break"),
+        "SUMMER_JULY": ("החופש הגדול", "Summer Break"),
+        "SUMMER_AUGUST": ("החופש הגדול", "Summer Break"),
+    }
+
+    @staticmethod
+    def _sanitize_holiday_text_he(text: Optional[str]) -> Optional[str]:
+        if text is None:
+            return None
+        cleaned = re.sub(
+            r"(?<![\u05d0-\u05ea])\u05d9\u05d5\u05e0\u05d9(?![\u05d0-\u05ea])",
+            "יונ׳",
+            str(text),
+        ).strip()
+        return cleaned or None
+
+    def get_single_date_holiday_context(
+        self,
+        target_date: date | datetime | str,
+        calendar_mode: str = "WORKPLACE",
+        profile: Optional[FamilyProfile] = None,
+    ) -> dict[str, Any]:
+        """Return single-day holiday context for one-way bonus cards in WORKPLACE or MOE mode.
+
+        Returns a dict with:
+          - `associated_holiday_codes`: list[str]
+          - `merged_holidays`: list[dict[str, Any]]
+          - `flight_date_holiday_he`: Optional[str]
+          - `flight_date_holiday_en`: Optional[str]
+        """
+        d = IsraeliWorkplaceCalendarService._coerce_date(target_date)
+        mode_u = (
+            "WORKPLACE"
+            if str(calendar_mode or "WORKPLACE").strip().upper() == "WORKPLACE"
+            else "MOE"
+        )
+        if mode_u == "WORKPLACE":
+            hits = IsraeliWorkplaceCalendarService.detect_merged_workplace_holidays(d, d)
+            codes = [str(h["code"]) for h in hits if h.get("code")]
+            first_he = (
+                self._sanitize_holiday_text_he(
+                    hits[0].get("short_name_he") or hits[0].get("name_he")
+                )
+                if hits
+                else None
+            )
+            first_en = (
+                str(hits[0].get("short_name_en") or hits[0].get("name_en") or "").strip()
+                or None
+                if hits
+                else None
+            )
+            return {
+                "associated_holiday_codes": codes,
+                "merged_holidays": hits,
+                "flight_date_holiday_he": first_he,
+                "flight_date_holiday_en": first_en,
+            }
+
+        # MOE mode: query MoE vacation windows directly (avoiding Saturday short-circuit in get_child_day_status)
+        school_year = self.infer_school_year_for_date(d)
+        all_windows = self.get_calendar_windows(school_year)
+        allowed_fws: set[str] = set()
+        if profile is not None and profile.children:
+            for ch in profile.children:
+                fw_obj = getattr(ch, "framework_type", None)
+                if fw_obj is not None:
+                    allowed_fws.add(
+                        fw_obj.value if isinstance(fw_obj, MoEFrameworkType) else str(fw_obj)
+                    )
+
+        seen_codes: set[str] = set()
+        hits: list[dict[str, Any]] = []
+        for w in all_windows:
+            fw_str = (
+                w.framework_type.value
+                if isinstance(w.framework_type, MoEFrameworkType)
+                else str(w.framework_type)
+            )
+            if allowed_fws and fw_str not in allowed_fws:
+                continue
+            if w.start_date <= d <= w.end_date:
+                code = str(w.holiday_code or "").strip().upper()
+                if not code or code in seen_codes:
+                    continue
+                seen_codes.add(code)
+                short_pair = self.SINGLE_DATE_HOLIDAY_SHORT_NAMES.get(code)
+                name_he = self._sanitize_holiday_text_he(w.holiday_name_he) or (
+                    short_pair[0] if short_pair else code
+                )
+                name_en = str(w.holiday_name_en or "").strip() or (
+                    short_pair[1] if short_pair else code
+                )
+                short_he = self._sanitize_holiday_text_he(
+                    short_pair[0] if short_pair else name_he
+                )
+                short_en = short_pair[1] if short_pair else name_en
+                hits.append(
+                    {
+                        "code": code,
+                        "name_he": name_he,
+                        "name_en": name_en,
+                        "short_name_he": short_he,
+                        "short_name_en": short_en,
+                        "start_date": w.start_date.isoformat(),
+                        "end_date": w.end_date.isoformat(),
+                        "is_stay_abroad_holiday": False,
+                    }
+                )
+        hits.sort(key=lambda item: (str(item["start_date"]), str(item["code"])))
+        codes = [str(h["code"]) for h in hits if h.get("code")]
+        first_he = (
+            self._sanitize_holiday_text_he(
+                hits[0].get("short_name_he") or hits[0].get("name_he")
+            )
+            if hits
+            else None
+        )
+        first_en = (
+            str(hits[0].get("short_name_en") or hits[0].get("name_en") or "").strip()
+            or None
+            if hits
+            else None
+        )
+        return {
+            "associated_holiday_codes": codes,
+            "merged_holidays": hits,
+            "flight_date_holiday_he": first_he,
+            "flight_date_holiday_en": first_en,
+        }
 
     def get_workplace_holidays_for_school_year(
         self, school_year: str

@@ -32,6 +32,7 @@ import re
 import threading
 import time
 import uuid
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
@@ -41,6 +42,7 @@ from urllib.parse import urlencode
 from backend.app.calendar_engine.moe_calendar_service import (
     IsraeliWorkplaceCalendarService,
     MoECalendarService,
+    normalize_school_year,
 )
 from backend.app.config_manager.settings import AppSettings, get_settings
 from backend.app.providers.commercial_flights import (
@@ -376,15 +378,16 @@ def build_elal_google_flights_url(
     origin_iata: str,
     dest_iata: str,
     return_origin_iata: str,
-    dep_date: date,
-    ret_date: date,
+    dep_date: Optional[date],
+    ret_date: Optional[date],
     passengers: list[_PassengerSpec],
     primary_cabin: str = "ECONOMY",
     single_adult_only: bool = False,
 ) -> str:
     """Build a WAF-safe Google Flights search URL pre-filled with verified destination names,
-    nonstop filter, exact outbound/return dates, cabin class, and family passenger breakdown
-    (`adults`, `children`, `infants`), or `1 adult` only when `single_adult_only=True`.
+    nonstop filter, exact outbound/return dates (or single-direction one-way query when one date
+    is `None`), cabin class, and family passenger breakdown (`adults`, `children`, `infants`),
+    or `1 adult` only when `single_adult_only=True`.
 
     Uses verified city/airport names (rather than raw ambiguous 3-letter codes like `TBS`) and
     omits `"on EL AL"` so both EL AL mainline and Sun d'Or (`2U`/`LY5xxx`) nonstop flights load
@@ -395,6 +398,7 @@ def build_elal_google_flights_url(
     ret_orig = str(return_origin_iata or dest).strip().upper()
     orig_place = resolve_google_flights_place_name(orig)
     dest_place = resolve_google_flights_place_name(dest)
+    ret_orig_place = resolve_google_flights_place_name(ret_orig)
 
     if single_adult_only:
         adt_count = 1
@@ -428,14 +432,24 @@ def build_elal_google_flights_url(
     elif norm_cabin == "PREMIUM":
         cabin_phrase = " premium economy"
 
-    if ret_orig == dest:
+    if dep_date is not None and ret_date is not None and ret_orig == dest:
         query_str = (
             f"Flights to {dest_place} from {orig_place} on {dep_date.isoformat()} "
             f"through {ret_date.isoformat()} with {pax_phrase}{cabin_phrase} nonstop"
         )
-    else:
+    elif dep_date is not None:
         query_str = (
             f"One way flights to {dest_place} from {orig_place} on {dep_date.isoformat()} "
+            f"with {pax_phrase}{cabin_phrase} nonstop"
+        )
+    elif ret_date is not None:
+        query_str = (
+            f"One way flights to {orig_place} from {ret_orig_place} on {ret_date.isoformat()} "
+            f"with {pax_phrase}{cabin_phrase} nonstop"
+        )
+    else:
+        query_str = (
+            f"One way flights to {dest_place} from {orig_place} "
             f"with {pax_phrase}{cabin_phrase} nonstop"
         )
 
@@ -740,124 +754,138 @@ class MultiClubWalletAllocationEngine:
         origin_iata: str,
         dest_iata: str,
         return_origin_iata: str,
-        dep_date: date,
-        ret_date: date,
+        dep_date: Optional[date],
+        ret_date: Optional[date],
+        is_one_way: bool = False,
     ) -> tuple[list[FlightLeg], list[FlightLeg]]:
         out_meta = DESTINATION_CATALOG.get(dest_iata, {})
         in_meta = DESTINATION_CATALOG.get(return_origin_iata, out_meta)
-        has_live_award = any(
-            "#live" in str(getattr(aw, "source_url", "") or "")
-            for aw in (outbound_award, inbound_award)
-            if aw is not None
-        )
 
+        outbound_legs: list[FlightLeg] = []
         if outbound_award is not None:
-            out_leg = FlightLeg(
-                flight_number=outbound_award.flight_number,
-                operating_carrier=outbound_award.operating_carrier,
-                origin_iata=origin_iata,
-                destination_iata=dest_iata,
-                flight_date=outbound_award.flight_date,
-                departure_time_local=outbound_award.departure_time_local,
-                arrival_time_local=outbound_award.arrival_time_local,
-                aircraft_type=outbound_award.aircraft_type or str(out_meta.get("aircraft_type", "789")),
-                duration_minutes=int(out_meta.get("duration_minutes", 225)),
-                is_direct=True,
+            outbound_legs.append(
+                FlightLeg(
+                    flight_number=outbound_award.flight_number,
+                    operating_carrier=outbound_award.operating_carrier,
+                    origin_iata=origin_iata,
+                    destination_iata=dest_iata,
+                    flight_date=outbound_award.flight_date,
+                    departure_time_local=outbound_award.departure_time_local,
+                    arrival_time_local=outbound_award.arrival_time_local,
+                    aircraft_type=outbound_award.aircraft_type
+                    or str(out_meta.get("aircraft_type", "789")),
+                    duration_minutes=int(out_meta.get("duration_minutes", 225)),
+                    is_direct=True,
+                )
             )
-        elif commercial_offer is not None:
-            out_leg = FlightLeg(
-                flight_number=str(commercial_offer.get("outbound_flight_number") or "LY381"),
-                operating_carrier=str(commercial_offer.get("primary_carrier_iata") or "LY"),
-                origin_iata=origin_iata,
-                destination_iata=dest_iata,
-                flight_date=dep_date,
-                departure_time_local=str(commercial_offer.get("departure_time_out") or "07:15"),
-                arrival_time_local=str(commercial_offer.get("arrival_time_out") or "10:00"),
-                aircraft_type=str(commercial_offer.get("aircraft_type") or "789"),
-                duration_minutes=int(commercial_offer.get("duration_minutes") or 225),
-                is_direct=bool(commercial_offer.get("is_direct", True)),
-            )
-        elif has_live_award:
-            out_leg = FlightLeg(
-                flight_number="LY_CASH",
-                operating_carrier=str(out_meta.get("operating_carrier", "LY")),
-                origin_iata=origin_iata,
-                destination_iata=dest_iata,
-                flight_date=dep_date,
-                departure_time_local="",
-                arrival_time_local="",
-                aircraft_type=str(out_meta.get("aircraft_type", "789")),
-                duration_minutes=int(out_meta.get("duration_minutes", 225)),
-                is_direct=True,
-            )
-        else:
-            out_leg = FlightLeg(
-                flight_number=str(out_meta.get("outbound_flight", "LY381")),
-                operating_carrier=str(out_meta.get("operating_carrier", "LY")),
-                origin_iata=origin_iata,
-                destination_iata=dest_iata,
-                flight_date=dep_date,
-                departure_time_local=str(out_meta.get("dep_time_out", "07:15")),
-                arrival_time_local=str(out_meta.get("arr_time_out", "10:00")),
-                aircraft_type=str(out_meta.get("aircraft_type", "789")),
-                duration_minutes=int(out_meta.get("duration_minutes", 225)),
-                is_direct=True,
-            )
+        elif not is_one_way:
+            if commercial_offer is not None:
+                outbound_legs.append(
+                    FlightLeg(
+                        flight_number=str(
+                            commercial_offer.get("outbound_flight_number") or "LY381"
+                        ),
+                        operating_carrier=str(
+                            commercial_offer.get("primary_carrier_iata") or "LY"
+                        ),
+                        origin_iata=origin_iata,
+                        destination_iata=dest_iata,
+                        flight_date=dep_date or date(2027, 4, 11),
+                        departure_time_local=str(
+                            commercial_offer.get("departure_time_out") or "07:15"
+                        ),
+                        arrival_time_local=str(
+                            commercial_offer.get("arrival_time_out") or "10:00"
+                        ),
+                        aircraft_type=str(
+                            commercial_offer.get("aircraft_type") or "789"
+                        ),
+                        duration_minutes=int(
+                            commercial_offer.get("duration_minutes") or 225
+                        ),
+                        is_direct=bool(commercial_offer.get("is_direct", True)),
+                    )
+                )
+            elif dep_date is not None:
+                outbound_legs.append(
+                    FlightLeg(
+                        flight_number=str(out_meta.get("outbound_flight", "LY381")),
+                        operating_carrier=str(out_meta.get("operating_carrier", "LY")),
+                        origin_iata=origin_iata,
+                        destination_iata=dest_iata,
+                        flight_date=dep_date,
+                        departure_time_local=str(
+                            out_meta.get("dep_time_out", "07:15")
+                        ),
+                        arrival_time_local=str(out_meta.get("arr_time_out", "10:00")),
+                        aircraft_type=str(out_meta.get("aircraft_type", "789")),
+                        duration_minutes=int(out_meta.get("duration_minutes", 225)),
+                        is_direct=True,
+                    )
+                )
 
+        inbound_legs: list[FlightLeg] = []
         if inbound_award is not None:
-            in_leg = FlightLeg(
-                flight_number=inbound_award.flight_number,
-                operating_carrier=inbound_award.operating_carrier,
-                origin_iata=return_origin_iata,
-                destination_iata=origin_iata,
-                flight_date=inbound_award.flight_date,
-                departure_time_local=inbound_award.departure_time_local,
-                arrival_time_local=inbound_award.arrival_time_local,
-                aircraft_type=inbound_award.aircraft_type or str(in_meta.get("aircraft_type", "789")),
-                duration_minutes=int(in_meta.get("duration_minutes", 230)),
-                is_direct=True,
+            inbound_legs.append(
+                FlightLeg(
+                    flight_number=inbound_award.flight_number,
+                    operating_carrier=inbound_award.operating_carrier,
+                    origin_iata=return_origin_iata,
+                    destination_iata=origin_iata,
+                    flight_date=inbound_award.flight_date,
+                    departure_time_local=inbound_award.departure_time_local,
+                    arrival_time_local=inbound_award.arrival_time_local,
+                    aircraft_type=inbound_award.aircraft_type
+                    or str(in_meta.get("aircraft_type", "789")),
+                    duration_minutes=int(in_meta.get("duration_minutes", 230)),
+                    is_direct=True,
+                )
             )
-        elif commercial_offer is not None:
-            in_leg = FlightLeg(
-                flight_number=str(commercial_offer.get("inbound_flight_number") or "LY384"),
-                operating_carrier=str(commercial_offer.get("primary_carrier_iata") or "LY"),
-                origin_iata=return_origin_iata,
-                destination_iata=origin_iata,
-                flight_date=ret_date,
-                departure_time_local=str(commercial_offer.get("departure_time_in") or "21:45"),
-                arrival_time_local=str(commercial_offer.get("arrival_time_in") or "02:10"),
-                aircraft_type=str(commercial_offer.get("aircraft_type") or "789"),
-                duration_minutes=int(commercial_offer.get("duration_minutes") or 230),
-                is_direct=bool(commercial_offer.get("is_direct", True)),
-            )
-        elif has_live_award:
-            in_leg = FlightLeg(
-                flight_number="LY_CASH",
-                operating_carrier=str(in_meta.get("operating_carrier", "LY")),
-                origin_iata=return_origin_iata,
-                destination_iata=origin_iata,
-                flight_date=ret_date,
-                departure_time_local="",
-                arrival_time_local="",
-                aircraft_type=str(in_meta.get("aircraft_type", "789")),
-                duration_minutes=int(in_meta.get("duration_minutes", 230)),
-                is_direct=True,
-            )
-        else:
-            in_leg = FlightLeg(
-                flight_number=str(in_meta.get("inbound_flight", "LY384")),
-                operating_carrier=str(in_meta.get("operating_carrier", "LY")),
-                origin_iata=return_origin_iata,
-                destination_iata=origin_iata,
-                flight_date=ret_date,
-                departure_time_local=str(in_meta.get("dep_time_in", "21:45")),
-                arrival_time_local=str(in_meta.get("arr_time_in", "02:10")),
-                aircraft_type=str(in_meta.get("aircraft_type", "789")),
-                duration_minutes=int(in_meta.get("duration_minutes", 230)),
-                is_direct=True,
-            )
+        elif not is_one_way:
+            if commercial_offer is not None:
+                inbound_legs.append(
+                    FlightLeg(
+                        flight_number=str(
+                            commercial_offer.get("inbound_flight_number") or "LY384"
+                        ),
+                        operating_carrier=str(
+                            commercial_offer.get("primary_carrier_iata") or "LY"
+                        ),
+                        origin_iata=return_origin_iata,
+                        destination_iata=origin_iata,
+                        flight_date=ret_date or date(2027, 4, 18),
+                        departure_time_local=str(
+                            commercial_offer.get("departure_time_in") or "21:45"
+                        ),
+                        arrival_time_local=str(
+                            commercial_offer.get("arrival_time_in") or "02:10"
+                        ),
+                        aircraft_type=str(
+                            commercial_offer.get("aircraft_type") or "789"
+                        ),
+                        duration_minutes=int(
+                            commercial_offer.get("duration_minutes") or 230
+                        ),
+                        is_direct=bool(commercial_offer.get("is_direct", True)),
+                    )
+                )
+            elif ret_date is not None:
+                inbound_legs.append(
+                    FlightLeg(
+                        flight_number=str(in_meta.get("inbound_flight", "LY384")),
+                        operating_carrier=str(in_meta.get("operating_carrier", "LY")),
+                        origin_iata=return_origin_iata,
+                        destination_iata=origin_iata,
+                        flight_date=ret_date,
+                        departure_time_local=str(in_meta.get("dep_time_in", "21:45")),
+                        arrival_time_local=str(in_meta.get("arr_time_in", "02:10")),
+                        aircraft_type=str(in_meta.get("aircraft_type", "789")),
+                        duration_minutes=int(in_meta.get("duration_minutes", 230)),
+                        is_direct=True,
+                    )
+                )
 
-        return [out_leg], [in_leg]
+        return outbound_legs, inbound_legs
 
     def allocate_family_tickets(
         self,
@@ -891,46 +919,108 @@ class MultiClubWalletAllocationEngine:
         lap_infants = [p for p in passengers if not p.requires_seat]
         n_seated = max(1, len(seated_passengers))
 
+        # Run 11 + R1: determine per-direction bonus seats early so single-direction bonus results
+        # (`OUTBOUND_ONLY` / `INBOUND_ONLY`) are built honestly without fabricating a missing leg,
+        # missing date, or arbitrary trip length.
+        out_bonus_seats, out_bonus_two_plus = _direction_bonus_seats(
+            outbound_award, pref_cabins
+        )
+        in_bonus_seats, in_bonus_two_plus = _direction_bonus_seats(
+            inbound_award, pref_cabins
+        )
+        raw_coverage = _bonus_direction_coverage(out_bonus_seats, in_bonus_seats)
+        is_explicit_open_jaw_pair = (
+            outbound_award is not None
+            and inbound_award is not None
+            and (
+                (
+                    outbound_award.destination_iata
+                    if outbound_award.direction == "OUTBOUND"
+                    else outbound_award.origin_iata
+                )
+                != (
+                    inbound_award.origin_iata
+                    if inbound_award.direction == "INBOUND"
+                    else inbound_award.destination_iata
+                )
+            )
+        )
+        is_honest_one_way = (
+            strat_str != "COMMERCIAL_CASH_ONLY"
+            and not is_explicit_open_jaw_pair
+            and raw_coverage in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+        )
+
         origin_iata = "TLV"
         dest_iata = "FCO"
         return_origin_iata = "FCO"
-        dep_date = fallback_departure_date or date(2027, 4, 11)
-        ret_date = fallback_return_date or date(2027, 4, 18)
+        dep_date: Optional[date] = fallback_departure_date or date(2027, 4, 11)
+        ret_date: Optional[date] = fallback_return_date or date(2027, 4, 18)
 
-        if outbound_award is not None:
-            origin_iata = outbound_award.origin_iata if outbound_award.direction == "OUTBOUND" else outbound_award.destination_iata
-            dest_iata = outbound_award.destination_iata if outbound_award.direction == "OUTBOUND" else outbound_award.origin_iata
-            return_origin_iata = dest_iata
-            dep_date = outbound_award.flight_date
-            if inbound_award is None and fallback_return_date is None:
-                ret_date = dep_date + timedelta(days=7)
-        if inbound_award is not None:
-            return_origin_iata = inbound_award.origin_iata if inbound_award.direction == "INBOUND" else inbound_award.destination_iata
-            if outbound_award is None:
+        if is_honest_one_way:
+            if raw_coverage == "OUTBOUND_ONLY" and outbound_award is not None:
+                origin_iata = (
+                    outbound_award.origin_iata
+                    if outbound_award.direction == "OUTBOUND"
+                    else outbound_award.destination_iata
+                )
+                dest_iata = (
+                    outbound_award.destination_iata
+                    if outbound_award.direction == "OUTBOUND"
+                    else outbound_award.origin_iata
+                )
+                return_origin_iata = dest_iata
+                dep_date = outbound_award.flight_date
+                ret_date = None
+            elif raw_coverage == "INBOUND_ONLY" and inbound_award is not None:
+                origin_iata = (
+                    inbound_award.destination_iata
+                    if inbound_award.direction == "INBOUND"
+                    else inbound_award.origin_iata
+                )
+                return_origin_iata = (
+                    inbound_award.origin_iata
+                    if inbound_award.direction == "INBOUND"
+                    else inbound_award.destination_iata
+                )
                 dest_iata = return_origin_iata
-            ret_date = inbound_award.flight_date
-            if outbound_award is None and fallback_departure_date is None:
-                dep_date = ret_date - timedelta(days=7)
-        if ret_date <= dep_date:
-            ret_date = dep_date + timedelta(days=max(1, (fallback_return_date - fallback_departure_date).days if (fallback_departure_date and fallback_return_date and fallback_return_date > fallback_departure_date) else 5))
-        if commercial_offer is not None and outbound_award is None and inbound_award is None:
-            origin_iata = str(commercial_offer.get("origin_iata") or "TLV")
-            dest_iata = str(commercial_offer.get("destination_iata") or "FCO")
-            return_origin_iata = dest_iata
-            if commercial_offer.get("departure_date"):
-                raw_dep = commercial_offer["departure_date"]
-                dep_date = (
-                    raw_dep
-                    if isinstance(raw_dep, date)
-                    else date.fromisoformat(str(raw_dep)[:10])
-                )
-            if commercial_offer.get("return_date"):
-                raw_ret = commercial_offer["return_date"]
-                ret_date = (
-                    raw_ret
-                    if isinstance(raw_ret, date)
-                    else date.fromisoformat(str(raw_ret)[:10])
-                )
+                dep_date = None
+                ret_date = inbound_award.flight_date
+        else:
+            if outbound_award is not None:
+                origin_iata = outbound_award.origin_iata if outbound_award.direction == "OUTBOUND" else outbound_award.destination_iata
+                dest_iata = outbound_award.destination_iata if outbound_award.direction == "OUTBOUND" else outbound_award.origin_iata
+                return_origin_iata = dest_iata
+                dep_date = outbound_award.flight_date
+                if inbound_award is None and fallback_return_date is None:
+                    ret_date = dep_date + timedelta(days=7)
+            if inbound_award is not None:
+                return_origin_iata = inbound_award.origin_iata if inbound_award.direction == "INBOUND" else inbound_award.destination_iata
+                if outbound_award is None:
+                    dest_iata = return_origin_iata
+                ret_date = inbound_award.flight_date
+                if outbound_award is None and fallback_departure_date is None:
+                    dep_date = ret_date - timedelta(days=7)
+            if dep_date is not None and ret_date is not None and ret_date <= dep_date:
+                ret_date = dep_date + timedelta(days=max(1, (fallback_return_date - fallback_departure_date).days if (fallback_departure_date and fallback_return_date and fallback_return_date > fallback_departure_date) else 5))
+            if commercial_offer is not None and outbound_award is None and inbound_award is None:
+                origin_iata = str(commercial_offer.get("origin_iata") or "TLV")
+                dest_iata = str(commercial_offer.get("destination_iata") or "FCO")
+                return_origin_iata = dest_iata
+                if commercial_offer.get("departure_date"):
+                    raw_dep = commercial_offer["departure_date"]
+                    dep_date = (
+                        raw_dep
+                        if isinstance(raw_dep, date)
+                        else date.fromisoformat(str(raw_dep)[:10])
+                    )
+                if commercial_offer.get("return_date"):
+                    raw_ret = commercial_offer["return_date"]
+                    ret_date = (
+                        raw_ret
+                        if isinstance(raw_ret, date)
+                        else date.fromisoformat(str(raw_ret)[:10])
+                    )
 
         meta = DESTINATION_CATALOG.get(dest_iata, {})
         in_meta_check = DESTINATION_CATALOG.get(return_origin_iata, meta)
@@ -942,54 +1032,62 @@ class MultiClubWalletAllocationEngine:
         )
 
         # Never fabricate a synthetic El Al / Sundor fallback leg on Yom Kippur or Shabbat
-        if outbound_award is None and commercial_offer is None:
-            out_carrier = str(meta.get("operating_carrier", "LY"))
-            out_dep_t = str(meta.get("dep_time_out", "07:15"))
-            out_arr_t = str(meta.get("arr_time_out", "10:00"))
-            if IsraeliWorkplaceCalendarService.is_tlv_yom_kippur_closure(dep_date) or (
-                out_carrier in ("LY", "2U")
-                and (
-                    (has_live_award and dep_date.weekday() == 5)
-                    or is_shabbat_blocked_for_elal(dep_date, out_dep_t, out_arr_t)
-                )
-            ):
-                return None
-        if inbound_award is None and commercial_offer is None:
-            in_carrier = str(in_meta_check.get("operating_carrier", "LY"))
-            in_dep_t = str(in_meta_check.get("dep_time_in", "21:45"))
-            in_arr_t = str(in_meta_check.get("arr_time_in", "02:10"))
-            if IsraeliWorkplaceCalendarService.is_tlv_yom_kippur_closure(ret_date) or (
-                in_carrier in ("LY", "2U")
-                and (
-                    (has_live_award and ret_date.weekday() == 5)
-                    or is_shabbat_blocked_for_elal(ret_date, in_dep_t, in_arr_t)
-                )
-            ):
-                return None
+        # (only applies to non-one-way itineraries; honest one-way never fabricates a missing leg)
+        if not is_honest_one_way:
+            if outbound_award is None and commercial_offer is None and dep_date is not None:
+                out_carrier = str(meta.get("operating_carrier", "LY"))
+                out_dep_t = str(meta.get("dep_time_out", "07:15"))
+                out_arr_t = str(meta.get("arr_time_out", "10:00"))
+                if IsraeliWorkplaceCalendarService.is_tlv_yom_kippur_closure(dep_date) or (
+                    out_carrier in ("LY", "2U")
+                    and (
+                        (has_live_award and dep_date.weekday() == 5)
+                        or is_shabbat_blocked_for_elal(dep_date, out_dep_t, out_arr_t)
+                    )
+                ):
+                    return None
+            if inbound_award is None and commercial_offer is None and ret_date is not None:
+                in_carrier = str(in_meta_check.get("operating_carrier", "LY"))
+                in_dep_t = str(in_meta_check.get("dep_time_in", "21:45"))
+                in_arr_t = str(in_meta_check.get("arr_time_in", "02:10"))
+                if IsraeliWorkplaceCalendarService.is_tlv_yom_kippur_closure(ret_date) or (
+                    in_carrier in ("LY", "2U")
+                    and (
+                        (has_live_award and ret_date.weekday() == 5)
+                        or is_shabbat_blocked_for_elal(ret_date, in_dep_t, in_arr_t)
+                    )
+                ):
+                    return None
 
         city_he = str(meta.get("city_he") or (commercial_offer or {}).get("destination_city_he") or dest_iata)
         city_en = str(meta.get("city_en") or (commercial_offer or {}).get("destination_city_en") or dest_iata)
-        trip_nights = max(1, (ret_date - dep_date).days)
-
-        # Run 11: a result is described only by the bonus seats available per direction.
-        # No cash benchmark, supplement, tax, baggage fee or saving is computed here;
-        # `cash_benchmark_per_pax` is accepted for call compatibility and ignored.
-        out_bonus_seats, out_bonus_two_plus = _direction_bonus_seats(
-            outbound_award, pref_cabins
-        )
-        in_bonus_seats, in_bonus_two_plus = _direction_bonus_seats(
-            inbound_award, pref_cabins
+        trip_nights: Optional[int] = (
+            None
+            if is_honest_one_way or dep_date is None or ret_date is None
+            else max(1, (ret_date - dep_date).days)
         )
 
+        # Build legs: for honest one-way, pass ONLY the active bonus award and leave the missing side empty.
+        legs_out_award = (
+            outbound_award
+            if (not is_honest_one_way or raw_coverage == "OUTBOUND_ONLY")
+            else None
+        )
+        legs_in_award = (
+            inbound_award
+            if (not is_honest_one_way or raw_coverage == "INBOUND_ONLY")
+            else None
+        )
         outbound_legs, inbound_legs = self._build_legs(
-            outbound_award=outbound_award,
-            inbound_award=inbound_award,
+            outbound_award=legs_out_award,
+            inbound_award=legs_in_award,
             commercial_offer=commercial_offer,
             origin_iata=origin_iata,
             dest_iata=dest_iata,
             return_origin_iata=return_origin_iata,
             dep_date=dep_date,
             ret_date=ret_date,
+            is_one_way=is_honest_one_way,
         )
         # Enforce multi-year Ben Gurion Airport Yom Kippur closure across ALL itineraries (date + time + overnight)
         if IsraeliWorkplaceCalendarService.is_itinerary_blocked_by_tlv_yom_kippur(
@@ -1000,7 +1098,11 @@ class MultiClubWalletAllocationEngine:
             origin_iata=origin_iata,
         ):
             return None
-        primary_carrier = outbound_legs[0].operating_carrier if outbound_legs else "LY"
+        primary_carrier = (
+            outbound_legs[0].operating_carrier
+            if outbound_legs
+            else (inbound_legs[0].operating_carrier if inbound_legs else "LY")
+        )
         is_elal = primary_carrier in ("LY", "2U")
 
         def _finalize_result(
@@ -1029,6 +1131,7 @@ class MultiClubWalletAllocationEngine:
                 if primary_cabin in ("ECONOMY", "PREMIUM", "BUSINESS")
                 else "ECONOMY"
             )
+            link_date = dep_date or ret_date
 
             itin = FlightItinerary(
                 id=str(uuid.uuid4()),
@@ -1046,8 +1149,16 @@ class MultiClubWalletAllocationEngine:
                 fulfillment_strategy=FulfillmentStrategy(strat_str),
                 outbound_legs=outbound_legs,
                 inbound_legs=inbound_legs,
-                outbound_bonus_id=outbound_award.id if (outbound_award and utilizes_bonus) else None,
-                inbound_bonus_id=inbound_award.id if (inbound_award and utilizes_bonus) else None,
+                outbound_bonus_id=(
+                    outbound_award.id
+                    if (outbound_award and utilizes_bonus and outbound_legs)
+                    else None
+                ),
+                inbound_bonus_id=(
+                    inbound_award.id
+                    if (inbound_award and utilizes_bonus and inbound_legs)
+                    else None
+                ),
                 seated_passengers_count=n_seated,
                 bonus_tickets_count=int(bonus_tickets_count),
                 cash_tickets_count=int(cash_tickets_count),
@@ -1057,7 +1168,11 @@ class MultiClubWalletAllocationEngine:
                 booking_deep_link_url=(
                     "https://www.elal.com/heb/israel"
                     if is_elal
-                    else f"https://www.google.com/travel/flights?q={origin_iata}.{dest_iata}.{dep_date.isoformat()}"
+                    else (
+                        f"https://www.google.com/travel/flights?q={origin_iata}.{dest_iata}.{link_date.isoformat()}"
+                        if link_date is not None
+                        else "https://www.google.com/travel/flights"
+                    )
                 ),
                 elal_google_flights_url=(
                     build_elal_google_flights_url(
@@ -1503,59 +1618,71 @@ class MultiClubWalletAllocationEngine:
             # 2-direction bonus flight pair never emits a contradictory one-way commercial strategy.
             if (out_bonus_seats or 0) > 0 and (in_bonus_seats or 0) > 0:
                 return None
-            best_dir: Optional[str] = None
-            chosen_award: Optional[ElAlBonusAvailability] = None
-            chosen_cabin = "ECONOMY"
-            chosen_ow_pts = 0
-            chosen_ow_s_cnt = 0
-            chosen_ow_two_plus = False
 
-            for dir_label, aw in (
-                ("OUTBOUND_ONLY", outbound_award),
-                ("INBOUND_ONLY", inbound_award),
+            # Collect all eligible one-way candidates ordered by ascending points cost
+            # (preserving deterministic direction/cabin priority on ties) so a cheaper
+            # 1-seat cabin that fails PNR safety (e.g., 1 adult + under-12 child)
+            # falls back to a higher cabin with 2+ seats instead of returning None.
+            ow_candidates: list[
+                tuple[int, int, int, str, ElAlBonusAvailability, str, int, bool]
+            ] = []
+            for dir_idx, (dir_label, aw) in enumerate(
+                (
+                    ("OUTBOUND_ONLY", outbound_award),
+                    ("INBOUND_ONLY", inbound_award),
+                )
             ):
                 if aw is None:
                     continue
-                for cab in ("ECONOMY", "PREMIUM", "BUSINESS"):
+                for cab_idx, cab in enumerate(("ECONOMY", "PREMIUM", "BUSINESS")):
                     if cab not in pref_cabins:
                         continue
                     s_cnt, is_two_plus_ow, _rbd_c, pts_c = _cabin_award_info(aw, cab)
-                    if s_cnt >= 1 and pts_c > 0 and (chosen_ow_pts <= 0 or pts_c < chosen_ow_pts):
-                        best_dir = dir_label
-                        chosen_award = aw
-                        chosen_cabin = cab
-                        chosen_ow_pts = pts_c
-                        chosen_ow_s_cnt = s_cnt
-                        chosen_ow_two_plus = is_two_plus_ow
-                if best_dir is not None:
-                    break
+                    if s_cnt >= 1 and pts_c > 0:
+                        ow_candidates.append(
+                            (pts_c, dir_idx, cab_idx, dir_label, aw, cab, s_cnt, is_two_plus_ow)
+                        )
 
-            if best_dir is None or chosen_award is None or chosen_ow_pts <= 0:
+            if not ow_candidates:
                 return None
 
-            # How many passengers get a one-way bonus ticket is decided by the seats of the
-            # chosen direction, never by how many tickets the household's points could fund.
-            max_ow_slots = (
-                1
-                if (has_live_award and chosen_ow_s_cnt == 1 and not chosen_ow_two_plus)
-                else (n_seated if (chosen_ow_two_plus or chosen_ow_s_cnt >= 2) else max(1, chosen_ow_s_cnt))
-            )
-            bonus_ow_cnt = min(n_seated, max_ow_slots)
-            cash_ow_cnt = n_seated - bonus_ow_cnt
-            if bonus_ow_cnt <= 0:
-                return None
-            if cash_ow_cnt > 0 and self._assign_passengers_with_pnr_safety(seated_passengers, bonus_ow_cnt) is None:
-                return None
+            ow_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
 
-            return _finalize_result(
-                bonus_tickets_count=bonus_ow_cnt,
-                cash_tickets_count=cash_ow_cnt,
-                primary_cabin=chosen_cabin if cash_ow_cnt == 0 else "ECONOMY",
-                requires_verify=(n_seated >= 3 and chosen_award.economy_award_seats == 2),
-                utilizes_bonus=True,
-                min_points=chosen_ow_pts,
-                min_points_basis="ONE_WAY",
-            )
+            for (
+                pts_c,
+                _dir_idx,
+                _cab_idx,
+                _dir_label,
+                _aw,
+                chosen_cabin,
+                chosen_ow_s_cnt,
+                chosen_ow_two_plus,
+            ) in ow_candidates:
+                # How many passengers get a one-way bonus ticket is decided by the seats of the
+                # chosen direction, never by how many tickets the household's points could fund.
+                max_ow_slots = (
+                    1
+                    if (has_live_award and chosen_ow_s_cnt == 1 and not chosen_ow_two_plus)
+                    else (n_seated if (chosen_ow_two_plus or chosen_ow_s_cnt >= 2) else max(1, chosen_ow_s_cnt))
+                )
+                bonus_ow_cnt = min(n_seated, max_ow_slots)
+                cash_ow_cnt = n_seated - bonus_ow_cnt
+                if bonus_ow_cnt <= 0:
+                    continue
+                if cash_ow_cnt > 0 and self._assign_passengers_with_pnr_safety(seated_passengers, bonus_ow_cnt) is None:
+                    continue
+
+                return _finalize_result(
+                    bonus_tickets_count=bonus_ow_cnt,
+                    cash_tickets_count=cash_ow_cnt,
+                    primary_cabin=chosen_cabin,
+                    requires_verify=(n_seated >= 3 and bool(chosen_ow_two_plus) and bonus_ow_cnt >= 3),
+                    utilizes_bonus=True,
+                    min_points=pts_c,
+                    min_points_basis="ONE_WAY",
+                )
+
+            return None
 
         # =====================================================================
         # Strategy 5: CASH_AND_POINTS (F26)
@@ -1565,10 +1692,14 @@ class MultiClubWalletAllocationEngine:
             # balance of 0 (or none) means "not entered" and excludes nothing (run 11, U3).
             # It carries no points figure: the former one was derived from a cash benchmark.
             # The bonus search drops it, like every other result, when no direction has seats.
+            # Never emit CASH_AND_POINTS for single-direction live `#live` inventory — those
+            # flights are served strictly by honest ONE_WAY_BONUS_ONE_WAY_CASH with points.
+            if is_honest_one_way and has_live_award:
+                return None
             return _finalize_result(
                 bonus_tickets_count=n_seated,
                 cash_tickets_count=0,
-                primary_cabin="ECONOMY",
+                primary_cabin="ECONOMY" if "ECONOMY" in pref_cabins else pref_cabins[0],
                 requires_verify=False,
                 utilizes_bonus=True,
             )
@@ -1817,19 +1948,106 @@ class BonusVacationPlannerService:
         min_weather_threshold: float = 0.0,
         climate_data_available: bool = True,
         calendar_mode: str = "MOE",
+        is_one_way: bool = False,
     ) -> dict[str, Any]:
         """Build single-source-of-truth `ctos_breakdown` and `total_score`.
 
-        Modes:
+        Round-trip modes:
         - `NO_CLIMATE_DATA` (`wss is None or not climate_data_available`):
           `round(clamp(0.55 * HAS + 0.45 * FBVS, 0, 100), 1)`.
         - `ANY_WITH_CLIMATE` (`not has_weather_filter` and `climate_data_available`):
           `round(clamp(0.45 * HAS + 0.40 * FBVS + 0.15 * WSS, 0, 100), 1)`.
         - `STYLE_FILTERED` (`has_weather_filter` and `climate_data_available`):
           `round(clamp(0.35 * WSS + 0.35 * HAS + 0.30 * FBVS - 0.50 * max(0, tau_t - WSS), 0, 100), 1)`.
+
+        One-way truth-based modes (`is_one_way=True`, zero fabricated calendar/workday weight):
+        - `ONE_WAY_NO_CLIMATE_DATA`: `round(clamp(1.00 * FBVS, 0, 100), 1)`.
+        - `ONE_WAY_WITH_CLIMATE`: `round(clamp(0.75 * FBVS + 0.25 * WSS, 0, 100), 1)`.
+        - `ONE_WAY_STYLE_FILTERED`: `round(clamp(0.45 * FBVS + 0.55 * WSS - 0.50 * max(0, tau_t - WSS), 0, 100), 1)`.
         """
         has_f = float(has_score or 0.0)
         fbvs_f = float(fbvs or 0.0)
+        has_climate = bool(climate_data_available) and wss is not None
+
+        if is_one_way:
+            if not has_climate:
+                w_flt = 1.0
+                w_wea = 0.0
+                total_score = round(min(100.0, max(0.0, w_flt * fbvs_f)), 1)
+                return {
+                    "mode": "ONE_WAY_NO_CLIMATE_DATA",
+                    "calendar_label_he": None,
+                    "calendar_label_en": None,
+                    "calendar_score": None,
+                    "calendar_weight": 0.0,
+                    "calendar_contribution": 0.0,
+                    "flight_score": round(fbvs_f, 1),
+                    "flight_weight": w_flt,
+                    "flight_contribution": round(w_flt * fbvs_f, 1),
+                    "weather_score": None,
+                    "weather_weight": w_wea,
+                    "weather_contribution": 0.0,
+                    "weather_threshold": 0.0,
+                    "weather_penalty": 0.0,
+                    "total_score": total_score,
+                    "formula_he": "100% מושבי בונוס (כיוון אחד)",
+                    "formula_en": "100% Bonus Seats (One-Way)",
+                }
+            wss_f = float(wss)
+            if not has_weather_filter:
+                w_flt = 0.75
+                w_wea = 0.25
+                total_score = round(
+                    min(100.0, max(0.0, w_flt * fbvs_f + w_wea * wss_f)), 1
+                )
+                return {
+                    "mode": "ONE_WAY_WITH_CLIMATE",
+                    "calendar_label_he": None,
+                    "calendar_label_en": None,
+                    "calendar_score": None,
+                    "calendar_weight": 0.0,
+                    "calendar_contribution": 0.0,
+                    "flight_score": round(fbvs_f, 1),
+                    "flight_weight": w_flt,
+                    "flight_contribution": round(w_flt * fbvs_f, 1),
+                    "weather_score": round(wss_f, 1),
+                    "weather_weight": w_wea,
+                    "weather_contribution": round(w_wea * wss_f, 1),
+                    "weather_threshold": 0.0,
+                    "weather_penalty": 0.0,
+                    "total_score": total_score,
+                    "formula_he": "75% מושבי בונוס + 25% אקלים (כיוון אחד)",
+                    "formula_en": "75% Bonus Seats + 25% Climate (One-Way)",
+                }
+            w_flt = 0.45
+            w_wea = 0.55
+            pen_factor = float(
+                self._weights.get("ctos_sub_threshold_penalty_factor", 0.50)
+            )
+            tau_f = float(min_weather_threshold or 0.0)
+            base_ctos = w_flt * fbvs_f + w_wea * wss_f
+            raw_penalty = pen_factor * max(0.0, tau_f - wss_f)
+            total_score = round(min(100.0, max(0.0, base_ctos - raw_penalty)), 1)
+            return {
+                "mode": "ONE_WAY_STYLE_FILTERED",
+                "calendar_label_he": None,
+                "calendar_label_en": None,
+                "calendar_score": None,
+                "calendar_weight": 0.0,
+                "calendar_contribution": 0.0,
+                "flight_score": round(fbvs_f, 1),
+                "flight_weight": w_flt,
+                "flight_contribution": round(w_flt * fbvs_f, 1),
+                "weather_score": round(wss_f, 1),
+                "weather_weight": w_wea,
+                "weather_contribution": round(w_wea * wss_f, 1),
+                "weather_threshold": round(tau_f, 1),
+                "weather_penalty": round(raw_penalty, 1),
+                "total_score": total_score,
+                "formula_he": "45% מושבי בונוס + 55% אקלים (כיוון אחד)",
+                "formula_en": "45% Bonus Seats + 55% Climate (One-Way)",
+            }
+
         is_wp = str(calendar_mode or "MOE").strip().upper() == "WORKPLACE"
         cal_label_he = (
             "יעילות ימי חופש מהעבודה" if is_wp else "התאמת חופשות בי״ס"
@@ -1839,7 +2057,6 @@ class BonusVacationPlannerService:
         )
         cal_short_he = "ימי חופש" if is_wp else "חופשות בי״ס"
 
-        has_climate = bool(climate_data_available) and wss is not None
         if not has_climate:
             w_cal = float(self._weights.get("ctos_calendar_weight", 0.55))
             w_flt = float(self._weights.get("ctos_flight_weight", 0.45))
@@ -1954,6 +2171,7 @@ class BonusVacationPlannerService:
         has_weather_filter: bool = False,
         min_weather_threshold: float = 0.0,
         climate_data_available: bool = True,
+        is_one_way: bool = False,
     ) -> float:
         """Compute Combined Trip Optimization Score (`CTOS`) via `_build_ctos_breakdown`."""
         return float(
@@ -1964,6 +2182,7 @@ class BonusVacationPlannerService:
                 has_weather_filter=has_weather_filter,
                 min_weather_threshold=min_weather_threshold,
                 climate_data_available=climate_data_available,
+                is_one_way=is_one_way,
             )["total_score"]
         )
 
@@ -1977,6 +2196,7 @@ class BonusVacationPlannerService:
         weather_summary_he: str = "",
         climate_display_status: str = "SCORE",
         climate_status_label_he: Optional[str] = None,
+        flight_date_holiday_he: Optional[str] = None,
     ) -> str:
         strat = (
             itinerary.fulfillment_strategy.value
@@ -1988,6 +2208,27 @@ class BonusVacationPlannerService:
             "OUTBOUND_ONLY": "בונוס בכיוון אחד בלבד — הלוך",
             "INBOUND_ONLY": "בונוס בכיוון אחד בלבד — חזור",
         }.get(str(itinerary.bonus_direction_coverage), "ללא מושבי בונוס")
+
+        weather_note = ""
+        if climate_display_status == "STYLE_MISMATCH" and climate_status_label_he:
+            weather_note = f", אקלים: {climate_status_label_he}"
+        elif wss is not None:
+            weather_note = f", WSS={wss:.1f}"
+        weather_tail = f" | {weather_summary_he}" if weather_summary_he else ""
+
+        if itinerary.is_one_way:
+            cov_str = str(itinerary.bonus_direction_coverage)
+            dir_lbl = "טיסת הלוך" if cov_str == "OUTBOUND_ONLY" else "טיסת חזור"
+            f_date_str = itinerary.flight_date.isoformat() if itinerary.flight_date else ""
+            hol_part = f" ({flight_date_holiday_he})" if flight_date_holiday_he else ""
+            return (
+                f"{itinerary.destination_city_he} ({itinerary.destination_iata}) | "
+                f"{dir_lbl} ב-{f_date_str}{hol_part} | "
+                f"אורך חופשה גמיש | "
+                f"{coverage_he} | "
+                f"ציונים: FBVS={fbvs}{weather_note}, CTOS={ctos}"
+                f"{weather_tail}"
+            )
 
         is_open_jaw_itin = itinerary.destination_iata != itinerary.return_origin_iata
         strat_display = strat
@@ -2006,13 +2247,6 @@ class BonusVacationPlannerService:
                 f" [מסלול Open-Jaw: הלוך ל-{itinerary.destination_iata}, "
                 f"חזור מ-{itinerary.return_origin_iata}]"
             )
-
-        weather_note = ""
-        if climate_display_status == "STYLE_MISMATCH" and climate_status_label_he:
-            weather_note = f", אקלים: {climate_status_label_he}"
-        elif wss is not None:
-            weather_note = f", WSS={wss:.1f}"
-        weather_tail = f" | {weather_summary_he}" if weather_summary_he else ""
 
         if getattr(window, "calendar_mode", "MOE") == "WORKPLACE":
             trip_days = window.trip_calendar_days or (
@@ -2075,6 +2309,7 @@ class BonusVacationPlannerService:
         end_date: date,
         origin_iata: str,
         include_sundor: bool,
+        preferred_cabins: Optional[list[str]] = None,
     ) -> tuple[list[ElAlBonusAvailability], list[ElAlBonusAvailability]]:
         """Fetch or deterministically synthesize Shabbat/Yom-Kippur-compliant award rows for `(dest_iata, start_date, end_date)`."""
         out_rows = self.elal_adapter.get_award_availability(
@@ -2096,24 +2331,31 @@ class BonusVacationPlannerService:
 
         live_only = self._has_live_only_inventory()
         if live_only or any("#live" in str(r.source_url or "") for r in out_rows + in_rows):
-            out_rows.sort(
-                key=lambda r: (
+            pref_cabins_w = [
+                str(c).strip().upper()
+                for c in (
+                    preferred_cabins
+                    if preferred_cabins is not None
+                    else ["ECONOMY", "PREMIUM", "BUSINESS"]
+                )
+                if str(c).strip()
+            ] or ["ECONOMY", "PREMIUM", "BUSINESS"]
+
+            def _row_sort_key(r: ElAlBonusAvailability) -> tuple[Any, ...]:
+                pref_seats_raw, _ = _direction_bonus_seats(r, pref_cabins_w)
+                pref_seats = int(pref_seats_raw or 0)
+                return (
                     0 if "#live" in str(r.source_url or "") else 1,
+                    0 if pref_seats > 0 else 1,
+                    -pref_seats,
                     -(r.economy_award_seats + r.premium_award_seats + r.business_award_seats),
                     -r.premium_award_seats,
                     -r.economy_award_seats,
                     r.flight_number,
                 )
-            )
-            in_rows.sort(
-                key=lambda r: (
-                    0 if "#live" in str(r.source_url or "") else 1,
-                    -(r.economy_award_seats + r.premium_award_seats + r.business_award_seats),
-                    -r.premium_award_seats,
-                    -r.economy_award_seats,
-                    r.flight_number,
-                )
-            )
+
+            out_rows.sort(key=_row_sort_key)
+            in_rows.sort(key=_row_sort_key)
 
         if dest_iata not in DESTINATION_CATALOG:
             return out_rows, in_rows
@@ -2148,7 +2390,11 @@ class BonusVacationPlannerService:
                 fetched_iso=fetched_iso,
                 expires_iso=expires_iso,
             )
-            if not is_shabbat_blocked_for_elal(synth_out.flight_date, synth_out.departure_time_local):
+            if not is_shabbat_blocked_for_elal(
+                synth_out.flight_date,
+                synth_out.departure_time_local,
+                synth_out.arrival_time_local,
+            ):
                 to_upsert.append(synth_out)
                 out_rows = [synth_out]
 
@@ -2168,7 +2414,11 @@ class BonusVacationPlannerService:
                 fetched_iso=fetched_iso,
                 expires_iso=expires_iso,
             )
-            if not is_shabbat_blocked_for_elal(synth_in.flight_date, synth_in.departure_time_local):
+            if not is_shabbat_blocked_for_elal(
+                synth_in.flight_date,
+                synth_in.departure_time_local,
+                synth_in.arrival_time_local,
+            ):
                 to_upsert.append(synth_in)
                 in_rows = [synth_in]
 
@@ -2185,6 +2435,7 @@ class BonusVacationPlannerService:
     ) -> list[CandidateVacationWindow]:
         """Select top candidate vacation windows while ensuring canonical benchmark dates are included."""
         all_windows = self.maximizer.generate_candidate_windows(query, profile)
+        self._last_all_candidate_windows: list[CandidateVacationWindow] = list(all_windows)
         if not all_windows:
             return []
 
@@ -2277,25 +2528,37 @@ class BonusVacationPlannerService:
                             spec_seen.add(pair)
                             spec_selected.append(w)
 
-            # Priority 2: windows with one-way award availability (and non-Shabbat/open other leg)
+            # Priority 2: windows with one-way award availability (deduplicated per unique
+            # one-way date; never reject a valid one-way date due to opposite-endpoint Shabbat/YK)
+            covered_ow_out: set[date] = {
+                w.start_date for w in spec_selected if w.start_date in out_dates
+            }
+            covered_ow_in: set[date] = {
+                w.end_date for w in spec_selected if w.end_date in in_dates
+            }
             for w in all_windows:
                 if len(spec_selected) >= spec_cap:
                     break
                 pair = (w.start_date, w.end_date)
                 if pair in spec_seen:
                     continue
-                valid_ow = (
+                new_out = (
                     w.start_date in out_dates
-                    and w.end_date.weekday() != 5
-                    and not self.calendar_service.is_tlv_airport_closed(w.end_date)
-                ) or (
-                    w.end_date in in_dates
-                    and w.start_date.weekday() != 5
+                    and w.start_date not in covered_ow_out
                     and not self.calendar_service.is_tlv_airport_closed(w.start_date)
                 )
-                if valid_ow:
+                new_in = (
+                    w.end_date in in_dates
+                    and w.end_date not in covered_ow_in
+                    and not self.calendar_service.is_tlv_airport_closed(w.end_date)
+                )
+                if new_out or new_in:
                     spec_seen.add(pair)
                     spec_selected.append(w)
+                    if w.start_date in out_dates:
+                        covered_ow_out.add(w.start_date)
+                    if w.end_date in in_dates:
+                        covered_ow_in.add(w.end_date)
 
             if live_only:
                 if not spec_selected:
@@ -2438,25 +2701,37 @@ class BonusVacationPlannerService:
                             seen_pairs.add(pair)
                             selected.append(w)
 
-            # Second priority: windows with one-way award availability (and non-Shabbat/open other leg)
+            # Second priority: windows with one-way award availability (deduplicated per unique
+            # one-way date; never reject a valid one-way date due to opposite-endpoint Shabbat/YK)
+            covered_ow_out_h: set[date] = {
+                w.start_date for w in selected if w.start_date in out_dates
+            }
+            covered_ow_in_h: set[date] = {
+                w.end_date for w in selected if w.end_date in in_dates
+            }
             for w in all_windows:
                 if len(selected) >= live_cap:
                     break
                 pair = (w.start_date, w.end_date)
                 if pair in seen_pairs:
                     continue
-                valid_ow = (
+                new_out = (
                     w.start_date in out_dates
-                    and w.end_date.weekday() != 5
-                    and not self.calendar_service.is_tlv_airport_closed(w.end_date)
-                ) or (
-                    w.end_date in in_dates
-                    and w.start_date.weekday() != 5
+                    and w.start_date not in covered_ow_out_h
                     and not self.calendar_service.is_tlv_airport_closed(w.start_date)
                 )
-                if valid_ow:
+                new_in = (
+                    w.end_date in in_dates
+                    and w.end_date not in covered_ow_in_h
+                    and not self.calendar_service.is_tlv_airport_closed(w.end_date)
+                )
+                if new_out or new_in:
                     seen_pairs.add(pair)
                     selected.append(w)
+                    if w.start_date in out_dates:
+                        covered_ow_out_h.add(w.start_date)
+                    if w.end_date in in_dates:
+                        covered_ow_in_h.add(w.end_date)
 
         # 1. Include any canonical MoE benchmark windows present in `all_windows` (only for families with children)
         is_workplace_mode = len(profile.children) == 0
@@ -2697,19 +2972,97 @@ class BonusVacationPlannerService:
             profile=active_profile,
             expanded_destinations=expanded_destinations,
         )
+        airline_mode_pre = (
+            query.airline_selection_mode.value
+            if isinstance(query.airline_selection_mode, Enum)
+            else str(query.airline_selection_mode).strip().upper()
+        )
+        date_mode_pre = (
+            query.date_selection_mode
+            if isinstance(query.date_selection_mode, DateSelectionMode)
+            else DateSelectionMode(str(query.date_selection_mode))
+        )
+        is_live_elal_bonus_pre = (
+            airline_mode_pre == "EL_AL_ONLY"
+            and bool(query.search_elal_bonus_tickets)
+            and self._has_live_only_inventory()
+        )
+
+        def _generate_unbudgeted_workplace_windows() -> list[CandidateVacationWindow]:
+            unbudgeted_q = FlightSearchQuery.from_dict(
+                {**query.to_dict(), "max_workdays_off": None}
+            )
+            resolved_ty_attr = getattr(query, "_resolved_target_year", None)
+            if resolved_ty_attr is not None:
+                setattr(unbudgeted_q, "_resolved_target_year", resolved_ty_attr)
+            return self.maximizer.generate_candidate_windows(unbudgeted_q, active_profile)
+
+        one_way_only_anchor_windows: list[CandidateVacationWindow] = []
+        unbudgeted_workplace_windows: list[CandidateVacationWindow] = []
+        workdays_budget_blocked_rt = False
+        suppressed_over_budget_rt = False
         if not prelim_windows:
             if is_workplace_mode and query.max_workdays_off is not None:
-                unbudgeted_q = FlightSearchQuery.from_dict(
-                    {**query.to_dict(), "max_workdays_off": None}
+                unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
+                if unbudgeted_workplace_windows:
+                    workdays_budget_blocked_rt = True
+                    if is_live_elal_bonus_pre:
+                        # Flexible one-way bonus cards carry `workplace_vacation_days_cost=None`.
+                        # Keep unbudgeted windows as Layer 2 date-scope anchors while skipping
+                        # Layer 1 RT synthesis and suppressing over-budget RT pairs in Layer 2.
+                        one_way_only_anchor_windows = list(unbudgeted_workplace_windows)
+                        prelim_windows = list(unbudgeted_workplace_windows)
+                    else:
+                        self.last_workdays_budget_exceeded = True
+            # Opposite-endpoint Yom Kippur fallback for SPECIFIC_DATES live bonus search:
+            # if the user's opposite date fell on Yom Kippur while the other endpoint is open
+            # (and max_workdays_off did NOT cause the empty window set), allow Layer 2 one-way
+            # discovery on the open endpoint without inventing a round-trip leg.
+            if (
+                not prelim_windows
+                and not workdays_budget_blocked_rt
+                and date_mode_pre == DateSelectionMode.SPECIFIC_DATES
+                and query.specific_departure_date is not None
+                and query.specific_return_date is not None
+                and query.specific_return_date > query.specific_departure_date
+                and is_live_elal_bonus_pre
+            ):
+                dep_b = query.specific_departure_date
+                ret_b = query.specific_return_date
+                flex_b = max(0, int(query.flex_days_plus_minus or 0))
+                has_open_out = any(
+                    not self.calendar_service.is_tlv_airport_closed(
+                        dep_b + timedelta(days=delta)
+                    )
+                    for delta in range(-flex_b, flex_b + 1)
                 )
-                resolved_ty_attr = getattr(query, "_resolved_target_year", None)
-                if resolved_ty_attr is not None:
-                    setattr(unbudgeted_q, "_resolved_target_year", resolved_ty_attr)
-                if self.maximizer.generate_candidate_windows(unbudgeted_q, active_profile):
-                    self.last_workdays_budget_exceeded = True
-            if persist_results:
-                self.repository.save_search_query(query)
-            return []
+                has_open_in = any(
+                    not self.calendar_service.is_tlv_airport_closed(
+                        ret_b + timedelta(days=delta)
+                    )
+                    for delta in range(-flex_b, flex_b + 1)
+                )
+                if has_open_out or has_open_in:
+                    anchor_w = CandidateVacationWindow(
+                        start_date=dep_b,
+                        end_date=ret_b,
+                        trip_nights=max(1, (ret_b - dep_b).days),
+                        window_set_type="SPECIFIC_USER_WINDOW",
+                        calendar_mode="WORKPLACE" if is_workplace_mode else "MOE",
+                        has_tlv_airport_closure_on_endpoints=True,
+                    )
+                    one_way_only_anchor_windows = [anchor_w]
+                    prelim_windows = [anchor_w]
+            if not prelim_windows:
+                if persist_results:
+                    self.repository.save_search_query(query)
+                return []
+        elif (
+            is_workplace_mode
+            and query.max_workdays_off is not None
+            and is_live_elal_bonus_pre
+        ):
+            unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
 
         # When ANYWHERE (45 destinations) is requested:
         # - In live mode or when DB holds live-only inventory: check all 45 destinations.
@@ -2765,11 +3118,18 @@ class BonusVacationPlannerService:
         else:
             active_destinations = list(expanded_destinations)
 
-        candidate_windows = self._select_candidate_windows(
-            query=query,
-            profile=active_profile,
-            expanded_destinations=active_destinations,
-        )
+        if one_way_only_anchor_windows:
+            candidate_windows = list(one_way_only_anchor_windows)
+            all_generated_windows = list(one_way_only_anchor_windows)
+        else:
+            candidate_windows = self._select_candidate_windows(
+                query=query,
+                profile=active_profile,
+                expanded_destinations=active_destinations,
+            )
+            all_generated_windows = list(
+                getattr(self, "_last_all_candidate_windows", None) or candidate_windows
+            )
         if not candidate_windows:
             if persist_results:
                 self.repository.save_search_query(query)
@@ -2800,14 +3160,156 @@ class BonusVacationPlannerService:
         prefetched_live_awards: Optional[
             dict[tuple[str, date, str], list[ElAlBonusAvailability]]
         ] = None
+        pref_cabins_pf: list[str] = ["ECONOMY", "PREMIUM", "BUSINESS"]
+        prefetch_min_start = min(w.start_date for w in all_generated_windows)
+        prefetch_max_end = max(w.end_date for w in all_generated_windows)
+        date_mode_cur = (
+            query.date_selection_mode
+            if isinstance(query.date_selection_mode, DateSelectionMode)
+            else DateSelectionMode(str(query.date_selection_mode))
+        )
+        # For multi-holiday or full-school-year HOLIDAY_DIRECT_INTENT queries (direct_holiday_code=None),
+        # maximizer_engine truncates all_generated_windows to top 45 when > 2 holidays exist, which can
+        # crowd out shorter holidays (e.g., HANUKKAH). Collect the exact scoped holiday cluster spans
+        # so Layer 2 includes every requested holiday cluster while strictly excluding non-holiday gaps.
+        extra_scoped_holiday_spans: list[tuple[date, date]] = []
+        if (
+            date_mode_cur == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+            and not query.direct_holiday_code
+        ):
+            sy_scoped = normalize_school_year(query.school_year or "2026-2027")
+            req_codes_scoped = {
+                str(c).strip().upper()
+                for c in (query.target_holiday_codes or [])
+                if str(c).strip()
+            }
+            if "SUKKOT" in req_codes_scoped or "YOM_KIPPUR_SUKKOT_BRIDGE" in req_codes_scoped:
+                req_codes_scoped.add("YOM_KIPPUR_SUKKOT")
+            if "YOM_KIPPUR_SUKKOT" in req_codes_scoped or "YOM_KIPPUR_SUKKOT_BRIDGE" in req_codes_scoped:
+                req_codes_scoped.add("SUKKOT")
+            if is_workplace_mode:
+                y1_sc, y2_sc = (int(part) for part in sy_scoped.split("-"))
+                canon_wp_codes = [
+                    code
+                    for code, _, _ in IsraeliWorkplaceCalendarService.CANONICAL_WORKPLACE_ROLLING_HOLIDAYS
+                ]
+                wp_codes = (
+                    [c for c in canon_wp_codes if c in req_codes_scoped]
+                    + [c for c in sorted(req_codes_scoped) if c not in canon_wp_codes]
+                    if req_codes_scoped
+                    else canon_wp_codes
+                )
+                moe_fallback_sc = (
+                    self.calendar_service.get_calendar_windows(sy_scoped)
+                    if req_codes_scoped
+                    else []
+                )
+                for wp_code in wp_codes:
+                    t_yr_sc = (
+                        y1_sc
+                        if wp_code in IsraeliWorkplaceCalendarService._AUTUMN_WORKPLACE_CODES
+                        or wp_code == "HANUKKAH"
+                        else y2_sc
+                    )
+                    sp = IsraeliWorkplaceCalendarService.resolve_workplace_holiday_span(
+                        wp_code, t_yr_sc
+                    )
+                    if sp is not None:
+                        extra_scoped_holiday_spans.append((sp[0], sp[1]))
+                    elif moe_fallback_sc:
+                        fb_w = [mw for mw in moe_fallback_sc if mw.holiday_code.upper() == wp_code]
+                        if fb_w:
+                            extra_scoped_holiday_spans.append(
+                                (
+                                    min(mw.start_date for mw in fb_w),
+                                    max(mw.end_date for mw in fb_w),
+                                )
+                            )
+            else:
+                moe_all_sc = self.calendar_service.get_calendar_windows(sy_scoped)
+                moe_filt_sc = (
+                    [mw for mw in moe_all_sc if mw.holiday_code.upper() in req_codes_scoped]
+                    if req_codes_scoped
+                    else list(moe_all_sc)
+                )
+                child_fws_sc = {
+                    (
+                        c.framework_type.value
+                        if isinstance(c.framework_type, Enum)
+                        else str(c.framework_type)
+                    )
+                    for c in active_profile.children
+                    if c.framework_type is not None
+                }
+                by_hc_sc: dict[str, list[Any]] = {}
+                for mw in moe_filt_sc:
+                    by_hc_sc.setdefault(mw.holiday_code.upper(), []).append(mw)
+                for hc_wins in by_hc_sc.values():
+                    rel_wins = (
+                        [
+                            mw
+                            for mw in hc_wins
+                            if (
+                                mw.framework_type.value
+                                if isinstance(mw.framework_type, Enum)
+                                else str(mw.framework_type)
+                            )
+                            in child_fws_sc
+                        ]
+                        if child_fws_sc
+                        else hc_wins
+                    ) or hc_wins
+                    extra_scoped_holiday_spans.append(
+                        (
+                            min(mw.start_date for mw in rel_wins),
+                            max(mw.end_date for mw in rel_wins),
+                        )
+                    )
         if (
             live_only_inventory
             and airline_mode == "EL_AL_ONLY"
             and query.search_elal_bonus_tickets
             and active_destinations
         ):
-            min_w_start = min(w.start_date for w in candidate_windows)
-            max_w_end = max(w.end_date for w in candidate_windows)
+            min_w_start = prefetch_min_start
+            max_w_end = prefetch_max_end
+            if unbudgeted_workplace_windows:
+                min_w_start = min(
+                    min_w_start, min(w.start_date for w in unbudgeted_workplace_windows)
+                )
+                max_w_end = max(
+                    max_w_end, max(w.end_date for w in unbudgeted_workplace_windows)
+                )
+            if extra_scoped_holiday_spans:
+                min_w_start = min(min_w_start, min(s for s, _ in extra_scoped_holiday_spans))
+                max_w_end = max(max_w_end, max(e for _, e in extra_scoped_holiday_spans))
+            if date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
+                flex_pf = max(0, int(query.flex_days_plus_minus or 0))
+                if query.specific_departure_date is not None:
+                    min_w_start = min(
+                        min_w_start,
+                        query.specific_departure_date - timedelta(days=flex_pf),
+                    )
+                if query.specific_return_date is not None:
+                    max_w_end = max(
+                        max_w_end,
+                        query.specific_return_date + timedelta(days=flex_pf),
+                    )
+            else:
+                # If a Yom Kippur closure falls inside or adjacent to [min_w_start, max_w_end],
+                # pad prefetch bounds by min_trip_nights so one-way flights whose opposite endpoint
+                # landed on Yom Kippur (and thus had no RT window) are still discovered.
+                span_days_pf = (max_w_end - min_w_start).days
+                has_yk_in_span = any(
+                    self.calendar_service.is_tlv_airport_closed(
+                        min_w_start + timedelta(days=off)
+                    )
+                    for off in range(-1, min(span_days_pf + 2, 402))
+                )
+                if has_yk_in_span:
+                    pad_n = max(1, int(query.min_trip_nights or 1))
+                    min_w_start = min_w_start - timedelta(days=pad_n)
+                    max_w_end = max_w_end + timedelta(days=pad_n)
             batch_rows = self.elal_adapter.get_award_availability(
                 destinations=active_destinations,
                 start_date=min_w_start,
@@ -2823,20 +3325,35 @@ class BonusVacationPlannerService:
                 prefetched_live_awards.setdefault(
                     (r_dest, r.flight_date, r.direction), []
                 ).append(r)
-            for bucket in prefetched_live_awards.values():
-                bucket.sort(
-                    key=lambda r: (
-                        0 if "#live" in str(r.source_url or "") else 1,
-                        -(
-                            r.economy_award_seats
-                            + r.premium_award_seats
-                            + r.business_award_seats
-                        ),
-                        -r.premium_award_seats,
-                        -r.economy_award_seats,
-                        r.flight_number,
-                    )
+            pref_cabins_pf = [
+                str(c).strip().upper()
+                for c in (
+                    query.preferred_cabins
+                    if query.preferred_cabins is not None
+                    else ["ECONOMY", "PREMIUM", "BUSINESS"]
                 )
+                if str(c).strip()
+            ] or ["ECONOMY", "PREMIUM", "BUSINESS"]
+
+            def _award_bucket_sort_key(r: ElAlBonusAvailability) -> tuple[Any, ...]:
+                pref_seats_raw, _ = _direction_bonus_seats(r, pref_cabins_pf)
+                pref_seats = int(pref_seats_raw or 0)
+                return (
+                    0 if "#live" in str(r.source_url or "") else 1,
+                    0 if pref_seats > 0 else 1,
+                    -pref_seats,
+                    -(
+                        r.economy_award_seats
+                        + r.premium_award_seats
+                        + r.business_award_seats
+                    ),
+                    -r.premium_award_seats,
+                    -r.economy_award_seats,
+                    r.flight_number,
+                )
+
+            for bucket in prefetched_live_awards.values():
+                bucket.sort(key=_award_bucket_sort_key)
 
         raw_proposals: list[VacationOptionProposal] = []
         commercial_fare_by_prop_id: dict[str, float] = {}
@@ -2855,7 +3372,7 @@ class BonusVacationPlannerService:
             else []
         )
 
-        for window in candidate_windows:
+        for window in ([] if one_way_only_anchor_windows else candidate_windows):
             if (
                 self.calendar_service.is_tlv_airport_closed(window.start_date)
                 or self.calendar_service.is_tlv_airport_closed(window.end_date)
@@ -2927,6 +3444,7 @@ class BonusVacationPlannerService:
                             end_date=window.end_date,
                             origin_iata=query.origin_iata,
                             include_sundor=query.include_sundor_flights,
+                            preferred_cabins=query.preferred_cabins,
                         )
                     if out_awards:
                         window_outbound_by_dest[dest_iata] = out_awards[0]
@@ -2938,22 +3456,40 @@ class BonusVacationPlannerService:
                     if out_aw is None and in_aw is None:
                         continue
 
-                    # When only ONE direction has live `#live` award availability (e.g. AMS or LHR
-                    # with outbound bonus seats and 0 return bonus seats), synthesize ONE_WAY_BONUS_ONE_WAY_CASH
-                    # (with honest `LY_CASH` commercial leg and lower FBVS score) while never inventing
-                    # an El Al flight on Shabbat (`weekday() == 5`) or Yom Kippur.
-                    is_single_dir_live = bool(live_only_inventory and ((out_aw is None) ^ (in_aw is None)))
+                    # When only ONE direction has live `#live` award availability in the user's
+                    # preferred cabins, synthesize an honest one-way bonus card
+                    # (ONE_WAY_BONUS_ONE_WAY_CASH) with zero fabricated opposite leg/date/nights.
+                    # Never reject it based on the missing side's weekday, and never leak
+                    # CASH_AND_POINTS when cabin-filtered coverage is single-direction or NONE.
+                    pref_cabins_l1 = [
+                        str(c).strip().upper()
+                        for c in (
+                            query.preferred_cabins
+                            if query.preferred_cabins is not None
+                            else ["ECONOMY", "PREMIUM", "BUSINESS"]
+                        )
+                        if str(c).strip()
+                    ] or ["ECONOMY", "PREMIUM", "BUSINESS"]
+                    out_pref_seats, _ = _direction_bonus_seats(out_aw, pref_cabins_l1)
+                    in_pref_seats, _ = _direction_bonus_seats(in_aw, pref_cabins_l1)
+                    filtered_dir_cov = _bonus_direction_coverage(out_pref_seats, in_pref_seats)
+                    if live_only_inventory and filtered_dir_cov == "NONE":
+                        continue
+                    is_single_dir_live = bool(
+                        live_only_inventory
+                        and filtered_dir_cov in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+                    )
+                    alloc_out_aw = (
+                        None
+                        if (is_single_dir_live and filtered_dir_cov == "INBOUND_ONLY")
+                        else out_aw
+                    )
+                    alloc_in_aw = (
+                        None
+                        if (is_single_dir_live and filtered_dir_cov == "OUTBOUND_ONLY")
+                        else in_aw
+                    )
                     if is_single_dir_live:
-                        if out_aw is None and (
-                            window.start_date.weekday() == 5
-                            or self.calendar_service.is_tlv_airport_closed(window.start_date)
-                        ):
-                            continue
-                        if in_aw is None and (
-                            window.end_date.weekday() == 5
-                            or self.calendar_service.is_tlv_airport_closed(window.end_date)
-                        ):
-                            continue
                         strategies_to_try = ["ONE_WAY_BONUS_ONE_WAY_CASH"]
                     else:
                         strategies_to_try = [
@@ -2969,8 +3505,8 @@ class BonusVacationPlannerService:
                             continue
                         itin_dict = self.wallet_engine.allocate_family_tickets(
                             profile=active_profile,
-                            outbound_award=out_aw,
-                            inbound_award=in_aw,
+                            outbound_award=alloc_out_aw,
+                            inbound_award=alloc_in_aw,
                             cash_benchmark_per_pax=0.0,
                             strategy=strat_name,
                             preferred_cabins=query.preferred_cabins,
@@ -2980,7 +3516,9 @@ class BonusVacationPlannerService:
                         )
                         if itin_dict is not None:
                             itin = FlightItinerary.from_dict(itin_dict)
-                            if not (query.min_trip_nights <= itin.trip_nights <= query.max_trip_nights):
+                            if itin.trip_nights is not None and not (
+                                query.min_trip_nights <= itin.trip_nights <= query.max_trip_nights
+                            ):
                                 continue
                             raw_proposals.append(
                                 self._make_proposal_from_itinerary(
@@ -2988,6 +3526,7 @@ class BonusVacationPlannerService:
                                     window=window,
                                     itinerary=itin,
                                     n_seated=n_seated,
+                                    profile=active_profile,
                                 )
                             )
                 else:
@@ -3061,8 +3600,370 @@ class BonusVacationPlannerService:
                                 window=window,
                                 itinerary=itin_oj,
                                 n_seated=n_seated,
+                                profile=active_profile,
                             )
                         )
+
+        # Layer 2 (Starvation-Proof One-Way Sweep): ensure every eligible live one-way award
+        # within the scoped search dates is discovered even if RT windows filled `live_cap`
+        # or if the opposite endpoint fell on Saturday / Yom Kippur.
+        if (
+            prefetched_live_awards is not None
+            and airline_mode == "EL_AL_ONLY"
+            and query.search_elal_bonus_tickets
+            and candidate_windows
+        ):
+            active_dest_set = set(active_destinations)
+            existing_leg_keys: set[tuple[str, str, date, str]] = set()
+            for p_ex in raw_proposals:
+                it_ex = p_ex.itinerary
+                if it_ex is None:
+                    continue
+                if it_ex.departure_date is not None and it_ex.outbound_legs:
+                    existing_leg_keys.add(
+                        (
+                            "OUTBOUND",
+                            str(it_ex.destination_iata or "").upper(),
+                            it_ex.departure_date,
+                            str(it_ex.outbound_legs[0].flight_number or "").strip().upper(),
+                        )
+                    )
+                if it_ex.return_date is not None and it_ex.inbound_legs:
+                    existing_leg_keys.add(
+                        (
+                            "INBOUND",
+                            str(it_ex.return_origin_iata or it_ex.destination_iata or "").upper(),
+                            it_ex.return_date,
+                            str(it_ex.inbound_legs[0].flight_number or "").strip().upper(),
+                        )
+                    )
+
+            anchor_ow_window = candidate_windows[0]
+            dep_base_sw = query.specific_departure_date
+            ret_base_sw = query.specific_return_date
+            flex_sw = max(0, int(query.flex_days_plus_minus or 0))
+            min_n_sw = max(1, int(query.min_trip_nights or 1))
+
+            # Precompute disjoint date intervals covered by all_generated_windows (plus any
+            # scoped multi-holiday / full-school-year holiday spans truncated by maximizer caps)
+            # so HOLIDAY_DIRECT_INTENT queries strictly enforce per-cluster containment and never
+            # leak non-holiday dates between clusters.
+            raw_cluster_spans = (
+                [(w.start_date, w.end_date) for w in all_generated_windows]
+                + [(w.start_date, w.end_date) for w in unbudgeted_workplace_windows]
+                + list(extra_scoped_holiday_spans)
+            )
+            window_intervals: list[tuple[date, date]] = []
+            for w_s, w_e in sorted(raw_cluster_spans):
+                if window_intervals and w_s <= window_intervals[-1][1] + timedelta(days=1):
+                    window_intervals[-1] = (
+                        window_intervals[-1][0],
+                        max(window_intervals[-1][1], w_e),
+                    )
+                else:
+                    window_intervals.append((w_s, w_e))
+
+            # Suppress legs belonging to rejected over-budget RT pairs (same-destination
+            # and compatible Open-Jaw) so max_workdays_off filtering never shatters an
+            # over-budget round-trip into artificial one-way cards — including pairs dropped
+            # by maximizer_engine [:12] / [:45] caps in BEST_YEAR_MAXIMIZER & multi-holiday modes.
+            over_budget_rt_leg_keys: set[tuple[str, str, date, str]] = set()
+            if is_workplace_mode and query.max_workdays_off is not None:
+                budget_lim_sw = float(query.max_workdays_off) + 1e-9
+                max_n_sw = max(min_n_sw, int(query.max_trip_nights or min_n_sw))
+                bookable_out_by_dest_date: dict[
+                    tuple[str, date], list[ElAlBonusAvailability]
+                ] = {}
+                bookable_in_by_dest_date: dict[
+                    tuple[str, date], list[ElAlBonusAvailability]
+                ] = {}
+                bookable_out_dates_by_dest: dict[str, list[date]] = {}
+                bookable_in_dates_by_dest: dict[str, list[date]] = {}
+                for (b_dest, b_date, b_dir), b_rows in prefetched_live_awards.items():
+                    if b_dest not in active_dest_set:
+                        continue
+                    if self.calendar_service.is_tlv_airport_closed(b_date):
+                        continue
+                    meta_ob = DESTINATION_CATALOG.get(b_dest, {})
+                    if (
+                        not query.include_sundor_flights
+                        and str(meta_ob.get("operating_carrier")) == "2U"
+                    ):
+                        continue
+                    bookable = [
+                        r
+                        for r in b_rows
+                        if int(_direction_bonus_seats(r, pref_cabins_pf)[0] or 0) > 0
+                    ]
+                    if not bookable:
+                        continue
+                    if b_dir == "OUTBOUND":
+                        bookable_out_by_dest_date[(b_dest, b_date)] = bookable
+                        bookable_out_dates_by_dest.setdefault(b_dest, []).append(b_date)
+                    elif b_dir == "INBOUND":
+                        bookable_in_by_dest_date[(b_dest, b_date)] = bookable
+                        bookable_in_dates_by_dest.setdefault(b_dest, []).append(b_date)
+
+                for d_list in bookable_out_dates_by_dest.values():
+                    d_list.sort()
+                for d_list in bookable_in_dates_by_dest.values():
+                    d_list.sort()
+
+                wp_cost_cache: dict[tuple[date, date], float] = {}
+
+                def _is_pair_over_workdays_budget(d_out_d: date, d_in_d: date) -> bool:
+                    pair_key = (d_out_d, d_in_d)
+                    cost_val = wp_cost_cache.get(pair_key)
+                    if cost_val is None:
+                        wp_eval = IsraeliWorkplaceCalendarService.evaluate_trip_workdays_cost(
+                            d_out_d, d_in_d
+                        )
+                        cost_val = float(wp_eval["workplace_vacation_days_cost"])
+                        wp_cost_cache[pair_key] = cost_val
+                    return cost_val > budget_lim_sw
+
+                if (
+                    date_mode_cur == DateSelectionMode.SPECIFIC_DATES
+                    and dep_base_sw is not None
+                    and ret_base_sw is not None
+                ):
+                    base_n_sw = max(1, (ret_base_sw - dep_base_sw).days)
+                    scan_min_n = min(min_n_sw, base_n_sw)
+                    scan_max_n = max(max_n_sw, base_n_sw)
+                else:
+                    scan_min_n = min_n_sw
+                    scan_max_n = max_n_sw
+
+                def _is_pair_in_scoped_rt_span(d_out_d: date, d_in_d: date) -> bool:
+                    if d_in_d <= d_out_d:
+                        return False
+                    nights_p = (d_in_d - d_out_d).days
+                    if date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
+                        if dep_base_sw is None or ret_base_sw is None:
+                            return False
+                        if abs((d_out_d - dep_base_sw).days) > flex_sw:
+                            return False
+                        if abs((d_in_d - ret_base_sw).days) > flex_sw:
+                            return False
+                        is_exact_sw = d_out_d == dep_base_sw and d_in_d == ret_base_sw
+                        return is_exact_sw or (scan_min_n <= nights_p <= scan_max_n)
+                    if nights_p < scan_min_n or nights_p > scan_max_n:
+                        return False
+                    return any(
+                        iv_s <= d_out_d and d_in_d <= iv_e
+                        for iv_s, iv_e in window_intervals
+                    )
+
+                def _mark_over_budget_pair(
+                    d_out_code: str,
+                    d_in_code: str,
+                    d_out_d: date,
+                    d_in_d: date,
+                    ob_outs: list[ElAlBonusAvailability],
+                    ob_ins: list[ElAlBonusAvailability],
+                ) -> None:
+                    for r_o in ob_outs:
+                        over_budget_rt_leg_keys.add(
+                            (
+                                "OUTBOUND",
+                                d_out_code,
+                                d_out_d,
+                                str(r_o.flight_number or "").strip().upper(),
+                            )
+                        )
+                    for r_i in ob_ins:
+                        over_budget_rt_leg_keys.add(
+                            (
+                                "INBOUND",
+                                d_in_code,
+                                d_in_d,
+                                str(r_i.flight_number or "").strip().upper(),
+                            )
+                        )
+
+                # 1. Explicit over-budget windows from unbudgeted maximizer generation
+                for w_ob in unbudgeted_workplace_windows:
+                    if (
+                        self.calendar_service.is_tlv_airport_closed(w_ob.start_date)
+                        or self.calendar_service.is_tlv_airport_closed(w_ob.end_date)
+                    ):
+                        continue
+                    if float(w_ob.workplace_vacation_days_cost or 0.0) <= budget_lim_sw:
+                        continue
+                    for d_ob in bookable_out_dates_by_dest:
+                        ob_outs = bookable_out_by_dest_date.get((d_ob, w_ob.start_date))
+                        if not ob_outs:
+                            continue
+                        ob_ins = bookable_in_by_dest_date.get((d_ob, w_ob.end_date))
+                        if not ob_ins:
+                            continue
+                        _mark_over_budget_pair(
+                            d_ob, d_ob, w_ob.start_date, w_ob.end_date, ob_outs, ob_ins
+                        )
+                    if active_oj_pairs:
+                        w_ob_nights = max(1, (w_ob.end_date - w_ob.start_date).days)
+                        for d_out_ob, d_in_ob in active_oj_pairs:
+                            if not _are_open_jaw_compatible(
+                                d_out_ob, d_in_ob, trip_nights=w_ob_nights
+                            ):
+                                continue
+                            if is_anywhere_query and not _is_same_city_open_jaw(
+                                d_out_ob, d_in_ob
+                            ):
+                                if (
+                                    (d_out_ob, w_ob.end_date) in bookable_in_by_dest_date
+                                    or (d_in_ob, w_ob.start_date) in bookable_out_by_dest_date
+                                ):
+                                    continue
+                            ob_outs = bookable_out_by_dest_date.get(
+                                (d_out_ob, w_ob.start_date)
+                            )
+                            ob_ins = bookable_in_by_dest_date.get(
+                                (d_in_ob, w_ob.end_date)
+                            )
+                            if not ob_outs or not ob_ins:
+                                continue
+                            _mark_over_budget_pair(
+                                d_out_ob,
+                                d_in_ob,
+                                w_ob.start_date,
+                                w_ob.end_date,
+                                ob_outs,
+                                ob_ins,
+                            )
+
+                # 2. Direct scan of live bookable (d_out, d_in) pairs inside scoped intervals
+                #    so maximizer truncation caps never let over-budget RT pairs shatter.
+                for d_ob, out_dates_list in bookable_out_dates_by_dest.items():
+                    in_dates_list = bookable_in_dates_by_dest.get(d_ob)
+                    if not in_dates_list:
+                        continue
+                    for d_out_d in out_dates_list:
+                        min_in_d = d_out_d + timedelta(days=scan_min_n)
+                        max_in_d = d_out_d + timedelta(days=scan_max_n)
+                        idx_in = bisect_left(in_dates_list, min_in_d)
+                        ob_outs = bookable_out_by_dest_date[(d_ob, d_out_d)]
+                        while idx_in < len(in_dates_list) and in_dates_list[idx_in] <= max_in_d:
+                            d_in_d = in_dates_list[idx_in]
+                            idx_in += 1
+                            if not _is_pair_in_scoped_rt_span(d_out_d, d_in_d):
+                                continue
+                            if not _is_pair_over_workdays_budget(d_out_d, d_in_d):
+                                continue
+                            ob_ins = bookable_in_by_dest_date[(d_ob, d_in_d)]
+                            _mark_over_budget_pair(
+                                d_ob, d_ob, d_out_d, d_in_d, ob_outs, ob_ins
+                            )
+
+                if active_oj_pairs:
+                    for d_out_ob, d_in_ob in active_oj_pairs:
+                        out_dates_list = bookable_out_dates_by_dest.get(d_out_ob)
+                        in_dates_list = bookable_in_dates_by_dest.get(d_in_ob)
+                        if not out_dates_list or not in_dates_list:
+                            continue
+                        is_same_city_oj = _is_same_city_open_jaw(d_out_ob, d_in_ob)
+                        for d_out_d in out_dates_list:
+                            min_in_d = d_out_d + timedelta(days=scan_min_n)
+                            max_in_d = d_out_d + timedelta(days=scan_max_n)
+                            idx_in = bisect_left(in_dates_list, min_in_d)
+                            ob_outs = bookable_out_by_dest_date[(d_out_ob, d_out_d)]
+                            while idx_in < len(in_dates_list) and in_dates_list[idx_in] <= max_in_d:
+                                d_in_d = in_dates_list[idx_in]
+                                idx_in += 1
+                                if not _is_pair_in_scoped_rt_span(d_out_d, d_in_d):
+                                    continue
+                                nights_oj = (d_in_d - d_out_d).days
+                                if not _are_open_jaw_compatible(
+                                    d_out_ob, d_in_ob, trip_nights=nights_oj
+                                ):
+                                    continue
+                                if is_anywhere_query and not is_same_city_oj:
+                                    if (
+                                        (d_out_ob, d_in_d) in bookable_in_by_dest_date
+                                        or (d_in_ob, d_out_d) in bookable_out_by_dest_date
+                                    ):
+                                        continue
+                                if not _is_pair_over_workdays_budget(d_out_d, d_in_d):
+                                    continue
+                                ob_ins = bookable_in_by_dest_date[(d_in_ob, d_in_d)]
+                                _mark_over_budget_pair(
+                                    d_out_ob, d_in_ob, d_out_d, d_in_d, ob_outs, ob_ins
+                                )
+
+                suppressed_over_budget_rt = bool(over_budget_rt_leg_keys)
+
+            for (r_dest, r_date, r_dir), awards in prefetched_live_awards.items():
+                if not awards or r_dest not in active_dest_set:
+                    continue
+                if self.calendar_service.is_tlv_airport_closed(r_date):
+                    continue
+                meta_sw = DESTINATION_CATALOG.get(r_dest, {})
+                if (
+                    not query.include_sundor_flights
+                    and str(meta_sw.get("operating_carrier")) == "2U"
+                ):
+                    continue
+                if date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
+                    if r_dir == "OUTBOUND":
+                        if dep_base_sw is None or abs((r_date - dep_base_sw).days) > flex_sw:
+                            continue
+                    elif r_dir == "INBOUND":
+                        if ret_base_sw is None or abs((r_date - ret_base_sw).days) > flex_sw:
+                            continue
+                    else:
+                        continue
+                else:
+                    in_generated_cluster = any(
+                        iv_s <= r_date <= iv_e for iv_s, iv_e in window_intervals
+                    )
+                    if not in_generated_cluster:
+                        opp_date = (
+                            r_date + timedelta(days=min_n_sw)
+                            if r_dir == "OUTBOUND"
+                            else r_date - timedelta(days=min_n_sw)
+                        )
+                        if not (
+                            self.calendar_service.is_tlv_airport_closed(opp_date)
+                            and any(
+                                iv_s - timedelta(days=1) <= opp_date <= iv_e + timedelta(days=1)
+                                for iv_s, iv_e in window_intervals
+                            )
+                        ):
+                            continue
+
+                for aw_sw in awards:
+                    leg_key_sw = (
+                        r_dir,
+                        r_dest,
+                        r_date,
+                        str(aw_sw.flight_number or "").strip().upper(),
+                    )
+                    if (
+                        leg_key_sw in existing_leg_keys
+                        or leg_key_sw in over_budget_rt_leg_keys
+                    ):
+                        continue
+                    itin_sw_dict = self.wallet_engine.allocate_family_tickets(
+                        profile=active_profile,
+                        outbound_award=aw_sw if r_dir == "OUTBOUND" else None,
+                        inbound_award=aw_sw if r_dir == "INBOUND" else None,
+                        cash_benchmark_per_pax=0.0,
+                        strategy="ONE_WAY_BONUS_ONE_WAY_CASH",
+                        preferred_cabins=query.preferred_cabins,
+                        enabled_programs=query.enabled_loyalty_programs,
+                    )
+                    if itin_sw_dict is not None:
+                        itin_sw = FlightItinerary.from_dict(itin_sw_dict)
+                        raw_proposals.append(
+                            self._make_proposal_from_itinerary(
+                                query=query,
+                                window=anchor_ow_window,
+                                itinerary=itin_sw,
+                                n_seated=n_seated,
+                                profile=active_profile,
+                            )
+                        )
+                        existing_leg_keys.add(leg_key_sw)
 
         if not is_anywhere_query:
             allowed_iatas = set(expanded_destinations)
@@ -3121,15 +4022,22 @@ class BonusVacationPlannerService:
         ]
 
         # Defense-in-depth optional max_workdays_off filter (0-children workplace mode ONLY)
+        # Flexible one-way cards have no fixed workday cost (`workplace_vacation_days_cost is None`)
+        # and are never rejected by a multi-day workdays budget.
         if is_workplace_mode and query.max_workdays_off is not None:
             had_pre_budget = len(raw_proposals) > 0
             budget_lim = float(query.max_workdays_off) + 1e-9
             raw_proposals = [
                 p
                 for p in raw_proposals
-                if float(p.workplace_vacation_days_cost) <= budget_lim
+                if p.workplace_vacation_days_cost is None
+                or float(p.workplace_vacation_days_cost) <= budget_lim
             ]
-            if had_pre_budget and not raw_proposals:
+            if (
+                had_pre_budget
+                or workdays_budget_blocked_rt
+                or suppressed_over_budget_rt
+            ) and not raw_proposals:
                 self.last_workdays_budget_exceeded = True
 
         if not raw_proposals:
@@ -3177,8 +4085,8 @@ class BonusVacationPlannerService:
                 tie_breakers: tuple[Any, ...] = (
                     strategy_rank.get(strat_code, len(strategy_rank)),
                     -int(itin.bonus_tickets_count),
-                    itin.departure_date.isoformat(),
-                    itin.return_date.isoformat(),
+                    itin.departure_date.isoformat() if itin.departure_date else "",
+                    itin.return_date.isoformat() if itin.return_date else "",
                     str(itin.destination_iata or ""),
                     str(itin.return_origin_iata or ""),
                     str(itin.primary_carrier_iata or ""),
@@ -3187,6 +4095,7 @@ class BonusVacationPlannerService:
                 )
             else:
                 tie_breakers = (len(strategy_rank), 0, "", "", "", "", "", "", "")
+            wss_val = float(p.weather_suitability_score if p.weather_suitability_score is not None else 0.0)
             if is_workplace_mode:
                 if airline_mode == "EL_AL_ONLY" and query.search_elal_bonus_tickets:
                     pts = itin.min_points_per_bonus_ticket if itin is not None else None
@@ -3203,20 +4112,30 @@ class BonusVacationPlannerService:
                     if p.workday_efficiency_score is not None
                     else p.holiday_alignment_score
                 )
+                ratio_val = (
+                    float(p.workday_efficiency_ratio)
+                    if p.workday_efficiency_ratio is not None
+                    else -1.0
+                )
+                wp_cost_val = (
+                    float(p.workplace_vacation_days_cost)
+                    if p.workplace_vacation_days_cost is not None
+                    else 999.0
+                )
                 if has_weather_filter:
                     return (
                         0
                         if (
                             p.climate_data_available
-                            and p.weather_suitability_score >= effective_tau
+                            and wss_val >= effective_tau
                         )
                         else 1,
                         -p.combined_trip_optimization_score,
-                        -(p.weather_suitability_score if p.climate_data_available else -1.0),
+                        -(wss_val if p.climate_data_available else -1.0),
                         -eff_score,
                         -p.flight_bonus_value_score,
-                        -float(p.workday_efficiency_ratio),
-                        float(p.workplace_vacation_days_cost),
+                        -ratio_val,
+                        wp_cost_val,
                         price_tie,
                         *tie_breakers,
                     )
@@ -3224,8 +4143,8 @@ class BonusVacationPlannerService:
                     -p.combined_trip_optimization_score,
                     -eff_score,
                     -p.flight_bonus_value_score,
-                    -float(p.workday_efficiency_ratio),
-                    float(p.workplace_vacation_days_cost),
+                    -ratio_val,
+                    wp_cost_val,
                     price_tie,
                     *tie_breakers,
                 )
@@ -3234,11 +4153,11 @@ class BonusVacationPlannerService:
                     0
                     if (
                         p.climate_data_available
-                        and p.weather_suitability_score >= effective_tau
+                        and wss_val >= effective_tau
                     )
                     else 1,
                     -p.combined_trip_optimization_score,
-                    -(p.weather_suitability_score if p.climate_data_available else -1.0),
+                    -(wss_val if p.climate_data_available else -1.0),
                     -p.flight_bonus_value_score,
                     -p.holiday_alignment_score,
                     *tie_breakers,
@@ -3250,12 +4169,81 @@ class BonusVacationPlannerService:
                 *tie_breakers,
             )
 
-        # R1 Deduplication by exact 6-tuple (destination, return_origin, dep_date, ret_date,
-        # outbound_flight_numbers, inbound_flight_numbers). Runs after min-points, Yom Kippur,
-        # and workdays-budget post-filters and BEFORE HARD_THRESHOLD and Pass 1 / Pass 2 so
-        # HARD_THRESHOLD's 3-option fallback counts genuinely distinct flight/date cards rather
-        # than pre-dedup strategy duplicates, while every flight/date pair appears once with its
-        # best strategy and up to 2 genuinely valuable alternative_strategies.
+        # Helper: suppress standalone one-way legs that are already covered by a surviving
+        # BOTH_DIRECTIONS proposal (including round-trip and Open-Jaw Case A) so the user never
+        # sees a redundant one-way card alongside a full round-trip pairing of the exact same
+        # flight. Coordinated with HARD_THRESHOLD below so a failing BOTH_DIRECTIONS / Open-Jaw
+        # pairing never suppresses a weather-passing standalone one-way card.
+        def _suppress_paired_one_way(
+            proposals: list[VacationOptionProposal],
+        ) -> list[VacationOptionProposal]:
+            paired_legs: set[tuple[str, str, str, tuple[str, ...]]] = set()
+            for p in proposals:
+                it_p = p.itinerary
+                if it_p is None or str(it_p.bonus_direction_coverage) != "BOTH_DIRECTIONS":
+                    continue
+                dest_u_p = str(it_p.destination_iata or "").strip().upper()
+                ret_orig_u_p = str(
+                    it_p.return_origin_iata or it_p.destination_iata or ""
+                ).strip().upper()
+                out_nums_p = tuple(
+                    str(leg.flight_number or "").strip().upper()
+                    for leg in (it_p.outbound_legs or [])
+                )
+                in_nums_p = tuple(
+                    str(leg.flight_number or "").strip().upper()
+                    for leg in (it_p.inbound_legs or [])
+                )
+                if it_p.departure_date is not None and out_nums_p:
+                    paired_legs.add(
+                        ("OUTBOUND", dest_u_p, it_p.departure_date.isoformat(), out_nums_p)
+                    )
+                if it_p.return_date is not None and in_nums_p:
+                    paired_legs.add(
+                        ("INBOUND", ret_orig_u_p, it_p.return_date.isoformat(), in_nums_p)
+                    )
+
+            if not paired_legs:
+                return proposals
+
+            filtered_ow: list[VacationOptionProposal] = []
+            for p in proposals:
+                it_p = p.itinerary
+                if it_p is not None and it_p.is_one_way:
+                    cov_p = str(it_p.bonus_direction_coverage)
+                    if cov_p == "OUTBOUND_ONLY":
+                        key_out = (
+                            "OUTBOUND",
+                            str(it_p.destination_iata or "").strip().upper(),
+                            it_p.departure_date.isoformat() if it_p.departure_date else "",
+                            tuple(
+                                str(leg.flight_number or "").strip().upper()
+                                for leg in (it_p.outbound_legs or [])
+                            ),
+                        )
+                        if key_out in paired_legs:
+                            continue
+                    elif cov_p == "INBOUND_ONLY":
+                        key_in = (
+                            "INBOUND",
+                            str(it_p.return_origin_iata or it_p.destination_iata or "").strip().upper(),
+                            it_p.return_date.isoformat() if it_p.return_date else "",
+                            tuple(
+                                str(leg.flight_number or "").strip().upper()
+                                for leg in (it_p.inbound_legs or [])
+                            ),
+                        )
+                        if key_in in paired_legs:
+                            continue
+                filtered_ow.append(p)
+            return filtered_ow
+
+        # R1 Deduplication:
+        # - Round-trip / Open-Jaw: exact 6-tuple (destination, return_origin, dep_date, ret_date,
+        #   outbound_flight_numbers, inbound_flight_numbers).
+        # - One-way (`OUTBOUND_ONLY` / `INBOUND_ONLY`): ("ONE_WAY", coverage, airport_iata,
+        #   flight_date_iso, leg_nums) so the exact same one-way bonus flight appears AT MOST ONCE
+        #   regardless of how many candidate trip lengths were evaluated.
         def _proposal_dedup_key(p: VacationOptionProposal) -> tuple[Any, ...]:
             itin = p.itinerary
             if itin is None:
@@ -3272,11 +4260,18 @@ class BonusVacationPlannerService:
             ret_orig_u = str(
                 itin.return_origin_iata or itin.destination_iata or ""
             ).strip().upper()
+            dep_iso = itin.departure_date.isoformat() if itin.departure_date else ""
+            ret_iso = itin.return_date.isoformat() if itin.return_date else ""
+            cov_u = str(itin.bonus_direction_coverage or "NONE").strip().upper()
+            if itin.is_one_way or cov_u in ("OUTBOUND_ONLY", "INBOUND_ONLY"):
+                if cov_u == "OUTBOUND_ONLY" or (itin.departure_date is not None and itin.return_date is None):
+                    return ("ONE_WAY", "OUTBOUND_ONLY", dest_u, dep_iso, out_nums)
+                return ("ONE_WAY", "INBOUND_ONLY", ret_orig_u, ret_iso, in_nums)
             return (
                 dest_u,
                 ret_orig_u,
-                itin.departure_date.isoformat(),
-                itin.return_date.isoformat(),
+                dep_iso,
+                ret_iso,
                 out_nums,
                 in_nums,
             )
@@ -3401,22 +4396,33 @@ class BonusVacationPlannerService:
 
         raw_proposals = deduped_proposals
 
-        # Apply HARD_THRESHOLD filtering with graceful 3-option fallback on deduplicated cards
+        # Apply HARD_THRESHOLD filtering with graceful 3-option fallback on deduplicated cards,
+        # coordinated with paired one-way suppression so failing BOTH_DIRECTIONS / Open-Jaw cards
+        # never delete weather-passing standalone one-way cards (and passing RT + OW legs never
+        # double-count toward the >= 3 option threshold).
         if has_weather_filter and query.weather_filter_mode == "HARD_THRESHOLD":
-            passing = [
-                p
-                for p in raw_proposals
-                if p.climate_data_available and p.weather_suitability_score >= effective_tau
-            ]
+            passing = _suppress_paired_one_way(
+                [
+                    p
+                    for p in raw_proposals
+                    if p.climate_data_available
+                    and float(p.weather_suitability_score if p.weather_suitability_score is not None else 0.0)
+                    >= effective_tau
+                ]
+            )
             if len(passing) >= 3:
                 raw_proposals = passing
             else:
                 relaxed_tau = max(35.0, effective_tau - 20.0)
-                relaxed_passing = [
-                    p
-                    for p in raw_proposals
-                    if p.climate_data_available and p.weather_suitability_score >= relaxed_tau
-                ]
+                relaxed_passing = _suppress_paired_one_way(
+                    [
+                        p
+                        for p in raw_proposals
+                        if p.climate_data_available
+                        and float(p.weather_suitability_score if p.weather_suitability_score is not None else 0.0)
+                        >= relaxed_tau
+                    ]
+                )
                 self.last_weather_fallback_message_he = (
                     f"⚠️ שים לב: במועד זה נמצאו פחות מ-3 חלופות מעל סף מזג האוויר המבוקש ({effective_tau:.0f}/100). "
                     f"מוצגות החלופות הקרובות ביותר לפי התאמת מזג האוויר."
@@ -3427,6 +4433,10 @@ class BonusVacationPlannerService:
                 )
                 if len(relaxed_passing) >= 3:
                     raw_proposals = relaxed_passing
+                else:
+                    raw_proposals = _suppress_paired_one_way(raw_proposals)
+        else:
+            raw_proposals = _suppress_paired_one_way(raw_proposals)
 
         # Best first
         raw_proposals.sort(key=_proposal_sort_key)
@@ -3451,10 +4461,15 @@ class BonusVacationPlannerService:
                 if isinstance(p.itinerary.fulfillment_strategy, Enum)
                 else str(p.itinerary.fulfillment_strategy)
             )
-            is_open_jaw_p = p.itinerary.destination_iata != p.itinerary.return_origin_iata
+            is_open_jaw_p = (
+                not p.itinerary.is_one_way
+                and p.itinerary.destination_iata != p.itinerary.return_origin_iata
+            )
             is_canonical_window = (
                 not is_workplace_mode
                 and not has_weather_filter
+                and p.itinerary.departure_date is not None
+                and p.itinerary.return_date is not None
                 and (
                     p.itinerary.departure_date,
                     p.itinerary.return_date,
@@ -3520,6 +4535,7 @@ class BonusVacationPlannerService:
         window: CandidateVacationWindow,
         itinerary: FlightItinerary,
         n_seated: int,
+        profile: Optional[FamilyProfile] = None,
     ) -> VacationOptionProposal:
         itinerary.search_query_id = query.id
         fbvs = self._compute_fbvs_bonus(itinerary, n_seated)
@@ -3528,6 +4544,119 @@ class BonusVacationPlannerService:
         effective_tau = self.weather_engine.get_effective_threshold(
             query.preferred_vacation_types, query.min_weather_suitability_score
         )
+
+        if itinerary.is_one_way:
+            f_date = itinerary.flight_date or window.start_date
+            weather_dest = (
+                itinerary.destination_iata
+                if itinerary.one_way_direction == "OUTBOUND"
+                else (itinerary.return_origin_iata or itinerary.destination_iata)
+            )
+            wss, vtype_scores, rec_types, w_metrics = (
+                self.weather_engine.evaluate_window_weather(
+                    dest_iata=weather_dest,
+                    start_date=f_date,
+                    end_date=f_date,
+                    preferred_vacation_types=query.preferred_vacation_types,
+                    return_origin_iata=weather_dest,
+                    min_threshold_override=query.min_weather_suitability_score,
+                )
+            )
+            climate_data_available = (
+                bool(w_metrics.climate_data_available) if w_metrics is not None else False
+            )
+            climate_display_status = (
+                str(w_metrics.climate_display_status)
+                if w_metrics is not None
+                else "MISSING_DATA"
+            )
+            climate_status_label_he = (
+                w_metrics.climate_status_label_he if w_metrics is not None else None
+            )
+            climate_status_label_en = (
+                w_metrics.climate_status_label_en if w_metrics is not None else None
+            )
+
+            cal_mode = getattr(window, "calendar_mode", "MOE")
+            hol_ctx = self.calendar_service.get_single_date_holiday_context(
+                target_date=f_date,
+                calendar_mode=cal_mode,
+                profile=profile,
+            )
+            ctos_breakdown = self._build_ctos_breakdown(
+                0.0,
+                fbvs,
+                wss=wss if climate_data_available else None,
+                has_weather_filter=has_weather_filter,
+                min_weather_threshold=effective_tau,
+                climate_data_available=climate_data_available,
+                calendar_mode=cal_mode,
+                is_one_way=True,
+            )
+            ctos = float(ctos_breakdown["total_score"])
+            explanation = self._build_explanation_he(
+                window,
+                itinerary,
+                fbvs,
+                ctos,
+                wss=wss if climate_data_available else None,
+                weather_summary_he=(
+                    w_metrics.weather_summary_he
+                    if (w_metrics and climate_data_available)
+                    else ""
+                ),
+                climate_display_status=climate_display_status,
+                climate_status_label_he=climate_status_label_he,
+                flight_date_holiday_he=hol_ctx["flight_date_holiday_he"],
+            )
+            return VacationOptionProposal(
+                id=str(uuid.uuid4()),
+                search_query_id=query.id,
+                itinerary_id=itinerary.id,
+                associated_holiday_codes=list(hol_ctx["associated_holiday_codes"]),
+                window_set_type=window.window_set_type,
+                school_absence_penalty=0.0,
+                childcare_coverage_gain=0.0,
+                per_child_impact=[],
+                total_school_days_missed_across_children=0,
+                max_single_child_school_days_missed=0,
+                holiday_alignment_score=0.0,
+                flight_bonus_value_score=fbvs,
+                weather_suitability_score=wss,
+                vacation_type_scores=vtype_scores,
+                recommended_vacation_types=rec_types,
+                weather_metrics=w_metrics,
+                combined_trip_optimization_score=ctos,
+                explanation_summary_he=explanation,
+                itinerary=itinerary,
+                workplace_vacation_days_cost=None,
+                regular_workdays_count=None,
+                chol_hamoed_workdays_count=None,
+                official_holiday_workdays_saved_count=None,
+                weekend_days_count=None,
+                holiday_or_weekend_days_count=None,
+                calendar_mode=cal_mode,
+                trip_calendar_days=None,
+                workdays_saved_count=None,
+                workday_efficiency_ratio=None,
+                workday_efficiency_score=None,
+                is_zero_workday_trip=False,
+                is_one_way=True,
+                one_way_direction=itinerary.one_way_direction,
+                flight_date=f_date,
+                flight_date_holiday_he=hol_ctx["flight_date_holiday_he"],
+                flight_date_holiday_en=hol_ctx["flight_date_holiday_en"],
+                merged_holidays=list(hol_ctx["merged_holidays"]),
+                is_merged_multi_holiday=False,
+                alternative_strategies=[],
+                ctos_breakdown=ctos_breakdown,
+                climate_data_available=climate_data_available,
+                climate_display_status=climate_display_status,
+                climate_status_label_he=climate_status_label_he,
+                climate_status_label_en=climate_status_label_en,
+                created_at=_now_iso(),
+            )
+
         wss, vtype_scores, rec_types, w_metrics = (
             self.weather_engine.evaluate_window_weather(
                 dest_iata=itinerary.destination_iata,

@@ -88,6 +88,49 @@ export type BonusDirectionCoverage =
 
 export type MinPointsBasis = 'ROUND_TRIP' | 'ONE_WAY';
 
+export type OneWayDirection = 'OUTBOUND' | 'INBOUND';
+
+export type AlertMatchDirection =
+  | 'BOTH_DIRECTIONS'
+  | 'ANY_DIRECTION'
+  | 'OUTBOUND_ONLY'
+  | 'INBOUND_ONLY';
+
+export type WindowSetType =
+  | 'SPECIFIC_USER_WINDOW'
+  | 'HOLIDAY_WINDOW'
+  | 'WORKPLACE_HOLIDAY_WINDOW'
+  | 'ONE_WAY_BONUS_DAY'
+  | string;
+
+export type CtosBreakdownMode =
+  | 'ANY_WITH_CLIMATE'
+  | 'STYLE_FILTERED'
+  | 'NO_CLIMATE_DATA'
+  | 'ONE_WAY_NO_CLIMATE_DATA'
+  | 'ONE_WAY_WITH_CLIMATE'
+  | 'ONE_WAY_STYLE_FILTERED';
+
+export interface CtosBreakdown {
+  mode: CtosBreakdownMode;
+  calendar_label_he: string | null;
+  calendar_label_en: string | null;
+  calendar_score: number | null;
+  calendar_weight: number;
+  calendar_contribution: number;
+  flight_score: number;
+  flight_weight: number;
+  flight_contribution: number;
+  weather_score: number | null;
+  weather_weight: number;
+  weather_contribution: number;
+  weather_threshold: number | null;
+  weather_penalty: number;
+  total_score: number;
+  formula_he: string;
+  formula_en: string;
+}
+
 export type OverlapPolicy =
   | 'STRICT_ALL_CHILDREN_OFF'
   | 'CAMP_AWARE_ALL_CHILDREN_OFF'
@@ -209,12 +252,15 @@ export interface FlightItinerary {
   search_query_id: string | null;
   origin_iata: string;
   destination_iata: string;
-  return_origin_iata: string;
+  return_origin_iata: string | null;
   destination_city_he: string;
   destination_city_en: string;
-  departure_date: string;
-  return_date: string;
-  trip_nights: number;
+  departure_date: string | null;
+  return_date: string | null;
+  trip_nights: number | null;
+  is_one_way?: boolean;
+  one_way_direction?: OneWayDirection | null;
+  flight_date?: string | null;
   primary_carrier_iata: string;
   is_elal_flight: boolean;
   utilizes_elal_bonus: boolean;
@@ -358,20 +404,26 @@ export interface VacationOptionProposal {
   max_single_child_school_days_missed: number;
   holiday_alignment_score: number;
   flight_bonus_value_score: number;
-  weather_suitability_score: number;
+  weather_suitability_score: number | null;
   combined_trip_optimization_score: number;
-  workplace_vacation_days_cost: number;
-  regular_workdays_count: number;
-  chol_hamoed_workdays_count: number;
-  official_holiday_workdays_saved_count: number;
-  weekend_days_count: number;
-  holiday_or_weekend_days_count: number;
+  workplace_vacation_days_cost: number | null;
+  regular_workdays_count: number | null;
+  chol_hamoed_workdays_count: number | null;
+  official_holiday_workdays_saved_count: number | null;
+  weekend_days_count: number | null;
+  holiday_or_weekend_days_count: number | null;
   calendar_mode?: CalendarPlanningMode;
-  trip_calendar_days?: number;
-  workdays_saved_count?: number;
-  workday_efficiency_ratio?: number;
-  workday_efficiency_score?: number;
+  trip_calendar_days?: number | null;
+  workdays_saved_count?: number | null;
+  workday_efficiency_ratio?: number | null;
+  workday_efficiency_score?: number | null;
   is_zero_workday_trip?: boolean;
+  is_one_way?: boolean;
+  one_way_direction?: OneWayDirection | null;
+  flight_date?: string | null;
+  flight_date_holiday_he?: string | null;
+  flight_date_holiday_en?: string | null;
+  ctos_breakdown?: CtosBreakdown | null;
   merged_holidays?: MergedWorkplaceHoliday[];
   is_merged_multi_holiday?: boolean;
   explanation_summary_he?: string;

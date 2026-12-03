@@ -645,6 +645,7 @@ class ElAlRbdDataClientAdapter:
                 custom_econ_pts=compute_live_seasonal_economy_points(
                     info["dest_iata"], info["flight_date"]
                 ),
+                preserve_custom_times=bool(info.get("dep_time") or info.get("arr_time")),
             )
             r.source_url = live_source_url
             rows.append(r)
@@ -906,9 +907,11 @@ class ElAlRbdDataClientAdapter:
             if self._is_date_blocked_by_yom_kippur(row.flight_date):
                 continue
 
-            # 3. El Al Shabbat operational window check on departure time
-            #    (Friday dep >= 14:00 blocked; Saturday dep < 20:30 blocked)
-            if is_shabbat_blocked_for_elal(row.flight_date, row.departure_time_local):
+            # 3. El Al Shabbat operational window check on departure & arrival times
+            #    (Friday dep >= 14:00 or arr >= 14:00 / overnight blocked; Saturday dep < 20:30 blocked)
+            if is_shabbat_blocked_for_elal(
+                row.flight_date, row.departure_time_local, row.arrival_time_local
+            ):
                 continue
 
             # 4. Normalize RBD codes & 2+ seat cap flags

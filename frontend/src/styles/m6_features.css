@@ -2568,6 +2568,14 @@ body.m6-dedicated-active #dashboard-shell {
     width: min(480px, calc(100vw - 48px));
     max-height: calc(100dvh - 96px);
   }
+  #m6-overlay-root .m6-modal.m6-ow-alert-modal {
+    inset-inline: 0;
+    margin-inline: auto;
+    top: 50%;
+    transform: translateY(-50%);
+    width: min(500px, calc(100vw - 48px));
+    max-height: min(88dvh, 720px);
+  }
 }
 
 .m6-modal-header {
@@ -2603,6 +2611,102 @@ body.m6-dedicated-active #dashboard-shell {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.55rem;
+}
+
+/* Compact Missing-Leg Bonus Seat Alert Modal (`#m6-oneway-alert-modal`) */
+.m6-ow-alert-modal * {
+  box-sizing: border-box;
+}
+
+.m6-ow-alert-modal .m6-modal-body {
+  padding: 1rem 1.05rem;
+  gap: 0.78rem;
+}
+
+.m6-ow-summary-strip {
+  background: #F4F8FD;
+  border: 1px solid #C8DBEF;
+  border-inline-start: 3.5px solid #3B82C4;
+  border-radius: 11px;
+  padding: 0.68rem 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  min-width: 0;
+}
+
+.m6-ow-summary-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.m6-ow-summary-dest {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--m6-ink-flightdeck);
+  min-width: 0;
+}
+
+.m6-ow-summary-dir-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.56rem;
+  border-radius: 999px;
+  background: #EAF2FB;
+  border: 1px solid #BDD2EC;
+  color: #1E4984;
+  font-size: 0.78rem;
+  font-weight: 700;
+  max-width: 100%;
+}
+
+.m6-ow-summary-context {
+  font-size: 0.81rem;
+  color: var(--m6-ink-secondary);
+  line-height: 1.42;
+}
+
+.m6-ow-mode-tabs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.m6-ow-mode-tabs .m6-mode-tab {
+  width: 100%;
+  text-align: center;
+  padding-inline: 0.45rem;
+}
+
+.m6-ow-dates-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.m6-ow-pax-cabin-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.m6-ow-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  padding-block-start: 0.3rem;
+  border-block-start: 1px solid #E3EBF5;
 }
 
 /* Toast Notification */
@@ -2802,6 +2906,58 @@ body.m6-dedicated-active #dashboard-shell {
   }
   .m6-inline-confirm-btns > button {
     flex: 1 1 auto;
+  }
+  .m6-ow-alert-modal {
+    max-height: 92dvh;
+  }
+  .m6-ow-alert-modal .m6-modal-header {
+    padding: 0.6rem 0.85rem;
+  }
+  .m6-ow-alert-modal .m6-modal-body {
+    padding: 0.68rem 0.85rem;
+    gap: 0.5rem;
+  }
+  .m6-ow-alert-modal .m6-ow-summary-strip {
+    padding: 0.5rem 0.72rem;
+    gap: 0.22rem;
+  }
+  .m6-ow-alert-modal .m6-form-field {
+    gap: 0.28rem;
+  }
+  .m6-ow-alert-modal .m6-email-optin-box {
+    padding: 0.48rem 0.72rem;
+  }
+  .m6-ow-dates-grid {
+    grid-template-columns: 1fr;
+    gap: 0.45rem;
+  }
+  .m6-ow-pax-cabin-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.55rem;
+  }
+  .m6-ow-alert-modal .m6-stepper {
+    gap: 0.25rem;
+  }
+  .m6-ow-alert-modal .m6-stepper-input {
+    width: 52px;
+    padding-inline: 0.25rem;
+  }
+  .m6-ow-modal-footer {
+    flex-direction: row-reverse;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding-block-start: 0.35rem;
+  }
+  .m6-ow-modal-footer > #m6-ow-alert-submit {
+    flex: 1 1 auto;
+    width: auto;
+    min-height: 44px;
+  }
+  .m6-ow-modal-footer > .m6-btn-secondary {
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 44px;
   }
 }
 

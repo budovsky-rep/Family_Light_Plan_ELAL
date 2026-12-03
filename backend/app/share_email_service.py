@@ -71,6 +71,16 @@ def _safe_http_url(val: Any, max_len: int = 1200) -> str:
     return raw
 
 
+def _parse_optional_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "yes", "on")
+    return False
+
+
 def _parse_host_only(host_header: str) -> str:
     raw = str(host_header or "").strip().lower()
     if raw.startswith("[") and "]" in raw:
@@ -237,35 +247,93 @@ class ShareEmailService:
         if not isinstance(raw_plan, dict):
             raise ShareEmailError(422, "plan object is required.", error_code="invalid_plan")
         dest_name = _clean_single_line(raw_plan.get("destination_name"), 100)
-        origin_iata = _clean_single_line(raw_plan.get("origin_iata") or "TLV", 8).upper()
+        origin_iata = _clean_single_line(raw_plan.get("origin_iata") or "TLV", 8).upper() or "TLV"
         dest_iata = _clean_single_line(raw_plan.get("destination_iata"), 8).upper()
+        ret_orig_iata = _clean_single_line(raw_plan.get("return_origin_iata"), 8).upper() or dest_iata
         dep_date = _clean_single_line(raw_plan.get("departure_date"), 24)
         ret_date = _clean_single_line(raw_plan.get("return_date"), 24)
-        if not dest_name or not dest_iata or not dep_date or not ret_date:
+        if not dest_name or not dest_iata or (not dep_date and not ret_date):
             raise ShareEmailError(
                 422,
-                "plan must include destination_name, destination_iata, departure_date, and return_date.",
+                "plan must include destination_name, destination_iata, and at least one of departure_date or return_date.",
                 error_code="invalid_plan",
             )
-        try:
-            nights = max(1, min(60, int(raw_plan.get("trip_nights") or 1)))
-        except (TypeError, ValueError):
-            nights = 1
+
+        raw_cov = _clean_single_line(raw_plan.get("bonus_direction_coverage"), 32).upper()
+        raw_ow_dir = _clean_single_line(raw_plan.get("one_way_direction"), 16).upper()
+        has_dep = bool(dep_date)
+        has_ret = bool(ret_date)
+        is_one_way = (
+            _parse_optional_bool(raw_plan.get("is_one_way"))
+            or raw_cov in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+            or (has_dep != has_ret)
+        )
+
+        ow_dir: Optional[str]
+        norm_dep: Optional[str]
+        norm_ret: Optional[str]
+        nights: Optional[int]
+        if is_one_way:
+            if has_ret and not has_dep:
+                ow_dir = "INBOUND"
+            elif has_dep and not has_ret:
+                ow_dir = "OUTBOUND"
+            elif raw_cov == "INBOUND_ONLY" or raw_ow_dir == "INBOUND":
+                ow_dir = "INBOUND"
+            else:
+                ow_dir = "OUTBOUND"
+            norm_cov = "INBOUND_ONLY" if ow_dir == "INBOUND" else "OUTBOUND_ONLY"
+            norm_dep = dep_date if ow_dir == "OUTBOUND" else None
+            norm_ret = ret_date if ow_dir == "INBOUND" else None
+            flight_date = (norm_ret if ow_dir == "INBOUND" else norm_dep) or ""
+            nights = None
+        else:
+            ow_dir = None
+            norm_cov = raw_cov if raw_cov in ("BOTH_DIRECTIONS", "NONE") else ""
+            norm_dep = dep_date
+            norm_ret = ret_date
+            flight_date = ""
+            try:
+                nights = max(1, min(60, int(raw_plan.get("trip_nights") or 1)))
+            except (TypeError, ValueError):
+                nights = 1
+
         return {
             "destination_name": dest_name,
-            "origin_iata": origin_iata or "TLV",
+            "origin_iata": origin_iata,
             "destination_iata": dest_iata,
-            "departure_date": dep_date,
-            "return_date": ret_date,
+            "return_origin_iata": ret_orig_iata,
+            "departure_date": norm_dep,
+            "return_date": norm_ret,
             "trip_nights": nights,
-            "outbound_flight": _clean_single_line(raw_plan.get("outbound_flight"), 160),
-            "return_flight": _clean_single_line(raw_plan.get("return_flight"), 160),
+            "is_one_way": is_one_way,
+            "one_way_direction": ow_dir,
+            "bonus_direction_coverage": norm_cov,
+            "flight_date": flight_date,
+            "flight_date_holiday_he": _clean_single_line(raw_plan.get("flight_date_holiday_he"), 160) or None,
+            "flight_date_holiday_en": _clean_single_line(raw_plan.get("flight_date_holiday_en"), 160) or None,
+            "outbound_flight": (
+                ""
+                if (is_one_way and ow_dir == "INBOUND")
+                else _clean_single_line(raw_plan.get("outbound_flight"), 160)
+            ),
+            "return_flight": (
+                ""
+                if (is_one_way and ow_dir == "OUTBOUND")
+                else _clean_single_line(raw_plan.get("return_flight"), 160)
+            ),
             "bonus_summary": _clean_single_line(raw_plan.get("bonus_summary"), 160),
             "min_points_text": _clean_single_line(raw_plan.get("min_points_text"), 160),
-            "workdays_summary": _clean_single_line(raw_plan.get("workdays_summary"), 180),
-            "school_fit_summary": _clean_single_line(raw_plan.get("school_fit_summary"), 180),
+            "workdays_summary": (
+                "" if is_one_way else _clean_single_line(raw_plan.get("workdays_summary"), 180)
+            ),
+            "school_fit_summary": (
+                "" if is_one_way else _clean_single_line(raw_plan.get("school_fit_summary"), 180)
+            ),
             "climate_summary": _clean_single_line(raw_plan.get("climate_summary"), 160),
-            "merged_holidays_text": _clean_single_line(raw_plan.get("merged_holidays_text"), 180),
+            "merged_holidays_text": (
+                "" if is_one_way else _clean_single_line(raw_plan.get("merged_holidays_text"), 180)
+            ),
             "party_summary": _clean_single_line(raw_plan.get("party_summary"), 140),
             "booking_url": _safe_http_url(raw_plan.get("booking_url")),
             "single_adult_booking_url": _safe_http_url(raw_plan.get("single_adult_booking_url")),
@@ -286,18 +354,112 @@ class ShareEmailService:
         is_he = str(locale or "he").strip().lower() != "en"
         s_name = _clean_single_line(sender_name or sender_email.split("@", 1)[0], 80)
         note = _clean_multiline(personal_note, 300)
-        nights_lbl = f"{plan['trip_nights']} לילות" if is_he else f"{plan['trip_nights']} nights"
 
-        if is_he:
-            subject = (
-                f"תוכנית חופשה ב{plan['destination_name']} "
-                f"({plan['departure_date']}–{plan['return_date']} · {nights_lbl}) | breezyflights"
-            )
+        origin_iata = _clean_single_line(plan.get("origin_iata") or "TLV", 8).upper() or "TLV"
+        dest_iata = _clean_single_line(plan.get("destination_iata"), 8).upper()
+        ret_orig_iata = _clean_single_line(plan.get("return_origin_iata"), 8).upper() or dest_iata
+        dep_date = _clean_single_line(plan.get("departure_date"), 24)
+        ret_date = _clean_single_line(plan.get("return_date"), 24)
+        cov_upper = _clean_single_line(plan.get("bonus_direction_coverage"), 32).upper()
+        ow_dir_upper = _clean_single_line(plan.get("one_way_direction"), 16).upper()
+        is_one_way = (
+            _parse_optional_bool(plan.get("is_one_way"))
+            or cov_upper in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+            or (bool(dep_date) != bool(ret_date))
+        )
+        if is_one_way:
+            if bool(dep_date) != bool(ret_date):
+                is_inbound_only = bool(ret_date) and not bool(dep_date)
+            else:
+                is_inbound_only = (
+                    ow_dir_upper == "INBOUND" or cov_upper == "INBOUND_ONLY"
+                )
         else:
-            subject = (
-                f"Vacation Plan to {plan['destination_name']} "
-                f"({plan['departure_date']}–{plan['return_date']} · {nights_lbl}) | breezyflights"
-            )
+            is_inbound_only = False
+        flight_date = (
+            _clean_single_line(plan.get("flight_date"), 24)
+            or (ret_date if is_inbound_only else dep_date)
+            or ret_date
+            or dep_date
+        )
+        hol_txt = _clean_single_line(
+            plan.get("flight_date_holiday_he" if is_he else "flight_date_holiday_en"),
+            160,
+        )
+        route_str = (
+            f"{ret_orig_iata} → {origin_iata}"
+            if is_inbound_only
+            else f"{origin_iata} → {dest_iata}"
+        )
+        dir_lbl = (
+            ("חזור בלבד" if is_inbound_only else "הלוך בלבד")
+            if is_he
+            else ("Return only" if is_inbound_only else "Outbound only")
+        )
+        flex_lbl = "אורך חופשה גמיש" if is_he else "Flexible trip length"
+
+        party_summary = _clean_single_line(plan.get("party_summary"), 140)
+        merged_holidays_text = (
+            "" if is_one_way else _clean_single_line(plan.get("merged_holidays_text"), 180)
+        )
+        bonus_summary = _clean_single_line(plan.get("bonus_summary"), 160)
+        min_points_text = _clean_single_line(plan.get("min_points_text"), 160)
+        outbound_flight = (
+            "" if is_inbound_only else _clean_single_line(plan.get("outbound_flight"), 160)
+        )
+        return_flight = (
+            ""
+            if (is_one_way and not is_inbound_only)
+            else _clean_single_line(plan.get("return_flight"), 160)
+        )
+        workdays_summary = (
+            "" if is_one_way else _clean_single_line(plan.get("workdays_summary"), 180)
+        )
+        school_fit_summary = (
+            "" if is_one_way else _clean_single_line(plan.get("school_fit_summary"), 180)
+        )
+        climate_summary = _clean_single_line(plan.get("climate_summary"), 160)
+        booking_url = _safe_http_url(plan.get("booking_url"))
+        single_adult_booking_url = _safe_http_url(plan.get("single_adult_booking_url"))
+        app_url = _safe_http_url(plan.get("app_url")) or "https://breezyflights.com"
+
+        if is_one_way:
+            if is_he:
+                if is_inbound_only:
+                    subject = (
+                        f"טיסת בונוס חזור בלבד מ{plan['destination_name']} "
+                        f"({flight_date} · {route_str}) | breezyflights"
+                    )
+                else:
+                    subject = (
+                        f"טיסת בונוס הלוך בלבד אל {plan['destination_name']} "
+                        f"({flight_date} · {route_str}) | breezyflights"
+                    )
+            else:
+                if is_inbound_only:
+                    subject = (
+                        f"One-Way Return Bonus Flight from {plan['destination_name']} "
+                        f"({flight_date} · {route_str}) | breezyflights"
+                    )
+                else:
+                    subject = (
+                        f"One-Way Outbound Bonus Flight to {plan['destination_name']} "
+                        f"({flight_date} · {route_str}) | breezyflights"
+                    )
+            nights_lbl = ""
+        else:
+            nights_val = plan.get("trip_nights") or 1
+            nights_lbl = f"{nights_val} לילות" if is_he else f"{nights_val} nights"
+            if is_he:
+                subject = (
+                    f"תוכנית חופשה ב{plan['destination_name']} "
+                    f"({dep_date}–{ret_date} · {nights_lbl}) | breezyflights"
+                )
+            else:
+                subject = (
+                    f"Vacation Plan to {plan['destination_name']} "
+                    f"({dep_date}–{ret_date} · {nights_lbl}) | breezyflights"
+                )
 
         # Plain-text version
         lines: list[str] = []
@@ -307,78 +469,98 @@ class ShareEmailService:
             if note:
                 lines.append(f"הערה אישית: {note}")
                 lines.append("")
-            lines.append(
-                f"יעד: {plan['destination_name']} ({plan['origin_iata']} ⇄ {plan['destination_iata']})"
-            )
-            lines.append(f"תאריכים: {plan['departure_date']} עד {plan['return_date']} ({nights_lbl})")
-            if plan["party_summary"]:
-                lines.append(f"הרכב נוסעים: {plan['party_summary']}")
-            if plan["merged_holidays_text"]:
-                lines.append(f"חגים בחלון: {plan['merged_holidays_text']}")
-            if plan["bonus_summary"]:
-                lines.append(f"בונוס אל על: {plan['bonus_summary']}")
-            if plan["min_points_text"]:
-                lines.append(f"נקודות מתמיד: {plan['min_points_text']}")
-            if plan["outbound_flight"]:
-                lines.append(f"טיסת הלוך: {plan['outbound_flight']}")
-            if plan["return_flight"]:
-                lines.append(f"טיסת חזור: {plan['return_flight']}")
-            if plan["workdays_summary"]:
-                lines.append(f"חופשת עבודה: {plan['workdays_summary']}")
-            if plan["school_fit_summary"]:
-                lines.append(f"התאמה לחופשת בי\"ס: {plan['school_fit_summary']}")
-            if plan["climate_summary"]:
-                lines.append(f"אקלים צפוי: {plan['climate_summary']}")
+            if is_one_way:
+                lines.append(
+                    f"מסלול: {plan['destination_name']} ({route_str} · {dir_lbl})"
+                )
+                date_line = f"תאריך טיסה: {flight_date}"
+                if hol_txt:
+                    date_line += f" ({hol_txt})"
+                lines.append(date_line)
+                lines.append(f"משך חופשה: {flex_lbl}")
+            else:
+                lines.append(
+                    f"יעד: {plan['destination_name']} ({origin_iata} ⇄ {dest_iata})"
+                )
+                lines.append(f"תאריכים: {dep_date} עד {ret_date} ({nights_lbl})")
+            if party_summary:
+                lines.append(f"הרכב נוסעים: {party_summary}")
+            if merged_holidays_text:
+                lines.append(f"חגים בחלון: {merged_holidays_text}")
+            if bonus_summary:
+                lines.append(f"בונוס אל על: {bonus_summary}")
+            if min_points_text:
+                lines.append(f"נקודות מתמיד: {min_points_text}")
+            if outbound_flight:
+                lines.append(f"טיסת הלוך: {outbound_flight}")
+            if return_flight:
+                lines.append(f"טיסת חזור: {return_flight}")
+            if workdays_summary:
+                lines.append(f"חופשת עבודה: {workdays_summary}")
+            if school_fit_summary:
+                lines.append(f"התאמה לחופשת בי\"ס: {school_fit_summary}")
+            if climate_summary:
+                lines.append(f"אקלים צפוי: {climate_summary}")
             lines.append("")
             lines.append("מדריך הזמנה באל על (לפני שלוחצים על הקישור):")
             lines.append("1. עוברים ל-Google Flights, בוחרים את טיסות אל על המוצגות מעלה וממשיכים לאתר אל על.")
             lines.append("2. באתר אל על מתחברים קודם לחשבון המתמיד — ורק אז רואים את זמינות כרטיסי הבונוס.")
             lines.append("3. מעל 2 נוסעים? אם לא רואים בונוס, בדקו קודם לנוסע 1 והעלו בהדרגה (ייתכן שיש רק 1–2 כרטיסי בונוס).")
-            if plan["booking_url"]:
+            if booking_url:
                 lines.append("")
-                lines.append(f"לבדיקה והזמנה (Google Flights / אל על): {plan['booking_url']}")
-            if plan["single_adult_booking_url"] and plan["single_adult_booking_url"] != plan["booking_url"]:
-                lines.append(f"בדיקה מהירה לנוסע 1 בלבד: {plan['single_adult_booking_url']}")
-            lines.append(f"תוכנן באמצעות breezyflights: {plan['app_url']}")
+                lines.append(f"לבדיקה והזמנה (Google Flights / אל על): {booking_url}")
+            if single_adult_booking_url and single_adult_booking_url != booking_url:
+                lines.append(f"בדיקה מהירה לנוסע 1 בלבד: {single_adult_booking_url}")
+            lines.append(f"תוכנן באמצעות breezyflights: {app_url}")
         else:
             lines.append(f"Shared vacation plan from {s_name} ({sender_email})")
             lines.append("=" * 42)
             if note:
                 lines.append(f"Personal note: {note}")
                 lines.append("")
-            lines.append(
-                f"Destination: {plan['destination_name']} ({plan['origin_iata']} ⇄ {plan['destination_iata']})"
-            )
-            lines.append(f"Dates: {plan['departure_date']} to {plan['return_date']} ({nights_lbl})")
-            if plan["party_summary"]:
-                lines.append(f"Travelers: {plan['party_summary']}")
-            if plan["merged_holidays_text"]:
-                lines.append(f"Holidays: {plan['merged_holidays_text']}")
-            if plan["bonus_summary"]:
-                lines.append(f"EL AL Award: {plan['bonus_summary']}")
-            if plan["min_points_text"]:
-                lines.append(f"Matmid Points: {plan['min_points_text']}")
-            if plan["outbound_flight"]:
-                lines.append(f"Outbound: {plan['outbound_flight']}")
-            if plan["return_flight"]:
-                lines.append(f"Return: {plan['return_flight']}")
-            if plan["workdays_summary"]:
-                lines.append(f"Workdays Off: {plan['workdays_summary']}")
-            if plan["school_fit_summary"]:
-                lines.append(f"School Fit: {plan['school_fit_summary']}")
-            if plan["climate_summary"]:
-                lines.append(f"Climate: {plan['climate_summary']}")
+            if is_one_way:
+                lines.append(
+                    f"Route: {plan['destination_name']} ({route_str} · {dir_lbl})"
+                )
+                date_line = f"Flight date: {flight_date}"
+                if hol_txt:
+                    date_line += f" ({hol_txt})"
+                lines.append(date_line)
+                lines.append(f"Trip length: {flex_lbl}")
+            else:
+                lines.append(
+                    f"Destination: {plan['destination_name']} ({origin_iata} ⇄ {dest_iata})"
+                )
+                lines.append(f"Dates: {dep_date} to {ret_date} ({nights_lbl})")
+            if party_summary:
+                lines.append(f"Travelers: {party_summary}")
+            if merged_holidays_text:
+                lines.append(f"Holidays: {merged_holidays_text}")
+            if bonus_summary:
+                lines.append(f"EL AL Award: {bonus_summary}")
+            if min_points_text:
+                lines.append(f"Matmid Points: {min_points_text}")
+            if outbound_flight:
+                lines.append(f"Outbound: {outbound_flight}")
+            if return_flight:
+                lines.append(f"Return: {return_flight}")
+            if workdays_summary:
+                lines.append(f"Workdays Off: {workdays_summary}")
+            if school_fit_summary:
+                lines.append(f"School Fit: {school_fit_summary}")
+            if climate_summary:
+                lines.append(f"Climate: {climate_summary}")
             lines.append("")
             lines.append("EL AL Booking Guide (before you click):")
             lines.append("1. Open Google Flights, pick the EL AL flights listed above, and continue to elal.com.")
             lines.append("2. Sign in to your Matmid account on elal.com first — award seats only appear after login.")
             lines.append("3. Searching for 3+ passengers? Check 1 passenger first and scale up, as only 1–2 award seats may be open.")
-            if plan["booking_url"]:
+            if booking_url:
                 lines.append("")
-                lines.append(f"Check & book (Google Flights / EL AL): {plan['booking_url']}")
-            if plan["single_adult_booking_url"] and plan["single_adult_booking_url"] != plan["booking_url"]:
-                lines.append(f"Quick 1-adult availability check: {plan['single_adult_booking_url']}")
-            lines.append(f"Planned with breezyflights: {plan['app_url']}")
+                lines.append(f"Check & book (Google Flights / EL AL): {booking_url}")
+            if single_adult_booking_url and single_adult_booking_url != booking_url:
+                lines.append(f"Quick 1-adult availability check: {single_adult_booking_url}")
+            lines.append(f"Planned with breezyflights: {app_url}")
 
         plain_body = "\n".join(lines)
 
@@ -388,24 +570,28 @@ class ShareEmailService:
         esc = html.escape
 
         detail_rows: list[tuple[str, str]] = []
-        if plan["party_summary"]:
-            detail_rows.append(("הרכב נוסעים" if is_he else "Travelers", plan["party_summary"]))
-        if plan["merged_holidays_text"]:
-            detail_rows.append(("חגים בחלון" if is_he else "Holidays", plan["merged_holidays_text"]))
-        if plan["bonus_summary"]:
-            detail_rows.append(("זמינות בונוס" if is_he else "EL AL Bonus", plan["bonus_summary"]))
-        if plan["min_points_text"]:
-            detail_rows.append(("נקודות מתמיד" if is_he else "Matmid Points", plan["min_points_text"]))
-        if plan["outbound_flight"]:
-            detail_rows.append(("טיסת הלוך" if is_he else "Outbound Flight", plan["outbound_flight"]))
-        if plan["return_flight"]:
-            detail_rows.append(("טיסת חזור" if is_he else "Return Flight", plan["return_flight"]))
-        if plan["workdays_summary"]:
-            detail_rows.append(("חופשת עבודה" if is_he else "Workdays Off", plan["workdays_summary"]))
-        if plan["school_fit_summary"]:
-            detail_rows.append(("התאמה לבי\"ס" if is_he else "School Fit", plan["school_fit_summary"]))
-        if plan["climate_summary"]:
-            detail_rows.append(("אקלים צפוי" if is_he else "Climate", plan["climate_summary"]))
+        if is_one_way:
+            date_val = f"{flight_date} · {hol_txt}" if hol_txt else flight_date
+            detail_rows.append(("תאריך טיסה" if is_he else "Flight Date", date_val))
+            detail_rows.append(("משך חופשה" if is_he else "Trip Length", flex_lbl))
+        if party_summary:
+            detail_rows.append(("הרכב נוסעים" if is_he else "Travelers", party_summary))
+        if merged_holidays_text:
+            detail_rows.append(("חגים בחלון" if is_he else "Holidays", merged_holidays_text))
+        if bonus_summary:
+            detail_rows.append(("זמינות בונוס" if is_he else "EL AL Bonus", bonus_summary))
+        if min_points_text:
+            detail_rows.append(("נקודות מתמיד" if is_he else "Matmid Points", min_points_text))
+        if outbound_flight:
+            detail_rows.append(("טיסת הלוך" if is_he else "Outbound Flight", outbound_flight))
+        if return_flight:
+            detail_rows.append(("טיסת חזור" if is_he else "Return Flight", return_flight))
+        if workdays_summary:
+            detail_rows.append(("חופשת עבודה" if is_he else "Workdays Off", workdays_summary))
+        if school_fit_summary:
+            detail_rows.append(("התאמה לבי\"ס" if is_he else "School Fit", school_fit_summary))
+        if climate_summary:
+            detail_rows.append(("אקלים צפוי" if is_he else "Climate", climate_summary))
 
         rows_html = "".join(
             f'<tr>'
@@ -454,10 +640,10 @@ class ShareEmailService:
         )
 
         cta_html = ""
-        if plan["booking_url"]:
+        if booking_url:
             cta_text = "✈️ בדיקת זמינות והזמנת טיסת אל על" if is_he else "✈️ Check availability & book EL AL flight"
             single_link_html = ""
-            if plan["single_adult_booking_url"] and plan["single_adult_booking_url"] != plan["booking_url"]:
+            if single_adult_booking_url and single_adult_booking_url != booking_url:
                 single_text = (
                     "🔍 בדיקה מהירה לנוסע 1 בלבד (לזיהוי מדויק של מושבי בונוס)"
                     if is_he
@@ -465,13 +651,13 @@ class ShareEmailService:
                 )
                 single_link_html = (
                     f'<div style="margin-top:10px;">'
-                    f'<a href="{esc(plan["single_adult_booking_url"])}" '
+                    f'<a href="{esc(single_adult_booking_url)}" '
                     f'style="color:#0B3B8C;font-size:13px;font-weight:700;text-decoration:underline;">{esc(single_text)}</a>'
                     f"</div>"
                 )
             cta_html = (
                 f'<div style="margin:14px 0 8px 0;text-align:center;">'
-                f'<a href="{esc(plan["booking_url"])}" '
+                f'<a href="{esc(booking_url)}" '
                 f'style="display:inline-block;padding:12px 22px;background:#0B3B8C;color:#FFFFFF;'
                 f'text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;">{esc(cta_text)}</a>'
                 f"{single_link_html}"
@@ -484,10 +670,28 @@ class ShareEmailService:
             else f"Vacation plan shared by {esc(s_name)} ({esc(sender_email)})"
         )
         footer_note = (
-            f'נשלח דרך <a href="{esc(plan["app_url"])}" style="color:#0E7490;text-decoration:none;font-weight:700;">breezyflights</a> · אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על.'
+            f'נשלח דרך <a href="{esc(app_url)}" style="color:#0E7490;text-decoration:none;font-weight:700;">breezyflights</a> · אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על.'
             if is_he
-            else f'Sent via <a href="{esc(plan["app_url"])}" style="color:#0E7490;text-decoration:none;font-weight:700;">breezyflights</a> · Independent vacation planner not affiliated with EL AL.'
+            else f'Sent via <a href="{esc(app_url)}" style="color:#0E7490;text-decoration:none;font-weight:700;">breezyflights</a> · Independent vacation planner not affiliated with EL AL.'
         )
+
+        if is_one_way:
+            banner_route_html = (
+                f'{esc(plan["destination_name"])} · '
+                f'<span dir="ltr" style="unicode-bidi:isolate;">{esc(route_str)}</span>'
+            )
+            banner_sub_html = (
+                f'<span dir="ltr" style="unicode-bidi:isolate;">{esc(flight_date)}</span>'
+                f" · {esc(dir_lbl)} · {esc(flex_lbl)}"
+            )
+        else:
+            banner_route_html = (
+                f'{esc(plan["destination_name"])} · '
+                f'<span dir="ltr">{esc(origin_iata)} ⇄ {esc(dest_iata)}</span>'
+            )
+            banner_sub_html = (
+                f'<span dir="ltr">{esc(dep_date)} → {esc(ret_date)}</span> · {esc(nights_lbl)}'
+            )
 
         html_body = f"""<!DOCTYPE html>
 <html lang="{'he' if is_he else 'en'}" dir="{dir_attr}">
@@ -496,8 +700,8 @@ class ShareEmailService:
   <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #CBD5E1;">
     <div style="background:#0B1F3A;padding:18px 22px;color:#FFFFFF;text-align:{align};">
       <div style="font-size:13px;color:#FBBF24;font-weight:700;letter-spacing:0.03em;">breezyflights</div>
-      <div style="font-size:20px;font-weight:800;margin-top:4px;">{esc(plan['destination_name'])} · <span dir="ltr">{esc(plan['origin_iata'])} ⇄ {esc(plan['destination_iata'])}</span></div>
-      <div style="font-size:14px;color:#CBD5E1;margin-top:4px;"><span dir="ltr">{esc(plan['departure_date'])} → {esc(plan['return_date'])}</span> · {esc(nights_lbl)}</div>
+      <div style="font-size:20px;font-weight:800;margin-top:4px;">{banner_route_html}</div>
+      <div style="font-size:14px;color:#CBD5E1;margin-top:4px;">{banner_sub_html}</div>
     </div>
     <div style="padding:18px 22px;">
       <p style="margin:0 0 14px 0;font-size:13px;color:#475569;text-align:{align};">{shared_by_line}</p>

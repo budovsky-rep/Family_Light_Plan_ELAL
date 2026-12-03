@@ -596,7 +596,13 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertEqual(oj_it["bonus_direction_coverage"], "OUTBOUND_ONLY")
             self.assertEqual(oj_it["destination_iata"], "MXP")
             self.assertEqual(oj_it["return_origin_iata"], "FCO")
-            self.assertEqual(oj_it["inbound_legs"][0]["origin_iata"], "FCO")
+            self.assertEqual(oj_it["inbound_legs"], [])
+            self.assertEqual(len(oj_it["outbound_legs"]), 1)
+            self.assertEqual(oj_it["outbound_legs"][0]["destination_iata"], "MXP")
+            self.assertTrue(oj_it["is_one_way"])
+            self.assertEqual(oj_it["one_way_direction"], "OUTBOUND")
+            self.assertIsNone(oj_it["return_date"])
+            self.assertIsNone(oj_it["trip_nights"])
 
     def test_date_passed_marks_non_bookable_and_enforces_iron_rule(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:

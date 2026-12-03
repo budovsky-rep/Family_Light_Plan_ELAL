@@ -265,14 +265,21 @@ def seed_standard_ux_inventory(
         == 200
     )
     assert (
-        sync_dest_roundtrip(
-            env,
-            "FCO",
-            YOM_KIPPUR_NEXT_DEP,
-            YOM_KIPPUR_NEXT_RET,
-            out_econ="2+",
-            in_econ="2+",
-            reconcile_first=False,
+        env.sync_flights(
+            [
+                env.flight_row("FCO", YOM_KIPPUR_NEXT_DEP, "OUTBOUND", economy_seats="2+"),
+                env.flight_row(
+                    "FCO",
+                    YOM_KIPPUR_NEXT_RET,
+                    "INBOUND",
+                    economy_seats="2+",
+                    dep_time="07:30",
+                    arr_time="11:55",
+                ),
+            ],
+            destinations=["FCO"],
+            start_date=YOM_KIPPUR_NEXT_DEP,
+            end_date=YOM_KIPPUR_NEXT_RET,
             client=guest,
         ).status_code
         == 200
@@ -1013,9 +1020,18 @@ def _find_card_index_by_dest_name(browser: UxCDPSession, substrs: list[str]) -> 
                 'data-return-origin-iata',
               ];
               const cards = Array.from(document.querySelectorAll('#proposals-container .proposal-card'));
+              if (iataNeedles.length > 0) {{
+                const byAttr = cards.findIndex((c) => {{
+                  const destAttr = (c.getAttribute('data-destination-iata') || '').trim().toUpperCase();
+                  return iataNeedles.includes(destAttr);
+                }});
+                if (byAttr >= 0) return byAttr;
+              }}
               return cards.findIndex((c) => {{
+                const titleTxt = (c.querySelector('.proposal-dest-title')?.textContent || '').toLowerCase();
+                if (textNeedles.some((n) => titleTxt.includes(n))) return true;
                 const txt = (c.textContent || '').toLowerCase();
-                if (textNeedles.some((n) => txt.includes(n))) return true;
+                if (textNeedles.some((n) => new RegExp('(^|[^a-z])' + n.replace(/[.*+?^${{}}()|[\\]\\\\]/g, '\\\\$&') + '($|[^a-z])', 'i').test(txt))) return true;
                 if (iataNeedles.length === 0) return false;
                 const attrNodes = [c, ...Array.from(c.querySelectorAll(explicitAttrs.map((a) => '[' + a + ']').join(',')))];
                 for (const code of iataNeedles) {{
@@ -1107,6 +1123,9 @@ _CARD_REDESIGN_AUDIT_JS = r"""
       const chips = Array.from(ep.querySelectorAll('.route-seat-chip'));
       const chip = chips[0] || null;
       const fl = ep.querySelector('.route-flight');
+      const empty = ep.querySelector('.route-empty-leg');
+      const emptyStatus = ep.querySelector('.route-empty-status');
+      const alertBtn = ep.querySelector('.route-alert-trigger');
       return {
         isEnd: ep.classList.contains('route-endpoint-end'),
         rect: rect(ep),
@@ -1132,6 +1151,12 @@ _CARD_REDESIGN_AUDIT_JS = r"""
           visible: vis(fl),
           color: getComputedStyle(fl).color,
         } : null,
+        emptyLeg: empty ? {
+          visible: vis(empty),
+          rect: rect(empty),
+          statusText: emptyStatus ? (emptyStatus.innerText || '').replace(/\s+/g, ' ').trim() : '',
+          hasAlertTrigger: Boolean(alertBtn && vis(alertBtn)),
+        } : null,
       };
     });
     const front = card.cloneNode(true);
@@ -1141,10 +1166,12 @@ _CARD_REDESIGN_AUDIT_JS = r"""
       const inStub = all.filter((el) => stub && stub.contains(el));
       return {total: all.length, inStub: inStub.length, visible: inStub.filter(vis).length, rects: inStub.map(rect)};
     };
+    const owNarrowBox = main ? main.querySelector('.oneway-narrow-facts') : null;
     return {
       idx,
       compact: card.classList.contains('is-desk-compact'),
       factsStripClass: card.classList.contains('has-facts-strip'),
+      isOneWay: card.getAttribute('data-oneway') === 'true',
       destIata: (card.getAttribute('data-destination-iata') || '').toUpperCase(),
       returnOriginIata: (card.getAttribute('data-return-origin-iata') || '').toUpperCase(),
       bonusDirections: card.getAttribute('data-bonus-directions'),
@@ -1161,13 +1188,18 @@ _CARD_REDESIGN_AUDIT_JS = r"""
       strip: strip ? {
         rect: rect(strip),
         insideMain: Boolean(main && main.contains(strip)),
+        isOneWay: strip.classList.contains('is-oneway-strip'),
         borderTopStyle: getComputedStyle(strip).borderTopStyle,
         children: Array.from(strip.children).map((c) => ({
-          kind: c.getAttribute('data-kpi') || (c.classList.contains('min-points-ticket') ? 'points' : 'other:' + c.className),
+          kind: c.getAttribute('data-kpi') || (c.getAttribute('data-oneway-fact') ? 'oneway-' + c.getAttribute('data-oneway-fact') : (c.classList.contains('min-points-ticket') ? 'points' : 'other:' + c.className)),
           rect: rect(c),
           visible: vis(c),
           hasDirectTooltip: Boolean(c.querySelector(':scope > .kpi-tooltip')),
         })),
+      } : null,
+      oneWayNarrowFacts: owNarrowBox ? {
+        visible: vis(owNarrowBox),
+        facts: Array.from(owNarrowBox.querySelectorAll('[data-oneway-fact]')).map((el) => el.getAttribute('data-oneway-fact')),
       } : null,
       stub: {
         rating: stubPart('.stub-ctos-badge'),
@@ -1276,7 +1308,9 @@ def _assert_redesigned_card(
     assert card["factsStripClass"] is wide, f"{where}: .has-facts-strip must be set exactly on 900px and up"
     assert card["compact"] is (layout == "desk"), f"{where}: .is-desk-compact must be set exactly on a mouse desktop"
 
-    # Seat chip beside the date of each direction that has bonus; none otherwise.
+    # Seat chip beside the date of each direction that has bonus; Variation B honest empty leg otherwise.
+    is_one_way = coverage in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+    assert card["isOneWay"] is is_one_way, f"{where}: data-oneway mismatch for {coverage}"
     eps = card["endpoints"]
     assert len(eps) == 2 and not eps[0]["isEnd"] and eps[1]["isEnd"], f"{where}: route endpoints {eps}"
     expected_chips = 0
@@ -1284,8 +1318,9 @@ def _assert_redesigned_card(
         has_bonus = coverage == "BOTH_DIRECTIONS" or coverage == f"{direction.upper()}_ONLY"
         chip = ep["chip"]
         date_r = ep["dateRect"]
-        assert date_r is not None and date_r["w"] > 0 and date_r["h"] > 0, f"{where}: {direction} date not rendered"
         if has_bonus:
+            assert date_r is not None and date_r["w"] > 0 and date_r["h"] > 0, f"{where}: {direction} date not rendered"
+            assert ep["emptyLeg"] is None, f"{where}: {direction} has bonus but shows .route-empty-leg"
             expected_chips += 1
             assert ep["chipCount"] == 1 and chip is not None, f"{where}: {direction} has bonus but {ep['chipCount']} chips"
             seats = int(itinerary.get(f"{direction}_bonus_seats") or 0)
@@ -1322,7 +1357,7 @@ def _assert_redesigned_card(
                     and date_r["left"] < chip_r["right"]
                 )
                 assert beside or under, f"{where}: {direction} chip is not adjacent to its date: chip={chip_r} date={date_r}"
-            other_date_r = other["dateRect"]
+            other_date_r = other["dateRect"] or other["rect"]
             chip_cx = (chip_r["left"] + chip_r["right"]) / 2
             assert abs(chip_cx - (date_r["left"] + date_r["right"]) / 2) < abs(
                 chip_cx - (other_date_r["left"] + other_date_r["right"]) / 2
@@ -1332,11 +1367,14 @@ def _assert_redesigned_card(
                 assert not _HEBREW_RE.search(chip["title"]), f"{where}: Hebrew in the English chip title: {chip['title']!r}"
         else:
             assert ep["chipCount"] == 0 and chip is None, f"{where}: {direction} has no bonus but shows a chip: {chip}"
+            assert date_r is None, f"{where}: {direction} missing leg must not render fabricated .route-date: {date_r}"
+            empty = ep["emptyLeg"]
+            assert empty is not None and empty["visible"], f"{where}: {direction} missing leg lacks visible .route-empty-leg"
+            assert empty["hasAlertTrigger"], f"{where}: {direction} missing leg lacks visible .route-alert-trigger"
+            assert _CARD_PLAIN_FLIGHT[locale] not in card["frontText"], f"{where}: fabricated plain flight copy leaked"
         flight = ep["flight"]
-        if wide and not has_bonus:
-            assert flight is not None and flight["plain"] and flight["visible"], f"{where}: {direction} lacks the plain flight line"
-            assert flight["text"] == _CARD_PLAIN_FLIGHT[locale], f"{where}: {direction} plain line text {flight['text']!r}"
-            assert _is_muted_grey_text(flight["color"]), f"{where}: {direction} plain line is not muted grey: {flight['color']}"
+        if not has_bonus:
+            assert flight is None, f"{where}: {direction} missing leg must not show fabricated .route-flight: {flight}"
         elif layout == "desk":
             assert flight is not None and not flight["plain"] and _ROUTE_FLIGHT_RE.match(flight["text"]), (
                 f"{where}: {direction} bonus flight line on a mouse desktop: {flight}"
@@ -1367,7 +1405,12 @@ def _assert_redesigned_card(
         assert card["stripCount"] == 1 and card["strip"] is not None, f"{where}: expected one .pass-facts-strip, got {card['stripCount']}"
         strip = card["strip"]
         kinds = [child["kind"] for child in strip["children"]]
-        expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else []) + (["points"] if has_figure else [])
+        if is_one_way:
+            assert strip["isOneWay"] is True, f"{where}: one-way strip missing .is-oneway-strip"
+            expected_kinds = ["oneway-flight-date", "oneway-trip-length"] + (["points"] if has_figure else [])
+        else:
+            assert strip["isOneWay"] is False, f"{where}: round-trip strip must not carry .is-oneway-strip"
+            expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else []) + (["points"] if has_figure else [])
         assert kinds == expected_kinds, f"{where}: strip fields {kinds}, expected {expected_kinds}"
         assert all(child["visible"] for child in strip["children"]), f"{where}: hidden strip field: {strip['children']}"
         rects = [child["rect"] for child in strip["children"]]
@@ -1384,9 +1427,10 @@ def _assert_redesigned_card(
             f"{where}: strip must lie inside the pass body: strip={strip['rect']} main={main_r}"
         )
         assert strip["borderTopStyle"] == "dashed", f"{where}: strip lacks the perforation line: {strip['borderTopStyle']}"
-        assert all(child["hasDirectTooltip"] for child in strip["children"] if child["kind"] != "points"), (
-            f"{where}: a strip fact lost its tooltip: {strip['children']}"
-        )
+        if not is_one_way:
+            assert all(child["hasDirectTooltip"] for child in strip["children"] if child["kind"] != "points"), (
+                f"{where}: a strip fact lost its tooltip: {strip['children']}"
+            )
         assert stub["kpiCells"] == 0 and stub["kpiGrids"] == 0, f"{where}: facts must leave the stub on 900px and up: {stub}"
         assert card["toggles"] == card["drawers"] == (0 if layout == "desk" else 1), (
             f"{where}: drawer count for the {layout} layout: toggles={card['toggles']} drawers={card['drawers']}"
@@ -1394,7 +1438,14 @@ def _assert_redesigned_card(
     else:
         assert card["stripCount"] == 0 and card["strip"] is None, f"{where}: the strip must not render below 900px"
         assert card["toggles"] == 1 and card["drawers"] == 1, f"{where}: narrow card must keep the details drawer"
-        assert stub["kpiGrids"] == 1 and stub["kpiCells"] == (2 if has_kids else 1), f"{where}: narrow stub facts: {stub}"
+        if is_one_way:
+            assert stub["kpiGrids"] == 0 and stub["kpiCells"] == 0, f"{where}: one-way narrow stub must omit fabricated KPI grid: {stub}"
+            ow_nf = card["oneWayNarrowFacts"]
+            assert ow_nf is not None and ow_nf["visible"] and ow_nf["facts"] == ["flight-date", "trip-length"], (
+                f"{where}: one-way narrow card missing honest .oneway-narrow-facts: {ow_nf}"
+            )
+        else:
+            assert stub["kpiGrids"] == 1 and stub["kpiCells"] == (2 if has_kids else 1), f"{where}: narrow stub facts: {stub}"
 
     # Points for ONE bonus ticket, always one way.
     pill = card["pill"]
@@ -2487,9 +2538,13 @@ def test_tier1_f7_refined_boarding_pass_colors_no_iata_and_mobile_2col_bonus(
     ath_out, ath_in = ath_w["endpoints"]
     assert ath_out["chip"]["text"] == "2+ בונוס" and _is_soft_green_bg(ath_out["chip"]["bg"]), f"ATH outbound chip: {ath_out}"
     assert ath_in["chip"] is None and ath_in["chipCount"] == 0, f"ATH return (no bonus) must not show a chip: {ath_in}"
-    assert ath_in["flight"]["text"] == "טיסה רגילה" and _is_muted_grey_text(ath_in["flight"]["color"]), (
-        f"ATH return expected the muted 'טיסה רגילה' line: {ath_in}"
+    assert ath_in["flight"] is None and ath_in["emptyLeg"] is not None and ath_in["emptyLeg"]["visible"], (
+        f"ATH return expected honest Variation B empty leg: {ath_in}"
     )
+    assert ath_in["emptyLeg"]["statusText"] == "אין בונוס בחזור" and ath_in["emptyLeg"]["hasAlertTrigger"], (
+        f"ATH return missing honest status/alert trigger: {ath_in}"
+    )
+    assert "טיסה רגילה" not in ath_w["frontText"], f"fabricated 'טיסה רגילה' leaked into ATH front: {ath_w['frontText']}"
     assert "ללא בונוס" not in ath_d["frontText"], f"the 'ללא בונוס' lane copy must be gone: {ath_d['frontText']}"
     assert fco_w["laneCount"] == ath_w["laneCount"] == 0 and fco_w["badgeCount"] == ath_w["badgeCount"] == 0
 
@@ -4065,16 +4120,18 @@ def test_tier2_details_drawer_no_bonus_flight_and_weather_edge_modes(
     browser.real_click("#proposals-container .proposal-card .bf-details-toggle", after_ms=240)
     he_drawer = browser.text("#proposals-container .proposal-card .bf-details-drawer")
     assert re.search(r"LY\d+", he_drawer) and re.search(r"\d{2}:\d{2}", he_drawer), f"Missing outbound LY flight/time: {he_drawer!r}"
-    assert "טיסה רגילה של אל על (ללא בונוס)" in he_drawer, f"Missing HE no-bonus leg copy: {he_drawer!r}"
+    assert "אין טיסת בונוס בכיוון זה — להשלמה עצמאית" in he_drawer, f"Missing HE honest no-bonus leg copy: {he_drawer!r}"
+    assert "טיסה רגילה" not in he_drawer, f"Legacy fabricated regular flight copy leaked into HE drawer: {he_drawer!r}"
     assert "LY_CASH" not in he_drawer, f"Internal token LY_CASH leaked into HE drawer: {he_drawer!r}"
 
     _switch_locale_via_ui(browser, "en", is_mobile=False)
     if not browser.vis("#proposals-container .proposal-card .bf-details-drawer"):
         browser.real_click("#proposals-container .proposal-card .bf-details-toggle", after_ms=240)
     en_drawer = browser.text("#proposals-container .proposal-card .bf-details-drawer")
-    assert re.search(r"LY\d+", en_drawer) and "Regular EL AL flight (no bonus)" in en_drawer, (
-        f"Missing EN no-bonus leg copy: {en_drawer!r}"
+    assert re.search(r"LY\d+", en_drawer) and "No bonus flight on this leg — book separately" in en_drawer, (
+        f"Missing EN honest no-bonus leg copy: {en_drawer!r}"
     )
+    assert "Regular flight" not in en_drawer, f"Legacy fabricated regular flight copy leaked into EN drawer: {en_drawer!r}"
     assert "LY_CASH" not in en_drawer, f"Internal token LY_CASH leaked into EN drawer: {en_drawer!r}"
     _assert_zero_hebrew_in_visible_text(browser, "#proposals-container .proposal-card", context="tier2-no-bonus-en")
 
@@ -4631,6 +4688,7 @@ def _compact_card_audit(browser: UxCDPSession, idx: int, root: str = "#proposals
           front.querySelectorAll('.kpi-tooltip, .card-more-menu, [role="tooltip"], [hidden]').forEach((n) => n.remove());
           return {{
             compact: card.classList.contains('is-desk-compact'),
+            isOneWay: card.getAttribute('data-oneway') === 'true',
             toggles: card.querySelectorAll('.bf-details-toggle').length,
             drawers: card.querySelectorAll('.bf-details-drawer').length,
             strategyTags: card.querySelectorAll('.bonus-strategy-tag').length,
@@ -4640,8 +4698,10 @@ def _compact_card_audit(browser: UxCDPSession, idx: int, root: str = "#proposals
               return br.left >= cl - 1 && br.right <= cr + 1 && ch.scrollWidth <= ch.clientWidth + 1;
             }}),
             flights: Array.from(card.querySelectorAll('.route-endpoint')).map((e) => (e.querySelector('.route-flight')?.textContent || '').trim()),
+            emptyLegs: Array.from(card.querySelectorAll('.route-endpoint')).map((e) => Boolean(e.querySelector('.route-empty-leg'))),
             laneCount: card.querySelectorAll({json.dumps(_LEGACY_LANE_SEL)}).length,
             stripKpiCells: card.querySelectorAll('.proposal-pass-main > .pass-facts-strip > .kpi-cell').length,
+            stripOneWayFacts: card.querySelectorAll('.proposal-pass-main > .pass-facts-strip > .oneway-fact-cell').length,
             mainKpiCells: main.querySelectorAll('.kpi-cell').length,
             stubKpiCells: stub.querySelectorAll('.kpi-cell').length,
             headerIcons: Array.from(card.querySelectorAll('.proposal-top-bar .btn-save-favorite, .proposal-top-bar .btn-card-more')).map((b) => {{
@@ -4705,12 +4765,20 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
         assert a["compact"] is True, f"card must carry .is-desk-compact on a mouse desktop: {ctx}"
         assert a["toggles"] == 0 and a["drawers"] == 0, f"compact card must not render the details drawer: {ctx}"
         assert a["badgeCount"] == 0 and a["strategyTags"] == 0, f"compact card must not carry a bonus label: {ctx}"
-        assert len(a["flights"]) == 2 and all(a["flights"]), f"both route endpoints need a flight line: {ctx}"
+        if a["isOneWay"]:
+            assert len(a["flights"]) == 2 and sum(1 for f in a["flights"] if f) == 1 and sum(1 for e in a["emptyLegs"] if e) == 1, (
+                f"one-way card needs 1 bonus flight line + 1 honest empty leg: {ctx}"
+            )
+            assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 0 and a["stripKpiCells"] == 0 and a["stripOneWayFacts"] == 2, (
+                f"one-way card keeps 2 honest facts in strip and 0 fabricated workday/school KPIs: {ctx}"
+            )
+        else:
+            assert len(a["flights"]) == 2 and all(a["flights"]), f"both route endpoints need a flight line: {ctx}"
+            assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 2 and a["stripKpiCells"] == 2, (
+                f"family card keeps both facts in the strip under the route, none on the stub: {ctx}"
+            )
         assert a["laneCount"] == 0, f"compact card must not render per-direction lanes: {ctx}"
         assert a["chipsInsideMain"] and all(a["chipsInsideMain"]), f"seat chips must sit unclipped inside the pass body: {ctx}"
-        assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 2 and a["stripKpiCells"] == 2, (
-            f"family card keeps both facts in the strip under the route, none on the stub: {ctx}"
-        )
         assert a["stubBlocks"] == 3, f"stub = rating / weather / booking: {ctx}"
         assert max(a["stubGaps"]) - min(a["stubGaps"]) <= 2, f"stub blocks must be evenly spaced: {ctx}"
         assert len(a["headerIcons"]) == 2 and a["stubSecondaryActions"] == 0, f"Save / More belong to the header: {ctx}"
@@ -4745,13 +4813,14 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     # Hebrew RTL: the outbound endpoint (with its chip) is on the start side = to the right of the return endpoint.
     assert fco_card["endpoints"][0]["rect"]["left"] >= fco_card["endpoints"][1]["rect"]["right"], fco_card["endpoints"]
 
-    # Outbound only: chip at the outbound date, "טיסה רגילה" and no chip at the return date, that direction's number.
+    # Outbound only: chip at the outbound date, honest empty leg at return date, that direction's number.
     ath = _compact_card_audit(hb, ath_idx)
     ath_card = he_cards[ath_idx]
     ath_itin = family_itineraries[_audited_card_key(ath_card)]
     assert (ath_card["destIata"], ath_card["bonusDirections"]) == ("ATH", "outbound"), ath_card
     assert _chip_texts(ath_card) == ["2+ בונוס", None], ath_card["endpoints"]
-    assert _ROUTE_FLIGHT_RE.match(ath["flights"][0]) and ath["flights"][1] == "טיסה רגילה", ath
+    assert _ROUTE_FLIGHT_RE.match(ath["flights"][0]) and ath["flights"][1] == "" and ath["emptyLegs"] == [False, True], ath
+    assert "טיסה רגילה" not in ath["frontText"], ath
     assert ath_itin["min_points_basis"] == "ONE_WAY" and ath_card["pill"]["minPoints"] == str(
         ath_itin["min_points_per_bonus_ticket"]
     ), (ath_itin, ath_card["pill"])
@@ -4762,7 +4831,8 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     lca_itin = family_itineraries[_audited_card_key(lca_card)]
     assert (lca_card["destIata"], lca_card["bonusDirections"]) == ("LCA", "inbound"), lca_card
     assert _chip_texts(lca_card) == [None, "2+ בונוס"], lca_card["endpoints"]
-    assert lca["flights"][0] == "טיסה רגילה" and _ROUTE_FLIGHT_RE.match(lca["flights"][1]), lca
+    assert lca["flights"][0] == "" and _ROUTE_FLIGHT_RE.match(lca["flights"][1]) and lca["emptyLegs"] == [True, False], lca
+    assert "טיסה רגילה" not in lca["frontText"], lca
     assert lca_itin["min_points_basis"] == "ONE_WAY" and lca_card["pill"]["minPoints"] == str(
         lca_itin["min_points_per_bonus_ticket"]
     ), (lca_itin, lca_card["pill"])
@@ -4829,7 +4899,8 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     en_ath_card = en_cards[en_ath_idx]
     assert en_ath["compact"] and en_ath["badgeCount"] == 0 and en_ath["laneCount"] == 0, en_ath
     assert _chip_texts(en_ath_card) == ["2+ bonus", None], en_ath_card["endpoints"]
-    assert _ROUTE_FLIGHT_RE.match(en_ath["flights"][0]) and en_ath["flights"][1] == "Regular flight", en_ath
+    assert _ROUTE_FLIGHT_RE.match(en_ath["flights"][0]) and en_ath["flights"][1] == "" and en_ath["emptyLegs"] == [False, True], en_ath
+    assert "Regular flight" not in en_ath["frontText"], en_ath
     # English LTR mirrors the route: the outbound endpoint (with its chip) is to the left of the return endpoint.
     assert en_ath_card["endpoints"][0]["rect"]["right"] <= en_ath_card["endpoints"][1]["rect"]["left"], en_ath_card["endpoints"]
     en_fco_card = en_cards[_find_card_index_by_dest_name(hb, ["Rome", "FCO"])]
@@ -5174,18 +5245,12 @@ def test_tier2_card_redesign_asymmetric_prices_show_cheaper_one_way_and_single_s
                 unit = _CARD_SEAT_UNIT[locale]
                 assert [ep["chip"]["text"] for ep in london["endpoints"]] == [f"2+ {unit}", f"2+ {unit}"], london["endpoints"]
 
-                # Its one-direction siblings show their own direction's price.
-                sibling_expected = {("LHR", "LHR", "outbound"): 32500, ("LTN", "LTN", "inbound"): 30000}
-                seen_siblings: set[tuple[str, str, str]] = set()
-                for key, card in cards.items():
-                    expected = sibling_expected.get((key[0], key[1], key[4]))
-                    if expected is None:
-                        continue
-                    seen_siblings.add((key[0], key[1], key[4]))
-                    assert card["pill"]["minPoints"] == str(expected) and card["pill"]["source"] == "basis", (
-                        f"[{ctx}] one-direction card {key}: {card['pill']}"
-                    )
-                assert seen_siblings == set(sibling_expected), f"[{ctx}] one-direction London cards: {seen_siblings}"
+                # F2 (R1) paired_ids suppression: paired open-jaw London legs must NOT be duplicated as standalone one-way cards.
+                sibling_keys = {("LHR", "LHR", "outbound"), ("LTN", "LTN", "inbound")}
+                seen_siblings = {
+                    (key[0], key[1], key[4]) for key in cards if (key[0], key[1], key[4]) in sibling_keys
+                }
+                assert seen_siblings == set(), f"[{ctx}] paired open-jaw London legs duplicated as one-way cards: {seen_siblings}"
 
                 vienna_itin = itineraries[vienna_key]
                 assert (vienna_itin["outbound_bonus_seats"], vienna_itin["outbound_bonus_seats_is_two_plus"]) == (1, False), vienna_itin
@@ -5503,12 +5568,17 @@ def test_tier3_pairwise_bonus_coverage_states_desktop_and_mobile(
             assert card["laneCount"] == 0 and card["badgeCount"] == 0, f"[{vp_label}] {name} still renders lanes / a badge"
 
         if vp_label == "desktop":
-            # 900px and up: the no-bonus direction says "טיסה רגילה" in muted grey; a bonus direction has no such line.
+            # 900px and up: Variation B honest empty leg with alert trigger on missing leg; zero fabricated regular flight.
             assert _plain_texts(fco) == [None, None], f"[desktop] FCO plain lines: {fco['endpoints']}"
-            assert _plain_texts(ath) == [None, "טיסה רגילה"], f"[desktop] ATH plain lines: {ath['endpoints']}"
-            assert _plain_texts(lca) == ["טיסה רגילה", None], f"[desktop] LCA plain lines: {lca['endpoints']}"
-            assert _is_muted_grey_text(ath["endpoints"][1]["flight"]["color"]), f"[desktop] ATH plain line colour: {ath['endpoints'][1]}"
-            assert _is_muted_grey_text(lca["endpoints"][0]["flight"]["color"]), f"[desktop] LCA plain line colour: {lca['endpoints'][0]}"
+            assert _plain_texts(ath) == [None, None], f"[desktop] ATH plain lines: {ath['endpoints']}"
+            assert _plain_texts(lca) == [None, None], f"[desktop] LCA plain lines: {lca['endpoints']}"
+            assert ath["endpoints"][1]["emptyLeg"]["statusText"] == "אין בונוס בחזור" and ath["endpoints"][1]["emptyLeg"]["hasAlertTrigger"], (
+                f"[desktop] ATH missing leg: {ath['endpoints'][1]}"
+            )
+            assert lca["endpoints"][0]["emptyLeg"]["statusText"] == "אין בונוס בהלוך" and lca["endpoints"][0]["emptyLeg"]["hasAlertTrigger"], (
+                f"[desktop] LCA missing leg: {lca['endpoints'][0]}"
+            )
+            assert "טיסה רגילה" not in ath["frontText"] and "טיסה רגילה" not in lca["frontText"]
         else:
             for name, card in (("FCO", fco), ("ATH", ath), ("LCA", lca)):
                 assert _plain_texts(card) == [None, None], f"[mobile] {name} must not show a flight line: {card['endpoints']}"

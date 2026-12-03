@@ -369,6 +369,11 @@ class TestMinPointsOneWayFromAllocationEngine(unittest.TestCase):
         self.assertEqual(res["min_points_per_bonus_ticket"], 16250)
         self.assertEqual(res["min_points_basis"], "ONE_WAY")
         self.assertEqual(res["min_points_one_way"], 16250)
+        self.assertTrue(res["is_one_way"])
+        self.assertEqual(res["one_way_direction"], "OUTBOUND")
+        self.assertIsNone(res["return_date"])
+        self.assertIsNone(res["trip_nights"])
+        self.assertEqual(res["inbound_legs"], [])
 
     def test_inbound_only_equals_the_existing_one_way_figure(self) -> None:
         res = self._allocate(
@@ -381,6 +386,11 @@ class TestMinPointsOneWayFromAllocationEngine(unittest.TestCase):
         self.assertEqual(res["min_points_per_bonus_ticket"], 9000)
         self.assertEqual(res["min_points_basis"], "ONE_WAY")
         self.assertEqual(res["min_points_one_way"], 9000)
+        self.assertTrue(res["is_one_way"])
+        self.assertEqual(res["one_way_direction"], "INBOUND")
+        self.assertIsNone(res["departure_date"])
+        self.assertIsNone(res["trip_nights"])
+        self.assertEqual(res["outbound_legs"], [])
 
     def test_one_direction_with_a_sold_out_row_on_the_other_side(self) -> None:
         # The return row exists but has no seat: the result is outbound-only
@@ -394,6 +404,10 @@ class TestMinPointsOneWayFromAllocationEngine(unittest.TestCase):
         self.assertEqual(res["min_points_basis"], "ONE_WAY")
         self.assertEqual(res["min_points_per_bonus_ticket"], 15000)
         self.assertEqual(res["min_points_one_way"], 15000)
+        self.assertTrue(res["is_one_way"])
+        self.assertIsNone(res["return_date"])
+        self.assertIsNone(res["trip_nights"])
+        self.assertEqual(res["inbound_legs"], [])
 
     def test_one_direction_picks_cheapest_cabin_not_first_in_order(self) -> None:
         # Athens-like row where Economy is sold out, Premium is 18,000, Business is 16,000.

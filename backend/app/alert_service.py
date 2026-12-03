@@ -75,8 +75,58 @@ def _sha256_hex(raw: str) -> str:
 _MAX_ACTIVE_ALERTS = 15
 _ELAL_BOOKING_URL = "https://www.elal.com/heb/israel"
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_strict_iso_date(
+    raw_val: Any,
+    field_name: str,
+    *,
+    allow_empty: bool = False,
+) -> str:
+    """Strictly parse `YYYY-MM-DD` (or valid ISO-8601 datetime) without blind `[:10]` slicing."""
+    if raw_val is None:
+        if allow_empty:
+            return ""
+        raise AlertError(422, f"{field_name} must be YYYY-MM-DD.", error_code="invalid_dates")
+    if isinstance(raw_val, datetime):
+        return raw_val.date().isoformat()
+    if isinstance(raw_val, date):
+        return raw_val.isoformat()
+    if not isinstance(raw_val, str):
+        raise AlertError(422, f"{field_name} must be YYYY-MM-DD.", error_code="invalid_dates")
+    cleaned = raw_val.strip()
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise AlertError(422, f"{field_name} must be YYYY-MM-DD.", error_code="invalid_dates")
+    if len(cleaned) > 64:
+        raise AlertError(422, f"{field_name} must be YYYY-MM-DD.", error_code="invalid_dates")
+    if len(cleaned) > 10:
+        if cleaned[10] not in ("T", "t", " ") or not _ISO_DATE_RE.match(cleaned[:10]):
+            raise AlertError(422, f"{field_name} must be YYYY-MM-DD.", error_code="invalid_dates")
+        try:
+            dt = datetime.fromisoformat(
+                cleaned.replace("Z", "+00:00").replace("z", "+00:00")
+            )
+        except ValueError as exc:
+            raise AlertError(
+                422,
+                f"{field_name} must be a valid calendar date (YYYY-MM-DD).",
+                error_code="invalid_dates",
+            ) from exc
+        return dt.date().isoformat()
+    if not _ISO_DATE_RE.match(cleaned):
+        raise AlertError(422, f"{field_name} must be YYYY-MM-DD.", error_code="invalid_dates")
+    try:
+        return date.fromisoformat(cleaned).isoformat()
+    except ValueError as exc:
+        raise AlertError(
+            422,
+            f"{field_name} must be a valid calendar date (YYYY-MM-DD).",
+            error_code="invalid_dates",
+        ) from exc
 _VALID_CABINS = frozenset({"ECONOMY", "PREMIUM", "BUSINESS"})
-_VALID_DIRECTIONS = frozenset({"BOTH_DIRECTIONS", "ANY_DIRECTION", "OUTBOUND_ONLY"})
+_VALID_DIRECTIONS = frozenset({"BOTH_DIRECTIONS", "ANY_DIRECTION", "OUTBOUND_ONLY", "INBOUND_ONLY"})
 _VALID_DATE_MODES = frozenset({"SPECIFIC_DATES", "HOLIDAY_DIRECT_INTENT"})
 _VALID_MUTABLE_STATUSES = frozenset({"ACTIVE", "PAUSED"})
 _VALID_METRO_CODES = frozenset(METRO_IATA_EXPANSION.keys())
@@ -684,16 +734,23 @@ def _alert_canonical_key(
     preferred_cabins: list[str],
     match_direction: str,
 ) -> tuple[Any, ...]:
+    norm_dir = str(match_direction or "BOTH_DIRECTIONS").strip().upper()
+    if norm_dir in ("OUTBOUND_ONLY", "INBOUND_ONLY"):
+        norm_min_nights = 0
+        norm_max_nights = 0
+    else:
+        norm_min_nights = int(min_trip_nights)
+        norm_max_nights = int(max_trip_nights)
     return (
         str(origin_iata or "TLV").strip().upper(),
         tuple(sorted(str(x).strip().upper() for x in expanded_airport_iatas)),
         str(window_start_date)[:10],
         str(window_end_date)[:10],
-        int(min_trip_nights),
-        int(max_trip_nights),
+        norm_min_nights,
+        norm_max_nights,
         int(required_seats),
         tuple(sorted(str(c).strip().upper() for c in preferred_cabins)),
-        str(match_direction or "BOTH_DIRECTIONS").strip().upper(),
+        norm_dir,
     )
 
 
@@ -997,7 +1054,7 @@ class AlertService:
               AND f.source_url LIKE '%#live%'
               AND (:include_sundor = 1 OR f.operating_carrier != '2U')
               AND (
-                  (f.direction = 'OUTBOUND' AND f.origin_iata = :origin_iata AND EXISTS (
+                  (f.direction = 'OUTBOUND' AND :match_dir != 'INBOUND_ONLY' AND f.origin_iata = :origin_iata AND EXISTS (
                       SELECT 1 FROM json_each(:expanded_json) jd
                       WHERE UPPER(CAST(jd.value AS TEXT)) = f.destination_iata
                   ))
@@ -1304,6 +1361,9 @@ class AlertService:
         elif match_dir == "OUTBOUND_ONLY":
             for ob in matched_out:
                 all_matches.append(_build_ow_match(ob, ob["candidates"][0]))
+        elif match_dir == "INBOUND_ONLY":
+            for ib in matched_in:
+                all_matches.append(_build_ow_match(ib, ib["candidates"][0]))
         else:  # ANY_DIRECTION
             rt_matches, paired_ids = _collect_rt_pairs()
             all_matches.extend(rt_matches)
@@ -1470,7 +1530,7 @@ class AlertService:
                     self._row_to_alert(s_row, last_delivery=last_deliv, live_matches=live_matches)
                 )
 
-        last_sync_at, last_sync_age, sync_health = self._get_live_sync_health()
+        last_sync_at, _last_sync_age, sync_health = self._get_live_sync_health()
         total_unseen = sum(1 for a in alerts_out if a["has_unseen_matches"])
         active_cnt = sum(1 for a in alerts_out if a["status"] in ("ACTIVE", "TRIGGERED"))
         matched_cnt = sum(1 for a in alerts_out if a["status"] == "TRIGGERED")
@@ -1483,7 +1543,6 @@ class AlertService:
             "matched_count": matched_cnt,
             "max_active": _MAX_ACTIVE_ALERTS,
             "last_bonus_sync_at": last_sync_at,
-            "last_sync_age_hours": last_sync_age,
             "sync_health_status": sync_health,
             "notifications_enabled": bool(u_row["notifications_enabled"]),
             "email_configured": email_configured,
@@ -1641,8 +1700,17 @@ class AlertService:
             if not (2025 <= target_year <= 2035):
                 raise AlertError(422, "target_year must be between 2025 and 2035.", error_code="invalid_dates")
 
-        win_start = str(body.get("window_start_date") or "").strip()[:10]
-        win_end = str(body.get("window_end_date") or "").strip()[:10]
+        allow_empty_dates = d_mode == "HOLIDAY_DIRECT_INTENT"
+        win_start = _parse_strict_iso_date(
+            body.get("window_start_date"),
+            "window_start_date",
+            allow_empty=allow_empty_dates,
+        )
+        win_end = _parse_strict_iso_date(
+            body.get("window_end_date"),
+            "window_end_date",
+            allow_empty=allow_empty_dates,
+        )
         if (not _ISO_DATE_RE.match(win_start) or not _ISO_DATE_RE.match(win_end)) and d_mode == "HOLIDAY_DIRECT_INTENT":
             if not holiday_code or not target_year:
                 raise AlertError(
@@ -1730,7 +1798,8 @@ class AlertService:
                 year_suffix = f" {target_year}" if target_year else ""
                 alert_name = f"{h_lbl}{year_suffix} · {dest_lbl_he}"[:120]
             else:
-                alert_name = f"{dest_lbl_he} · {win_start}–{win_end}"[:120]
+                date_span = win_start if win_start == win_end else f"{win_start}–{win_end}"
+                alert_name = f"{dest_lbl_he} · {date_span}"[:120]
 
         alert_id = str(uuid.uuid4())
         raw_unsub_token = self._derive_unsubscribe_token(alert_id, user_id)
@@ -1986,34 +2055,22 @@ class AlertService:
 
             explicit_dates_supplied = "window_start_date" in body or "window_end_date" in body
             if "window_start_date" in body:
-                ws = str(body["window_start_date"] or "").strip()[:10]
-                if not _ISO_DATE_RE.match(ws):
-                    raise AlertError(422, "window_start_date must be YYYY-MM-DD.", error_code="invalid_dates")
-                try:
-                    date.fromisoformat(ws)
-                except ValueError as exc:
-                    raise AlertError(
-                        422,
-                        "window_start_date must be a valid calendar date (YYYY-MM-DD).",
-                        error_code="invalid_dates",
-                    ) from exc
+                ws = _parse_strict_iso_date(
+                    body["window_start_date"],
+                    "window_start_date",
+                    allow_empty=False,
+                )
                 if ws != eff_win_start:
                     criteria_changed = True
                 eff_win_start = ws
                 any_field_touched = True
 
             if "window_end_date" in body:
-                we = str(body["window_end_date"] or "").strip()[:10]
-                if not _ISO_DATE_RE.match(we):
-                    raise AlertError(422, "window_end_date must be YYYY-MM-DD.", error_code="invalid_dates")
-                try:
-                    date.fromisoformat(we)
-                except ValueError as exc:
-                    raise AlertError(
-                        422,
-                        "window_end_date must be a valid calendar date (YYYY-MM-DD).",
-                        error_code="invalid_dates",
-                    ) from exc
+                we = _parse_strict_iso_date(
+                    body["window_end_date"],
+                    "window_end_date",
+                    allow_empty=False,
+                )
                 if we != eff_win_end:
                     criteria_changed = True
                 eff_win_end = we
@@ -2481,12 +2538,19 @@ class AlertService:
         req_seats = int(alert_row.get("required_seats") or 2)
         needs_two_plus_note = any(m.get("requires_two_plus_verification") for m in matches)
 
-        window_lbl = (
-            f"{h_lbl} {t_year}".strip()
-            if h_lbl
-            else f"{alert_row['window_start_date']}–{alert_row['window_end_date']}"
+        win_start_lbl = str(alert_row["window_start_date"])
+        win_end_lbl = str(alert_row["window_end_date"])
+        date_span_lbl = (
+            win_start_lbl if win_start_lbl == win_end_lbl else f"{win_start_lbl}–{win_end_lbl}"
         )
-        if is_he:
+        window_lbl = f"{h_lbl} {t_year}".strip() if h_lbl else date_span_lbl
+        alert_match_dir = str(alert_row.get("match_direction") or "").strip().upper()
+        if alert_match_dir == "INBOUND_ONLY":
+            if is_he:
+                subject = f"🎯 נפתחו מושבי בונוס חזור מ{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | breezyflights"
+            else:
+                subject = f"🎯 EL AL Return Bonus Seats Opened from {dest_name} ({window_lbl}) — {req_seats} seats | breezyflights"
+        elif is_he:
             subject = f"🎯 נפתחו מושבי בונוס ל{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | breezyflights"
         else:
             subject = f"🎯 EL AL Bonus Seats Opened for {dest_name} ({window_lbl}) — {req_seats} seats | breezyflights"

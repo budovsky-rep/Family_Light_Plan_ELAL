@@ -899,6 +899,7 @@ def test_t5_07_browser_holiday_selector_no_dup_year_date_passed_cta_and_anywhere
         with ChromeCDPSession(width=1440, height=900) as browser:
             browser.navigate(f"{base_url_r}/")
             _wait_spa_boot(browser)
+            browser.real_click("#btn-run-search", after_ms=250)
 
             browser.wait_until(
                 "window.__fvpTest.vis('#m6-zero-bonus-radar-card')",

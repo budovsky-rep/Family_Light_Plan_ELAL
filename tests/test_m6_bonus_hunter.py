@@ -320,7 +320,6 @@ class TestM6BonusHunter(unittest.TestCase):
                 "matched_count",
                 "max_active",
                 "last_bonus_sync_at",
-                "last_sync_age_hours",
                 "sync_health_status",
                 "notifications_enabled",
                 "email_configured",
@@ -328,6 +327,7 @@ class TestM6BonusHunter(unittest.TestCase):
                 "email_verified",
             ):
                 self.assertIn(key, body)
+            self.assertNotIn("last_sync_age_hours", body)
             statuses = [a["status"] for a in body["alerts"]]
             self.assertEqual(statuses, ["TRIGGERED", "ACTIVE", "PAUSED", "EXPIRED"])
             self.assertEqual(body["total_unseen_matches"], 1)
@@ -1386,6 +1386,27 @@ class TestM6BonusHunter(unittest.TestCase):
             self.assertEqual(r_ow_ok.json()["status"], "TRIGGERED")
             self.assertEqual(r_ow_ok.json()["live_matches"][0]["min_points_basis"], "ONE_WAY")
             self.assertEqual(r_ow_ok.json()["live_matches"][0]["min_points_per_bonus_ticket"], 20000)
+
+            r_in_ok = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["NYC"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-08-01",
+                    "window_end_date": "2027-08-20",
+                    "required_seats": 2,
+                    "match_direction": "INBOUND_ONLY",
+                    "max_points_per_ticket": 30000,
+                    "notify_email": False,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_in_ok.status_code, 201, r_in_ok.text)
+            self.assertEqual(r_in_ok.json()["status"], "TRIGGERED")
+            self.assertEqual(r_in_ok.json()["live_matches"][0]["min_points_basis"], "ONE_WAY")
+            self.assertEqual(r_in_ok.json()["live_matches"][0]["min_points_per_bonus_ticket"], 20000)
+            self.assertIsNone(r_in_ok.json()["live_matches"][0]["outbound_flight"])
+            self.assertEqual(r_in_ok.json()["live_matches"][0]["inbound_flight"]["flight_number"], "LY002")
 
     # 11. 3+ seats, 2+ cap & split-cabin matching
     def test_three_plus_seats_two_plus_cap_and_split_cabin(self) -> None:

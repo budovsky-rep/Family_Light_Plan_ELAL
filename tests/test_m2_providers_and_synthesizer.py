@@ -2009,7 +2009,13 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         ow_lca = no_return_props[0]
         self.assertEqual(ow_lca.itinerary.fulfillment_strategy, "ONE_WAY_BONUS_ONE_WAY_CASH")
         self.assertEqual(ow_lca.itinerary.outbound_legs[0].flight_number, "LY5131")
-        self.assertEqual(ow_lca.itinerary.inbound_legs[0].flight_number, "LY_CASH")
+        self.assertEqual(ow_lca.itinerary.inbound_legs, [])
+        self.assertIsNone(ow_lca.itinerary.return_date)
+        self.assertIsNone(ow_lca.itinerary.trip_nights)
+        self.assertTrue(ow_lca.itinerary.is_one_way)
+        self.assertEqual(ow_lca.itinerary.one_way_direction, "OUTBOUND")
+        self.assertIsNone(ow_lca.workplace_vacation_days_cost)
+        self.assertEqual(ow_lca.ctos_breakdown["mode"], "ONE_WAY_WITH_CLIMATE")
         # Bonus seats exist on the way out only: 2 seats for 3 seated passengers, none back
         self.assertEqual(ow_lca.itinerary.bonus_direction_coverage, "OUTBOUND_ONLY")
         self.assertEqual(ow_lca.itinerary.outbound_bonus_seats, 2)
@@ -2065,16 +2071,27 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             profile=prof_4,
         )
         self.assertGreaterEqual(len(ams_hanukkah_props), 1)
+        seen_ams_ow_keys: set[tuple[str, str]] = set()
         for ap in ams_hanukkah_props:
             self.assertEqual(ap.itinerary.destination_iata, "AMS")
             self.assertEqual(ap.itinerary.fulfillment_strategy, "ONE_WAY_BONUS_ONE_WAY_CASH")
-            self.assertEqual(ap.itinerary.inbound_legs[0].flight_number, "LY_CASH")
-            self.assertNotEqual(ap.itinerary.return_date.isoformat(), "2026-12-12")
+            self.assertEqual(ap.itinerary.inbound_legs, [])
+            self.assertIsNone(ap.itinerary.return_date)
+            self.assertIsNone(ap.itinerary.trip_nights)
+            self.assertTrue(ap.itinerary.is_one_way)
+            self.assertEqual(ap.ctos_breakdown["mode"], "ONE_WAY_WITH_CLIMATE")
             self.assertEqual(ap.itinerary.bonus_direction_coverage, "OUTBOUND_ONLY")
             self.assertLess(ap.flight_bonus_value_score, 60.0)
+            ow_key = (
+                ap.itinerary.departure_date.isoformat(),
+                ap.itinerary.outbound_legs[0].flight_number,
+            )
+            self.assertNotIn(ow_key, seen_ams_ow_keys)
+            seen_ams_ow_keys.add(ow_key)
 
         # Verify single-direction live routes (e.g. LTN outbound-only on 2026-12-09 with Saturday 2026-12-12)
-        # NEVER fabricate a non-existent/Shabbat LY312 return leg, while real Open-Jaw (TLV->LTN + LHR->TLV) works
+        # NEVER fabricate a non-existent/Shabbat LY312 or LY_CASH return leg, while still surfacing the valid
+        # Wednesday outbound-only bonus flight honestly (and real Open-Jaw TLV->LTN + LHR->TLV still works).
         live_only_adapter.parse_and_import_external_rbd_payload(
             [
                 {
@@ -2108,7 +2125,13 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             },
             profile=prof_4,
         )
-        self.assertEqual(len(ltn_sat_props), 0)
+        self.assertEqual(len(ltn_sat_props), 1)
+        self.assertEqual(ltn_sat_props[0].itinerary.bonus_direction_coverage, "OUTBOUND_ONLY")
+        self.assertEqual(ltn_sat_props[0].itinerary.outbound_legs[0].flight_number, "LY311")
+        self.assertEqual(ltn_sat_props[0].itinerary.departure_date, date(2026, 12, 9))
+        self.assertEqual(ltn_sat_props[0].itinerary.inbound_legs, [])
+        self.assertIsNone(ltn_sat_props[0].itinerary.return_date)
+        self.assertIsNone(ltn_sat_props[0].itinerary.trip_nights)
 
         lon_hanukkah_props = live_only_planner.search_vacations(
             {
@@ -2122,7 +2145,8 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         )
         for lp in lon_hanukkah_props:
             assert lp.itinerary is not None
-            self.assertNotEqual(lp.itinerary.return_date.isoformat(), "2026-12-12")
+            if lp.itinerary.return_date is not None:
+                self.assertNotEqual(lp.itinerary.return_date.isoformat(), "2026-12-12")
             for leg in lp.itinerary.inbound_legs:
                 self.assertNotEqual(leg.flight_number, "LY312")
 
@@ -2297,8 +2321,8 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                     "flight_number": "LY542",
                     "flight_date": "2027-05-14",
                     "economy_seats": 2,
-                    "dep_time": "12:00",
-                    "arr_time": "14:05",
+                    "dep_time": "10:00",
+                    "arr_time": "12:05",
                 },
             ]
         )
@@ -2995,7 +3019,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             self.assertEqual(rec_resp.status_code, 200)
             self.assertEqual(rec_resp.json()["records_reconciled"], 2)
 
-            # Sold-out LY384 inbound is completely removed -> inbound leg degrades to LY_CASH (never LY384!)
+            # Sold-out LY384 inbound is completely removed -> honest OUTBOUND_ONLY one-way card (never LY384 or LY_CASH!)
             s_after = client.post(
                 "/api/v1/vacations/search",
                 json={
@@ -3007,10 +3031,13 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                 },
             ).json()
             self.assertEqual(s_after["count"], 1)
-            self.assertEqual(
-                s_after["proposals"][0]["itinerary"]["inbound_legs"][0]["flight_number"],
-                "LY_CASH",
-            )
+            after_it = s_after["proposals"][0]["itinerary"]
+            self.assertEqual(after_it["bonus_direction_coverage"], "OUTBOUND_ONLY")
+            self.assertEqual(after_it["outbound_legs"][0]["flight_number"], "LY381")
+            self.assertEqual(after_it["inbound_legs"], [])
+            self.assertIsNone(after_it["return_date"])
+            self.assertIsNone(after_it["trip_nights"])
+            self.assertTrue(after_it["is_one_way"])
 
             # Un-scanned cabin ("A" on LY381 = 1 seat) and un-scanned destination (ATH = 2 seats) remain intact,
             # and LY381 Economy dropped cleanly from 2 to 1!
@@ -3508,17 +3535,30 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                 self.assertEqual(prop.itinerary.outbound_bonus_seats, out_seats)
                 self.assertEqual(prop.itinerary.inbound_bonus_seats, in_seats)
                 self.assertAlmostEqual(prop.flight_bonus_value_score, expected, places=1)
-                # Overall badge: ANY_WITH_CLIMATE formula (0.45*HAS + 0.40*FBVS + 0.15*WSS)
-                self.assertAlmostEqual(
-                    prop.combined_trip_optimization_score,
-                    round(
-                        0.45 * prop.holiday_alignment_score
-                        + 0.40 * expected
-                        + 0.15 * prop.weather_suitability_score,
-                        1,
-                    ),
-                    places=1,
-                )
+                if in_seats is None:
+                    # Truth-based one-way CTOS: ONE_WAY_WITH_CLIMATE (0.75*FBVS + 0.25*WSS, calendar_weight=0.0)
+                    self.assertEqual(prop.ctos_breakdown["mode"], "ONE_WAY_WITH_CLIMATE")
+                    self.assertEqual(prop.ctos_breakdown["calendar_weight"], 0.0)
+                    self.assertAlmostEqual(
+                        prop.combined_trip_optimization_score,
+                        round(
+                            0.75 * expected + 0.25 * prop.weather_suitability_score,
+                            1,
+                        ),
+                        places=1,
+                    )
+                else:
+                    # Overall badge: ANY_WITH_CLIMATE formula (0.45*HAS + 0.40*FBVS + 0.15*WSS)
+                    self.assertAlmostEqual(
+                        prop.combined_trip_optimization_score,
+                        round(
+                            0.45 * prop.holiday_alignment_score
+                            + 0.40 * expected
+                            + 0.15 * prop.weather_suitability_score,
+                            1,
+                        ),
+                        places=1,
+                    )
             scores_by_seats[(out_seats, in_seats)] = proposals[0].flight_bonus_value_score
 
         self.assertEqual(scores_by_seats[(1, 1)], 25.0)
@@ -3677,13 +3717,16 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         self.assertEqual(ath_ow[0].itinerary.min_points_basis, "ONE_WAY")
         self._assert_cash_free_text(ath_ow[0].explanation_summary_he)
 
-        # The live one-direction case of `57ab331`: one-way bonus + commercial `LY_CASH` leg
+        # The live one-direction case: honest one-way bonus with empty inbound_legs and no fabricated leg
         live_planner = self._live_only_planner(self._lca_rows(2, None))
         live_props = self._search(
             live_planner, "LCA", "2027-04-20", "2027-04-28", family, balance=9000
         )
         self.assertEqual(self._strategies(live_props), {"ONE_WAY_BONUS_ONE_WAY_CASH"})
-        self.assertEqual(live_props[0].itinerary.inbound_legs[0].flight_number, "LY_CASH")
+        self.assertEqual(live_props[0].itinerary.inbound_legs, [])
+        self.assertIsNone(live_props[0].itinerary.return_date)
+        self.assertIsNone(live_props[0].itinerary.trip_nights)
+        self.assertTrue(live_props[0].itinerary.is_one_way)
 
     # ------------------------------------------------------------------ R4
     def test_r4_every_result_states_bonus_in_both_directions_or_only_one(self) -> None:
@@ -3725,7 +3768,7 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         self.assertEqual(outbound_low[0].itinerary.bonus_direction_coverage, "OUTBOUND_ONLY")
         self.assertIsNone(outbound_low[0].itinerary.min_points_basis)
 
-        # Live-only inventory with no return row at all: commercial `LY_CASH` leg back
+        # Live-only inventory with no return row at all: honest OUTBOUND_ONLY card (no fabricated leg)
         live_out = self._search(
             self._live_only_planner(self._lca_rows(2, None)),
             "LCA",
@@ -3741,7 +3784,11 @@ class TestRun11SeatBasedResults(unittest.TestCase):
             self.assertEqual(itin.outbound_bonus_seats, 2)
             self.assertTrue(itin.outbound_bonus_seats_is_two_plus)
             self.assertIsNone(itin.inbound_bonus_seats)
-            self.assertEqual(itin.inbound_legs[0].flight_number, "LY_CASH")
+            self.assertEqual(itin.inbound_legs, [])
+            self.assertIsNone(itin.return_date)
+            self.assertIsNone(itin.trip_nights)
+            self.assertTrue(itin.is_one_way)
+            self.assertEqual(itin.one_way_direction, "OUTBOUND")
 
         # ...and the mirror case: bonus seats on the way back only
         live_in = self._search(
@@ -3759,7 +3806,11 @@ class TestRun11SeatBasedResults(unittest.TestCase):
             self.assertIsNone(itin.outbound_bonus_seats)
             self.assertEqual(itin.inbound_bonus_seats, 1)
             self.assertFalse(itin.inbound_bonus_seats_is_two_plus)
-            self.assertEqual(itin.outbound_legs[0].flight_number, "LY_CASH")
+            self.assertEqual(itin.outbound_legs, [])
+            self.assertIsNone(itin.departure_date)
+            self.assertIsNone(itin.trip_nights)
+            self.assertTrue(itin.is_one_way)
+            self.assertEqual(itin.one_way_direction, "INBOUND")
             self.assertIn("בונוס בכיוון אחד בלבד — חזור", prop.explanation_summary_he)
 
     # ------------------------------------------------------------------ U4
@@ -4082,9 +4133,16 @@ class TestRun12ConsistentBonusBadges(unittest.TestCase):
         self.assertGreaterEqual(len(bcn_props), 1)
         self.assertEqual(bcn_props[0].itinerary.min_points_per_bonus_ticket, 18200)
         self.assertEqual(bcn_props[0].itinerary.min_points_basis, "ONE_WAY")
-        # 2026-12-21..23 are 3 regular school days (6 absences across 2 kids) -> 0.0/100 school-break fit!
-        self.assertEqual(bcn_props[0].total_school_days_missed_across_children, 6)
+        # R1 honest one-way: BCN outbound-only on 2026-12-21 (regular school day) does NOT fabricate
+        # a multi-day 2026-12-21..23 window or invent school-absence counts across children.
+        self.assertTrue(bcn_props[0].is_one_way)
+        self.assertIsNone(bcn_props[0].itinerary.return_date)
+        self.assertIsNone(bcn_props[0].itinerary.trip_nights)
+        self.assertEqual(bcn_props[0].total_school_days_missed_across_children, 0)
+        self.assertEqual(bcn_props[0].per_child_impact, [])
         self.assertEqual(bcn_props[0].holiday_alignment_score, 0.0)
+        self.assertIsNone(bcn_props[0].flight_date_holiday_he)
+        self.assertEqual(bcn_props[0].ctos_breakdown["mode"], "ONE_WAY_WITH_CLIMATE")
         self.assertIn("בונוס בשני הכיוונים", oj.explanation_summary_he)
         self.assertNotIn("ONE_WAY_BONUS_ONE_WAY_CASH", oj.explanation_summary_he)
         for forbidden in RUN11_FORBIDDEN_PRICE_TEXT:
@@ -5320,8 +5378,8 @@ class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
         return (
             it.destination_iata.upper(),
             (it.return_origin_iata or it.destination_iata).upper(),
-            it.departure_date.isoformat(),
-            it.return_date.isoformat(),
+            it.departure_date.isoformat() if it.departure_date else "",
+            it.return_date.isoformat() if it.return_date else "",
             tuple(l.flight_number.upper() for l in it.outbound_legs),
             tuple(l.flight_number.upper() for l in it.inbound_legs),
         )

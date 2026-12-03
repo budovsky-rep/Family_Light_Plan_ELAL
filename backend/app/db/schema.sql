@@ -247,9 +247,9 @@ CREATE TABLE IF NOT EXISTS flight_itineraries (
     return_origin_iata TEXT NOT NULL,             -- Matches destination_iata or alternate airport for Open-Jaw
     destination_city_he TEXT NOT NULL,
     destination_city_en TEXT NOT NULL,
-    departure_date TEXT NOT NULL,                 -- YYYY-MM-DD
-    return_date TEXT NOT NULL,                    -- YYYY-MM-DD
-    trip_nights INTEGER NOT NULL CHECK (trip_nights >= 1),
+    departure_date TEXT,                          -- YYYY-MM-DD (NULL for INBOUND_ONLY one-way)
+    return_date TEXT,                             -- YYYY-MM-DD (NULL for OUTBOUND_ONLY one-way)
+    trip_nights INTEGER CHECK (trip_nights IS NULL OR trip_nights >= 1),
     primary_carrier_iata TEXT NOT NULL,           -- 'LY' or other carrier ('A3', 'LH', 'BA', 'W6', 'FR', 'IZ', '6H')
     is_elal_flight INTEGER NOT NULL CHECK (is_elal_flight IN (0, 1)),
     utilizes_elal_bonus INTEGER NOT NULL CHECK (utilizes_elal_bonus IN (0, 1)),
@@ -389,9 +389,9 @@ CREATE TABLE IF NOT EXISTS saved_proposals (
     destination_iata TEXT NOT NULL,
     destination_city_he TEXT NOT NULL,
     destination_city_en TEXT NOT NULL,
-    departure_date TEXT NOT NULL,                  -- YYYY-MM-DD
-    return_date TEXT NOT NULL,                     -- YYYY-MM-DD
-    trip_nights INTEGER NOT NULL CHECK (trip_nights >= 1),
+    departure_date TEXT,                           -- YYYY-MM-DD (NULL for INBOUND_ONLY one-way)
+    return_date TEXT,                              -- YYYY-MM-DD (NULL for OUTBOUND_ONLY one-way)
+    trip_nights INTEGER CHECK (trip_nights IS NULL OR trip_nights >= 1),
     holiday_code TEXT,                             -- Primary holiday code if applicable
     outbound_flight_number TEXT,                   -- e.g. 'LY385'
     inbound_flight_number TEXT,                    -- e.g. 'LY386'
@@ -443,7 +443,7 @@ CREATE TABLE IF NOT EXISTS saved_alerts (
     max_trip_nights INTEGER NOT NULL DEFAULT 10 CHECK (max_trip_nights >= min_trip_nights),
     required_seats INTEGER NOT NULL DEFAULT 2 CHECK (required_seats BETWEEN 1 AND 8),
     match_direction TEXT NOT NULL DEFAULT 'BOTH_DIRECTIONS' CHECK (match_direction IN (
-        'BOTH_DIRECTIONS', 'ANY_DIRECTION', 'OUTBOUND_ONLY'
+        'BOTH_DIRECTIONS', 'ANY_DIRECTION', 'OUTBOUND_ONLY', 'INBOUND_ONLY'
     )),
     preferred_cabins_json TEXT NOT NULL DEFAULT '["ECONOMY"]', -- Subset of ECONOMY/PREMIUM/BUSINESS
     allow_split_cabin INTEGER NOT NULL DEFAULT 1 CHECK (allow_split_cabin IN (0, 1)),

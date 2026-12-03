@@ -3631,6 +3631,7 @@ def _make_bonus_row(
     custom_econ_pts: Optional[int] = None,
     custom_prem_pts: Optional[int] = None,
     custom_biz_pts: Optional[int] = None,
+    preserve_custom_times: bool = False,
 ) -> ElAlBonusAvailability:
     meta = DESTINATION_CATALOG[dest_iata]
     is_out = direction == "OUTBOUND"
@@ -3641,17 +3642,19 @@ def _make_bonus_row(
     arr_time = custom_arr_time or (meta["arr_time_out"] if is_out else meta["arr_time_in"])
 
     # If flight falls on Saturday daytime, shift departure time to Motzei Shabbat 21:45
-    if flight_date.weekday() == 5:
-        hour = int(dep_time.split(":")[0])
-        if hour < 21:
-            dep_time = "21:45"
-            arr_time = "01:15"
-    elif flight_date.weekday() == 4:
-        dep_mins = _parse_hhmm_minutes(dep_time, default_hour=7)
-        arr_mins = _parse_hhmm_minutes(arr_time, default_hour=10)
-        if dep_mins >= 14 * 60 or arr_mins >= 14 * 60 or arr_mins < dep_mins:
-            dep_time = "06:30"
-            arr_time = "11:15"
+    # (only for synthetic seed rows; verified live imports preserve explicit schedule times)
+    if not (preserve_custom_times and (custom_dep_time or custom_arr_time)):
+        if flight_date.weekday() == 5:
+            hour = int(dep_time.split(":")[0])
+            if hour < 21:
+                dep_time = "21:45"
+                arr_time = "01:15"
+        elif flight_date.weekday() == 4:
+            dep_mins = _parse_hhmm_minutes(dep_time, default_hour=7)
+            arr_mins = _parse_hhmm_minutes(arr_time, default_hour=10)
+            if dep_mins >= 14 * 60 or arr_mins >= 14 * 60 or arr_mins < dep_mins:
+                dep_time = "06:30"
+                arr_time = "11:15"
 
     econ_pts = custom_econ_pts if custom_econ_pts is not None else int(meta["economy_points"])
     prem_pts = custom_prem_pts if custom_prem_pts is not None else int(meta["premium_points"])

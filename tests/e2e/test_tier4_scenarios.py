@@ -2316,6 +2316,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     )
                     if ready:
                         break
+                if _cdp_eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+                    _cdp_eval("document.getElementById('btn-run-search').click(); true;")
+                    for _ in range(80):
+                        done = _cdp_eval(
+                            """new Promise((r) => setTimeout(() => r(Boolean(document.querySelector('.proposal-card') || document.querySelector('.awaiting-flights-showcase:not(.presearch-departure-showcase)'))), 40))"""
+                        )
+                        if done:
+                            break
 
             # Step A: Boot as Guest -> verify 0-points alert + award database note + single sign-in button (`#btn-save-profile` hidden),
             # then add 2 children ([2, 8]) + 150,000 Matmid points and click `#btn-google-signin`
@@ -2938,9 +2946,17 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
             if _cdp_eval(
+                "new Promise((r) => setTimeout(() => r(Boolean(document.querySelector('.proposal-card, .presearch-departure-showcase'))), 40))"
+            ):
+                break
+        if _cdp_eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            _cdp_eval("document.getElementById('btn-run-search').click(); true;")
+        for _ in range(80):
+            if _cdp_eval(
                 "new Promise((r) => setTimeout(() => r(document.querySelectorAll('.proposal-card').length >= 2), 40))"
             ):
                 break
+        _cdp_eval("document.getElementById('btn-mobile-dock-search')?.click(); window.scrollTo(0, 0); true;")
 
         for target_dir in ("rtl", "ltr"):
             if target_dir == "ltr":
@@ -3570,6 +3586,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
             if _cdp_eval(
+                "new Promise((r) => setTimeout(() => r(Boolean(document.querySelector('.proposal-card, .presearch-departure-showcase'))), 30))"
+            ):
+                break
+        if _cdp_eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            _cdp_eval("document.getElementById('btn-run-search').click(); true;")
+        for _ in range(80):
+            if _cdp_eval(
                 "new Promise((r) => setTimeout(() => r(document.querySelectorAll('.proposal-card').length >= 2), 30))"
             ):
                 break
@@ -4107,6 +4130,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
             if _cdp_eval(
+                "new Promise((r) => setTimeout(() => r(Boolean(document.querySelector('.proposal-card, .presearch-departure-showcase'))), 30))"
+            ):
+                break
+        if _cdp_eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            _cdp_eval("document.getElementById('btn-run-search').click(); true;")
+        for _ in range(80):
+            if _cdp_eval(
                 "new Promise((r) => setTimeout(() => r(document.querySelectorAll('.proposal-card').length >= 2), 30))"
             ):
                 break
@@ -4167,14 +4197,18 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const twoPlusEl = c.querySelector('.two-plus-note');
               const bookEl = c.querySelector('a[data-elal-book-link="true"]');
               // One entry per direction, read from the route endpoint of that direction: the seat chip beside
-              // its date (present only when the direction has bonus) and the plain-flight line (when it has none).
+              // its date (present only when the direction has bonus) and the Variation B missing-leg block (when it has none).
               const directions = Array.from(c.querySelectorAll('.boarding-route-bar .route-endpoint')).map((ep) => {
                 const dateEl = ep.querySelector('.route-date');
                 const chipEls = Array.from(ep.querySelectorAll('.route-seat-chip'));
                 const chipEl = chipEls[0] || null;
                 const plainEl = ep.querySelector('.route-flight-plain');
+                const emptyEl = ep.querySelector('.route-empty-leg');
+                const emptyStatusEl = ep.querySelector('.route-empty-status');
+                const alertBtnEl = ep.querySelector('.route-alert-trigger');
                 const dr = dateEl ? dateEl.getBoundingClientRect() : null;
                 const cr = chipEl ? chipEl.getBoundingClientRect() : null;
+                const er = emptyEl ? emptyEl.getBoundingClientRect() : null;
                 return {
                   direction: ep.classList.contains('route-endpoint-end') ? 'inbound' : 'outbound',
                   chipCount: chipEls.length,
@@ -4185,7 +4219,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   twoPlusAttr: chipEl ? chipEl.getAttribute('data-two-plus') : null,
                   seatsText: chipEl ? chipEl.textContent.replace(/\\s+/g, ' ').trim() : '',
                   plainText: plainEl ? plainEl.textContent.replace(/\\s+/g, ' ').trim() : '',
-                  plainVisible: Boolean(plainEl && plainEl.getBoundingClientRect().height > 0)
+                  plainVisible: Boolean(plainEl && plainEl.getBoundingClientRect().height > 0),
+                  hasEmptyLeg: Boolean(er && er.height > 0 && er.width > 0),
+                  emptyStatusText: emptyStatusEl ? (emptyStatusEl.innerText || '').replace(/\\s+/g, ' ').trim() : '',
+                  hasAlertTrigger: Boolean(alertBtnEl && alertBtnEl.getBoundingClientRect().height > 0)
                 };
               });
               const drawerEl = c.querySelector('.bf-details-drawer');
@@ -4378,9 +4415,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
 
-        for expected_dir, removed_stmt, expected_no_bonus, expected_comm_flight, expected_ow_prefix, seat_unit in (
-            ("rtl", "בונוס בכיוון ההלוך בלבד", "טיסה רגילה", "טיסה רגילה של אל על (ללא בונוס)", "החל מ-", "בונוס"),
-            ("ltr", "Bonus outbound only", "Regular flight", "Regular EL AL flight (no bonus)", "from ", "bonus"),
+        for expected_dir, removed_stmt, expected_empty_status, forbidden_plain, expected_drawer_honest, expected_ow_prefix, seat_unit in (
+            ("rtl", "בונוס בכיוון ההלוך בלבד", "אין בונוס בחזור", "טיסה רגילה", "אין טיסת בונוס בכיוון זה — להשלמה עצמאית", "החל מ-", "בונוס"),
+            ("ltr", "Bonus outbound only", "No return bonus", "Regular flight", "No bonus flight on this leg — book separately", "from ", "bonus"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4440,14 +4477,19 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertEqual(out_dir["plainText"], "")
                 self.assertIn("LY541", card["drawerText"])
                 self.assertNotIn("LY_CASH", card["drawerText"])
-                # Return has no bonus: no chip there, and the wide card says "Regular flight" under that date.
+                # Return has no bonus: Variation B honest empty leg with alert trigger, zero fabricated regular flight.
                 self.assertEqual(in_dir["chipCount"], 0)
                 self.assertIsNone(in_dir["seatsAttr"])
                 self.assertIsNone(in_dir["twoPlusAttr"])
                 self.assertEqual(in_dir["seatsText"], "")
-                self.assertEqual(in_dir["plainText"], expected_no_bonus)
-                self.assertTrue(in_dir["plainVisible"])
-                self.assertIn(expected_comm_flight, card["drawerText"])
+                self.assertEqual(in_dir["plainText"], "")
+                self.assertFalse(in_dir["plainVisible"])
+                self.assertTrue(in_dir["hasEmptyLeg"])
+                self.assertEqual(in_dir["emptyStatusText"], expected_empty_status)
+                self.assertTrue(in_dir["hasAlertTrigger"])
+                self.assertNotIn(forbidden_plain, card["text"])
+                self.assertNotIn(forbidden_plain, card["drawerText"])
+                self.assertIn(expected_drawer_honest, card["drawerText"])
 
         _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
 
@@ -4551,9 +4593,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               }
             })()"""
         )
-        for expected_dir, removed_stmt, expected_one_seat, expected_plain in (
-            ("rtl", "בונוס בכיוון החזור בלבד", "1 בונוס", "טיסה רגילה"),
-            ("ltr", "Bonus return only", "1 bonus", "Regular flight"),
+        for expected_dir, removed_stmt, expected_one_seat, expected_empty_status, forbidden_plain in (
+            ("rtl", "בונוס בכיוון החזור בלבד", "1 בונוס", "אין בונוס בהלוך", "טיסה רגילה"),
+            ("ltr", "Bonus return only", "1 bonus", "No outbound bonus", "Regular flight"),
         ):
             if expected_dir == "ltr":
                 _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
@@ -4564,11 +4606,16 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertEqual(card["bonusDirections"], "inbound")
                 self.assertEqual(card["legacyBonusNodes"], 0)
                 self.assertNotIn(removed_stmt, card["text"])
+                self.assertNotIn(forbidden_plain, card["text"])
+                self.assertNotIn("LY_CASH", card["drawerText"])
                 out_dir = next(d for d in card["directions"] if d["direction"] == "outbound")
                 in_dir = next(d for d in card["directions"] if d["direction"] == "inbound")
                 self.assertEqual(out_dir["chipCount"], 0)
-                self.assertEqual(out_dir["plainText"], expected_plain)
-                self.assertTrue(out_dir["plainVisible"])
+                self.assertEqual(out_dir["plainText"], "")
+                self.assertFalse(out_dir["plainVisible"])
+                self.assertTrue(out_dir["hasEmptyLeg"])
+                self.assertEqual(out_dir["emptyStatusText"], expected_empty_status)
+                self.assertTrue(out_dir["hasAlertTrigger"])
                 self.assertEqual(in_dir["chipCount"], 1)
                 self.assertEqual(in_dir["chipDirection"], "inbound")
                 self.assertTrue(in_dir["visible"])
@@ -6257,6 +6304,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         set_dpr2_vp(1440, 900, False)
         browser.mount()
+        if browser.eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            browser.real_click("#btn-run-search", after_ms=250)
+            browser.wait_until(
+                "document.querySelectorAll('.proposal-card').length >= 1",
+                "search results after mount",
+                timeout_ms=15000,
+            )
+            browser.settle()
 
         # ------------------------------------------------------------------
         # PART 1: `0` Children (`children = []`) — Complete School-Vacation Suppression
@@ -7464,7 +7519,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertIn("LY541", oneway_snap["text"])
         self.assertIn("08:00–10:15", oneway_snap["text"])
         self.assertIn("בונוס בכיוון ההלוך בלבד", oneway_snap["text"])
-        self.assertIn("טיסה מסחרית", oneway_snap["text"])
+        self.assertIn("אין כרטיס בונוס בחזור", oneway_snap["text"])
+        self.assertNotIn("טיסה מסחרית", oneway_snap["text"])
         self.assertNotIn("LY_CASH", oneway_snap["text"])
         browser.real_click("#btn-close-booking-handoff")
         assert_cleanly_closed("after 1-way ATH card")
@@ -7602,6 +7658,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # 1. Clean guest boot at desktop 1440x900 (he RTL)
         set_dpr2_vp(1440, 900, False)
         browser.mount()
+        if browser.eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            browser.real_click("#btn-run-search", after_ms=250)
+            browser.wait_until(
+                "document.querySelectorAll('.proposal-card').length >= 1",
+                "search results after mount",
+                timeout_ms=15000,
+            )
+            browser.settle()
 
         wp_boot_reqs = browser.requests("GET", "/api/v1/workplace-calendar/upcoming")
         self.assertGreaterEqual(len(wp_boot_reqs), 1)
@@ -8206,6 +8270,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # ---- Config 1: Hebrew RTL Desktop (1440x900) ----
         set_dpr2_vp(1440, 900, False)
         browser.mount()
+        if browser.eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            browser.real_click("#btn-run-search", after_ms=250)
+            browser.wait_until(
+                "document.querySelectorAll('.proposal-card').length >= 1",
+                "search results after mount",
+                timeout_ms=15000,
+            )
+            browser.settle()
         browser.real_click("#tab-mode-holiday", after_ms=100)
 
         # R1: Verify 2 <optgroup>s + featured BEST_YEAR_MAXIMIZER + zero duplicate Sukkot
@@ -8457,6 +8529,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         guest_client = self.get_client(db_path)
         guest_browser = self.open_run13_browser(guest_client, viewport=(1440, 900))
         guest_browser.mount()
+        if guest_browser.eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            guest_browser.real_click("#btn-run-search", after_ms=250)
         guest_browser.wait_until(
             "document.querySelectorAll('#zone-results .btn-share-plan').length >= 1",
             "Share plan trigger button rendered on proposal cards for guest",
@@ -8493,6 +8567,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         browser = self.open_run13_browser(authed_client, viewport=(1440, 900))
         browser.mount()
+        if browser.eval("Boolean(document.querySelector('.presearch-departure-showcase') && document.getElementById('btn-run-search'))"):
+            browser.real_click("#btn-run-search", after_ms=250)
         browser.wait_until(
             "document.querySelectorAll('#zone-results .btn-share-plan').length >= 1",
             "Share plan trigger rendered for signed-in user",

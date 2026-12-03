@@ -2625,14 +2625,18 @@ class VacationPlannerAPIRouter:
                 # Server-authoritative first-party analytics event (M6a/M6b)
                 derived_travel_month: Optional[str] = None
                 if proposals and getattr(proposals[0], "itinerary", None) is not None:
-                    dep_v = getattr(proposals[0].itinerary, "departure_date", None)
-                    if dep_v:
-                        derived_travel_month = str(dep_v)[:7]
-                elif query.date_selection_mode.value == "SPECIFIC_DATES":
-                    if query.specific_departure_date:
-                        derived_travel_month = str(query.specific_departure_date)[:7]
-                elif zero_bonus_suggestion and zero_bonus_suggestion.get("window_start_date"):
-                    derived_travel_month = str(zero_bonus_suggestion["window_start_date"])[:7]
+                    it0 = proposals[0].itinerary
+                    first_date_v = getattr(it0, "departure_date", None) or getattr(it0, "return_date", None)
+                    if first_date_v:
+                        derived_travel_month = str(first_date_v)[:7]
+                if derived_travel_month is None:
+                    if query.date_selection_mode.value == "SPECIFIC_DATES":
+                        if query.specific_departure_date:
+                            derived_travel_month = str(query.specific_departure_date)[:7]
+                        elif query.specific_return_date:
+                            derived_travel_month = str(query.specific_return_date)[:7]
+                    elif zero_bonus_suggestion and zero_bonus_suggestion.get("window_start_date"):
+                        derived_travel_month = str(zero_bonus_suggestion["window_start_date"])[:7]
 
                 seated_pax_cnt = int(profile.adults_count) + sum(
                     1 for c in (profile.children or []) if int(c.child_age_years or 0) >= 2
