@@ -4608,6 +4608,28 @@ body.is-keyboard-open .profile-sheet-footer {
   text-align: center;
 }
 
+.site-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  margin-block-start: 6px;
+}
+
+.site-footer-link {
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--azure-elal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.site-footer-link:hover,
+.site-footer-link:focus-visible {
+  color: var(--navy-deep);
+}
+
 /* Mobile "More" Bottom Sheet (Calendar, Bonus Seat Alerts, Language) */
 .mobile-more-backdrop {
   position: fixed;

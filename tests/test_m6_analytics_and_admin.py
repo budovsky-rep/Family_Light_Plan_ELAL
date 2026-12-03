@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v18", r_sw.text)
+            self.assertIn("family-vacation-planner-v19", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -1417,6 +1417,75 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 m6_js = guest.get("/src/m6_features.js").text
                 self.assertNotIn('<td class="m6-num" dir="ltr">', m6_js)
                 self.assertIn("atc-zero-dest-cell", m6_js)
+
+    def test_http_head_security_headers_robots_and_privacy_page(self) -> None:
+        """Real TCP server supports HEAD 200, emits security headers without Python version leak, and serves robots.txt & privacy.html."""
+        import threading
+        import urllib.request
+        from backend.app.main import create_http_server
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "http_sec.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+
+            # In-process static & alias route checks
+            r_robots = client.get("/robots.txt")
+            self.assertEqual(r_robots.status_code, 200)
+            self.assertIn("text/plain", r_robots.headers.get("Content-Type", ""))
+            self.assertIn("Allow: /", r_robots.text)
+            self.assertIn("Disallow: /admin/", r_robots.text)
+
+            for priv_path in ("/privacy.html", "/privacy", "/about"):
+                r_priv = client.get(priv_path)
+                self.assertEqual(r_priv.status_code, 200, f"{priv_path} returned {r_priv.status_code}")
+                self.assertIn("breezyflights", r_priv.text)
+                self.assertIn("Privacy Policy", r_priv.text)
+
+            r_home = client.get("/")
+            self.assertEqual(r_home.status_code, 200)
+            self.assertIn('href="/privacy.html"', r_home.text)
+
+            # Real HTTP TCP checks for HEAD, security headers, CORS scoping, HSTS on HTTPS, and no Python/ leak
+            server = create_http_server("127.0.0.1", 0, db_path=db_path)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                base_url = f"http://127.0.0.1:{server.server_port}"
+
+                # 1) HEAD / -> 200 OK with empty body, no Python/ version leak, security headers, no wildcard CORS on HTML
+                req_head = urllib.request.Request(
+                    f"{base_url}/",
+                    method="HEAD",
+                    headers={"X-Forwarded-Proto": "https"},
+                )
+                with urllib.request.urlopen(req_head, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), b"")
+                    hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                    self.assertNotIn("python", hdrs.get("server", "").lower())
+                    self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+                    self.assertEqual(hdrs.get("x-frame-options"), "SAMEORIGIN")
+                    self.assertEqual(hdrs.get("referrer-policy"), "strict-origin-when-cross-origin")
+                    self.assertIn("max-age=31536000", hdrs.get("strict-transport-security", ""))
+                    self.assertNotIn("access-control-allow-origin", hdrs)
+
+                # 2) HEAD /robots.txt & HEAD /privacy.html -> 200 OK
+                for sub_p in ("/robots.txt", "/privacy.html"):
+                    req_sub = urllib.request.Request(f"{base_url}{sub_p}", method="HEAD")
+                    with urllib.request.urlopen(req_sub, timeout=5) as resp_sub:
+                        self.assertEqual(resp_sub.status, 200)
+                        self.assertEqual(resp_sub.read(), b"")
+
+                # 3) Public API route retains CORS for browser extension sync + security headers
+                with urllib.request.urlopen(f"{base_url}/api/v1/health", timeout=5) as resp_api:
+                    self.assertEqual(resp_api.status, 200)
+                    api_hdrs = {k.lower(): v for k, v in resp_api.headers.items()}
+                    self.assertEqual(api_hdrs.get("access-control-allow-origin"), "*")
+                    self.assertEqual(api_hdrs.get("x-content-type-options"), "nosniff")
+            finally:
+                server.shutdown()
+                server.server_close()
+                t.join(timeout=3)
 
 
 if __name__ == "__main__":

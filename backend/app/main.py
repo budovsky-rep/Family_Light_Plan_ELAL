@@ -102,11 +102,15 @@ def _handle_spa_or_static_get(
         status, _, body = serve_static_asset("/index.html")
         return status, private_html_hdrs, body
 
+    if norm_path in ("/privacy", "/about"):
+        return serve_static_asset("/privacy.html")
+
     return serve_static_asset(raw_path)
 
 
 _MIME_OVERRIDES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".mjs": "application/javascript; charset=utf-8",
@@ -405,13 +409,22 @@ def create_http_server(
     )
 
     class VacationPlannerRequestHandler(BaseHTTPRequestHandler):
+        def version_string(self) -> str:
+            return "breezyflights"
+
         def _send_response(
-            self, status: int, headers: dict[str, Any], body: str | bytes
+            self,
+            status: int,
+            headers: dict[str, Any],
+            body: str | bytes,
+            *,
+            send_body: bool = True,
         ) -> None:
             payload_bytes = (
                 body.encode("utf-8") if isinstance(body, str) else body
             )
             req_path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
+            hdrs_in = self._normalized_headers()
             lower_hdr_map = {str(k).lower(): str(v) for k, v in headers.items()}
             lower_hdr_keys = set(lower_hdr_map.keys())
             cache_ctrl_val = lower_hdr_map.get("cache-control", "").lower()
@@ -437,12 +450,31 @@ def create_http_server(
                 else:
                     self.send_header(str(k), str(v))
 
+            if "x-content-type-options" not in lower_hdr_keys:
+                self.send_header("X-Content-Type-Options", "nosniff")
+            if "x-frame-options" not in lower_hdr_keys:
+                self.send_header("X-Frame-Options", "SAMEORIGIN")
+            if "referrer-policy" not in lower_hdr_keys:
+                self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            if "permissions-policy" not in lower_hdr_keys:
+                self.send_header(
+                    "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+                )
+            if (
+                "strict-transport-security" not in lower_hdr_keys
+                and router.auth_service.is_https_request(hdrs_in)
+            ):
+                self.send_header(
+                    "Strict-Transport-Security",
+                    "max-age=31536000; includeSubDomains",
+                )
+
             if is_private:
                 if "cache-control" not in lower_hdr_keys:
                     self.send_header("Cache-Control", "no-store, private")
                 if "vary" not in lower_hdr_keys:
                     self.send_header("Vary", "Cookie")
-            else:
+            elif req_path.startswith("/api/"):
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header(
                     "Access-Control-Allow-Methods",
@@ -454,7 +486,8 @@ def create_http_server(
                 )
             self.send_header("Content-Length", str(len(payload_bytes)))
             self.end_headers()
-            self.wfile.write(payload_bytes)
+            if send_body and payload_bytes:
+                self.wfile.write(payload_bytes)
 
         def _read_body_bytes(self) -> bytes:
             req_path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
@@ -499,7 +532,7 @@ def create_http_server(
         def do_OPTIONS(self) -> None:  # noqa: N802
             self._send_response(204, {}, b"")
 
-        def do_GET(self) -> None:  # noqa: N802
+        def _dispatch_get_or_head(self, *, send_body: bool) -> None:
             if self.path.startswith("/api/"):
                 status, headers, body = router.dispatch(
                     "GET",
@@ -514,7 +547,13 @@ def create_http_server(
                     request_headers=self._normalized_headers(),
                     remote_addr=self._client_remote_addr(),
                 )
-            self._send_response(status, headers, body)
+            self._send_response(status, headers, body, send_body=send_body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._dispatch_get_or_head(send_body=True)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._dispatch_get_or_head(send_body=False)
 
         def do_POST(self) -> None:  # noqa: N802
             try:
