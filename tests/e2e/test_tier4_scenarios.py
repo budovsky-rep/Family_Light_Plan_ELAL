@@ -260,7 +260,7 @@ _RUN13_STATE_JS = r"""
     activeClass: active ? String(active.className || '') : '',
     values: {
       adults: q('#prof-adults-count').value,
-      matmid: q('#prof-matmid-points').value,
+      matmid: q('#prof-matmid-points') ? q('#prof-matmid-points').value : null,
       ages: Array.from(document.querySelectorAll('[data-child-age]')).map((el) => el.value)
     },
     jsErrors: window.__fvpJsErrors
@@ -665,8 +665,8 @@ class _Run13ChromeSession:
             self.wait_until("window.__r13.vis('#search-secondary-drawer')", "#search-secondary-drawer visible")
 
     def ensure_matmid_open(self, after_ms: int = 100) -> None:
-        """Expand #profile-matmid-details via real_click on its <summary> if collapsed."""
-        if not self.vis("#prof-matmid-points"):
+        """No-op after Stage 0 removed #profile-matmid-details; kept null-safe for legacy helpers."""
+        if self.eval("Boolean(document.getElementById('profile-matmid-details'))") and not self.vis("#prof-matmid-points"):
             self.real_click("#profile-matmid-details > summary", after_ms=after_ms)
             self.wait_until("window.__r13.vis('#prof-matmid-points')", "#prof-matmid-points visible")
 
@@ -1368,7 +1368,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         tab_spec = soup.find("button", id="tab-mode-specific")
         self.assertIsNotNone(tab_spec)
         self.assertFalse(tab_spec.has_attr("hidden"))
-        self.assertIsNotNone(soup.find("input", id="prof-matmid-points"))
+        self.assertIsNone(soup.find("input", id="prof-matmid-points"))
+        self.assertIsNone(soup.find(id="profile-matmid-details"))
 
         # Parse base and @media (min-width: ...) CSS rules
         clean_css = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
@@ -2347,10 +2348,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   age1.value = '8';
                   age1.dispatchEvent(new Event('input', { bubbles: true }));
                   age1.dispatchEvent(new Event('change', { bubbles: true }));
-                  const mInput = document.getElementById('prof-matmid-points');
-                  mInput.value = '150000';
-                  mInput.dispatchEvent(new Event('input', { bubbles: true }));
-                  mInput.dispatchEvent(new Event('change', { bubbles: true }));
                   const googleBtn = document.getElementById('btn-google-signin');
                   const btnTextBefore = googleBtn ? googleBtn.textContent : '';
                   const removedCount = document.querySelectorAll('.allocations-details, .allocations-table, .btn-ics-link, #prof-pto-budget').length;
@@ -2414,7 +2411,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             post_login_state = _cdp_eval(
                 """(() => ({
                   ages: Array.from(document.querySelectorAll('[data-child-age]')).map((el) => Number(el.value)),
-                  matmid: document.getElementById('prof-matmid-points').value,
+                  hasMatmidInput: Boolean(document.getElementById('prof-matmid-points')),
                   saveBtnRemovedAfterLogin: !document.getElementById('btn-save-profile'),
                   applyBtnTextAfterLogin: (document.getElementById('btn-apply-profile-sheet') || {}).textContent || '',
                   hasZeroAlertAfterLogin: Boolean(document.getElementById('zero-points-search-alert')),
@@ -2443,7 +2440,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             )
             self.assertEqual(post_login_state["jsErrors"], [])
             self.assertEqual(post_login_state["ages"], [2, 8])
-            self.assertEqual(post_login_state["matmid"], "150000")
+            self.assertFalse(post_login_state["hasMatmidInput"])
             self.assertTrue(post_login_state["saveBtnRemovedAfterLogin"])
             self.assertIn("שמור ועדכן", post_login_state["applyBtnTextAfterLogin"])
             self.assertFalse(post_login_state["hasZeroAlertAfterLogin"])
@@ -2485,20 +2482,20 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertIn("נשמר", post_login_state["feedback"])
             self.assertNotIn("fvp_pending_oauth_draft", post_login_state["ssRemaining"])
 
-            # Step D: Reload `/` (`F5` with EMPTY sessionStorage) -> retains `[2, 8]` & `150000` from SQLite!
+            # Step D: Reload `/` (`F5` with EMPTY sessionStorage) -> retains `[2, 8]` from SQLite without Matmid UI!
             _mount_and_wait_boot({}, {"custom_pref": "1"})
             reload_state = _cdp_eval(
                 """(() => ({
                   ages: Array.from(document.querySelectorAll('[data-child-age]')).map((el) => Number(el.value)),
-                  matmid: document.getElementById('prof-matmid-points').value,
+                  hasMatmidInput: Boolean(document.getElementById('prof-matmid-points')),
                   hhSummary: document.getElementById('household-summary-text').textContent.trim(),
                   jsErrors: window.__fvpJsErrors
                 }))()"""
             )
             self.assertEqual(reload_state["jsErrors"], [])
             self.assertEqual(reload_state["ages"], [2, 8])
-            self.assertEqual(reload_state["matmid"], "150000")
-            self.assertIn("150,000", reload_state["hhSummary"])
+            self.assertFalse(reload_state["hasMatmidInput"])
+            self.assertNotIn("מתמיד", reload_state["hhSummary"])
             self.assertIn("2 ילדים", reload_state["hhSummary"])
 
             # Step D2: Returning-user (`is_persisted === true`) non-overwrite guard against conflicting `fvp_pending_oauth_draft`
@@ -2531,7 +2528,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             guard_state = _cdp_eval(
                 """(() => ({
                   ages: Array.from(document.querySelectorAll('[data-child-age]')).map((el) => Number(el.value)),
-                  matmid: document.getElementById('prof-matmid-points').value,
+                  hasMatmidInput: Boolean(document.getElementById('prof-matmid-points')),
                   draftItem: window.sessionStorage.getItem('fvp_pending_oauth_draft'),
                   jsErrors: window.__fvpJsErrors
                 }))()"""
@@ -2539,14 +2536,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(guard_state["jsErrors"], [])
             self.assertIsNone(guard_state["draftItem"])
             self.assertEqual(guard_state["ages"], [2, 8])
-            self.assertEqual(guard_state["matmid"], "150000")
+            self.assertFalse(guard_state["hasMatmidInput"])
             db_prof_after_guard = browser_client.get("/api/v1/profile").json()
             self.assertTrue(db_prof_after_guard["is_persisted"])
             self.assertEqual(
                 [c["child_age_years"] for c in db_prof_after_guard["children"]],
                 [2, 8],
             )
-            self.assertEqual(db_prof_after_guard["matmid_points_balance"], 150000)
+            self.assertEqual(db_prof_after_guard["matmid_points_balance"], 0)
 
             # Step E: Click Sign-Out -> scrubs DOM, storage, calendarData, and revokes session!
             signout_state = _cdp_eval(
@@ -2561,7 +2558,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   }
                   return {
                     ages: Array.from(document.querySelectorAll('[data-child-age]')).map((el) => Number(el.value)),
-                    matmid: document.getElementById('prof-matmid-points').value,
+                    hasMatmidInput: Boolean(document.getElementById('prof-matmid-points')),
                     calRows: document.querySelectorAll('#moe-calendar-tbody tr').length,
                     lsLen: window.localStorage.length,
                     ssLen: window.sessionStorage.length,
@@ -2572,7 +2569,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             )
             self.assertEqual(signout_state["jsErrors"], [])
             self.assertEqual(signout_state["ages"], [])
-            self.assertEqual(signout_state["matmid"], "0")
+            self.assertFalse(signout_state["hasMatmidInput"])
             self.assertGreater(signout_state["calRows"], 0)
             self.assertEqual(signout_state["lsLen"], 0)
             self.assertEqual(signout_state["ssLen"], 0)
@@ -3015,7 +3012,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertNotEqual(drawer_open_display, "none")
 
-        # (b) Tapping `#btn-open-profile-sheet` opens `#zone-profile.is-sheet-open` (z-index 60) ABOVE `#mobile-thumb-dock` (z-index 70, 4 tabs) and `#profile-matmid-details` expands to `#prof-matmid-points`
+        # (b) Tapping `#btn-open-profile-sheet` opens `#zone-profile.is-sheet-open` (z-index 60) ABOVE `#mobile-thumb-dock` (z-index 70, 4 tabs) without removed Matmid inputs
         sheet_check = _cdp_eval(
             """(async () => {
               document.getElementById('btn-open-profile-sheet').click();
@@ -3024,11 +3021,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const dock = document.getElementById('mobile-thumb-dock');
               const dockBtnIds = Array.from(dock.querySelectorAll('.mobile-dock-btn')).map((b) => b.id);
               const matmidDet = document.getElementById('profile-matmid-details');
-              if (matmidDet && !matmidDet.open) {
-                matmidDet.querySelector('summary')?.click();
-              }
               const matmidEl = document.getElementById('prof-matmid-points');
-              if (matmidEl) matmidEl.focus();
+              const focusEl = document.getElementById('btn-apply-profile-sheet');
+              if (focusEl) focusEl.focus();
               const profRect = prof.getBoundingClientRect();
               const dockRect = dock.getBoundingClientRect();
               const openState = {
@@ -3041,7 +3036,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 profBottom: profRect.bottom,
                 dockTop: dockRect.top,
                 dockBottom: dockRect.bottom,
-                matmidOpen: Boolean(matmidDet && matmidDet.open),
+                matmidRemoved: matmidDet === null && matmidEl === null,
                 activeId: document.activeElement ? document.activeElement.id : ''
               };
               document.getElementById('btn-close-profile-sheet').click();
@@ -3061,8 +3056,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertLessEqual(sheet_check["profBottom"], sheet_check["dockTop"] + 2.0)
         self.assertGreater(sheet_check["dockBottom"], sheet_check["dockTop"])
-        self.assertTrue(sheet_check["matmidOpen"])
-        self.assertEqual(sheet_check["activeId"], "prof-matmid-points")
+        self.assertTrue(sheet_check["matmidRemoved"])
+        self.assertEqual(sheet_check["activeId"], "btn-apply-profile-sheet")
         self.assertEqual(sheet_check["dockAfterClose"], "grid")
         self.assertTrue(sheet_check["searchActiveAfterClose"])
 
@@ -4254,7 +4249,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
           };
         })()"""
 
-        # 1. R1 + R2 + R3 + R4 (Both Directions): 4-pax family (2 adults + 2 children [5, 9]), Matmid = 30,000 on FCO 2027-04-11..18
+        # 1. R1 + R2 + R3 + R4 (Both Directions): 4-pax family (2 adults + 2 children [5, 9]) on FCO 2027-04-11..18
         _cdp_eval(
             """(async () => {
               document.getElementById('btn-add-child').click();
@@ -4263,8 +4258,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               c0.value = '5'; c0.dispatchEvent(new Event('input', { bubbles: true })); c0.dispatchEvent(new Event('change', { bubbles: true }));
               const c1 = document.querySelector('[data-child-age="1"]');
               c1.value = '9'; c1.dispatchEvent(new Event('input', { bubbles: true })); c1.dispatchEvent(new Event('change', { bubbles: true }));
-              const mEl = document.getElementById('prof-matmid-points');
-              mEl.value = '30000'; mEl.dispatchEvent(new Event('input', { bubbles: true })); mEl.dispatchEvent(new Event('change', { bubbles: true }));
               document.querySelector('[data-mode="SPECIFIC_DATES"]').click();
               document.getElementById('input-dep-date').value = '2027-04-11';
               document.getElementById('input-ret-date').value = '2027-04-18';
@@ -4339,8 +4332,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 # R2: repeated per-card .two-plus-note removed; 2+ explanation lives in unified top info bar
                 self.assertIsNone(card["twoPlusText"])
 
-            # R2/R3: the 4-pax FULL_BONUS_SAME_CABIN card appears at balance 30,000 and shows the points for ONE
-            # bonus ticket in ONE direction: the API's `min_points_one_way`, not its combined round-trip 30,000.
+            # Stage 0: API retains points metadata while the card UI renders zero estimated points pills.
             full_card = by_strat["FULL_BONUS_SAME_CABIN"]
             self.assertIsNone(full_card["stratTagText"])
             full_api = _api_itineraries_for_card(full_card)
@@ -4351,54 +4343,46 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertIsInstance(one_way_pts, int)
             self.assertGreater(one_way_pts, 0)
             self.assertLess(one_way_pts, 30000)
-            self.assertEqual(
-                full_card["minPoints"],
-                {
-                    "pointsAttr": str(one_way_pts),
-                    "scopeAttr": "one_way",
-                    "sourceAttr": "api",
-                    "labelText": (
-                        "נקודות לכרטיס בונוס אחד (כיוון אחד)"
-                        if expected_dir == "rtl"
-                        else "Points for one bonus ticket (one way)"
-                    ),
-                    "valText": f"{expected_from_prefix}{one_way_pts:,}",
-                },
-            )
-            for round_trip_tok in ("הלוך ושוב", "round trip", "30,000"):
-                self.assertNotIn(round_trip_tok, full_card["text"])
+            self.assertIsNone(full_card["minPoints"])
+            for points_tok in ("הלוך ושוב", "round trip", "30,000", f"{one_way_pts:,}", expected_from_prefix):
+                self.assertNotIn(points_tok, full_card["text"])
 
-        # Verify below-minimum (29,999 < 30,000) promotes CASH_AND_POINTS with no points row
-        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
-        _cdp_eval(
-            """(async () => {
-              const mEl = document.getElementById('prof-matmid-points');
-              mEl.value = '29999'; mEl.dispatchEvent(new Event('input', { bubbles: true })); mEl.dispatchEvent(new Event('change', { bubbles: true }));
-              const applyBtn = document.getElementById('btn-save-profile') || document.getElementById('btn-dest-popover-done');
-              if (applyBtn) applyBtn.click();
-              const searchForm = document.getElementById('search-form');
-              if (searchForm) searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-              for (let i = 0; i < 80; i++) {
-                await new Promise((r) => setTimeout(r, 30));
-                const cards = Array.from(document.querySelectorAll('.proposal-card'));
-                if (cards.length === 1 && cards[0].getAttribute('data-strategy') === 'CASH_AND_POINTS') break;
-              }
-            })()"""
+        # Verify backend API below-minimum (29,999 < 30,000) still promotes CASH_AND_POINTS while UI has no Matmid balance input
+        self.assertTrue(_cdp_eval("document.getElementById('prof-matmid-points') === null"))
+        cp_api_resp = active_browser_client.post(
+            "/api/v1/vacations/search",
+            json={
+                "date_selection_mode": "SPECIFIC_DATES",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "enabled_loyalty_programs": ["ELAL_MATMID"],
+                "matmid_points_balance": 29999,
+                "inline_profile": {
+                    "adults_count": 2,
+                    "matmid_points_balance": 29999,
+                    "children": [
+                        {"child_name": "ילד/ה", "child_age_years": 5},
+                        {"child_name": "ילד/ה", "child_age_years": 9},
+                    ],
+                },
+                "destination_iatas": ["ROM"],
+                "specific_departure_date": "2027-04-11",
+                "specific_return_date": "2027-04-18",
+                "flex_days_plus_minus": 0,
+                "min_trip_nights": 7,
+                "max_trip_nights": 7,
+            },
         )
-        cp_snap = _cdp_eval(card_inspector_js)
-        self.assertEqual(cp_snap["jsErrors"], [])
-        self.assertEqual(len(cp_snap["cards"]), 1)
-        self.assertEqual(cp_snap["cards"][0]["strategy"], "CASH_AND_POINTS")
-        self.assertIsNone(cp_snap["cards"][0]["minPoints"])
+        self.assertEqual(cp_api_resp.status_code, 200)
+        cp_props = cp_api_resp.json().get("proposals") or []
+        self.assertEqual(len(cp_props), 1)
+        self.assertEqual(cp_props[0]["itinerary"]["fulfillment_strategy"], "CASH_AND_POINTS")
 
         # Switch back to Hebrew RTL before Step 2
         _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
 
-        # 2. R4 (One Direction — Seeded Outbound-Only): ATH 2026-12-06..12 with balance = 0 (U3)
+        # 2. R4 (One Direction — Seeded Outbound-Only): ATH 2026-12-06..12 (UI always sends balance = 0)
         _cdp_eval(
             """(async () => {
-              const mEl = document.getElementById('prof-matmid-points');
-              mEl.value = '0'; mEl.dispatchEvent(new Event('input', { bubbles: true })); mEl.dispatchEvent(new Event('change', { bubbles: true }));
               document.getElementById('btn-dest-clear-all').click();
               await new Promise((r) => setTimeout(r, 80));
               document.getElementById('input-dep-date').value = '2026-12-06';
@@ -4429,10 +4413,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(set(ath_by_strat.keys()), {"ONE_WAY_BONUS_ONE_WAY_CASH"})
             ow_card = ath_by_strat["ONE_WAY_BONUS_ONE_WAY_CASH"]
             self.assertIsNone(ow_card["stratTagText"])
-            self.assertIsNotNone(ow_card["minPoints"])
-            self.assertEqual(ow_card["minPoints"]["scopeAttr"], "one_way")
-            self.assertTrue(ow_card["minPoints"]["valText"].startswith(expected_ow_prefix))
-            # One direction with bonus: the number shown is that direction's own figure from the API.
+            self.assertIsNone(ow_card["minPoints"])
+            # Backend API retains one-way points metadata; UI card must not render estimated points.
             ow_api = _api_itineraries_for_card(ow_card)
             self.assertGreaterEqual(len(ow_api), 1)
             ow_figures = {
@@ -4442,20 +4424,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             ow_pts, ow_basis, ow_one_way = next(iter(ow_figures))
             self.assertEqual(ow_basis, "ONE_WAY")
             self.assertEqual(ow_one_way, ow_pts)
-            self.assertEqual(
-                ow_card["minPoints"],
-                {
-                    "pointsAttr": str(ow_pts),
-                    "scopeAttr": "one_way",
-                    "sourceAttr": "basis",
-                    "labelText": (
-                        "נקודות לכרטיס בונוס אחד (כיוון אחד)"
-                        if expected_dir == "rtl"
-                        else "Points for one bonus ticket (one way)"
-                    ),
-                    "valText": f"{expected_ow_prefix}{ow_pts:,}",
-                },
-            )
+            self.assertNotIn(f"{ow_pts:,}", ow_card["text"])
+            self.assertNotIn(expected_ow_prefix, ow_card["text"])
             for card in ath_snap["cards"]:
                 for bad_tok in forbidden_ui_tokens:
                     self.assertNotIn(bad_tok, card["text"])
@@ -5180,9 +5150,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         inChipLeft: inChipRect ? inChipRect.left : null,
                         inChipRight: inChipRect ? inChipRect.right : null,
                         // 900px and up: the stub keeps rating + weather + booking and holds no fact and no points
-                        // figure; workdays, school break and (when there is one) the points figure sit side by side
-                        // in ONE row of the strip, and that strip lies below the route row.
-                        hasStubWeatherAndFactsStripBelowRoute: Boolean(!paxInStub && !stubEl.querySelector('.min-points-ticket') && !stubEl.querySelector('.kpi-cell') && stubEl.querySelector('.stub-ctos-badge') && stubEl.querySelector('a.btn-elal-book[data-elal-book-link]') && (c.getAttribute('data-strategy') === 'CASH_AND_POINTS' || minPtsInStrip) && wEl && stripEl && workEl && fitEl && stripEl.getBoundingClientRect().top >= routeEl.getBoundingClientRect().bottom - 0.5 && stripFieldTops.length >= 2 && (Math.max(...stripFieldTops) - Math.min(...stripFieldTops)) <= 2.0 && (fitEl.getBoundingClientRect().right <= workEl.getBoundingClientRect().left + 1.0 || fitEl.getBoundingClientRect().left >= workEl.getBoundingClientRect().right - 1.0)),
+                        // figure; workdays and school break sit side by side in ONE row of the strip (no points pill),
+                        // and that strip lies below the route row.
+                        hasStubWeatherAndFactsStripBelowRoute: Boolean(!paxInStub && !stubEl.querySelector('.min-points-ticket') && !stubEl.querySelector('.kpi-cell') && stubEl.querySelector('.stub-ctos-badge') && stubEl.querySelector('a.btn-elal-book[data-elal-book-link]') && !minPtsInStrip && wEl && stripEl && workEl && fitEl && stripEl.getBoundingClientRect().top >= routeEl.getBoundingClientRect().bottom - 0.5 && stripFieldTops.length === 2 && (Math.max(...stripFieldTops) - Math.min(...stripFieldTops)) <= 2.0 && (fitEl.getBoundingClientRect().right <= workEl.getBoundingClientRect().left + 1.0 || fitEl.getBoundingClientRect().left >= workEl.getBoundingClientRect().right - 1.0)),
                         parenText: parenEl ? parenEl.textContent.trim() : '',
                         weatherVisible: Boolean(wRect && wRect.width > 0 && wRect.height > 0),
                         weatherText: wEl ? wEl.textContent.replace(/\\s+/g, ' ').trim() : '',
@@ -5659,7 +5629,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         "adultsPlus",
         "adultsMinus",
         "childrenPlus",
-        "matmidSummary",
         "childrenList",
         "closeBtn",
         "applyBtn",
@@ -5828,7 +5797,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 "edit_aria": "עריכת הרכב הנוסעים",
                 "header_auth": "כניסה",
                 "summary_boot": ("2 מבוגרים",),
-                "summary_edited": "3 מבוגרים · 1 ילד · 💳 50,000 מתמיד",
+                "summary_edited": "3 מבוגרים · 1 ילד",
                 "disclaimer": "אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על",
             },
             "ltr": {
@@ -5836,11 +5805,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 "edit_aria": "Edit travelers",
                 "header_auth": "Sign in",
                 "summary_boot": ("2 Adults",),
-                "summary_edited": "3 Adults · 1 Child · 💳 50,000 Matmid",
+                "summary_edited": "3 Adults · 1 Child",
                 "disclaimer": "not affiliated with",
             },
         }
-        edited_values = {"adults": "3", "matmid": "50000", "ages": ["11"]}
+        edited_values = {"adults": "3", "matmid": None, "ages": ["11"]}
 
         for target_dir in ("rtl", "ltr"):
             exp = expected[target_dir]
@@ -5861,16 +5830,15 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(boot["text"]["headerAuth"], exp["header_auth"])
             for summary_part in exp["summary_boot"]:
                 self.assertIn(summary_part, boot["text"]["hhSummary"])
-            self.assertEqual(boot["values"], {"adults": "2", "matmid": "0", "ages": []})
+            self.assertEqual(boot["values"], {"adults": "2", "matmid": None, "ages": []})
 
-            # 1b. Collapsible Matmid details inside passenger window opens via real click and closes with Escape
+            # 1b. Passenger window opens without Matmid points controls and closes cleanly with Escape
             browser.real_click("#btn-open-profile-sheet")
             browser.pump(160)
             via_cta = browser.eval(_RUN13_STATE_JS)
             self._run13_assert_passenger_window_open(via_cta, signed_in=False)
+            self.assertFalse(via_cta["vis"]["matmidSummary"])
             self.assertFalse(via_cta["vis"]["matmid"])
-            browser.ensure_matmid_open()
-            self.assertTrue(browser.vis("#prof-matmid-points"))
             browser.real_key("Escape")
             self._run13_assert_closed(browser.eval(_RUN13_STATE_JS), signed_in=False)
 
@@ -5886,10 +5854,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertFalse(behind["inside"])
             self.assertEqual(behind["id"], "profile-sheet-backdrop")
 
-            # 3. Edit adults, Matmid and a child with real clicks & typing
+            # 3. Edit adults and a child with real clicks & typing (no Matmid points input)
             browser.set_adults_via_stepper(3)
-            browser.ensure_matmid_open()
-            browser.real_replace_value("#prof-matmid-points", "50000")
             browser.add_child_via_stepper()
             self.assertTrue(browser.vis('[data-child-age="0"]'))
             browser.real_replace_value('[data-child-age="0"]', "11")
@@ -5898,12 +5864,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self._run13_assert_passenger_window_open(edited, signed_in=False)
             self.assertEqual(edited["values"], edited_values)
 
-            # 4. Close via `#btn-close-profile-sheet`: values kept and summary bar updated
+            # 4. Close via `#btn-close-profile-sheet`: values kept and summary bar updated (without Matmid pill)
             browser.real_click("#btn-close-profile-sheet")
             closed = browser.eval(_RUN13_STATE_JS)
             self._run13_assert_closed(closed, signed_in=False)
             self._run13_assert_travelers_bar_above_search(closed)
             self.assertIn(exp["summary_edited"], closed["text"]["hhSummary"])
+            self.assertNotIn("מתמיד", closed["text"]["hhSummary"])
+            self.assertNotIn("Matmid", closed["text"]["hhSummary"])
             self.assertEqual(closed["values"], edited_values)
             self.assertEqual(closed["activeId"], "btn-open-profile-sheet")
 
@@ -5916,7 +5884,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self._run13_assert_closed(after_backdrop, signed_in=False)
             self.assertEqual(after_backdrop["activeId"], "btn-open-profile-sheet")
 
-            # 6. Apply button closes window and runs search with edited household
+            # 6. Apply button closes window and runs search with edited household (matmid_points_balance = 0)
             browser.real_click("#btn-open-profile-sheet")
             browser.pump(160)
             browser.fetch_log.clear()
@@ -5927,7 +5895,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertGreaterEqual(len(apply_searches), 1)
             applied_profile = apply_searches[-1]["body"]["inline_profile"]
             self.assertEqual(applied_profile["adults_count"], 3)
-            self.assertEqual(applied_profile["matmid_points_balance"], 50000)
+            self.assertEqual(applied_profile["matmid_points_balance"], 0)
             self.assertEqual([c["child_age_years"] for c in applied_profile["children"]], [11])
 
             # 7. Top-left header auth button toggles `#header-auth-popover`, Escape closes, click-outside closes
@@ -6061,8 +6029,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         browser.real_click("#btn-open-profile-sheet")
         browser.pump(160)
         self._run13_assert_passenger_window_open(browser.eval(_RUN13_STATE_JS), signed_in=False)
-        browser.ensure_matmid_open()
-        browser.real_replace_value("#prof-matmid-points", "150000")
         browser.add_child_via_stepper()
         browser.real_replace_value('[data-child-age="0"]', "9")
         browser.real_key("Tab")
@@ -6070,7 +6036,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         guest_edited = browser.eval(_RUN13_STATE_JS)
         self._run13_assert_closed(guest_edited, signed_in=False)
         self.assertIn("1 ילד", guest_edited["text"]["hhSummary"])
-        self.assertIn("150,000", guest_edited["text"]["hhSummary"])
+        self.assertNotIn("מתמיד", guest_edited["text"]["hhSummary"])
 
         # B. R1 direct guest sign-in: clicking `#btn-header-auth` launches OAuth directly without an intermediate popover
         browser.real_click("#btn-header-auth")
@@ -6094,12 +6060,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(signed_boot["text"]["headerSignout"], "התנתקות")
         draft_puts = browser.requests("PUT", "/api/v1/profile")
         self.assertEqual([r["status"] for r in draft_puts], [200])
-        self.assertEqual(draft_puts[0]["body"]["matmid_points_balance"], 150000)
+        self.assertEqual(draft_puts[0]["body"]["matmid_points_balance"], 0)
         saved_draft = api_profile()
         self.assertTrue(saved_draft["is_persisted"])
-        self.assertEqual(saved_draft["matmid_points_balance"], 150000)
+        self.assertEqual(saved_draft["matmid_points_balance"], 0)
         self.assertEqual([c["child_age_years"] for c in saved_draft["children"]], [9])
-        self.assertIn("150,000", signed_boot["text"]["hhSummary"])
+        self.assertIn("1 ילד", signed_boot["text"]["hhSummary"])
+        self.assertNotIn("מתמיד", signed_boot["text"]["hhSummary"])
 
         # D. Open top-left account popover: verify email, save confirmation, and disclaimer
         browser.real_click("#btn-header-account")
@@ -6118,7 +6085,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         browser.pump(160)
         user_window = browser.eval(_RUN13_STATE_JS)
         self._run13_assert_passenger_window_open(user_window, signed_in=True)
-        self.assertEqual(user_window["values"], {"adults": "2", "matmid": "150000", "ages": ["9"]})
+        self.assertEqual(user_window["values"], {"adults": "2", "matmid": None, "ages": ["9"]})
         self.assertTrue(user_window["vis"]["profileSaveFeedback"])
         browser.set_adults_via_stepper(4)
         browser.fetch_log.clear()
@@ -6179,7 +6146,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertFalse(browser_client.get("/api/v1/auth/session").json()["authenticated"])
         signed_out = browser.eval(_RUN13_STATE_JS)
         self._run13_assert_closed(signed_out, signed_in=False)
-        self.assertEqual(signed_out["values"], {"adults": "2", "matmid": "0", "ages": []})
+        self.assertEqual(signed_out["values"], {"adults": "2", "matmid": None, "ages": []})
 
         # G. Sign back in on 390x844 MOBILE via direct `#btn-header-auth` click, verify compact `חשבון ▾` + `התנתקות`, delete profile, and sign out via popover
         browser.set_viewport(390, 844)
@@ -6198,7 +6165,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertFalse(mob_signed["vis"]["headerAccountEmail"])
         self.assertTrue(mob_signed["vis"]["headerAccountShort"])
         self.assertEqual(mob_signed["text"]["headerAccountShort"], "חשבון")
-        self.assertEqual(mob_signed["values"], {"adults": "2", "matmid": "150000", "ages": ["9"]})
+        self.assertEqual(mob_signed["values"], {"adults": "2", "matmid": None, "ages": ["9"]})
 
         # Delete saved profile on mobile via top-left account popover (cancel first, then confirm)
         browser.real_click("#btn-header-account")
@@ -6221,7 +6188,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         deleted = browser.eval(_RUN13_STATE_JS)
         self._run13_assert_header_popover_open(deleted, signed_in=True)
         self.assertFalse(api_profile()["is_persisted"])
-        self.assertEqual(deleted["values"], {"adults": "2", "matmid": "0", "ages": []})
+        self.assertEqual(deleted["values"], {"adults": "2", "matmid": None, "ages": []})
 
         # Sign out via `#btn-signout` inside the popover
         browser.real_click("#btn-signout")
@@ -6346,14 +6313,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const tipTxt = tip.textContent.replace(/\\s+/g, ' ').trim();
                       wCell.click();
                       window.scrollTo(0, 0);
-                      // The points figure sits in the strip (900px and up) or in the header row under the route (narrow).
-                      const hdrRow = stripEl || c0.querySelector('.bonus-direction-header');
-                      const ptsPill = c0.querySelector('.proposal-pass-main .flight-bonus-points-pill');
-                      const ptsIconR = ptsPill ? ptsPill.querySelector('.flight-points-icon').getBoundingClientRect() : null;
-                      const ptsLblR = ptsPill ? ptsPill.querySelector('.stub-fare-label').getBoundingClientRect() : null;
-                      const ptsValR = ptsPill ? ptsPill.querySelector('.stub-fare-val').getBoundingClientRect() : null;
-                      const hdrRowR = hdrRow.getBoundingClientRect();
-                      const ptsPillR = ptsPill ? ptsPill.getBoundingClientRect() : null;
                       const stripTops = stripEl ? Array.from(stripEl.children).map((el) => el.getBoundingClientRect().top) : [];
                       return {
                         hasStrip: Boolean(stripEl),
@@ -6361,9 +6320,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         stubKpiCells: c0.querySelectorAll('.proposal-pass-stub .kpi-cell').length,
                         stripFieldCount: stripEl ? stripEl.children.length : 0,
                         stripBelowRoute: Boolean(stripEl && stripEl.getBoundingClientRect().top >= routeBottom - 0.5),
-                        stripOneRow: stripTops.length >= 2 && (Math.max(...stripTops) - Math.min(...stripTops)) <= 2.0,
+                        stripOneRow: stripTops.length >= 1 && (Math.max(...stripTops) - Math.min(...stripTops)) <= 2.0,
                         minPtsInStrip: Boolean(stripEl && stripEl.querySelector(':scope > .min-points-ticket')),
-                        ptsUnderRoute: Boolean(ptsPillR && ptsPillR.top >= routeBottom - 0.5),
                         stubHasRatingWeatherBooking: Boolean(c0.querySelector('.proposal-pass-stub .stub-ctos-badge') && c0.querySelector('.proposal-pass-stub .stub-weather-card') && c0.querySelector('.proposal-pass-stub a.btn-elal-book[data-elal-book-link]')),
                         dir: docEl.getAttribute('dir'),
                         scrollW: docEl.scrollWidth,
@@ -6376,13 +6334,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         paxSummaryCount: resZone.querySelectorAll('.stub-pax-summary, .stub-fare-ledger').length,
                         minPtsInMain: Boolean(c0.querySelector('.proposal-pass-main .min-points-ticket')),
                         minPtsInStub: Boolean(c0.querySelector('.proposal-pass-stub .min-points-ticket')),
-                        ptsJustify: ptsPill ? getComputedStyle(ptsPill).justifyContent : '',
-                        ptsRightDelta: ptsPillR ? Math.abs(hdrRowR.right - ptsPillR.right) : 999,
-                        ptsLeftDelta: ptsPillR ? Math.abs(ptsPillR.left - hdrRowR.left) : 999,
-                        ptsIconLblRtlGap: (ptsIconR && ptsLblR) ? Math.abs(ptsIconR.left - ptsLblR.right) : 999,
-                        ptsValRtlAligned: (ptsPillR && ptsLblR && ptsValR)
-                          ? (Math.abs(ptsLblR.left - ptsValR.right) <= 12.0 || Math.abs(ptsPillR.right - ptsValR.right) <= 14.0)
-                          : false,
                         workBelowWeather: c0.querySelector('.stub-weather-card').getBoundingClientRect().bottom <= wCell.getBoundingClientRect().top + 2.0,
                         workValBelowHead: wCell.querySelector('.kpi-cell-val').getBoundingClientRect().top >= wCell.querySelector('.kpi-cell-head').getBoundingClientRect().bottom - 1.0,
                         resultsText: resZone.textContent || '',
@@ -6406,16 +6357,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertLessEqual(snap0["headerH"], 68.0)
                 self.assertEqual(snap0["schoolDomCount"], 0)
                 self.assertEqual(snap0["paxSummaryCount"], 0)
-                self.assertTrue(snap0["minPtsInMain"])
+                self.assertFalse(snap0["minPtsInMain"])
                 self.assertFalse(snap0["minPtsInStub"])
-                self.assertIn(snap0["ptsJustify"], ("flex-start", "start", "flow-start"))
-                if is_mob and target_dir == "rtl":
-                    self.assertLessEqual(snap0["ptsRightDelta"], 2.0)
-                    self.assertLessEqual(snap0["ptsIconLblRtlGap"], 12.0)
-                    self.assertTrue(snap0["ptsValRtlAligned"])
-                elif is_mob and target_dir == "ltr":
-                    self.assertLessEqual(snap0["ptsLeftDelta"], 2.0)
-                self.assertTrue(snap0["ptsUnderRoute"])
                 self.assertTrue(snap0["stubHasRatingWeatherBooking"])
                 if is_mob:
                     # Phone: no strip; the workdays fact stays on the stub, under the weather card.
@@ -6424,13 +6367,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertEqual(snap0["stubKpiCells"], 1)
                     self.assertTrue(snap0["workBelowWeather"])
                 else:
-                    # 1440: the workdays fact and the points figure sit side by side in ONE strip below the
-                    # route row; the stub keeps rating, weather and booking and holds no fact.
+                    # 1440: the workdays fact sits in ONE strip below the route row (zero points pill);
+                    # the stub keeps rating, weather and booking and holds no fact.
                     self.assertTrue(snap0["hasStrip"])
                     self.assertFalse(snap0["hasStubGrid"])
                     self.assertEqual(snap0["stubKpiCells"], 0)
-                    self.assertEqual(snap0["stripFieldCount"], 2)
-                    self.assertTrue(snap0["minPtsInStrip"])
+                    self.assertEqual(snap0["stripFieldCount"], 1)
+                    self.assertFalse(snap0["minPtsInStrip"])
                     self.assertTrue(snap0["stripBelowRoute"])
                     self.assertTrue(snap0["stripOneRow"])
                 self.assertTrue(snap0["workValBelowHead"])
@@ -6534,22 +6477,14 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const wTipTxt = wTip.textContent.replace(/\\s+/g, ' ').trim();
                       wCell.click();
                       window.scrollTo(0, 0);
-                      const hdrRow = stripEl || c0.querySelector('.bonus-direction-header');
-                      const ptsPill = c0.querySelector('.proposal-pass-main .flight-bonus-points-pill');
-                      const ptsIconR = ptsPill ? ptsPill.querySelector('.flight-points-icon').getBoundingClientRect() : null;
-                      const ptsLblR = ptsPill ? ptsPill.querySelector('.stub-fare-label').getBoundingClientRect() : null;
-                      const ptsValR = ptsPill ? ptsPill.querySelector('.stub-fare-val').getBoundingClientRect() : null;
-                      const hdrRowR = hdrRow.getBoundingClientRect();
-                      const ptsPillR = ptsPill ? ptsPill.getBoundingClientRect() : null;
                       return {
                         hasStrip: Boolean(stripEl),
                         hasStubGrid: Boolean(stubGrid),
                         stubKpiCells: c0.querySelectorAll('.proposal-pass-stub .kpi-cell').length,
                         stripFieldCount: stripEl ? stripEl.children.length : 0,
                         stripBelowRoute: Boolean(stripEl && stripEl.getBoundingClientRect().top >= routeBottom - 0.5),
-                        stripOneRow: stripTops.length >= 3 && (Math.max(...stripTops) - Math.min(...stripTops)) <= 2.0,
+                        stripOneRow: stripTops.length >= 2 && (Math.max(...stripTops) - Math.min(...stripTops)) <= 2.0,
                         minPtsInStrip: Boolean(stripEl && stripEl.querySelector(':scope > .min-points-ticket')),
-                        ptsUnderRoute: Boolean(ptsPillR && ptsPillR.top >= routeBottom - 0.5),
                         // In the strip the school-break fact follows the workdays fact on the same row, edge to edge.
                         sideBySideWithSchoolFit: Math.abs(fr.top - wr.top) <= 2.0 && Math.abs(fr.bottom - wr.bottom) <= 2.0 && (docEl.getAttribute('dir') === 'rtl' ? Math.abs(wr.left - fr.right) <= 2.0 : Math.abs(fr.left - wr.right) <= 2.0),
                         dir: docEl.getAttribute('dir'),
@@ -6560,13 +6495,6 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         paxSummaryCount: c0.querySelectorAll('.stub-pax-summary, .stub-fare-ledger').length,
                         minPtsInMain: Boolean(c0.querySelector('.proposal-pass-main .min-points-ticket')),
                         minPtsInStub: Boolean(c0.querySelector('.proposal-pass-stub .min-points-ticket')),
-                        ptsJustify: ptsPill ? getComputedStyle(ptsPill).justifyContent : '',
-                        ptsRightDelta: ptsPillR ? Math.abs(hdrRowR.right - ptsPillR.right) : 999,
-                        ptsLeftDelta: ptsPillR ? Math.abs(ptsPillR.left - hdrRowR.left) : 999,
-                        ptsIconLblRtlGap: (ptsIconR && ptsLblR) ? Math.abs(ptsIconR.left - ptsLblR.right) : 999,
-                        ptsValRtlAligned: (ptsPillR && ptsLblR && ptsValR)
-                          ? (Math.abs(ptsLblR.left - ptsValR.right) <= 12.0 || Math.abs(ptsPillR.right - ptsValR.right) <= 14.0)
-                          : false,
                         belowClimate: wCardR.bottom <= wr.top + 2.0,
                         workValBelowHead: wCell.querySelector('.kpi-cell-val').getBoundingClientRect().top >= wCell.querySelector('.kpi-cell-head').getBoundingClientRect().bottom - 1.0,
                         adjacentToSchoolFit: Math.abs(fr.top - wr.bottom) <= 6.0 && Math.abs(wr.left - fr.left) <= 2.0,
@@ -6585,17 +6513,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertEqual(snap1["dir"], target_dir)
                 self.assertLessEqual(snap1["scrollW"], snap1["clientW"])
                 self.assertEqual(snap1["paxSummaryCount"], 0)
-                self.assertTrue(snap1["minPtsInMain"])
+                self.assertFalse(snap1["minPtsInMain"])
                 self.assertFalse(snap1["minPtsInStub"])
-                self.assertIn(snap1["ptsJustify"], ("flex-start", "start", "flow-start"))
-                if is_mob and target_dir == "rtl":
-                    self.assertLessEqual(snap1["ptsRightDelta"], 2.0)
-                    self.assertLessEqual(snap1["ptsIconLblRtlGap"], 12.0)
-                    self.assertTrue(snap1["ptsValRtlAligned"])
-                elif is_mob and target_dir == "ltr":
-                    self.assertLessEqual(snap1["ptsLeftDelta"], 2.0)
                 self.assertTrue(snap1["hasFitCell"])
-                self.assertTrue(snap1["ptsUnderRoute"])
                 if is_mob:
                     # Phone: no strip; both facts stay stacked on the stub, under the weather card.
                     self.assertFalse(snap1["hasStrip"])
@@ -6604,13 +6524,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     self.assertTrue(snap1["belowClimate"])
                     self.assertTrue(snap1["adjacentToSchoolFit"])
                 else:
-                    # 1440: workdays, school break and the points figure in ONE strip row below the route row,
+                    # 1440: workdays and school break in ONE strip row below the route row (zero points pill),
                     # the school fact right after the workdays fact; no fact on the stub.
                     self.assertTrue(snap1["hasStrip"])
                     self.assertFalse(snap1["hasStubGrid"])
                     self.assertEqual(snap1["stubKpiCells"], 0)
-                    self.assertEqual(snap1["stripFieldCount"], 3)
-                    self.assertTrue(snap1["minPtsInStrip"])
+                    self.assertEqual(snap1["stripFieldCount"], 2)
+                    self.assertFalse(snap1["minPtsInStrip"])
                     self.assertTrue(snap1["stripBelowRoute"])
                     self.assertTrue(snap1["stripOneRow"])
                     self.assertTrue(snap1["sideBySideWithSchoolFit"])

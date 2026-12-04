@@ -4422,8 +4422,10 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertIsNotNone(c_hol)
         self.assertNotIn("display: none", c_spec.get("style") or "")
         self.assertIn("display: none", c_hol.get("style") or "")
-        for manual_id in ("input-dep-date", "input-ret-date", "input-flex-days", "prof-matmid-points"):
+        for manual_id in ("input-dep-date", "input-ret-date", "input-flex-days"):
             self.assertIsNotNone(soup.find(id=manual_id), f"Missing #{manual_id}")
+        self.assertIsNone(soup.find(id="prof-matmid-points"), "Removed #prof-matmid-points must not exist")
+        self.assertIsNone(soup.find(id="profile-matmid-details"), "Removed #profile-matmid-details must not exist")
 
         holiday_sel = soup.find("select", id="select-direct-holiday")
         self.assertIsNotNone(holiday_sel)
@@ -4516,7 +4518,6 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertIn("form-grid form-grid-2", app_js)
         self.assertIn("desktop-nav-btn", app_js)
         for required_js_token in (
-            "prof-matmid-points",
             "syncHouseholdMatmidBalance",
             "/api/v1/moe-calendar/upcoming",
             "applyHolidayDurationDefault",
@@ -4532,22 +4533,20 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
             "pass-facts-strip",
             "bf-details-drawer",
             "bf-details-flight-val",
-            "min-points-ticket",
-            'data-scope="one_way"',
-            "data-points-source",
-            "min_points_one_way",
             "renderWeatherTooltipHtml",
             "בונוס הלוך וחזור",
             "בונוס בכיוון ההלוך בלבד",
             "בונוס בכיוון החזור בלבד",
-            "החל מ-",
         ):
             self.assertIn(required_js_token, app_js)
         for removed_js_token in (
             "bonus-direction-statement",
             "bonus-lane",
             "bonus-summary-badge",
+            "min-points-ticket",
+            'data-scope="one_way"',
             'data-scope="round_trip"',
+            "data-points-source",
             "data-remove-wallet",
             "wallets-list-container",
             "recalculateHouseholdPointsFromWallets",
@@ -4942,7 +4941,7 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertEqual(app_js.count("${factsStripHtml}"), 1)
         self.assertLess(route_idx, app_js.index("${factsStripHtml}"))
         self.assertLess(app_js.index("${factsStripHtml}"), stub_idx)
-        self.assertIn('<div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}${minPointsRowHtml}', app_js)
+        self.assertIn('<div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}', app_js)
         self.assertNotIn('data-kpi="school-missed"', app_js)
         self.assertNotIn('data-kpi="bonus-value"', app_js)
         self.assertNotIn("החופשה המומלצת ביותר", app_js)

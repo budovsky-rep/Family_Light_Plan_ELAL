@@ -931,7 +931,7 @@ def _set_travelers_via_profile_sheet(
         final_kids = _read_profile_children_count(browser)
         assert final_kids == children, f"Expected children={children} after stepper clicks, got {final_kids}"
 
-    if matmid is not None:
+    if matmid is not None and browser.eval("Boolean(document.getElementById('prof-matmid-points'))"):
         if not browser.vis("#prof-matmid-points"):
             browser.real_click("#profile-matmid-details summary, #profile-matmid-details > button", after_ms=200)
         browser.wait_until("window.__fvpTest.vis('#prof-matmid-points')", "#prof-matmid-points visible", timeout_ms=5000)
@@ -1407,10 +1407,10 @@ def _assert_redesigned_card(
         kinds = [child["kind"] for child in strip["children"]]
         if is_one_way:
             assert strip["isOneWay"] is True, f"{where}: one-way strip missing .is-oneway-strip"
-            expected_kinds = ["oneway-flight-date", "oneway-trip-length"] + (["points"] if has_figure else [])
+            expected_kinds = ["oneway-flight-date", "oneway-trip-length"]
         else:
             assert strip["isOneWay"] is False, f"{where}: round-trip strip must not carry .is-oneway-strip"
-            expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else []) + (["points"] if has_figure else [])
+            expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else [])
         assert kinds == expected_kinds, f"{where}: strip fields {kinds}, expected {expected_kinds}"
         assert all(child["visible"] for child in strip["children"]), f"{where}: hidden strip field: {strip['children']}"
         rects = [child["rect"] for child in strip["children"]]
@@ -1447,39 +1447,24 @@ def _assert_redesigned_card(
         else:
             assert stub["kpiGrids"] == 1 and stub["kpiCells"] == (2 if has_kids else 1), f"{where}: narrow stub facts: {stub}"
 
-    # Points for ONE bonus ticket, always one way.
-    pill = card["pill"]
+    # Stage 0: estimated points pills are never rendered in the card DOM, while backend API fields stay intact.
+    assert card["pillCount"] == 0 and card["pill"] is None, (
+        f"{where}: estimated points pill must not be rendered in UI: {card['pill']}"
+    )
     if has_figure:
-        assert card["pillCount"] == 1 and pill is not None and pill["visible"], f"{where}: API has a figure but no visible pill"
-        shown = int(pill["minPoints"])
         one_way = itinerary.get("min_points_one_way")
         basis = itinerary.get("min_points_basis")
         assert isinstance(one_way, int) and one_way > 0, f"{where}: API min_points_one_way = {one_way!r}"
-        assert pill["scope"] == "one_way", f"{where}: data-scope {pill['scope']!r}"
-        assert pill["source"] in ("api", "basis"), f"{where}: data-points-source {pill['source']!r} (halving is a guard only)"
         if basis == "ROUND_TRIP":
-            assert pill["source"] == "api", f"{where}: round-trip figure must be replaced from the API field: {pill}"
-            assert shown == one_way, f"{where}: shown {shown} != API min_points_one_way {one_way}"
-            assert shown < int(figure), f"{where}: shown {shown} is not below the combined figure {figure}"
+            assert one_way < int(figure), f"{where}: API one_way {one_way} is not below combined figure {figure}"
         else:
-            assert basis == "ONE_WAY" and pill["source"] == "basis", f"{where}: basis {basis!r} source {pill['source']!r}"
-            assert shown == int(figure) == one_way, f"{where}: shown {shown}, API figure {figure}, one-way {one_way}"
-        if coverage == "BOTH_DIRECTIONS":
-            assert basis == "ROUND_TRIP" and shown != int(figure), (
-                f"{where}: a both-direction card must show the one-way number, not the combined {figure}"
+            assert basis == "ONE_WAY" and int(figure) == one_way, (
+                f"{where}: API basis={basis!r}, figure={figure}, one_way={one_way}"
             )
-        assert pill["label"] == _CARD_POINTS_LABEL[locale], f"{where}: points label {pill['label']!r}"
-        expected_value = f"החל מ-{shown:,}" if locale == "he" else f"from {shown:,}"
-        assert pill["value"] == expected_value, f"{where}: points value {pill['value']!r}, expected {expected_value!r}"
-        pill_low = pill["text"].casefold()
-        assert not any(word in pill_low for word in _ROUND_TRIP_WORDING), f"{where}: round-trip wording in {pill['text']!r}"
-        if wide:
-            assert pill["inStrip"] and not pill["inStub"], f"{where}: points figure must sit in the strip: {pill}"
-        else:
-            assert pill["inMain"] and not pill["inStrip"] and not pill["inStub"], f"{where}: narrow points placement: {pill}"
-            assert pill["rect"]["top"] >= route_r["bottom"] - 0.5, f"{where}: narrow points figure must be under the route: {pill}"
-    else:
-        assert card["pillCount"] == 0, f"{where}: a points pill without an API figure"
+        if coverage == "BOTH_DIRECTIONS":
+            assert basis == "ROUND_TRIP" and one_way != int(figure), (
+                f"{where}: API both-direction itinerary should keep ROUND_TRIP basis & cheaper one-way figure"
+            )
 
     # Card face: no round-trip wording, no airport codes; English shows no Hebrew.
     front_low = card["frontText"].casefold()
@@ -2007,9 +1992,8 @@ def test_tier1_f3_three_step_search_traveler_steppers_and_dest_quick_chips(
             assert st["vis"] is True and st["w"] >= 44 and st["h"] >= 44, (
                 f"[{ctx}] Stepper {st['sel']} must be visible & >=44x44px, got {st}"
             )
-        assert profile_audit["matmidDetailsExists"] is True, f"[{ctx}] Missing #profile-matmid-details"
-        assert profile_audit["matmidOpenDefault"] is False and profile_audit["matmidInputVisDefault"] is False, (
-            f"[{ctx}] Matmid points input must start collapsed by default: {profile_audit}"
+        assert profile_audit["matmidDetailsExists"] is False and profile_audit["matmidInputVisDefault"] is False, (
+            f"[{ctx}] Matmid points input must be removed from #zone-profile: {profile_audit}"
         )
         assert profile_audit["hasAutoWorkplaceJargon"] is False, f"[{ctx}] Legacy workplace-auto text inside profile sheet"
 
@@ -2910,8 +2894,8 @@ def test_tier1_f10_repo_invariants_sw_v8_schema_and_protected_files() -> None:
     """
     # 1. Service Worker cache bump to v9 (the card redesign changed `app.js` / `app.css`)
     sw_text = (REPO_ROOT / "frontend/public/sw.js").read_text(encoding="utf-8")
-    assert "const CACHE_NAME = 'family-vacation-planner-v19';" in sw_text, (
-        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v19'"
+    assert "const CACHE_NAME = 'family-vacation-planner-v20';" in sw_text, (
+        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v20'"
     )
     assert "family-vacation-planner-v8" not in sw_text, "the previous cache name must not remain in frontend/public/sw.js"
 
@@ -3324,11 +3308,10 @@ def test_tier2_traveler_stepper_bounds_and_matmid_disclosure_boundary(
     _, kids_max = _read_counts()
     assert 4 <= kids_max <= 6, f"Children upper bound expected in [4, 6], got {kids_max}"
 
-    # Matmid disclosure starts closed; open, enter 45000, apply, reopen & verify persistence
-    assert browser.vis("#prof-matmid-points") is False, "#prof-matmid-points should stay collapsed before toggle"
-    browser.real_click("#profile-matmid-details summary, #profile-matmid-details > button", after_ms=200)
-    browser.wait_until("window.__fvpTest.vis('#prof-matmid-points')", "#prof-matmid-points visible", timeout_ms=5000)
-    browser.real_replace_value("#prof-matmid-points", "45000")
+    # Stage 0: Matmid points disclosure/input is removed from #zone-profile; apply & reopen verify stepper persistence
+    assert browser.eval("document.getElementById('profile-matmid-details') === null && document.getElementById('prof-matmid-points') === null") is True, (
+        "#profile-matmid-details and #prof-matmid-points must be removed from #zone-profile"
+    )
 
     apply_sel = "#btn-apply-profile-sheet" if browser.vis("#btn-apply-profile-sheet") else "#btn-close-profile-sheet"
     browser.real_click(apply_sel, after_ms=260)
@@ -3340,12 +3323,17 @@ def test_tier2_traveler_stepper_bounds_and_matmid_disclosure_boundary(
     assert "2" in summary_txt and str(kids_max) in summary_txt, (
         f"#household-summary-bar did not reflect updated counts: {summary_txt!r}"
     )
+    assert "מתמיד" not in summary_txt and "Matmid" not in summary_txt, (
+        f"#household-summary-bar must not show Matmid points pill: {summary_txt!r}"
+    )
 
-    # Reopen profile sheet -> Matmid balance 45000 persisted
+    # Reopen profile sheet -> updated adults & children counts persisted
     browser.real_click("#btn-open-profile-sheet", after_ms=260)
     browser.wait_until("window.__fvpTest.vis('#zone-profile')", "#zone-profile reopened", timeout_ms=8000)
-    saved_pts = str(browser.eval("document.getElementById('prof-matmid-points')?.value || ''")).replace(",", "").strip()
-    assert saved_pts == "45000", f"Matmid balance 45000 did not persist across reopen, got {saved_pts!r}"
+    reopened_adults, reopened_kids = _read_counts()
+    assert reopened_adults == 2 and reopened_kids == kids_max, (
+        f"Traveler counts did not persist across reopen: got ({reopened_adults}, {reopened_kids}), expected (2, {kids_max})"
+    )
 
     cdp_settle_and_assert_clean(browser, expected_dir="rtl", expected_lang="he", context="tier2-steppers")
     assert_browser_clean(browser, "test_tier2_traveler_stepper_bounds_and_matmid_disclosure_boundary")
@@ -4807,13 +4795,15 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
         "ROUND_TRIP",
         15000,
     ), fco_itin
-    assert fco_card["pill"]["minPoints"] == "15000" and fco_card["pill"]["value"] == "החל מ-15,000", fco_card["pill"]
-    assert "30,000" not in fco_card["frontText"], f"the combined figure must not be shown: {fco_card['frontText']}"
+    assert fco_card["pillCount"] == 0 and fco_card["pill"] is None, fco_card["pill"]
+    assert "30,000" not in fco_card["frontText"] and "15,000" not in fco_card["frontText"], (
+        f"estimated points must not be shown on card: {fco_card['frontText']}"
+    )
     assert _ROUTE_FLIGHT_RE.match(fco["flights"][0]) and _ROUTE_FLIGHT_RE.match(fco["flights"][1]), fco
     # Hebrew RTL: the outbound endpoint (with its chip) is on the start side = to the right of the return endpoint.
     assert fco_card["endpoints"][0]["rect"]["left"] >= fco_card["endpoints"][1]["rect"]["right"], fco_card["endpoints"]
 
-    # Outbound only: chip at the outbound date, honest empty leg at return date, that direction's number.
+    # Outbound only: chip at the outbound date, honest empty leg at return date, zero estimated points pill.
     ath = _compact_card_audit(hb, ath_idx)
     ath_card = he_cards[ath_idx]
     ath_itin = family_itineraries[_audited_card_key(ath_card)]
@@ -4821,9 +4811,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert _chip_texts(ath_card) == ["2+ בונוס", None], ath_card["endpoints"]
     assert _ROUTE_FLIGHT_RE.match(ath["flights"][0]) and ath["flights"][1] == "" and ath["emptyLegs"] == [False, True], ath
     assert "טיסה רגילה" not in ath["frontText"], ath
-    assert ath_itin["min_points_basis"] == "ONE_WAY" and ath_card["pill"]["minPoints"] == str(
-        ath_itin["min_points_per_bonus_ticket"]
-    ), (ath_itin, ath_card["pill"])
+    assert ath_itin["min_points_basis"] == "ONE_WAY" and ath_card["pillCount"] == 0, (ath_itin, ath_card["pill"])
 
     # Return only: the mirror case.
     lca = _compact_card_audit(hb, lca_idx)
@@ -4833,9 +4821,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert _chip_texts(lca_card) == [None, "2+ בונוס"], lca_card["endpoints"]
     assert lca["flights"][0] == "" and _ROUTE_FLIGHT_RE.match(lca["flights"][1]) and lca["emptyLegs"] == [True, False], lca
     assert "טיסה רגילה" not in lca["frontText"], lca
-    assert lca_itin["min_points_basis"] == "ONE_WAY" and lca_card["pill"]["minPoints"] == str(
-        lca_itin["min_points_per_bonus_ticket"]
-    ), (lca_itin, lca_card["pill"])
+    assert lca_itin["min_points_basis"] == "ONE_WAY" and lca_card["pillCount"] == 0, (lca_itin, lca_card["pill"])
 
     # 2. A fact keeps its hover tooltip, inside the card and the viewport.
     fact_sel = "#proposals-container .proposal-card .pass-facts-strip > .kpi-cell"
@@ -4905,13 +4891,13 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert en_ath_card["endpoints"][0]["rect"]["right"] <= en_ath_card["endpoints"][1]["rect"]["left"], en_ath_card["endpoints"]
     en_fco_card = en_cards[_find_card_index_by_dest_name(hb, ["Rome", "FCO"])]
     assert en_fco_card["bonusDirections"] == "both" and _chip_texts(en_fco_card) == ["2+ bonus", "2+ bonus"], en_fco_card["endpoints"]
-    assert en_fco_card["pill"]["label"] == "Points for one bonus ticket (one way)", en_fco_card["pill"]
-    assert en_fco_card["pill"]["value"] == "from 15,000" and "30,000" not in en_fco_card["frontText"], en_fco_card["pill"]
+    assert en_fco_card["pillCount"] == 0 and en_fco_card["pill"] is None, en_fco_card["pill"]
+    assert "30,000" not in en_fco_card["frontText"] and "15,000" not in en_fco_card["frontText"], en_fco_card["frontText"]
     assert en_ath["ctaOverflow"] and max(en_ath["ctaOverflow"]) <= 0, f"English booking button is clipped: {en_ath}"
     _assert_zero_hebrew_in_visible_text(hb, "#proposals-container .proposal-card", context="tier2-desk-compact-en")
     assert_browser_clean(hb, "tier2-desk-compact family")
 
-    # 4. Guest couple without kids: a single fact, in the strip, followed by the points figure.
+    # 4. Guest couple without kids: a single fact in the strip (no estimated points pill).
     _boot_page(hb, base_url, width=1440, height=900, mobile=False)
     couple_payload = _run_specific_dates_search(
         hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True
@@ -4926,7 +4912,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert couple_card["bonusDirections"] == "both" and _chip_texts(couple_card) == ["2+ בונוס", "2+ בונוס"], (
         f"2 adults on 2+ seats both ways: a green chip at each date: {couple_card['endpoints']}"
     )
-    assert [child["kind"] for child in couple_card["strip"]["children"]] == ["workdays-cost", "points"], couple_card["strip"]
+    assert [child["kind"] for child in couple_card["strip"]["children"]] == ["workdays-cost"], couple_card["strip"]
     for ep in couple_card["endpoints"]:
         assert _is_green_text(ep["chip"]["color"]), ep
 
@@ -5138,19 +5124,21 @@ def test_tier2_card_redesign_strip_chips_and_one_way_points_three_screens_he_en(
                 f"[{ctx}] the seed must yield both / outbound-only / inbound-only cards: {sorted(cards)}"
             )
 
-            # Both directions, known seeded figures: Rome costs 15,000 each way, the API's combined figure is 30,000.
-            rome_itin = _index_api_itineraries(proposals)[rome_key]
+            # Both directions: API retains 30,000 / 15,000, while card UI renders zero estimated points pills.
+            api_itins = _index_api_itineraries(proposals)
+            rome_itin = api_itins[rome_key]
             assert (
                 rome_itin["min_points_per_bonus_ticket"],
                 rome_itin["min_points_basis"],
                 rome_itin["min_points_one_way"],
             ) == (30000, "ROUND_TRIP", 15000), f"[{ctx}] {rome_itin}"
             rome = cards[rome_key]
-            assert rome["pill"]["minPoints"] == "15000" and rome["pill"]["source"] == "api", f"[{ctx}] {rome['pill']}"
-            assert rome["pill"]["value"] == ("החל מ-15,000" if locale == "he" else "from 15,000"), f"[{ctx}] {rome['pill']}"
-            assert "30,000" not in rome["allText"], f"[{ctx}] the combined 30,000 must not appear on the Rome card"
+            assert rome["pillCount"] == 0 and rome["pill"] is None, f"[{ctx}] {rome['pill']}"
+            assert "30,000" not in rome["allText"] and "15,000" not in rome["allText"], (
+                f"[{ctx}] estimated points must not appear on the Rome card"
+            )
 
-            # One direction: the number of that direction (Athens 8,500 outbound, Larnaca 7,500 return).
+            # One direction: API retains direction figure (Athens 8,500 outbound, Larnaca 7,500 return), UI renders zero pill.
             one_way_expected = {("ATH", "outbound"): 8500, ("LCA", "inbound"): 7500}
             seen_one_way: set[tuple[str, str]] = set()
             for key, card in cards.items():
@@ -5158,9 +5146,8 @@ def test_tier2_card_redesign_strip_chips_and_one_way_points_three_screens_he_en(
                 if expected is None:
                     continue
                 seen_one_way.add((key[0], key[4]))
-                assert card["pill"]["minPoints"] == str(expected) and card["pill"]["source"] == "basis", (
-                    f"[{ctx}] one-direction card {key}: {card['pill']}"
-                )
+                assert api_itins[key]["min_points_one_way"] == expected, f"[{ctx}] API {key}: {api_itins[key]}"
+                assert card["pillCount"] == 0 and card["pill"] is None, f"[{ctx}] one-direction card {key}: {card['pill']}"
             assert seen_one_way == set(one_way_expected), f"[{ctx}] one-direction cards found: {seen_one_way}"
 
             assert session.js_errors() == [], f"[{ctx}] JS errors: {session.js_errors()}"
@@ -5238,9 +5225,8 @@ def test_tier2_card_redesign_asymmetric_prices_show_cheaper_one_way_and_single_s
                     london_itin["min_points_one_way"],
                 ) == (62500, "ROUND_TRIP", 30000), f"[{ctx}] {london_itin}"
                 london = cards[london_key]
-                assert london["pill"]["minPoints"] == "30000" and london["pill"]["source"] == "api", f"[{ctx}] {london['pill']}"
-                assert london["pill"]["value"] == ("החל מ-30,000" if locale == "he" else "from 30,000"), f"[{ctx}] {london['pill']}"
-                for wrong in ("62,500", "31,250", "32,500"):
+                assert london["pillCount"] == 0 and london["pill"] is None, f"[{ctx}] {london['pill']}"
+                for wrong in ("62,500", "31,250", "32,500", "30,000"):
                     assert wrong not in london["allText"], f"[{ctx}] {wrong} must not appear on the London card"
                 unit = _CARD_SEAT_UNIT[locale]
                 assert [ep["chip"]["text"] for ep in london["endpoints"]] == [f"2+ {unit}", f"2+ {unit}"], london["endpoints"]
@@ -5255,11 +5241,12 @@ def test_tier2_card_redesign_asymmetric_prices_show_cheaper_one_way_and_single_s
                 vienna_itin = itineraries[vienna_key]
                 assert (vienna_itin["outbound_bonus_seats"], vienna_itin["outbound_bonus_seats_is_two_plus"]) == (1, False), vienna_itin
                 assert vienna_itin["inbound_bonus_seats_is_two_plus"] is True, vienna_itin
+                assert vienna_itin["min_points_one_way"] == 15000, vienna_itin
                 vienna = cards[vienna_key]
                 out_chip, in_chip = vienna["endpoints"][0]["chip"], vienna["endpoints"][1]["chip"]
                 assert out_chip["text"] == f"1 {unit}" and out_chip["seats"] == "1" and out_chip["twoPlus"] == "false", f"[{ctx}] {out_chip}"
                 assert in_chip["text"] == f"2+ {unit}" and in_chip["twoPlus"] == "true", f"[{ctx}] {in_chip}"
-                assert vienna["pill"]["minPoints"] == str(vienna_itin["min_points_one_way"]) == "15000", f"[{ctx}] {vienna['pill']}"
+                assert vienna["pillCount"] == 0 and vienna["pill"] is None, f"[{ctx}] {vienna['pill']}"
 
                 assert session.js_errors() == [], f"[{ctx}] JS errors: {session.js_errors()}"
                 assert session.external_requests == [], f"[{ctx}] external requests: {session.external_requests}"
@@ -5348,14 +5335,12 @@ def test_tier2_card_redesign_favorites_view_desktop_touch_and_mobile_he_en(
             )
             assert {key[4] for key in cards} == {"both", "outbound", "inbound"} and len(cards) == 3, f"[{ctx}] {sorted(cards)}"
             rome = cards[rome_key]
-            assert rome["pill"]["minPoints"] == "15000" and rome["pill"]["source"] == "api", f"[{ctx}] {rome['pill']}"
-            assert rome["pill"]["value"] == ("החל מ-15,000" if locale == "he" else "from 15,000"), f"[{ctx}] {rome['pill']}"
-            assert "30,000" not in rome["frontText"], f"[{ctx}] the combined 30,000 must not appear on the saved Rome card"
+            assert rome["pillCount"] == 0 and rome["pill"] is None, f"[{ctx}] {rome['pill']}"
+            assert "30,000" not in rome["frontText"] and "15,000" not in rome["frontText"], (
+                f"[{ctx}] estimated points must not appear on the saved Rome card"
+            )
             for key, card in cards.items():
-                if key[4] != "both":
-                    assert card["pill"]["source"] == "basis" and card["pill"]["minPoints"] == str(
-                        saved_itineraries[key]["min_points_per_bonus_ticket"]
-                    ), f"[{ctx}] one-direction favorite {key}: {card['pill']}"
+                assert card["pillCount"] == 0 and card["pill"] is None, f"[{ctx}] favorite {key}: {card['pill']}"
             assert session.js_errors() == [], f"[{ctx}] JS errors: {session.js_errors()}"
             assert session.external_requests == [], f"[{ctx}] external requests: {session.external_requests}"
 

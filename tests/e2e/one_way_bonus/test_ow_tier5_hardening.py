@@ -507,11 +507,12 @@ def test_t5_bug05_share_plan_payload_does_not_halve_one_way_points_when_basis_nu
             card_pts = browser.eval(
                 f"document.querySelector({json.dumps(card_selector_for('BKK', 'inbound') + ' [data-min-points]')})?.getAttribute('data-min-points') || ''"
             )
-            assert card_pts == "25000", f"Expected card data-min-points='25000', got {card_pts!r}"
+            assert card_pts == "", f"Estimated points must not render on card (got data-min-points={card_pts!r})"
 
             open_share_modal_for_card(browser, card_selector_for("BKK", "inbound"))
             share_modal_txt = browser.eval("document.querySelector('#share-plan-modal')?.innerText || ''")
-            assert "12,500" not in share_modal_txt, f"BUG-T5-05 halved 25,000 to 12,500 in share modal: {share_modal_txt!r}"
+            assert "12,500" not in share_modal_txt, f"BUG-T5-05 estimated points leaked in share modal: {share_modal_txt!r}"
+            assert "25,000" not in share_modal_txt, f"Estimated points must not appear in share modal: {share_modal_txt!r}"
 
             browser.real_click("#share-email-form button[type='submit']", after_ms=400)
             browser.wait_until(
@@ -521,8 +522,7 @@ def test_t5_bug05_share_plan_payload_does_not_halve_one_way_points_when_basis_nu
             )
             share_body = browser.eval("window.__t5ShareBodies[0]")
             pts_text = str(((share_body or {}).get("plan") or {}).get("min_points_text") or "")
-            assert "25,000" in pts_text, f"BUG-T5-05 expected 25,000 in share payload min_points_text, got: {pts_text!r}"
-            assert "12,500" not in pts_text, f"BUG-T5-05 halved points in share payload: {pts_text!r}"
+            assert pts_text == "", f"Share payload min_points_text must be empty after Stage 0, got: {pts_text!r}"
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t5_bug05")
 
 

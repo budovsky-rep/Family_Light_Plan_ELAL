@@ -10,6 +10,7 @@ console/page JS error assertions, and optional PNG screenshots (`FVP_E2E_SCREENS
 from __future__ import annotations
 
 import json
+import sqlite3
 import urllib.request
 
 from tests.e2e.m7_upgrade.harness import (
@@ -239,7 +240,9 @@ def test_s1_search_save_favorite_full_card_parity_and_unoccluded_share_modal() -
                   return {{
                     hasBoardingRoute: Boolean(card.querySelector('.boarding-route-bar')),
                     hasDestTitle: Boolean(card.querySelector('.proposal-dest-title')),
-                    hasPoints: Boolean(card.querySelector('.min-points-ticket')) || /נקודות|pts|points/i.test(card.textContent || ''),
+                    hasSeatChip: Boolean(card.querySelector('.route-seat-chip')),
+                    hasFactsStrip: Boolean(card.querySelector('.pass-facts-strip')),
+                    hasPointsPill: Boolean(card.querySelector('.min-points-ticket')),
                     hasBookLink: Boolean(card.querySelector('a.btn-elal-book, .btn-booking-guide')),
                     hasShareBtn: Boolean(card.querySelector('.btn-share-plan')),
                     textLen: (card.textContent || '').trim().length,
@@ -250,7 +253,9 @@ def test_s1_search_save_favorite_full_card_parity_and_unoccluded_share_modal() -
             assert card_audit is not None
             assert card_audit["hasBoardingRoute"], f"Favorites card missing boarding pass route bar: {card_audit}"
             assert card_audit["hasDestTitle"], f"Favorites card missing destination title: {card_audit}"
-            assert card_audit["hasPoints"], f"Favorites card missing points summary: {card_audit}"
+            assert card_audit["hasSeatChip"], f"Favorites card missing live bonus seat chip: {card_audit}"
+            assert card_audit["hasFactsStrip"], f"Favorites card missing facts strip: {card_audit}"
+            assert not card_audit["hasPointsPill"], f"Favorites card must not render estimated points pill: {card_audit}"
             assert card_audit["hasBookLink"], f"Favorites card missing booking action: {card_audit}"
             assert card_audit["hasShareBtn"], f"Favorites card missing native .btn-share-plan button: {card_audit}"
 
@@ -1097,3 +1102,235 @@ def test_s7_calendar_popup_visible_over_favorites_and_hunter() -> None:
                 "document.getElementById('m6-dedicated-view').hasAttribute('inert')"
             )
             assert browser.js_errors() == [], f"Console/JS errors in S7: {browser.js_errors()}"
+
+
+# ===========================================================================
+# S8: Stage 0 Regression — Favorites Delta Never Leaks Points/Price & Legacy Alert Edit Clears Cap
+# ===========================================================================
+def test_s8_stage0_favorites_delta_no_points_and_legacy_alert_edit_clears_cap() -> None:
+    """Stage 0 regression:
+    1) Favorite with `points_changed: true` ONLY renders zero `.m6-fav-delta-chip` in both HE and EN.
+    2) Favorite with `seats_changed: true` + `points_changed: true` renders ONLY the seat delta
+       (`מושבי הלוך עודכנו מ-1 ל-2` / `Outbound seats updated from 1 to 2`) with zero points / `מחיר`.
+    3) Editing a legacy alert seeded with `max_points_per_ticket: 15000` via `#m6-hunt-form`
+       submits `PATCH /api/v1/alerts/:id` with `max_points_per_ticket: null` (200 OK) and clears it.
+    """
+    with M7TestEnv() as env:
+        user, _ = env.make_user_client("s8.stage0@gmail.com")
+        env.clear_non_live_bonus_rows()
+        base_url, _ = env.start_live_server()
+
+        st, body = env.http_post_json(
+            "/api/v1/elal-bonus/sync",
+            {
+                "origin": "TLV",
+                "destinations": ["FCO"],
+                "start_date": CLEAN_DEP,
+                "end_date": CLEAN_RET,
+                "rbd_payload": [
+                    env.flight_row("FCO", CLEAN_DEP, "OUTBOUND", economy_seats=2),
+                    env.flight_row("FCO", CLEAN_RET, "INBOUND", economy_seats=2),
+                ],
+            },
+        )
+        assert st == 200, body
+
+        prop = env.search_explicit(user, ["FCO"], CLEAN_DEP, CLEAN_RET).json()["proposals"][0]
+        save_res = user.post("/api/v1/favorites", json={"proposal_snapshot": prop})
+        assert save_res.status_code == 201, save_res.text
+        fav_id = (save_res.json().get("item") or save_res.json().get("favorite") or save_res.json())["id"]
+
+        # Mutate saved favorite baseline points ONLY (seats & coverage unchanged -> points_changed=True)
+        with sqlite3.connect(env.db_path) as conn:
+            row = conn.execute(
+                "SELECT proposal_snapshot_json FROM saved_proposals WHERE id = ?",
+                (fav_id,),
+            ).fetchone()
+            assert row is not None
+            snap = json.loads(row[0])
+            snap["min_points_one_way"] = 9999
+            if isinstance(snap.get("itinerary"), dict):
+                snap["itinerary"]["min_points_one_way"] = 9999
+                snap["itinerary"]["min_points_per_bonus_ticket"] = 9999
+            conn.execute(
+                """
+                UPDATE saved_proposals
+                SET saved_min_points_per_bonus_ticket = 9999,
+                    min_points_per_ticket = 9999,
+                    proposal_snapshot_json = ?
+                WHERE id = ?
+                """,
+                (json.dumps(snap), fav_id),
+            )
+            conn.commit()
+
+        # Verify backend genuinely produces points_changed=True (and summary_he with points/מחיר)
+        favs_api = user.get("/api/v1/favorites").json()["items"]
+        assert len(favs_api) == 1
+        ch_pts_only = favs_api[0]["live_changes"]
+        assert ch_pts_only["points_changed"] is True, ch_pts_only
+        assert ch_pts_only["seats_changed"] is False, ch_pts_only
+        assert ch_pts_only["coverage_changed"] is False, ch_pts_only
+
+        # Seed a legacy alert with a stored max_points_per_ticket cap
+        alert_res = user.post(
+            "/api/v1/alerts",
+            json={
+                "alert_name": "התראת רומא ותיקה",
+                "destination_iatas": ["FCO"],
+                "date_selection_mode": "SPECIFIC_DATES",
+                "window_start_date": "2027-05-01",
+                "window_end_date": "2027-05-15",
+                "min_trip_nights": 5,
+                "max_trip_nights": 8,
+                "required_seats": 2,
+                "preferred_cabins": ["ECONOMY"],
+                "notify_email": False,
+                "max_points_per_ticket": 15000,
+            },
+        )
+        assert alert_res.status_code == 201, alert_res.text
+        created_alert = alert_res.json().get("alert") or alert_res.json()
+        alert_id = created_alert["id"]
+        assert created_alert.get("max_points_per_ticket") == 15000, created_alert
+
+        with ChromeCDPSession(width=1440, height=900) as browser:
+            browser.inject_session_cookie(base_url, user)
+            browser.navigate(f"{base_url}/")
+            _wait_spa_boot(browser, "s8.stage0@gmail.com")
+
+            # 1) Points-changed-only favorite: ZERO delta chip & ZERO points/price text in HE & EN
+            _open_favorites_view(browser)
+            browser.wait_until(
+                "document.querySelectorAll('#m6-fav-bookable-list .proposal-card').length === 1",
+                "Bookable favorite card rendered",
+                timeout_ms=10000,
+            )
+
+            for expected_lang in ("he", "en"):
+                if browser.eval("document.documentElement.lang") != expected_lang:
+                    toggle_locale_via_ui(browser, after_ms=350)
+                    browser.wait_until(
+                        f"document.documentElement.lang === {json.dumps(expected_lang)}",
+                        f"locale switched to {expected_lang}",
+                        timeout_ms=6000,
+                    )
+                snap_dom = browser.eval(
+                    """(() => {
+                      const list = document.querySelector('#m6-fav-bookable-list');
+                      const chips = list ? Array.from(list.querySelectorAll('.m6-fav-delta-chip')) : [];
+                      return {
+                        chipCount: chips.length,
+                        text: list ? (list.textContent || '') : '',
+                      };
+                    })()"""
+                )
+                assert snap_dom["chipCount"] == 0, f"[{expected_lang}] Unexpected phantom delta chip: {snap_dom}"
+                for forbidden in ("מחיר", "נקודות", "נק׳", "9,999", "Availability updated on last sync"):
+                    assert forbidden not in snap_dom["text"], (
+                        f"[{expected_lang}] Forbidden token {forbidden!r} leaked in favorites: {snap_dom['text']!r}"
+                    )
+
+            # 2) Mutate saved_outbound_seats=1 while keeping points_changed=True -> seat delta ONLY
+            with sqlite3.connect(env.db_path) as conn:
+                conn.execute(
+                    "UPDATE saved_proposals SET saved_outbound_seats = 1 WHERE id = ?",
+                    (fav_id,),
+                )
+                conn.commit()
+
+            favs_api_seats = user.get("/api/v1/favorites").json()["items"]
+            ch_both = favs_api_seats[0]["live_changes"]
+            assert ch_both["seats_changed"] is True and ch_both["points_changed"] is True, ch_both
+
+            browser.reload()
+            _wait_spa_boot(browser, "s8.stage0@gmail.com")
+            _open_favorites_view(browser)
+            browser.wait_until(
+                "document.querySelectorAll('#m6-fav-bookable-list .m6-fav-delta-chip').length === 1",
+                "Seat delta chip rendered",
+                timeout_ms=10000,
+            )
+
+            for expected_lang, expected_seat_delta in (
+                ("he", "מושבי הלוך עודכנו מ-1 ל-2"),
+                ("en", "Outbound seats updated from 1 to 2"),
+            ):
+                if browser.eval("document.documentElement.lang") != expected_lang:
+                    toggle_locale_via_ui(browser, after_ms=350)
+                    browser.wait_until(
+                        f"document.documentElement.lang === {json.dumps(expected_lang)}",
+                        f"locale switched to {expected_lang}",
+                        timeout_ms=6000,
+                    )
+                delta_dom = browser.eval(
+                    """(() => {
+                      const list = document.querySelector('#m6-fav-bookable-list');
+                      const chip = list ? list.querySelector('.m6-fav-delta-chip') : null;
+                      return {
+                        chipVis: Boolean(chip && window.__fvpTest.vis(chip)),
+                        chipText: chip ? (chip.textContent || '') : '',
+                        cardText: list ? (list.textContent || '') : '',
+                      };
+                    })()"""
+                )
+                assert delta_dom["chipVis"], f"[{expected_lang}] Expected visible .m6-fav-delta-chip: {delta_dom}"
+                assert expected_seat_delta in delta_dom["chipText"], (
+                    f"[{expected_lang}] Missing expected seat delta {expected_seat_delta!r}: {delta_dom['chipText']!r}"
+                )
+                for forbidden in ("מחיר", "נקודות", "נק׳", "9,999", "15,000", "price"):
+                    assert forbidden.lower() not in delta_dom["chipText"].lower(), (
+                        f"[{expected_lang}] Forbidden token {forbidden!r} leaked in delta chip: {delta_dom['chipText']!r}"
+                    )
+                    assert forbidden.lower() not in delta_dom["cardText"].lower(), (
+                        f"[{expected_lang}] Forbidden token {forbidden!r} leaked in favorite card: {delta_dom['cardText']!r}"
+                    )
+
+            # 3) Legacy alert edit via #m6-hunt-form sends PATCH with max_points_per_ticket: null (200 OK)
+            _open_hunter_view(browser)
+            browser.wait_until(
+                f"Boolean(document.querySelector('.m6-edit-alert[data-alert-id={json.dumps(alert_id)}]'))",
+                "Legacy alert edit button rendered",
+                timeout_ms=10000,
+            )
+            browser.eval(
+                """(() => {
+                  window.__s8PatchCapture = null;
+                  const origFetch = window.fetch.bind(window);
+                  window.fetch = async (input, init) => {
+                    const url = typeof input === 'string' ? input : (input && input.url) || '';
+                    const method = ((init && init.method) || 'GET').toUpperCase();
+                    const res = await origFetch(input, init);
+                    if (method === 'PATCH' && url.includes('/api/v1/alerts/')) {
+                      let parsedBody = null;
+                      try { parsedBody = JSON.parse((init && init.body) || '{}'); } catch (_) {}
+                      window.__s8PatchCapture = { url, method, status: res.status, body: parsedBody };
+                    }
+                    return res;
+                  };
+                  return true;
+                })()"""
+            )
+            browser.real_click(f'.m6-edit-alert[data-alert-id="{alert_id}"]', after_ms=300)
+            browser.wait_until(
+                "Boolean(document.querySelector('#m6-hunt-form')) && window.__fvpTest.vis('#m6-hunt-form')",
+                "Alert edit form opened",
+                timeout_ms=8000,
+            )
+            assert not browser.eval("Boolean(document.querySelector('#m6-hunt-max-points'))"), (
+                "#m6-hunt-max-points must remain absent from #m6-hunt-form"
+            )
+            browser.real_click("#m6-hunt-submit-btn", after_ms=400)
+            browser.wait_until(
+                "Boolean(window.__s8PatchCapture)",
+                "PATCH /api/v1/alerts/:id captured",
+                timeout_ms=10000,
+            )
+            patch_info = browser.eval("window.__s8PatchCapture")
+            assert patch_info["status"] == 200, patch_info
+            assert "max_points_per_ticket" in patch_info["body"], patch_info
+            assert patch_info["body"]["max_points_per_ticket"] is None, patch_info
+
+            persisted = [a for a in (user.get("/api/v1/alerts").json().get("alerts") or []) if a["id"] == alert_id]
+            assert len(persisted) == 1 and persisted[0].get("max_points_per_ticket") is None, persisted
+            assert browser.js_errors() == [], f"Console/JS errors in S8: {browser.js_errors()}"

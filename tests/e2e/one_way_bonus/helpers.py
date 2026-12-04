@@ -99,7 +99,7 @@ WINTER_SKI_DATE = "2027-01-11"                # Mon, Jan 2027 winter date for SN
 DATA_DB_EXPECTED_SHA256 = "7ab3b5022820df872453b562db6214493d2b61c68d8f1c4e2d16a0005b85f00b"
 ARCH_PDF_EXPECTED_SHA256 = "d09734beb214564130bbdee7f05d5b079c22ba0cf5fe15aadc17653394e26c9d"
 EXPECTED_APP_CSS_MIN_WIDTHS = [560, 640, 768, 900, 1024, 1180, 1260, 1280, 1360, 1440]
-EXPECTED_SW_CACHE_NAME = "family-vacation-planner-v19"
+EXPECTED_SW_CACHE_NAME = "family-vacation-planner-v20"
 FORBIDDEN_CLIENT_FILES = (
     "frontend/index.html",
     "frontend/src/app.js",
@@ -2179,17 +2179,12 @@ def assert_variation_b_card(
             f"{prefix}Expected holiday context {expected_holiday_substr!r} on card, got {card_txt!r}"
         )
 
-    # One-way points scope & numeric CTOS score
+    # Stage 0: estimated points pill is not rendered on one-way cards; keep numeric CTOS score check
     mp_scope = str(info.get("minPointsScope") or "").strip().lower()
     mp_txt = str(info.get("minPointsText") or "").strip()
-    assert mp_scope != "round_trip", f"{prefix}One-way card must NOT use round_trip points scope: scope={mp_scope!r}, txt={mp_txt!r}"
-    if mp_scope:
-        assert mp_scope == "one_way", f"{prefix}Expected minPointsScope='one_way', got {mp_scope!r}"
-    assert mp_txt, f"{prefix}Expected non-empty one-way points metric on card, got scope={mp_scope!r}, txt={mp_txt!r}"
-    for bad_pts in ("הלוך־חזור", "הלוך-חזור", "round-trip", "round trip"):
-        assert bad_pts.lower() not in mp_txt.lower(), (
-            f"{prefix}Round-trip points copy {bad_pts!r} leaked into one-way card: {mp_txt!r}"
-        )
+    assert mp_scope == "" and mp_txt == "", (
+        f"{prefix}Estimated points metric must not render on one-way card, got scope={mp_scope!r}, txt={mp_txt!r}"
+    )
     ctos_match = re.search(r"\d+(?:\.\d+)?", str(info["ctosText"]))
     assert ctos_match is not None and float(ctos_match.group(0)) > 0, (
         f"{prefix}Expected positive numeric CTOS score in stub, got {info['ctosText']!r}"

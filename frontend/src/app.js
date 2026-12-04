@@ -1933,13 +1933,6 @@
     if (willOpen && state.isCalendarVisible) {
       setCalendarVisibility(false, { restoreFocus: false });
     }
-    if (willOpen) {
-      const matmidDetails = document.getElementById('profile-matmid-details');
-      if (matmidDetails) {
-        const hasPts = Number((state.profile && state.profile.matmid_points_balance) || 0) > 0;
-        matmidDetails.open = Boolean(options.focusMatmid || hasPts);
-      }
-    }
     const isSheetViewport = typeof window !== 'undefined' && window.innerWidth < 1180;
     const profZone = document.getElementById('zone-profile');
     const backdrop = document.getElementById('profile-sheet-backdrop');
@@ -1997,10 +1990,10 @@
           profileSheetOpenerEl =
             options.opener || (activeEl && activeEl !== document.body ? activeEl : btnEditTravelers);
         }
-        const focusTarget = options.focusMatmid
-          ? document.getElementById('prof-matmid-points')
-          : document.querySelector('#zone-profile .btn-stepper-adults-plus') ||
-            document.getElementById('btn-apply-profile-sheet');
+        const focusTarget =
+          (options.focusMatmid && document.getElementById('prof-matmid-points')) ||
+          document.querySelector('#zone-profile .btn-stepper-adults-plus') ||
+          document.getElementById('btn-apply-profile-sheet');
         if (focusTarget) {
           setTimeout(() => {
             if (state.profileSheetView !== 'travelers') return;
@@ -2076,12 +2069,15 @@
           options.opener || (activeEl && activeEl !== document.body ? activeEl : btnEditTravelers);
       }
       if (options.focusMatmid) {
-        const matmidEl = document.getElementById('prof-matmid-points');
-        if (matmidEl) {
+        const focusEl =
+          document.getElementById('prof-matmid-points') ||
+          document.querySelector('#zone-profile .btn-stepper-adults-plus') ||
+          document.getElementById('btn-apply-profile-sheet');
+        if (focusEl) {
           setTimeout(() => {
             if (!state.isProfileSheetOpen) return;
-            matmidEl.focus();
-            if (typeof matmidEl.select === 'function') matmidEl.select();
+            focusEl.focus();
+            if (typeof focusEl.select === 'function') focusEl.select();
           }, 90);
         }
       }
@@ -3757,23 +3753,18 @@
     syncDateRangeTriggers();
   }
 
-  function syncHouseholdDisplaySummary(matmidOverride) {
+  function syncHouseholdDisplaySummary() {
     const isHe = state.locale === 'he';
     const adults = Math.max(1, Number((state.profile && state.profile.adults_count) || 2));
     const kids = Array.isArray(state.profile && state.profile.children)
       ? state.profile.children.length
       : 0;
-    const matmidTotal =
-      matmidOverride !== undefined
-        ? matmidOverride
-        : Math.max(0, Math.round(Number((state.profile && state.profile.matmid_points_balance) || 0)));
 
     const summaryText = document.getElementById('household-summary-text');
     if (summaryText) {
       const partyIcon = kids === 0 ? '👥' : '👨‍👩‍👧‍👦';
       const aNum = `<span class="num">${escapeHtml(adults)}</span>`;
       const kNum = `<span class="num">${escapeHtml(kids)}</span>`;
-      const pNum = `<span class="num">${escapeHtml(matmidTotal.toLocaleString())}</span>`;
       const parts = [
         isHe
           ? `${partyIcon} ${aNum} ${adults === 1 ? 'מבוגר' : 'מבוגרים'}`
@@ -3781,9 +3772,6 @@
       ];
       if (kids > 0) {
         parts.push(isHe ? `${kNum} ${kids === 1 ? 'ילד' : 'ילדים'}` : `${kNum} ${kids === 1 ? 'Child' : 'Children'}`);
-      }
-      if (matmidTotal > 0) {
-        parts.push(isHe ? `💳 ${pNum} מתמיד` : `💳 ${pNum} Matmid`);
       }
       summaryText.innerHTML = parts.join(' · ');
     }
@@ -3809,7 +3797,7 @@
       matmidTotal = Math.max(0, Math.round(Number(matmidInput.value || 0)));
     }
 
-    syncHouseholdDisplaySummary(matmidTotal);
+    syncHouseholdDisplaySummary();
     return matmidTotal;
   }
 
@@ -4532,9 +4520,7 @@
     const adultsCount = Math.max(1, Math.min(6, Number(state.profile.adults_count || 2)));
     const kidsCount = Array.isArray(state.profile.children) ? state.profile.children.length : 0;
     const adultsInput = document.getElementById('prof-adults-count');
-    const matmidInput = document.getElementById('prof-matmid-points');
     if (adultsInput) adultsInput.value = adultsCount;
-    if (matmidInput) matmidInput.value = state.profile.matmid_points_balance;
     const adultsDisplay = document.getElementById('prof-adults-display');
     if (adultsDisplay) adultsDisplay.textContent = String(adultsCount);
     const childrenDisplay = document.getElementById('prof-children-display');
@@ -4547,10 +4533,6 @@
     if (btnAdultsPlus) btnAdultsPlus.disabled = adultsCount >= 6;
     if (btnKidsMinus) btnKidsMinus.disabled = kidsCount <= 0;
     if (btnKidsPlus) btnKidsPlus.disabled = kidsCount >= 6;
-    const matmidDetails = document.getElementById('profile-matmid-details');
-    if (matmidDetails && Number(state.profile.matmid_points_balance || 0) > 0) {
-      matmidDetails.open = true;
-    }
     syncHouseholdDisplaySummary();
 
     const childrenContainer = document.getElementById('children-list-container');
@@ -5648,29 +5630,6 @@
             ? (isHe ? 'בונוס בחזור בלבד' : 'Bonus return only')
             : (isHe ? 'טיסות אל על מסחריות' : 'EL AL commercial flights');
 
-    const rawShareOneWay = it.min_points_one_way;
-    const shareOneWayNum =
-      rawShareOneWay !== null && rawShareOneWay !== undefined && rawShareOneWay !== ''
-        ? Math.round(Number(rawShareOneWay))
-        : NaN;
-    const rawMinPts = it.min_points_per_bonus_ticket ?? it.min_points_per_single_award_ticket ?? 0;
-    const minPtsNum = Number(rawMinPts || 0);
-    const rawBasis = String(it.min_points_basis || it.min_points_per_single_award_ticket_scope || '').trim().toUpperCase();
-    const isRoundTripPts = rawBasis === 'ROUND_TRIP' || (rawBasis !== 'ONE_WAY' && dirInfo.coverage === 'BOTH_DIRECTIONS');
-    const sharePtsNum =
-      Number.isFinite(shareOneWayNum) && shareOneWayNum > 0
-        ? shareOneWayNum
-        : minPtsNum > 0
-          ? (isRoundTripPts ? Math.round(minPtsNum / 2) : Math.round(minPtsNum))
-          : 0;
-    let minPointsText = '';
-    if (sharePtsNum > 0) {
-      const fmtPts = sharePtsNum.toLocaleString('en-US');
-      minPointsText = isHe
-        ? `החל מ-\u2066${fmtPts}\u2069 נק׳ לכרטיס בונוס אחד (כיוון אחד)`
-        : `From ${fmtPts} pts per bonus ticket (one way)`;
-    }
-
     const activeProf = state.lastSearchProfile || state.profile;
     const isWpCard = isWorkplaceModeProfile(activeProf);
     const adultsCnt = Math.max(1, Number((activeProf && activeProf.adults_count) || 2));
@@ -5792,7 +5751,7 @@
       outbound_has_bonus: Boolean(dirInfo.outbound && dirInfo.outbound.hasBonus),
       inbound_has_bonus: Boolean(dirInfo.inbound && dirInfo.inbound.hasBonus),
       bonus_summary: bonusSummary,
-      min_points_text: minPointsText,
+      min_points_text: '',
       workdays_summary: workdaysSummary,
       school_fit_summary: schoolFitSummary,
       climate_summary: climateSummary,
@@ -9275,62 +9234,6 @@
         ? renderRouteFlightLineHtml(inLeg, inHasBonus, isHe)
         : (!ow.isOneWay && factsStrip && !inHasBonus ? renderRouteFlightLineHtml(inLeg, false, isHe) : '');
 
-    /* Points for one bonus ticket, always for one direction. A result with bonus in one direction already
-       carries that direction's price (basis ONE_WAY). A result with bonus in both directions carries the sum of
-       the two (basis ROUND_TRIP) plus min_points_one_way, the price of the cheaper direction, which is the
-       number shown. Halving the sum is only a guard for a payload that lacks the field. */
-    const rawMinPts = it.min_points_per_bonus_ticket;
-    const minPtsNum =
-      rawMinPts !== null && rawMinPts !== undefined && rawMinPts !== ''
-        ? Math.round(Number(rawMinPts))
-        : NaN;
-    const hasMinPts = Number.isFinite(minPtsNum) && minPtsNum > 0;
-    const rawBasis = String(it.min_points_basis || '').trim().toUpperCase();
-    const figureIsRoundTrip =
-      rawBasis === 'ROUND_TRIP' || (rawBasis !== 'ONE_WAY' && dirInfo.coverage === 'BOTH_DIRECTIONS');
-    const rawOneWayPts = it.min_points_one_way;
-    const oneWayFieldNum =
-      rawOneWayPts !== null && rawOneWayPts !== undefined && rawOneWayPts !== ''
-        ? Math.round(Number(rawOneWayPts))
-        : NaN;
-    const hasOneWayField = Number.isFinite(oneWayFieldNum) && oneWayFieldNum > 0;
-    let cardPtsNum = NaN;
-    let cardPtsSource = '';
-    if (hasMinPts) {
-      if (!figureIsRoundTrip) {
-        if (hasOneWayField && oneWayFieldNum !== minPtsNum) {
-          cardPtsNum = oneWayFieldNum;
-          cardPtsSource = 'api';
-        } else {
-          cardPtsNum = minPtsNum;
-          cardPtsSource = 'basis';
-        }
-      } else if (hasOneWayField) {
-        cardPtsNum = oneWayFieldNum;
-        cardPtsSource = 'api';
-      } else {
-        cardPtsNum = Math.round(minPtsNum / 2);
-        cardPtsSource = 'halved';
-      }
-    } else if (hasOneWayField) {
-      cardPtsNum = oneWayFieldNum;
-      cardPtsSource = 'api';
-    }
-    const hasCardPts = Number.isFinite(cardPtsNum) && cardPtsNum > 0;
-    const minPtsLabel = isHe ? 'נקודות לכרטיס בונוס אחד (כיוון אחד)' : 'Points for one bonus ticket (one way)';
-    const minPtsFormatted = hasCardPts ? cardPtsNum.toLocaleString('en-US') : '';
-    const minPtsValue = hasCardPts
-      ? (isHe ? `החל מ-${minPtsFormatted}` : `from ${minPtsFormatted}`)
-      : '';
-    const minPointsRowHtml = hasCardPts
-      ? `
-                    <div class="min-points-ticket flight-bonus-points-pill" data-min-points="${cardPtsNum}" data-scope="one_way" data-points-source="${cardPtsSource}">
-                      <span class="flight-points-icon" aria-hidden="true">🎫</span>
-                      <span class="stub-fare-label">${escapeHtml(minPtsLabel)}</span>
-                      <span class="stub-fare-val stub-fare-points">${escapeHtml(minPtsValue)}</span>
-                    </div>`
-      : '';
-
     const isOpenJawCard = Boolean(
       !ow.isOneWay &&
         it.return_origin_iata &&
@@ -9518,15 +9421,15 @@
     const topBannerHtml = options.topBannerHtml ? String(options.topBannerHtml) : '';
     const footerExtraHtml = options.footerExtraHtml ? String(options.footerExtraHtml) : '';
 
-    /* Wide: one strip at the bottom of the pass body, behind a tear line, with honest facts + points figure.
+    /* Wide: one strip at the bottom of the pass body, behind a tear line, with honest facts.
        Narrow: round-trip facts stay on the stub; one-way facts sit honestly under the route bar with no stub KPI grid. */
     const factsStripHtml = factsStrip
       ? (ow.isOneWay
           ? `
-                <div class="pass-facts-strip is-oneway-strip" data-oneway-facts="true">${oneWayFactCellsHtml}${minPointsRowHtml}
+                <div class="pass-facts-strip is-oneway-strip" data-oneway-facts="true">${oneWayFactCellsHtml}
                 </div>`
           : `
-                <div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}${minPointsRowHtml}
+                <div class="pass-facts-strip"${pairedVacationAttr}>${factCellsHtml}
                 </div>`)
       : '';
     const narrowPointsHtml = !factsStrip
@@ -9535,15 +9438,8 @@
                 <div class="oneway-narrow-facts" data-oneway-facts="true">
                   <div class="oneway-narrow-facts-grid">${oneWayFactCellsHtml}
                   </div>
-                  ${minPointsRowHtml ? `<div class="bonus-direction-block"><div class="bonus-direction-header">${minPointsRowHtml}</div></div>` : ''}
                 </div>`
-          : minPointsRowHtml
-            ? `
-                <div class="bonus-direction-block">
-                  <div class="bonus-direction-header">${minPointsRowHtml}
-                  </div>
-                </div>`
-            : '')
+          : '')
       : '';
 
     const outboundEndpointHtml = ow.isInboundOnly
@@ -10660,7 +10556,7 @@
     const minNightsInputVal = Number((document.getElementById('input-min-nights') || {}).value || 4);
     const maxNightsInputVal = Number((document.getElementById('input-max-nights') || {}).value || 7);
     const bridgeDays = Number((document.getElementById('input-bridge-days') || {}).value || 3);
-    const matmidBalanceVal = syncHouseholdMatmidBalance(true);
+    const matmidBalanceVal = 0;
 
     const weatherModeVal = state.weatherFilterMode || 'SOFT_PRIORITIZE';
     state.weatherFilterMode = weatherModeVal;
@@ -11352,16 +11248,6 @@
       });
     }
 
-    const profMatmidInput = document.getElementById('prof-matmid-points');
-    if (profMatmidInput) {
-      const onMatmidChange = () => {
-        syncHouseholdMatmidBalance(true);
-        state.profileDirty = true;
-      };
-      profMatmidInput.addEventListener('input', onMatmidChange);
-      profMatmidInput.addEventListener('change', onMatmidChange);
-    }
-
     const profAdultsInput = document.getElementById('prof-adults-count');
     if (profAdultsInput) {
       const onAdultsChange = () => {
@@ -11471,6 +11357,7 @@
           try {
             const saveBody = {
               ...state.profile,
+              matmid_points_balance: Number((state.profile && state.profile.matmid_points_balance) || 0),
               notifications_enabled: Boolean(state.notificationsOptIn)
             };
             const saved = await apiSend('PUT', '/api/v1/profile', saveBody);
@@ -11497,11 +11384,11 @@
             state.showAllProposals = false;
             const isWpErr = isWorkplaceModeProfile(state.profile);
             state.validationErrorHe = isWpErr
-              ? `לא ניתן לשמור את הפרופיל — בדקו שמספר המבוגרים (1–6) ויתרת המתמיד תקינים.${detailSuffixHe}`
-              : `לא ניתן לשמור את פרופיל המשפחה — בדקו שגילאי הילדים (0–18), מספר המבוגרים (1–6) ויתרת המתמיד תקינים.${detailSuffixHe}`;
+              ? `לא ניתן לשמור את הפרופיל — בדקו שמספר המבוגרים (1–6) תקין.${detailSuffixHe}`
+              : `לא ניתן לשמור את פרופיל המשפחה — בדקו שמספר המבוגרים (1–6) וגילאי הילדים (0–18) תקינים.${detailSuffixHe}`;
             state.validationErrorEn = isWpErr
-              ? `Could not save profile — verify adults count (1–6) and non-negative Matmid balance.${detailSuffixEn}`
-              : `Could not save family profile — verify adults count (1–6), child ages (0–18), and non-negative Matmid balance.${detailSuffixEn}`;
+              ? `Could not save profile — verify adults count (1–6).${detailSuffixEn}`
+              : `Could not save family profile — verify adults count (1–6) and child ages (0–18).${detailSuffixEn}`;
             if (state.isProfileSheetOpen) {
               state.profileSaveErrorHe = state.validationErrorHe;
               state.profileSaveErrorEn = state.validationErrorEn;

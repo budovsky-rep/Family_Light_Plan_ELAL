@@ -2411,51 +2411,82 @@
   // ---- 6A. Live Full-Card Favorites Workspace (`F12`) ----
   function formatFavoriteDeltaSummary(item, he) {
     const changes = (item && item.live_changes) || {};
-    if (he) {
-      return changes.summary_he || '';
-    }
     const status = String((item && item.live_availability_status) || '').toUpperCase();
     if (!item || !item.is_bookable) {
       if (status === 'DATE_PASSED') {
-        return 'The flight date has passed. Start a bonus seat alert for an upcoming break.';
+        return he
+          ? 'תאריך הטיסה כבר חלף — ההצעה אינה זמינה עוד להזמנה'
+          : 'The flight date has passed. Start a bonus seat alert for an upcoming break.';
       }
       if (status === 'SOLD_OUT') {
-        return 'Award seats for this trip sold out in the latest EL AL sync.';
+        return he
+          ? 'מושבי הבונוס אזלו בסנכרון האחרון — ההצעה אינה זמינה עוד להזמנה'
+          : 'Award seats for this trip sold out in the latest EL AL sync.';
       }
-      return 'This offer is no longer available in the latest EL AL sync.';
+      return he
+        ? 'ההצעה אינה זמינה עוד להזמנה במלאי העדכני'
+        : 'This offer is no longer available in the latest EL AL sync.';
     }
+    const liveCoverage = String(
+      (item.live_proposal &&
+        item.live_proposal.itinerary &&
+        item.live_proposal.itinerary.bonus_direction_coverage) ||
+        item.bonus_direction_coverage ||
+        ''
+    )
+      .trim()
+      .toUpperCase();
     const parts = [];
     if (changes.coverage_changed) {
-      parts.push(
-        status === 'PARTIAL_AVAILABLE'
-          ? 'Only one award direction remains'
-          : 'Award coverage expanded to both directions'
-      );
+      if (liveCoverage === 'OUTBOUND_ONLY') {
+        parts.push(
+          he
+            ? 'טיסת החזור אזלה — נותר בונוס בהלוך בלבד'
+            : 'Return award flight sold out — outbound award only remains'
+        );
+      } else if (liveCoverage === 'INBOUND_ONLY') {
+        parts.push(
+          he
+            ? 'טיסת ההלוך אזלה — נותר בונוס בחזור בלבד'
+            : 'Outbound award flight sold out — return award only remains'
+        );
+      } else if (liveCoverage === 'BOTH_DIRECTIONS') {
+        parts.push(
+          he
+            ? 'זמינות הבונוס התרחבה לשני הכיוונים'
+            : 'Award coverage expanded to both directions'
+        );
+      } else if (status === 'PARTIAL_AVAILABLE') {
+        parts.push(he ? 'נותר כיוון אחד בבונוס' : 'Only one award direction remains');
+      }
     }
     if (changes.seats_changed) {
       if (
         changes.saved_outbound_seats != null &&
+        changes.live_outbound_seats != null &&
         Number(changes.saved_outbound_seats) !== Number(changes.live_outbound_seats) &&
         !(changes.coverage_changed && Number(changes.live_outbound_seats) === 0)
       ) {
-        parts.push(`Outbound seats updated from ${changes.saved_outbound_seats} to ${changes.live_outbound_seats}`);
+        parts.push(
+          he
+            ? `מושבי הלוך עודכנו מ-${changes.saved_outbound_seats} ל-${changes.live_outbound_seats}`
+            : `Outbound seats updated from ${changes.saved_outbound_seats} to ${changes.live_outbound_seats}`
+        );
       }
       if (
         changes.saved_inbound_seats != null &&
+        changes.live_inbound_seats != null &&
         Number(changes.saved_inbound_seats) !== Number(changes.live_inbound_seats) &&
         !(changes.coverage_changed && Number(changes.live_inbound_seats) === 0)
       ) {
-        parts.push(`Return seats updated from ${changes.saved_inbound_seats} to ${changes.live_inbound_seats}`);
+        parts.push(
+          he
+            ? `מושבי חזור עודכנו מ-${changes.saved_inbound_seats} ל-${changes.live_inbound_seats}`
+            : `Return seats updated from ${changes.saved_inbound_seats} to ${changes.live_inbound_seats}`
+        );
       }
     }
-    const savedPtsOw = changes.saved_min_points_one_way != null ? changes.saved_min_points_one_way : changes.saved_min_points;
-    const livePtsOw = changes.live_min_points_one_way != null ? changes.live_min_points_one_way : changes.live_min_points;
-    if (changes.points_changed && savedPtsOw != null && livePtsOw != null) {
-      parts.push(
-        `Points updated from ${Number(savedPtsOw).toLocaleString('en-US')} to ${Number(livePtsOw).toLocaleString('en-US')} pts`
-      );
-    }
-    return parts.length ? parts.join(' · ') : changes.has_changes ? 'Availability updated on last sync' : '';
+    return parts.length ? parts.join(' · ') : '';
   }
 
   function renderFavoritesSectionHtml(isAuthed) {
@@ -2469,8 +2500,8 @@
           <h2 class="m6-empty-title">${he ? 'התחברו עם Gmail לשמירת מועדפים חיים' : 'Sign in with Gmail for Live Favorites'}</h2>
           <p class="m6-empty-body">${
             he
-              ? 'שמרו הצעות חופשה מהחיפוש, צפו בכרטיס המלא עם נתוני מושבים ונקודות המתעדכנים בכל סנכרון אל על, ושתפו או הזמינו ישירות.'
-              : 'Save trips from search, view full boarding-pass cards with live EL AL seat and points updates, and book or share directly.'
+              ? 'שמרו הצעות חופשה מהחיפוש, צפו בכרטיס המלא עם נתוני מושבים המתעדכנים בכל סנכרון אל על, ושתפו או הזמינו ישירות.'
+              : 'Save trips from search, view full boarding-pass cards with live EL AL seat updates, and book or share directly.'
           }</p>
           <div class="m6-empty-actions">
             <button type="button" class="m6-btn-primary" id="m6-fav-signin-btn">${he ? 'התחברות עם Gmail' : 'Sign in with Gmail'}</button>
@@ -2506,8 +2537,8 @@
           <h2 class="m6-empty-title">${he ? 'עדיין לא שמרתם הצעות במועדפים' : 'No saved trips yet'}</h2>
           <p class="m6-empty-body">${
             he
-              ? 'לחצו על כפתור ♡ שמירה בכל הצעת חופשה בתוצאות החיפוש כדי לשמור את הכרטיס המלא, לעקוב אחרי שינויי מושבים ונקודות ולהזמין מתי שנוח לכם.'
-              : 'Click ♡ Save on any search proposal to keep the full card here, track live seat and points updates, and book when ready.'
+              ? 'לחצו על כפתור ♡ שמירה בכל הצעת חופשה בתוצאות החיפוש כדי לשמור את הכרטיס המלא, לעקוב אחרי שינויי מושבים ולהזמין מתי שנוח לכם.'
+              : 'Click ♡ Save on any search proposal to keep the full card here, track live seat updates, and book when ready.'
           }</p>
           <div class="m6-empty-actions">
             <button type="button" class="m6-btn-primary" id="m6-fav-empty-back">${he ? '→ לחיפוש חופשות' : '← Search Trips'}</button>
@@ -2533,9 +2564,8 @@
           ${bookableItems
             .map((item, idx) => {
               const propKey = `fav:${item.id}`;
-              const changes = item.live_changes || {};
               const deltaSummary = formatFavoriteDeltaSummary(item, he);
-              const showDelta = Boolean(changes.has_changes && deltaSummary);
+              const showDelta = Boolean(deltaSummary);
               const partialTag =
                 item.live_availability_status === 'PARTIAL_AVAILABLE'
                   ? `<span class="m6-fav-partial-tag">${he ? 'נותר כיוון אחד בבונוס' : 'One award direction left'}</span>`
@@ -2543,7 +2573,7 @@
               const deltaBannerHtml =
                 showDelta || partialTag
                   ? `<div class="m6-fav-delta-chip" data-fav-delta="true">
-                       <span>⚡ ${esc(deltaSummary || (he ? 'הזמינות עודכנה בסנכרון האחרון' : 'Updated on last sync'))}</span>
+                       ${deltaSummary ? `<span>⚡ ${esc(deltaSummary)}</span>` : ''}
                        ${partialTag}
                      </div>`
                   : '';
@@ -2984,11 +3014,6 @@
           ? `<p class="m6-form-hint">${he ? 'המעקב באתר פעיל מיד; שליחת מייל תפעל עם חיבור שרת הדוא״ל.' : 'In-app tracking works immediately; email delivery activates once SMTP is configured.'}</p>`
           : '';
 
-    const pointsHint =
-      draft.match_direction === 'BOTH_DIRECTIONS'
-        ? (he ? 'סכום כולל לכרטיס הלוך-ושוב (ריק = ללא תקרה)' : 'Total round-trip points per ticket (blank = no cap)')
-        : (he ? 'נקודות לכיוון אחד (ריק = ללא תקרה)' : 'One-way points per ticket (blank = no cap)');
-
     return `
       <form class="m6-hunt-form-card" id="m6-hunt-form" novalidate>
         <div class="m6-hunt-form-header">
@@ -3083,7 +3108,7 @@
         </div>
 
         <details class="m6-advanced-disclosure">
-          <summary>⚙️ ${he ? 'אפשרויות מתקדמות (לילות, נקודות, שבת, סאן דור)' : 'Advanced options (nights, points, Shabbat, Sun d\'Or)'}</summary>
+          <summary>⚙️ ${he ? 'אפשרויות מתקדמות (לילות, שבת, סאן דור)' : 'Advanced options (nights, Shabbat, Sun d\'Or)'}</summary>
           <div class="m6-advanced-body">
             <div class="m6-form-grid-2">
               <div class="m6-form-field">
@@ -3094,11 +3119,6 @@
                 <label class="m6-form-label" for="m6-hunt-max-nights">${he ? 'מקסימום לילות:' : 'Max nights:'}</label>
                 <input type="number" id="m6-hunt-max-nights" class="m6-input m6-num" dir="ltr" min="1" max="45" value="${esc(draft.max_trip_nights || 10)}" />
               </div>
-            </div>
-            <div class="m6-form-field">
-              <label class="m6-form-label" for="m6-hunt-max-points">${he ? 'תקרת נקודות מקסימלית לכרטיס:' : 'Max points per ticket:'}</label>
-              <input type="number" id="m6-hunt-max-points" class="m6-input m6-num" dir="ltr" min="1000" step="500" value="${esc(draft.max_points_per_ticket || '')}" placeholder="${he ? 'ללא הגבלה' : 'No limit'}" />
-              <p class="m6-form-hint">${esc(pointsHint)}</p>
             </div>
             <label class="m6-checkbox-row" for="m6-hunt-split-cabin">
               <input type="checkbox" id="m6-hunt-split-cabin" ${draft.allow_split_cabin !== false ? 'checked' : ''} />
@@ -3196,11 +3216,6 @@
           m.match_strategy === 'SPLIT_CABIN_BONUS'
             ? (he ? 'שילוב מחלקות' : 'Split cabin')
             : formatCabinLabel(m.cabin);
-        const ptsNum = Number(m.min_points_per_bonus_ticket || 0);
-        const ptsPill =
-          ptsNum > 0
-            ? `<span class="m6-match-pts-pill">🎫 ${he ? `החל מ-${ptsNum.toLocaleString('en-US')} נק׳` : `From ${ptsNum.toLocaleString('en-US')} pts`}</span>`
-            : '';
 
         const matchKey = `hunt:${al.id}:${idx}`;
         const normProposal = buildNormalizedMatchProposal(m);
@@ -3228,7 +3243,6 @@
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:0.35rem;align-items:center;">
                 <span class="m6-match-seat-pill ${m.requires_two_plus_verification ? 'is-verify' : ''}">💺 ${seatLabelHtml}</span>
-                ${ptsPill}
               </div>
             </div>
             <div class="m6-match-telemetry">
@@ -4162,7 +4176,7 @@
           allow_split_cabin: al.allow_split_cabin !== false,
           avoid_shabbat_and_yom_kippur: Boolean(al.avoid_shabbat_and_yom_kippur),
           include_sundor_flights: al.include_sundor_flights !== false,
-          max_points_per_ticket: al.max_points_per_ticket
+          max_points_per_ticket: ''
         });
         renderWorkspaceView();
         const formTop = document.getElementById('m6-hunt-form');
