@@ -2203,6 +2203,129 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   border-end-end-radius: 0;
 }
 
+/* Post-click Award available rescue strip below .proposal-pass-grid */
+.award-help-strip {
+  width: 100%;
+  min-width: 0;
+  border-block-start: 1px solid var(--border-subtle);
+  background: var(--surface-recessed);
+  border-end-start-radius: 14px;
+  border-end-end-radius: 17px;
+  overflow: hidden;
+}
+
+.award-help-strip-summary {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 14px;
+  background: transparent;
+  color: var(--azure-elal);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+
+.award-help-strip-summary::-webkit-details-marker {
+  display: none;
+}
+
+.award-help-strip-summary:hover {
+  color: var(--ink-flightdeck);
+}
+
+.award-help-strip-summary:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: -2px;
+}
+
+.award-help-strip-label {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.award-help-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  transition: transform 0.16s ease;
+}
+
+.award-help-strip[open] > .award-help-strip-summary .award-help-chevron {
+  transform: rotate(180deg);
+}
+
+.award-help-strip-body {
+  padding-block: 10px 12px;
+  padding-inline: 14px;
+  border-block-start: 1px solid var(--azure-border);
+  background: var(--surface-boarding);
+  color: var(--ink-secondary);
+  font-size: var(--fs-tag);
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.award-help-strip-intro {
+  margin: 0;
+  color: var(--ink-flightdeck);
+  font-weight: 600;
+}
+
+.award-help-reasons {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--ink-secondary);
+}
+
+.award-help-guide-btn {
+  align-self: flex-start;
+  min-height: 40px;
+  padding-block: 7px;
+  padding-inline: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--azure-border);
+  background: var(--azure-tint);
+  color: var(--azure-elal);
+  font-family: var(--font-display);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  line-height: 1.3;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.award-help-guide-btn:hover {
+  background: var(--surface-recessed);
+  border-color: var(--azure-elal);
+  color: var(--azure-elal-hover);
+}
+
+.award-help-guide-btn:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
 .proposal-top-bar {
   display: flex;
   flex-wrap: wrap;
@@ -5784,6 +5907,15 @@ body.is-keyboard-open .profile-sheet-footer {
   margin: 0;
 }
 
+.results-info-award-tag {
+  padding-block: 5px;
+  padding-inline: 9px;
+  border-radius: var(--radius-sm);
+  background: var(--azure-tint);
+  border: 1px solid var(--azure-border);
+  color: var(--ink-flightdeck);
+}
+
 .inventory-freshness-bar.is-stale .freshness-info-body,
 .inventory-freshness-bar[data-inventory-stale="true"] .freshness-info-body {
   border-block-start-color: #F3CE8E;
@@ -7258,6 +7390,137 @@ body.is-keyboard-open .profile-sheet-footer {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
+  direction: ltr;
+  unicode-bidi: isolate;
+  white-space: nowrap;
+}
+
+/* Step 2 Award available visual comparison & fixed balance note */
+.award-tag-figure {
+  margin-block-start: 6px;
+  padding-block: 8px;
+  padding-inline: 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-boarding);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.award-tag-figure-title {
+  font-family: var(--font-display);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--ink-flightdeck);
+  line-height: 1.3;
+}
+
+.award-tag-cells {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.award-tag-cell {
+  min-width: 0;
+  padding-block: 7px;
+  padding-inline: 6px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.award-tag-cell.is-bonus {
+  background: var(--surface-boarding);
+  border: 1.5px solid var(--azure-border);
+}
+
+.award-tag-cell.is-dynamic {
+  background: var(--surface-recessed);
+  border: 1.5px dashed var(--border-strong);
+  color: var(--ink-muted);
+}
+
+.award-tag-cell-head {
+  font-family: var(--font-display);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink-flightdeck);
+}
+
+.award-tag-cell.is-dynamic .award-tag-cell-head {
+  color: var(--ink-muted);
+}
+
+.award-tag-cell-sub {
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink-secondary);
+}
+
+.award-tag-cell.is-dynamic .award-tag-cell-sub {
+  color: var(--ink-muted);
+}
+
+.award-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding-block: 2px;
+  padding-inline: 6px;
+  border-radius: 4px;
+  border: 1.5px solid var(--azure-elal);
+  background: var(--azure-tint);
+  color: var(--azure-elal);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  direction: ltr;
+  unicode-bidi: isolate;
+  white-space: nowrap;
+}
+
+.award-tag-caption {
+  margin: 0;
+  font-size: var(--fs-tag);
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.handoff-balance-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-block-start: 6px;
+  padding-block: 7px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--brass-tint);
+  border: 1px solid var(--brass-border);
+  border-inline-start: 3px solid var(--brass-matmid);
+  color: #78350F;
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  line-height: 1.42;
+}
+
+.award-help-tag-inline {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--azure-elal);
   direction: ltr;
   unicode-bidi: isolate;
   white-space: nowrap;

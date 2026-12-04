@@ -1180,6 +1180,8 @@
     isBookingHandoffOpen: false,
     bookingHandoffProposal: null,
     bookingHandoffDirection: null,
+    lastOutboundBookingProposalId: null,
+    awardHelpStripOpen: false,
     isSharePlanOpen: false,
     sharePlanProposal: null,
     sharePlanEmailSending: false,
@@ -1337,6 +1339,35 @@
       if (k.startsWith(p)) proposalRegistry.delete(k);
     });
   }
+  function resolveProposalIdentity(proposal, fallbackKey) {
+    if (proposal && typeof proposal === 'object') {
+      if (proposal.id !== null && proposal.id !== undefined && String(proposal.id).trim()) {
+        return String(proposal.id).trim();
+      }
+      if (
+        proposal.proposal_id !== null &&
+        proposal.proposal_id !== undefined &&
+        String(proposal.proposal_id).trim()
+      ) {
+        return String(proposal.proposal_id).trim();
+      }
+      const it = proposal.itinerary;
+      if (it && typeof it === 'object') {
+        const keyParts = [
+          String(it.origin_iata || '').trim().toUpperCase(),
+          String(it.destination_iata || '').trim().toUpperCase(),
+          String(it.return_origin_iata || '').trim().toUpperCase(),
+          String(it.departure_date || '').trim(),
+          String(it.return_date || '').trim(),
+          String(it.bonus_direction_coverage || '').trim().toUpperCase()
+        ];
+        if (keyParts.some(Boolean)) {
+          return keyParts.join('|');
+        }
+      }
+    }
+    return fallbackKey ? String(fallbackKey).trim() : '';
+  }
   function resolveProposalFromTrigger(el) {
     if (!el) return null;
     const directKey = el.getAttribute('data-proposal-key');
@@ -1355,6 +1386,23 @@
       const idx = Number(idxAttr);
       if (Number.isInteger(idx) && idx >= 0 && Array.isArray(state.visibleRenderableProposals)) {
         return state.visibleRenderableProposals[idx] || null;
+      }
+    }
+    const propIdAttr =
+      el.getAttribute('data-proposal-id') ??
+      (cardEl ? cardEl.getAttribute('data-proposal-id') : null);
+    if (propIdAttr) {
+      const targetId = String(propIdAttr).trim();
+      for (const candidate of proposalRegistry.values()) {
+        if (resolveProposalIdentity(candidate) === targetId) {
+          return candidate;
+        }
+      }
+      if (Array.isArray(state.visibleRenderableProposals)) {
+        const matched = state.visibleRenderableProposals.find(
+          (candidate) => resolveProposalIdentity(candidate) === targetId
+        );
+        if (matched) return matched;
       }
     }
     return null;
@@ -3955,6 +4003,9 @@
     const twoPlusExplainHtml = isHe
       ? 'הסימון <span dir="ltr">«2+»</span> מציין שלפחות 2 מושבי בונוס הופיעו במחשבון אל על (הזמינות החיה במנוע ההזמנות, במיוחד בסאן דור, עלולה להיות נמוכה יותר). הזמינות והנקודות הסופיות נקבעות באתר אל על בעת ההזמנה.'
       : '“<span dir="ltr">2+</span>” means at least 2 bonus seats appeared in EL AL’s calculator (live booking availability, especially on Sun d’Or, may be lower). Final availability and points are confirmed on EL AL when booking.';
+    const awardTagExplainHtml = isHe
+      ? 'באתר אל על, כרטיס בונוס מסומן בתג <span class="award-help-tag-inline" dir="ltr">Award available</span>. התג מופיע רק אחרי התחברות לחשבון המתמיד, וכשיש בחשבון מספיק נקודות עבור כיוון אחד לנוסע (במחלקה שנבחרה). בלי התג, אותה טיסה דורשת יותר נקודות.'
+      : 'On EL AL’s site, a bonus ticket carries the <span class="award-help-tag-inline" dir="ltr">Award available</span> tag. It appears only after you sign in to your Matmid account, and when the account holds enough points for one direction per traveller (in the chosen cabin). Without the tag, the same flight requires more points.';
     const nonAffilText = isHe
       ? 'אתר breezyflights הוא כלי תכנון עצמאי ואינו שייך לאל על.'
       : 'breezyflights is an independent planning tool and is not affiliated with EL AL.';
@@ -3974,6 +4025,7 @@
         <div class="freshness-info-body">
           <p class="results-info-sync-line">${syncedMetaHtml}${isStale ? ` — ${escapeHtml(staleHint)}` : ''}</p>
           <p class="results-info-twoplus">${twoPlusExplainHtml}</p>
+          <p class="results-info-award-tag">${awardTagExplainHtml}</p>
           <p class="results-info-disclaimer">${escapeHtml(nonAffilText)}</p>
         </div>
       </details>
@@ -5290,8 +5342,40 @@
 
     const step2Title = isHe ? 'התחברו קודם לחשבון הנוסע המתמיד (Login)' : 'Sign in (Login) to your Matmid account first';
     const step2Body = isHe
-      ? 'באתר אל על, מושבי הבונוס ומחירי הנקודות מוצגים רק לאחר התחברות לחשבון המתמיד.'
-      : 'On EL AL\'s site, bonus ticket availability and points pricing only appear after you sign in.';
+      ? 'באתר אל על, מושבי הבונוס ותעריפי הנקודות מוצגים רק לאחר התחברות לחשבון המתמיד.'
+      : 'On EL AL\'s site, bonus ticket availability and bonus fares only appear after you sign in.';
+
+    const awardFigureTitle = isHe
+      ? 'כך מזהים כרטיס בונוס באתר אל על'
+      : 'How to spot a bonus ticket on EL AL\'s site';
+    const awardBonusCellTitle = isHe ? 'כרטיס בונוס' : 'Bonus ticket';
+    const awardBonusCellSub = isHe ? 'תעריף בונוס' : 'Bonus fare';
+    const awardDynamicCellTitle = isHe ? 'בלי התג' : 'Without the tag';
+    const awardDynamicCellSub = isHe ? 'יותר נקודות' : 'More points';
+    const awardFigureCaption = isHe
+      ? 'אין תג? בדרך כלל חסרות נקודות בחשבון, לא התחברתם, או שחיפשתם לכמה נוסעים יחד.'
+      : 'No tag? Usually the account is short on points, you\'re not signed in, or you searched for several travellers at once.';
+    const awardTagFigureHtml = `
+      <div class="award-tag-figure">
+        <div class="award-tag-figure-title">${escapeHtml(awardFigureTitle)}</div>
+        <div class="award-tag-cells">
+          <div class="award-tag-cell is-bonus">
+            <span class="award-tag-cell-head">${escapeHtml(awardBonusCellTitle)}</span>
+            <span class="award-tag-cell-sub">${escapeHtml(awardBonusCellSub)}</span>
+            <span class="award-tag-pill" dir="ltr">Award available</span>
+          </div>
+          <div class="award-tag-cell is-dynamic">
+            <span class="award-tag-cell-head">${escapeHtml(awardDynamicCellTitle)}</span>
+            <span class="award-tag-cell-sub">${escapeHtml(awardDynamicCellSub)}</span>
+          </div>
+        </div>
+        <p class="award-tag-caption">${escapeHtml(awardFigureCaption)}</p>
+      </div>
+    `;
+    const balanceNoteHtml = isHe
+      ? 'כדי שהתג <span class="award-help-tag-inline" dir="ltr">Award available</span> יופיע באתר אל על, נדרשת בחשבון יתרת נקודות שמספיקה לפחות לכיוון אחד לנוסע. נקודות שנמצאות בכרטיס האשראי ועוד לא הומרו למתמיד אינן נספרות — המירו אותן קודם.'
+      : 'For the <span class="award-help-tag-inline" dir="ltr">Award available</span> tag to appear on EL AL\'s site, your Matmid account must hold enough points for at least one direction per traveller. Credit-card points that haven\'t been converted yet don\'t count — convert them first.';
+    const step2BalanceNoteHtml = `<div class="handoff-balance-note"><span aria-hidden="true">⚠️</span> <span>${balanceNoteHtml}</span></div>`;
 
     const step3Title = isHe ? 'בדקו כמות מושבי בונוס מדויקת והזמינו' : 'Check exact bonus seat count & book';
     const step3Body = isHe
@@ -5345,6 +5429,8 @@
           <div class="handoff-step-content">
             <strong class="handoff-step-title">${escapeHtml(step2Title)}</strong>
             <p class="handoff-step-desc">${escapeHtml(step2Body)}</p>
+            ${awardTagFigureHtml}
+            ${step2BalanceNoteHtml}
           </div>
         </li>
         <li class="handoff-step">
@@ -8916,6 +9002,93 @@
     `;
   }
 
+  function renderAwardHelpStripHtml(proposalId, isHe, isOpen, idx, proposalKey) {
+    const pid = String(proposalId || '').trim();
+    if (!pid) return '';
+    const summaryHtml = isHe
+      ? '💡 לא רואים <span class="award-help-tag-inline" dir="ltr">Award available</span> באתר אל על?'
+      : '💡 Not seeing <span class="award-help-tag-inline" dir="ltr">Award available</span> on EL AL\'s site?';
+    const introText = isHe
+      ? 'כשהתג לא מופיע, אל על מבקשת יותר נקודות על אותה טיסה. בדרך כלל זו אחת משלוש סיבות:'
+      : 'When the tag is missing, EL AL asks for more points for the same flight. It\'s usually one of three reasons:';
+    const reason1 = isHe
+      ? 'אין מספיק נקודות בחשבון עבור כיוון אחד לנוסע. נקודות שנמצאות בכרטיס האשראי ועוד לא הומרו אינן נספרות.'
+      : 'The account doesn\'t have enough points for one direction per traveller. Credit-card points that aren\'t converted yet don\'t count.';
+    const reason2 = isHe
+      ? 'לא התחברתם לחשבון המתמיד. התג מופיע רק אחרי התחברות (Login).'
+      : 'You\'re not signed in to Matmid. The tag appears only after you sign in.';
+    const reason3 = isHe
+      ? 'חיפשתם לכמה נוסעים יחד. כשיש רק מושב בונוס אחד או שניים, חפשו קודם לנוסע אחד והוסיפו בהדרגה.'
+      : 'You searched for several travellers at once. When only one or two bonus seats exist, search for one traveller first and add the others gradually.';
+    const guideBtnLabel = isHe ? 'פתיחת מדריך ההזמנה' : 'Open the booking guide';
+    const idxAttr =
+      idx !== null && idx !== undefined && String(idx) !== ''
+        ? ` data-proposal-idx="${escapeHtml(String(idx))}"`
+        : '';
+    const keyAttr = proposalKey ? ` data-proposal-key="${escapeHtml(String(proposalKey))}"` : '';
+    return `
+      <details class="award-help-strip" data-award-help-proposal-id="${escapeHtml(pid)}"${isOpen ? ' open' : ''}>
+        <summary class="award-help-strip-summary">
+          <span class="award-help-strip-label">${summaryHtml}</span>
+          <span class="award-help-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <div class="award-help-strip-body">
+          <p class="award-help-strip-intro">${escapeHtml(introText)}</p>
+          <ol class="award-help-reasons">
+            <li>${escapeHtml(reason1)}</li>
+            <li>${escapeHtml(reason2)}</li>
+            <li>${escapeHtml(reason3)}</li>
+          </ol>
+          <button type="button" class="award-help-guide-btn" data-booking-guide-trigger="true" data-proposal-id="${escapeHtml(pid)}"${idxAttr}${keyAttr} aria-haspopup="dialog" aria-controls="booking-handoff-modal">${escapeHtml(guideBtnLabel)}</button>
+        </div>
+      </details>
+    `;
+  }
+
+  function markOutboundBookingProposal(proposalOrId, sourceCardEl) {
+    const propId =
+      typeof proposalOrId === 'string'
+        ? proposalOrId.trim()
+        : resolveProposalIdentity(
+            proposalOrId,
+            sourceCardEl
+              ? (sourceCardEl.getAttribute('data-proposal-id') ||
+                 sourceCardEl.getAttribute('data-proposal-key') ||
+                 sourceCardEl.getAttribute('data-proposal-idx') ||
+                 '')
+              : ''
+          );
+    if (!propId) return;
+    const changed = String(state.lastOutboundBookingProposalId || '') !== propId;
+    state.lastOutboundBookingProposalId = propId;
+    if (changed) {
+      state.awardHelpStripOpen = false;
+    }
+
+    const isHe = state.locale === 'he';
+    const allCards = Array.from(document.querySelectorAll('.proposal-card'));
+    allCards.forEach((card) => {
+      const cardId = String(card.getAttribute('data-proposal-id') || '').trim();
+      const isMatch = cardId ? cardId === propId : card === sourceCardEl;
+      const existingStrip = card.querySelector(':scope > details.award-help-strip');
+      if (!isMatch) {
+        if (existingStrip) existingStrip.remove();
+        return;
+      }
+      if (!existingStrip) {
+        const gridEl = card.querySelector(':scope > .proposal-pass-grid');
+        if (gridEl) {
+          const cardIdx = card.getAttribute('data-proposal-idx');
+          const cardKey = card.getAttribute('data-proposal-key') || '';
+          gridEl.insertAdjacentHTML(
+            'afterend',
+            renderAwardHelpStripHtml(propId, isHe, Boolean(state.awardHelpStripOpen), cardIdx, cardKey)
+          );
+        }
+      }
+    });
+  }
+
   function renderProposalCardHtml(p, opts) {
     if (!p || typeof p !== 'object') return '';
     const options = opts || {};
@@ -8926,6 +9099,8 @@
       registerProposal(proposalKey, p);
     }
     const keyAttr = proposalKey ? ` data-proposal-key="${escapeHtml(proposalKey)}"` : '';
+    const propId = resolveProposalIdentity(p, proposalKey || String(idx));
+    const propIdAttr = propId ? ` data-proposal-id="${escapeHtml(propId)}"` : '';
     const tipKey = options.idPrefix ? `${String(options.idPrefix)}-${idx}` : `${idx}`;
     const extraClass = options.extraClass ? ` ${String(options.extraClass).trim()}` : '';
     const it = p.itinerary || {};
@@ -9511,9 +9686,17 @@
     const oneWayArticleAttrs = ow.isOneWay
       ? ` data-oneway="true" data-oneway-direction="${escapeHtml(ow.oneWayDir)}"`
       : '';
+    const showAwardHelpStrip = Boolean(
+      state.lastOutboundBookingProposalId &&
+        propId &&
+        String(propId) === String(state.lastOutboundBookingProposalId)
+    );
+    const awardHelpStripHtml = showAwardHelpStrip
+      ? renderAwardHelpStripHtml(propId, isHe, Boolean(state.awardHelpStripOpen), idx, proposalKey)
+      : '';
 
     return `
-          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}${oneWayArticleAttrs}>
+          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}${propIdAttr}${oneWayArticleAttrs}>
             <div class="proposal-pass-grid">
               <div class="proposal-pass-main">
                 <div class="proposal-top-bar">
@@ -9576,6 +9759,7 @@
                 </div>
               </div>
             </div>
+            ${awardHelpStripHtml}
             ${footerExtraHtml}
           </article>
         `;
@@ -9700,6 +9884,10 @@
   function renderProposals() {
     const container = document.getElementById('proposals-container');
     if (!container) return;
+    const existingAwardStrip = container.querySelector('details.award-help-strip');
+    if (existingAwardStrip) {
+      state.awardHelpStripOpen = Boolean(existingAwardStrip.open);
+    }
     const isHe = state.locale === 'he';
     const renderableProposals = getRenderableBonusProposals(state.proposals);
     updateZoneResultsTitle();
@@ -10531,6 +10719,8 @@
   async function runVacationSearch(opts) {
     const isAutoLoad = Boolean(opts && opts.isAutoLoad === true);
     state.hasExecutedSearch = true;
+    state.lastOutboundBookingProposalId = null;
+    state.awardHelpStripOpen = false;
     if (!(opts && opts.preserveTuesdayNotice === true)) {
       clearTuesdayPrefillNotice();
     }
@@ -11809,15 +11999,38 @@
             : null;
         if (!ctaLink) return;
         const propH = state.bookingHandoffProposal;
-        if (propH && window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
-          const hrefStr = String(ctaLink.getAttribute('href') || '');
-          const outboundTarget = hrefStr.includes('google.com/travel/flights')
-            ? 'GOOGLE_FLIGHTS'
-            : 'ELAL_BOOKING';
-          const ctaVariant = ctaLink.getAttribute('data-handoff-cta') || 'full_party';
-          window.FVP_M6.onOutboundBookingClick(propH, outboundTarget, ctaVariant);
+        if (propH) {
+          markOutboundBookingProposal(propH);
+          if (window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+            const hrefStr = String(ctaLink.getAttribute('href') || '');
+            const outboundTarget = hrefStr.includes('google.com/travel/flights')
+              ? 'GOOGLE_FLIGHTS'
+              : 'ELAL_BOOKING';
+            const ctaVariant = ctaLink.getAttribute('data-handoff-cta') || 'full_party';
+            window.FVP_M6.onOutboundBookingClick(propH, outboundTarget, ctaVariant);
+          }
         }
         closeBookingHandoffModal({ restoreFocus: true });
+      });
+      bookingHandoffCtaGroup.addEventListener('auxclick', (ev) => {
+        if (ev.button !== 1) return;
+        const ctaLink =
+          ev.target && typeof ev.target.closest === 'function'
+            ? ev.target.closest('a[data-handoff-cta]')
+            : null;
+        if (!ctaLink) return;
+        const propH = state.bookingHandoffProposal;
+        if (propH) {
+          markOutboundBookingProposal(propH);
+          if (window.FVP_M6 && typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+            const hrefStr = String(ctaLink.getAttribute('href') || '');
+            const outboundTarget = hrefStr.includes('google.com/travel/flights')
+              ? 'GOOGLE_FLIGHTS'
+              : 'ELAL_BOOKING';
+            const ctaVariant = ctaLink.getAttribute('data-handoff-cta') || 'full_party';
+            window.FVP_M6.onOutboundBookingClick(propH, outboundTarget, ctaVariant);
+          }
+        }
       });
     }
 
@@ -12109,20 +12322,23 @@
             return;
           }
         }
-        if (propB && window.FVP_M6) {
-          if (typeof window.FVP_M6.onOpenProposal === 'function') {
-            window.FVP_M6.onOpenProposal(propB, 'direct_book');
-          }
-          if (typeof window.FVP_M6.onOutboundBookingClick === 'function') {
-            const hrefStr = String(elalBookLink.getAttribute('href') || '');
-            const outboundTarget = hrefStr.includes('google.com/travel/flights')
-              ? 'GOOGLE_FLIGHTS'
-              : 'ELAL_BOOKING';
-            window.FVP_M6.onOutboundBookingClick(
-              propB,
-              outboundTarget,
-              elalBookLink.getAttribute('data-elal-book-direction') || 'full_party'
-            );
+        if (propB) {
+          markOutboundBookingProposal(propB, elalBookLink.closest('.proposal-card'));
+          if (window.FVP_M6) {
+            if (typeof window.FVP_M6.onOpenProposal === 'function') {
+              window.FVP_M6.onOpenProposal(propB, 'direct_book');
+            }
+            if (typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+              const hrefStr = String(elalBookLink.getAttribute('href') || '');
+              const outboundTarget = hrefStr.includes('google.com/travel/flights')
+                ? 'GOOGLE_FLIGHTS'
+                : 'ELAL_BOOKING';
+              window.FVP_M6.onOutboundBookingClick(
+                propB,
+                outboundTarget,
+                elalBookLink.getAttribute('data-elal-book-direction') || 'full_party'
+              );
+            }
           }
         }
         return;
@@ -12412,6 +12628,33 @@
         refreshClientHolidaysOnProfileEdit();
         renderCalendarTable();
         renderWorkplaceCalendarTable();
+      }
+    });
+
+    document.body.addEventListener('auxclick', (ev) => {
+      if (ev.button !== 1) return;
+      const target = ev.target;
+      if (!target || typeof target.closest !== 'function') return;
+      const elalBookLink = target.closest('a.btn-elal-book[data-elal-book-link="true"]');
+      if (!elalBookLink) return;
+      const propB = resolveProposalFromTrigger(elalBookLink);
+      if (!propB) return;
+      markOutboundBookingProposal(propB, elalBookLink.closest('.proposal-card'));
+      if (window.FVP_M6) {
+        if (typeof window.FVP_M6.onOpenProposal === 'function') {
+          window.FVP_M6.onOpenProposal(propB, 'direct_book');
+        }
+        if (typeof window.FVP_M6.onOutboundBookingClick === 'function') {
+          const hrefStr = String(elalBookLink.getAttribute('href') || '');
+          const outboundTarget = hrefStr.includes('google.com/travel/flights')
+            ? 'GOOGLE_FLIGHTS'
+            : 'ELAL_BOOKING';
+          window.FVP_M6.onOutboundBookingClick(
+            propB,
+            outboundTarget,
+            elalBookLink.getAttribute('data-elal-book-direction') || 'full_party'
+          );
+        }
       }
     });
 
