@@ -2070,6 +2070,127 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   color: #7C4A08;
 }
 
+.results-filter-chip {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border-radius: var(--radius-md);
+  background: var(--azure-tint);
+  border: 1px solid var(--azure-border);
+  color: var(--ink-flightdeck);
+  font-size: var(--fs-label);
+  font-weight: 700;
+  min-width: 0;
+}
+
+.results-filter-chip-label {
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.results-filter-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--azure-border);
+  background: var(--surface-boarding);
+  color: var(--azure-action);
+  font-size: var(--fs-label);
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.results-filter-clear-btn:hover {
+  background: #EEF4FC;
+  border-color: var(--azure-action);
+}
+
+.results-filter-clear-btn:focus-visible {
+  outline: 2px solid var(--azure-action);
+  outline-offset: 2px;
+}
+
+.results-group-divider {
+  grid-column: 1 / -1;
+  position: relative;
+  overflow: hidden;
+  margin-block: 10px 4px;
+  padding-block: 12px 10px;
+  padding-inline: 16px;
+  border-block-start: 1.5px dashed #C2D1E5;
+  border-inline: 1px solid var(--border-subtle);
+  border-block-end: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #F8FAFD 0%, #F2F6FB 100%);
+  text-align: center;
+  min-width: 0;
+}
+
+.results-group-divider::before,
+.results-group-divider::after {
+  content: "";
+  position: absolute;
+  inset-block-start: -8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--canvas-limestone);
+  border: 1px solid #CDD9E9;
+  pointer-events: none;
+}
+
+.results-group-divider::before {
+  inset-inline-start: -8px;
+}
+
+.results-group-divider::after {
+  inset-inline-end: -8px;
+}
+
+.results-group-divider-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.results-group-divider-title {
+  font-size: var(--fs-label);
+  font-weight: 800;
+  color: var(--ink-flightdeck);
+  line-height: 1.35;
+}
+
+.results-group-divider-sub {
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  max-inline-size: 62ch;
+}
+
+.results-group-divider.is-top-notice {
+  margin-block: 2px 4px;
+  padding-block: 10px;
+  text-align: start;
+}
+
+.results-group-divider.is-top-notice .results-group-divider-head {
+  align-items: flex-start;
+}
+
 .proposals-grid {
   min-width: 0;
   display: grid;
@@ -2372,6 +2493,34 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   font-weight: 800;
   color: var(--ink-flightdeck);
   letter-spacing: -0.015em;
+}
+
+.card-cabin-chip {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-boarding);
+  color: var(--ink-secondary);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.card-cabin-chip[data-cabin="PREMIUM"] {
+  border-color: var(--azure-border);
+  background: var(--surface-boarding);
+  color: var(--ink-flightdeck);
+}
+
+.card-cabin-chip[data-cabin="BUSINESS"] {
+  border-color: var(--brass-matmid);
+  background: var(--brass-matmid);
+  color: var(--ink-flightdeck);
 }
 
 /* Boarding-Pass Visual Flight Route Telemetry Bar */
@@ -8503,6 +8652,10 @@ body.is-keyboard-open .profile-sheet-footer {
 
   .proposals-grid {
     gap: 13px;
+  }
+
+  .results-filter-clear-btn {
+    min-height: 36px;
   }
 
   .proposal-card.is-oneway .boarding-route-bar {

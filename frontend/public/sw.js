@@ -3,7 +3,7 @@
  * Caches core application shell assets for offline resilience and fast mobile startup.
  */
 
-const CACHE_NAME = 'family-vacation-planner-v21';
+const CACHE_NAME = 'family-vacation-planner-v22';
 const STATIC_ASSETS = [
   '/',
   '/privacy.html',

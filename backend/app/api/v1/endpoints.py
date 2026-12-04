@@ -2643,7 +2643,13 @@ class VacationPlannerAPIRouter:
                 )
                 search_hdrs_l = {str(k).lower(): str(v) for k, v in (request_headers or {}).items()}
                 search_trigger_val = search_hdrs_l.get("x-search-trigger", "").strip().lower()
-                search_meta = {"trigger": "autoload"} if search_trigger_val == "autoload" else None
+                _ALL_CABINS = {"ECONOMY", "PREMIUM", "BUSINESS"}
+                search_meta_dict: dict[str, Any] = {}
+                if search_trigger_val == "autoload":
+                    search_meta_dict["trigger"] = "autoload"
+                if set(query.preferred_cabins) != _ALL_CABINS:
+                    search_meta_dict["preferred_cabins"] = list(query.preferred_cabins)
+                search_meta: Optional[dict[str, Any]] = search_meta_dict or None
                 self.analytics_service.record_event(
                     event_type="search_executed",
                     remote_addr=remote_addr,

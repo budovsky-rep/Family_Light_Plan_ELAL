@@ -653,7 +653,8 @@
       destinations: b && b.getSelectedDestinationCodes ? b.getSelectedDestinationCodes() : ['ANYWHERE'],
       minNights: Number((document.getElementById('input-min-nights') || {}).value || 4),
       maxNights: Number((document.getElementById('input-max-nights') || {}).value || 7),
-      bridgeDays: Number((document.getElementById('input-bridge-days') || {}).value || 3)
+      bridgeDays: Number((document.getElementById('input-bridge-days') || {}).value || 3),
+      selectedCabins: Array.isArray(st.selectedCabins) ? st.selectedCabins.slice() : []
     };
   }
 
@@ -724,6 +725,9 @@
     setVal('input-bridge-days', searchState.bridgeDays);
     if (searchState.directHolidayCode) {
       setVal('select-direct-holiday', searchState.directHolidayCode);
+    }
+    if (Array.isArray(searchState.selectedCabins) && b && typeof b.setSelectedCabins === 'function') {
+      b.setSelectedCabins(searchState.selectedCabins);
     }
   }
 
@@ -2029,10 +2033,11 @@
               ? `Save your ${cName} bonus flight${detailPart ? ` (${detailPart})` : ''} to Gmail`
               : `Save your ${cName} trip${detailPart ? ` (${detailPart})` : ''} to Gmail`);
       };
+      const snapshotForSave = attachFilteredCabinsToSnapshot(proposal);
       openContextualValueSheet('favorite', favTitleResolver, {
         type: 'SAVE_FAVORITE',
         payload: {
-          proposal_snapshot: proposal,
+          proposal_snapshot: snapshotForSave,
           user_note: '',
           source_proposal_id: proposal.id || null
         }
@@ -2077,7 +2082,7 @@
         showToast(isHe() ? `החופשה ל${city} הוסרה מהמועדפים` : `Removed ${city} from favorites`);
       } else {
         await apiReq('POST', '/api/v1/favorites', {
-          proposal_snapshot: proposal,
+          proposal_snapshot: attachFilteredCabinsToSnapshot(proposal),
           user_note: '',
           source_proposal_id: proposal.id || null
         });
@@ -2097,6 +2102,32 @@
         btnEl.removeAttribute('aria-busy');
       }
     }
+  }
+
+  function attachFilteredCabinsToSnapshot(propObj, fallbackCabins) {
+    if (!propObj || typeof propObj !== 'object') return propObj;
+    const valid = ['ECONOMY', 'PREMIUM', 'BUSINESS'];
+    const normalizeCabins = (arr) => {
+      if (!Array.isArray(arr) || !arr.length) return [];
+      const seen = new Set();
+      arr.forEach((raw) => {
+        const c = String(raw || '').trim().toUpperCase();
+        if (valid.includes(c)) seen.add(c);
+      });
+      if (seen.size === 0 || seen.size >= valid.length) return [];
+      return valid.filter((c) => seen.has(c));
+    };
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
+    const lastQ = st && st.lastSearchQuery ? st.lastSearchQuery : null;
+    const cabins = normalizeCabins(
+      fallbackCabins !== undefined ? fallbackCabins : (lastQ && lastQ.preferred_cabins)
+    );
+    if (!cabins.length) return propObj;
+    return {
+      ...propObj,
+      preferred_cabins: cabins.slice()
+    };
   }
 
   // ------------------------------------------------------------------------
@@ -2151,7 +2182,12 @@
       min_trip_nights: Math.max(1, Number(criteria.minNights || 4)),
       max_trip_nights: Math.max(1, Number(criteria.maxNights || 7)),
       required_seats: Math.max(1, Math.min(8, Number(pax.seatedCount || 2))),
-      preferred_cabins: ['ECONOMY'],
+      preferred_cabins:
+        Array.isArray(criteria.preferredCabins) &&
+        criteria.preferredCabins.length > 0 &&
+        criteria.preferredCabins.length < 3
+          ? criteria.preferredCabins.slice()
+          : ['ECONOMY'],
       match_direction: 'BOTH_DIRECTIONS',
       allow_split_cabin: true,
       include_sundor_flights: true,
@@ -4319,7 +4355,11 @@
           return_date: searchRet,
           min_trip_nights: match.trip_nights || al.min_trip_nights,
           max_trip_nights: match.trip_nights || al.max_trip_nights,
-          flex_days: 2
+          flex_days: 2,
+          preferred_cabins:
+            Array.isArray(al.preferred_cabins) && al.preferred_cabins.length
+              ? al.preferred_cabins.slice()
+              : null
         });
       });
     });
@@ -4334,7 +4374,7 @@
         try {
           btn.disabled = true;
           await apiReq('POST', '/api/v1/favorites', {
-            proposal_snapshot: match.proposal,
+            proposal_snapshot: attachFilteredCabinsToSnapshot(match.proposal, al && al.preferred_cabins),
             user_note: '',
             source_proposal_id: match.proposal.id || null
           });

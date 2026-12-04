@@ -471,6 +471,20 @@ class AnalyticsService:
                         )
                     continue
                 clean[k_str[:48]] = v[:160] if isinstance(v, str) else v
+            elif isinstance(v, list):
+                clean_items: list[Any] = []
+                for item in v[:16]:
+                    if isinstance(item, (str, int, float, bool)):
+                        if isinstance(item, str) and "@" in item and "." in item:
+                            if strict_reject_pii:
+                                raise AnalyticsError(
+                                    400,
+                                    "Email-like values are not allowed in analytics metadata.",
+                                    error_code="pii_forbidden",
+                                )
+                            continue
+                        clean_items.append(item[:64] if isinstance(item, str) else item)
+                clean[k_str[:48]] = clean_items
         encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > 1024:
             if strict_reject_pii:

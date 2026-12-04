@@ -1131,6 +1131,29 @@ class MultiClubWalletAllocationEngine:
                 if primary_cabin in ("ECONOMY", "PREMIUM", "BUSINESS")
                 else "ECONOMY"
             )
+            if utilizes_bonus and norm_cabin not in pref_cabins:
+                resolved_cabin: Optional[str] = None
+                for cab in ("ECONOMY", "PREMIUM", "BUSINESS"):
+                    if cab not in pref_cabins:
+                        continue
+                    has_bookable_seat = False
+                    for aw in (outbound_award, inbound_award):
+                        if aw is None:
+                            continue
+                        s_cnt, _is_2p, _rbd, pts = _cabin_award_info(aw, cab)
+                        if s_cnt >= 1 and pts > 0:
+                            has_bookable_seat = True
+                            break
+                    if has_bookable_seat:
+                        resolved_cabin = cab
+                        break
+                if resolved_cabin is None:
+                    for cab in ("ECONOMY", "PREMIUM", "BUSINESS"):
+                        if cab in pref_cabins:
+                            resolved_cabin = cab
+                            break
+                if resolved_cabin is not None:
+                    norm_cabin = resolved_cabin
             link_date = dep_date or ret_date
 
             itin = FlightItinerary(

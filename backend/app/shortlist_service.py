@@ -1105,6 +1105,11 @@ class ShortlistService:
         )
         is_elal = primary_carrier in ("LY", "2U")
         eff_cabin = saved_cabin if saved_cabin in _VALID_CABINS else "ECONOMY"
+        if pref_cabins and eff_cabin not in pref_cabins:
+            eff_cabin = next(
+                (c for c in ("ECONOMY", "PREMIUM", "BUSINESS") if c in pref_cabins),
+                eff_cabin,
+            )
         strat_enum = (
             FulfillmentStrategy.HYBRID_BONUS_PLUS_CASH
             if live_coverage == "BOTH_DIRECTIONS"

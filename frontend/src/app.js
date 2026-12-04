@@ -1163,6 +1163,7 @@
     dateSelectionMode: 'SPECIFIC_DATES',
     airlineSelectionMode: 'EL_AL_ONLY',
     selectedVacationTypes: [],
+    selectedCabins: [],
     weatherFilterMode: 'SOFT_PRIORITIZE',
     weatherFallbackMessageHe: null,
     validationErrorHe: null,
@@ -1275,6 +1276,47 @@
         btn.classList.toggle('active', !isAny && activeSet.has(vt));
       }
     });
+  }
+
+  const CANONICAL_CABINS = ['ECONOMY', 'PREMIUM', 'BUSINESS'];
+
+  function normalizeSelectedCabins(rawCabins) {
+    if (!Array.isArray(rawCabins) || rawCabins.length === 0) return [];
+    const validSet = new Set();
+    rawCabins.forEach((raw) => {
+      const c = String(raw || '').trim().toUpperCase();
+      if (CANONICAL_CABINS.includes(c)) validSet.add(c);
+    });
+    if (validSet.size === 0 || validSet.size >= CANONICAL_CABINS.length) return [];
+    return CANONICAL_CABINS.filter((c) => validSet.has(c));
+  }
+
+  function formatCabinListLabel(cabins, isHe) {
+    const norm = normalizeSelectedCabins(cabins);
+    return norm.map((c) => formatHandoffCabinLabel(c, isHe)).join(' + ');
+  }
+
+  function syncCabinPills() {
+    const activeList = normalizeSelectedCabins(state.selectedCabins);
+    const activeSet = new Set(activeList);
+    const isAny = activeSet.size === 0;
+    document.querySelectorAll('#cabin-filter-selector [data-cabin]').forEach((btn) => {
+      const cab = String(btn.getAttribute('data-cabin') || '').trim().toUpperCase();
+      if (cab === 'ANY') {
+        btn.classList.toggle('active', isAny);
+        btn.setAttribute('aria-pressed', isAny ? 'true' : 'false');
+      } else if (CANONICAL_CABINS.includes(cab)) {
+        const pressed = !isAny && activeSet.has(cab);
+        btn.classList.toggle('active', pressed);
+        btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      }
+    });
+  }
+
+  function applyCabinFilterForProgrammaticSearch(rawCabins) {
+    state.selectedCabins = normalizeSelectedCabins(rawCabins);
+    syncCabinPills();
+    syncSearchFiltersSummary();
   }
 
   function formatVacationTypeBadge(vtype) {
@@ -2144,6 +2186,7 @@
 
   function getActiveSearchFiltersCount() {
     let count = 0;
+    if (normalizeSelectedCabins(state.selectedCabins).length > 0) count += 1;
     const activeStyles = (state.selectedVacationTypes || []).filter((vt) => vt && vt !== 'ANY');
     if (activeStyles.length > 0) count += 1;
     const isWp = isWorkplaceModeProfile(state.profile);
@@ -2303,9 +2346,17 @@
       toggleBtn.setAttribute('aria-expanded', state.isSearchFiltersOpen ? 'true' : 'false');
     }
     if (summaryEl) {
-      summaryEl.textContent = isHe
-        ? '⚙️ סינון נוסף (אופציונלי)'
-        : '⚙️ More Filters (Optional)';
+      const activeCabins = normalizeSelectedCabins(state.selectedCabins);
+      if (activeCabins.length > 0) {
+        const cabLabel = formatCabinListLabel(activeCabins, isHe);
+        summaryEl.textContent = isHe
+          ? `⚙️ סינון נוסף · ${cabLabel}`
+          : `⚙️ More Filters · ${cabLabel}`;
+      } else {
+        summaryEl.textContent = isHe
+          ? '⚙️ סינון נוסף (אופציונלי)'
+          : '⚙️ More Filters (Optional)';
+      }
     }
     if (badgeEl) {
       const cnt = getActiveSearchFiltersCount();
@@ -7837,7 +7888,7 @@
     if (retEl) retEl.value = retIso;
     state.userEditedManualDates = true;
     syncDateRangeTriggers();
-    syncSearchFiltersSummary();
+    applyCabinFilterForProgrammaticSearch(null);
 
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setMobileActiveTab('results');
@@ -9694,6 +9745,11 @@
     const awardHelpStripHtml = showAwardHelpStrip
       ? renderAwardHelpStripHtml(propId, isHe, Boolean(state.awardHelpStripOpen), idx, proposalKey)
       : '';
+    const rawCabinCode = String(it.primary_cabin || '').trim().toUpperCase();
+    const cabinChipHtml =
+      rawCabinCode === 'ECONOMY' || rawCabinCode === 'PREMIUM' || rawCabinCode === 'BUSINESS'
+        ? `<span class="card-cabin-chip" data-cabin="${rawCabinCode}">${escapeHtml(formatHandoffCabinLabel(rawCabinCode, isHe))}</span>`
+        : '';
 
     return `
           <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}${propIdAttr}${oneWayArticleAttrs}>
@@ -9704,6 +9760,7 @@
                     <span class="proposal-dest-icon" aria-hidden="true">${destIcon}</span>
                     <div class="proposal-title-group">
                       <strong class="proposal-dest-title">${escapeHtml(cityTitle)}</strong>
+                      ${cabinChipHtml}
                       ${topStyleChipHtml}
                     </div>
                   </div>
@@ -9925,7 +9982,18 @@
         state.maxWorkdaysOffBudget !== null &&
         Number.isFinite(state.maxWorkdaysOffBudget);
       const isBudgetEmpty = Boolean(hasBudgetActive && (state.workdaysBudgetExceeded || !rawHe.includes(NO_SYNCED_FLIGHTS_TOKEN_HE)));
-      const isStandardUnsynced = !isBudgetEmpty && (!rawHe || rawHe.includes(NO_SYNCED_FLIGHTS_TOKEN_HE));
+      const activeQueryCabins = normalizeSelectedCabins(
+        state.lastSearchQuery && state.lastSearchQuery.preferred_cabins
+      );
+      const isCabinFilteredEmpty = activeQueryCabins.length > 0;
+      const cabinFilterLabel = isCabinFilteredEmpty
+        ? formatCabinListLabel(activeQueryCabins, isHe)
+        : '';
+      const isMultiCabinFilter = activeQueryCabins.length > 1;
+      const isStandardUnsynced =
+        !isBudgetEmpty &&
+        !isCabinFilteredEmpty &&
+        (!rawHe || rawHe.includes(NO_SYNCED_FLIGHTS_TOKEN_HE));
       const selectDestEl = document.getElementById('select-destination');
       const chosenOpts = selectDestEl
         ? Array.from(selectDestEl.selectedOptions || []).filter(
@@ -9944,10 +10012,14 @@
       const bStr = hasBudgetActive ? String(state.maxWorkdaysOffBudget) : '';
       const badgeText = isBudgetEmpty
         ? (isHe ? `💼 תקציב ימי חופש (עד ${bStr})` : `💼 Workdays Budget (up to ${bStr})`)
-        : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
+        : isCabinFilteredEmpty
+          ? (isHe ? `✈️ מחלקת בונוס: ${cabinFilterLabel}` : `✈️ Bonus cabin: ${cabinFilterLabel}`)
+          : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
       const headlineText = isBudgetEmpty
         ? (isHe ? 'אין חלונות בתקציב ימי החופש שנבחר' : 'No Windows Within Workdays Budget')
-        : (isHe ? 'מחכה למשיכת טיסות' : 'Awaiting Flight Sync');
+        : isCabinFilteredEmpty
+          ? (isHe ? 'אין מושבי בונוס במחלקות שנבחרו' : 'No bonus seats in the selected cabins')
+          : (isHe ? 'מחכה למשיכת טיסות' : 'Awaiting Flight Sync');
       const subText = isBudgetEmpty
         ? (rawHe && isHe
             ? rawHe
@@ -9956,20 +10028,41 @@
                 : (isHe
                     ? `לא נמצאו חלונות טיסה בתקציב של עד ${bStr} ימי חופש מהעבודה עבור הבחירה הנוכחית. ניתן להסיר את המגבלה או לבחור ב״✨ החופשה הכי משתלמת בשנה הקרובה״.`
                     : `No flight windows matched a budget of up to ${bStr} workdays off for this selection. Clear the budget filter or try '✨ Best Value Vacation This Year'.`)))
-        : isStandardUnsynced
-          ? isHe
-            ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
-            : 'No open award seats are currently available in the database for the selected destination and holiday (the bonus flight database updates once daily). Try another destination or vacation window.'
-          : isHe
-            ? rawHe
-            : String(state.statusMessageEn || 'No matching flights found for the current search filters.');
+        : isCabinFilteredEmpty
+          ? (isHe
+              ? (isMultiCabinFilter
+                  ? `לא נמצאו מושבי בונוס במחלקות ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקות האלה.`
+                  : `לא נמצאו מושבי בונוס במחלקת ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקה הזאת.`)
+              : (isMultiCabinFilter
+                  ? `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for these cabins.`
+                  : `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for this cabin.`))
+          : isStandardUnsynced
+            ? isHe
+              ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
+              : 'No open award seats are currently available in the database for the selected destination and holiday (the bonus flight database updates once daily). Try another destination or vacation window.'
+            : isHe
+              ? rawHe
+              : String(state.statusMessageEn || 'No matching flights found for the current search filters.');
 
-      const budgetActionHtml = isBudgetEmpty
-        ? `
-          <div class="awaiting-flights-actions">
+      const emptyActionButtons = [];
+      if (isBudgetEmpty) {
+        emptyActionButtons.push(`
             <button type="button" class="btn-secondary" id="btn-empty-clear-budget">
               ${isHe ? 'הסרת מגבלת תקציב ימי החופש' : 'Clear workdays budget'}
             </button>
+        `);
+      }
+      if (isCabinFilteredEmpty) {
+        emptyActionButtons.push(`
+            <button type="button" class="btn-secondary" id="btn-empty-show-all-cabins">
+              ${isHe ? 'הצגת כל המחלקות' : 'Show all cabins'}
+            </button>
+        `);
+      }
+      const emptyActionsHtml = emptyActionButtons.length > 0
+        ? `
+          <div class="awaiting-flights-actions">
+            ${emptyActionButtons.join('')}
           </div>
         `
         : '';
@@ -9983,7 +10076,7 @@
             </div>
             <h3 class="awaiting-flights-headline">${escapeHtml(headlineText)}</h3>
             <p class="awaiting-flights-sub">${escapeHtml(subText)}</p>
-            ${budgetActionHtml}
+            ${emptyActionsHtml}
           </div>
         </div>
       `;
@@ -10002,20 +10095,89 @@
       `
       : '';
 
-    const totalCount = renderableProposals.length;
+    const activeQueryCabins = normalizeSelectedCabins(
+      state.lastSearchQuery && state.lastSearchQuery.preferred_cabins
+    );
+    const filterChipHtml =
+      activeQueryCabins.length > 0
+        ? `
+          <div class="results-filter-chip" role="status">
+            <span class="results-filter-chip-label">${escapeHtml(
+              isHe
+                ? `מחלקה: ${formatCabinListLabel(activeQueryCabins, true)}`
+                : `Cabin: ${formatCabinListLabel(activeQueryCabins, false)}`
+            )}</span>
+            <button type="button" id="btn-clear-cabin-filter" class="results-filter-clear-btn">${
+              isHe ? 'הצגת כל המחלקות' : 'Show all cabins'
+            }</button>
+          </div>
+        `
+        : '';
+
+    const twoWayList = [];
+    const oneWayList = [];
+    renderableProposals.forEach((p) => {
+      const info = resolveBonusDirectionInfo(p && p.itinerary);
+      if (info && info.coverage === 'BOTH_DIRECTIONS') {
+        twoWayList.push(p);
+      } else {
+        oneWayList.push(p);
+      }
+    });
+    const orderedProposals = twoWayList.concat(oneWayList);
+    const totalCount = orderedProposals.length;
     const visibleList = state.showAllProposals
-      ? renderableProposals
-      : renderableProposals.slice(0, INITIAL_PROPOSALS_LIMIT);
+      ? orderedProposals
+      : orderedProposals.slice(0, INITIAL_PROPOSALS_LIMIT);
     state.visibleRenderableProposals = visibleList;
 
-    const cardsHtml = visibleList
-      .map((p, idx) =>
-        renderProposalCardHtml(p, {
-          idx,
-          proposalKey: `search:${idx}`
+    const visibleTwoWayCount = Math.min(twoWayList.length, visibleList.length);
+    const oneWayOnlyTopNoticeHtml =
+      twoWayList.length === 0 && visibleList.length > 0
+        ? `
+          <div class="results-group-divider is-top-notice" data-results-divider="oneway-only" role="status">
+            <div class="results-group-divider-head">
+              <strong class="results-group-divider-title">${
+                isHe
+                  ? 'לא נמצא בונוס בשני הכיוונים. אלה הטיסות עם בונוס בכיוון אחד:'
+                  : 'No bonus found in both directions. These flights have a bonus seat in one direction:'
+              }</strong>
+            </div>
+          </div>
+        `
+        : '';
+    const mixedDividerHtml =
+      visibleTwoWayCount > 0 && visibleTwoWayCount < visibleList.length
+        ? `
+          <div class="results-group-divider" data-results-divider="oneway" role="separator">
+            <div class="results-group-divider-head">
+              <strong class="results-group-divider-title">${
+                isHe ? 'בונוס בכיוון אחד בלבד' : 'Bonus in one direction only'
+              }</strong>
+              <p class="results-group-divider-sub">${
+                isHe
+                  ? 'בטיסות האלה נמצא מושב בונוס רק בהלוך או רק בחזור. את הכיוון השני מזמינים בנפרד.'
+                  : 'These flights have a bonus seat in one direction only. Book the other direction separately.'
+              }</p>
+            </div>
+          </div>
+        `
+        : '';
+
+    const cardsHtml =
+      oneWayOnlyTopNoticeHtml +
+      visibleList
+        .map((p, idx) => {
+          const prefix = mixedDividerHtml && idx === visibleTwoWayCount ? mixedDividerHtml : '';
+          return (
+            prefix +
+            renderProposalCardHtml(p, {
+              idx,
+              proposalKey: `search:${idx}`
+            })
+          );
         })
-      )
-      .join('');
+        .join('');
 
     const toggleFeedHtml =
       totalCount > INITIAL_PROPOSALS_LIMIT
@@ -10032,7 +10194,7 @@
         `
         : '';
 
-    container.innerHTML = fallbackBannerHtml + cardsHtml + toggleFeedHtml;
+    container.innerHTML = fallbackBannerHtml + filterChipHtml + cardsHtml + toggleFeedHtml;
     renderInventoryFreshnessBanner();
     if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
       window.FVP_M6.onProposalsRendered();
@@ -10428,6 +10590,8 @@
     state.hasExecutedSearch = false;
     state.lastSearchProfile = null;
     state.showAllProposals = false;
+    state.selectedCabins = [];
+    syncCabinPills();
 
     await scrubBrowserClientState();
     syncPlanningModeUi();
@@ -10468,6 +10632,7 @@
       renderProposals();
       await refreshUpcomingHolidaysFromServer(true);
       await loadCalendarForSchoolYear();
+      applyCabinFilterForProgrammaticSearch(null);
       await runVacationSearch();
     } catch (err) {
       if (err && err.status === 401) {
@@ -10797,6 +10962,10 @@
       preferred_vacation_types: state.selectedVacationTypes || [],
       weather_filter_mode: weatherModeVal
     };
+    const activeCabins = normalizeSelectedCabins(state.selectedCabins);
+    if (activeCabins.length > 0) {
+      payload.preferred_cabins = activeCabins;
+    }
     if (
       holidayVal !== 'BEST_YEAR_MAXIMIZER' &&
       yearVal !== undefined &&
@@ -11281,6 +11450,28 @@
           state.selectedVacationTypes = Array.from(cur);
         }
         syncVacationTypePills();
+        syncSearchFiltersSummary();
+        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
+          runVacationSearch();
+        }
+      });
+    });
+
+    document.querySelectorAll('#cabin-filter-selector [data-cabin]').forEach((pillBtn) => {
+      pillBtn.addEventListener('click', () => {
+        const cab = String(pillBtn.getAttribute('data-cabin') || '').trim().toUpperCase();
+        if (!cab || cab === 'ANY') {
+          state.selectedCabins = [];
+        } else if (CANONICAL_CABINS.includes(cab)) {
+          const cur = new Set(normalizeSelectedCabins(state.selectedCabins));
+          if (cur.has(cab)) {
+            cur.delete(cab);
+          } else {
+            cur.add(cab);
+          }
+          state.selectedCabins = normalizeSelectedCabins(Array.from(cur));
+        }
+        syncCabinPills();
         syncSearchFiltersSummary();
         if (typeof window === 'undefined' || window.innerWidth >= 1024) {
           runVacationSearch();
@@ -12472,6 +12663,7 @@
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
           setMobileActiveTab('results');
         }
+        applyCabinFilterForProgrammaticSearch(null);
         runVacationSearch();
         if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
           const isHe = state.locale === 'he';
@@ -12566,12 +12758,19 @@
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
           setMobileActiveTab('results');
         }
+        applyCabinFilterForProgrammaticSearch(null);
         runVacationSearch();
         return;
       }
       const clearBudgetEmptyBtn = target.closest('#btn-empty-clear-budget');
       if (clearBudgetEmptyBtn) {
         setWorkdaysBudgetValue(null, true);
+        return;
+      }
+      const clearCabinBtn = target.closest('#btn-clear-cabin-filter, #btn-empty-show-all-cabins');
+      if (clearCabinBtn) {
+        applyCabinFilterForProgrammaticSearch(null);
+        runVacationSearch();
         return;
       }
       const toggleFeedBtn = target.closest('[data-toggle-all-proposals]');
@@ -12933,9 +13132,13 @@
           returnDate: (document.getElementById('input-ret-date') || {}).value || null,
           minNights: Number((document.getElementById('input-min-nights') || {}).value || 4),
           maxNights: Number((document.getElementById('input-max-nights') || {}).value || 7),
+          preferredCabins: normalizeSelectedCabins(state.selectedCabins),
           lastSearchQuery: state.lastSearchQuery || null,
           zeroBonusAlertSuggestion: state.zeroBonusAlertSuggestion || null
         };
+      },
+      setSelectedCabins: (cabins) => {
+        applyCabinFilterForProgrammaticSearch(cabins);
       },
       applySearchFromHuntOrMatch: (params) => {
         const p = params || {};
@@ -13003,6 +13206,7 @@
           if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
           syncDateRangeTriggers();
         }
+        applyCabinFilterForProgrammaticSearch(p.preferred_cabins);
         return runVacationSearch();
       },
       selectSingleDestinationAndSearch: (code) => {

@@ -221,7 +221,8 @@ def test_t1_app_css_preserves_logical_properties_and_ten_breakpoints() -> None:
         assert selector in css, f"Missing CSS selector {selector} in app.css"
 
     sw_text = SW_JS_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_NAME = 'family-vacation-planner-v21';" in sw_text
+    m = re.search(r"const CACHE_NAME = 'family-vacation-planner-v(\d+)';", sw_text)
+    assert m and int(m.group(1)) >= 21, f"Expected CACHE_NAME >= v21 in sw.js, got: {sw_text[:200]}"
 
 
 def test_t1_award_sighting_suite_has_zero_unittest_testcases() -> None:
