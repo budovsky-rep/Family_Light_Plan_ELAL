@@ -1844,6 +1844,7 @@ class BonusVacationPlannerService:
         self.last_weather_fallback_message_he: Optional[str] = None
         self.last_weather_fallback_message_en: Optional[str] = None
         self.last_workdays_budget_exceeded: bool = False
+        self.last_total_proposals_before_cap: int = 0
         # Bounded 1-hour TTL cache for ephemeral guest / unsaved-session proposals (zero SQLite writes)
         self._ephemeral_proposals: dict[
             str, tuple[VacationOptionProposal, Optional[str], float]
@@ -2835,8 +2836,10 @@ class BonusVacationPlannerService:
                 matmid_override = max(0, int(q_dict["matmid_points_balance"]))
 
             raw_dmode = str(q_dict.get("date_selection_mode") or "")
+            raw_sdir = str(q_dict.get("search_direction") or "ROUND_TRIP").strip().upper()
             if (
                 raw_dmode == "SPECIFIC_DATES"
+                and raw_sdir not in ("OUTBOUND_ONLY", "INBOUND_ONLY")
                 and "min_trip_nights" not in q_dict
                 and "max_trip_nights" not in q_dict
                 and q_dict.get("specific_departure_date")
@@ -2893,6 +2896,14 @@ class BonusVacationPlannerService:
                 setattr(query, "_resolved_target_year", resolved_ty)
         else:
             query = query_data
+
+        search_direction = str(
+            getattr(query, "search_direction", "ROUND_TRIP") or "ROUND_TRIP"
+        ).strip().upper()
+        is_one_way_search = search_direction in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+        if is_one_way_search:
+            query.max_workdays_off = None
+            query.flex_days_plus_minus = 0
 
         if profile is not None:
             active_profile = (
@@ -2983,109 +2994,128 @@ class BonusVacationPlannerService:
         self.last_weather_fallback_message_he = None
         self.last_weather_fallback_message_en = None
         self.last_workdays_budget_exceeded = False
+        self.last_total_proposals_before_cap = 0
 
         has_weather_filter = bool(query.preferred_vacation_types)
         effective_tau = self.weather_engine.get_effective_threshold(
             query.preferred_vacation_types, query.min_weather_suitability_score
         )
 
-        # Preliminary candidate windows for destination selection
-        prelim_windows = self._select_candidate_windows(
-            query=query,
-            profile=active_profile,
-            expanded_destinations=expanded_destinations,
-        )
-        airline_mode_pre = (
-            query.airline_selection_mode.value
-            if isinstance(query.airline_selection_mode, Enum)
-            else str(query.airline_selection_mode).strip().upper()
-        )
-        date_mode_pre = (
-            query.date_selection_mode
-            if isinstance(query.date_selection_mode, DateSelectionMode)
-            else DateSelectionMode(str(query.date_selection_mode))
-        )
-        is_live_elal_bonus_pre = (
-            airline_mode_pre == "EL_AL_ONLY"
-            and bool(query.search_elal_bonus_tickets)
-            and self._has_live_only_inventory()
-        )
-
-        def _generate_unbudgeted_workplace_windows() -> list[CandidateVacationWindow]:
-            unbudgeted_q = FlightSearchQuery.from_dict(
-                {**query.to_dict(), "max_workdays_off": None}
-            )
-            resolved_ty_attr = getattr(query, "_resolved_target_year", None)
-            if resolved_ty_attr is not None:
-                setattr(unbudgeted_q, "_resolved_target_year", resolved_ty_attr)
-            return self.maximizer.generate_candidate_windows(unbudgeted_q, active_profile)
-
         one_way_only_anchor_windows: list[CandidateVacationWindow] = []
         unbudgeted_workplace_windows: list[CandidateVacationWindow] = []
         workdays_budget_blocked_rt = False
         suppressed_over_budget_rt = False
-        if not prelim_windows:
-            if is_workplace_mode and query.max_workdays_off is not None:
-                unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
-                if unbudgeted_workplace_windows:
-                    workdays_budget_blocked_rt = True
-                    if is_live_elal_bonus_pre:
-                        # Flexible one-way bonus cards carry `workplace_vacation_days_cost=None`.
-                        # Keep unbudgeted windows as Layer 2 date-scope anchors while skipping
-                        # Layer 1 RT synthesis and suppressing over-budget RT pairs in Layer 2.
-                        one_way_only_anchor_windows = list(unbudgeted_workplace_windows)
-                        prelim_windows = list(unbudgeted_workplace_windows)
-                    else:
-                        self.last_workdays_budget_exceeded = True
-            # Opposite-endpoint Yom Kippur fallback for SPECIFIC_DATES live bonus search:
-            # if the user's opposite date fell on Yom Kippur while the other endpoint is open
-            # (and max_workdays_off did NOT cause the empty window set), allow Layer 2 one-way
-            # discovery on the open endpoint without inventing a round-trip leg.
-            if (
-                not prelim_windows
-                and not workdays_budget_blocked_rt
-                and date_mode_pre == DateSelectionMode.SPECIFIC_DATES
-                and query.specific_departure_date is not None
-                and query.specific_return_date is not None
-                and query.specific_return_date > query.specific_departure_date
-                and is_live_elal_bonus_pre
-            ):
-                dep_b = query.specific_departure_date
-                ret_b = query.specific_return_date
-                flex_b = max(0, int(query.flex_days_plus_minus or 0))
-                has_open_out = any(
-                    not self.calendar_service.is_tlv_airport_closed(
-                        dep_b + timedelta(days=delta)
-                    )
-                    for delta in range(-flex_b, flex_b + 1)
-                )
-                has_open_in = any(
-                    not self.calendar_service.is_tlv_airport_closed(
-                        ret_b + timedelta(days=delta)
-                    )
-                    for delta in range(-flex_b, flex_b + 1)
-                )
-                if has_open_out or has_open_in:
-                    anchor_w = CandidateVacationWindow(
-                        start_date=dep_b,
-                        end_date=ret_b,
-                        trip_nights=max(1, (ret_b - dep_b).days),
-                        window_set_type="SPECIFIC_USER_WINDOW",
-                        calendar_mode="WORKPLACE" if is_workplace_mode else "MOE",
-                        has_tlv_airport_closure_on_endpoints=True,
-                    )
-                    one_way_only_anchor_windows = [anchor_w]
-                    prelim_windows = [anchor_w]
-            if not prelim_windows:
+
+        if is_one_way_search:
+            dep_ow = query.specific_departure_date
+            ret_ow = query.specific_return_date
+            if dep_ow is None or ret_ow is None or ret_ow < dep_ow:
                 if persist_results:
                     self.repository.save_search_query(query)
                 return []
-        elif (
-            is_workplace_mode
-            and query.max_workdays_off is not None
-            and is_live_elal_bonus_pre
-        ):
-            unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
+            anchor_ow = CandidateVacationWindow(
+                start_date=dep_ow,
+                end_date=ret_ow,
+                trip_nights=max(1, (ret_ow - dep_ow).days),
+                window_set_type="SPECIFIC_USER_WINDOW",
+                calendar_mode="WORKPLACE" if is_workplace_mode else "MOE",
+            )
+            one_way_only_anchor_windows = [anchor_ow]
+            prelim_windows = [anchor_ow]
+        else:
+            # Preliminary candidate windows for destination selection
+            prelim_windows = self._select_candidate_windows(
+                query=query,
+                profile=active_profile,
+                expanded_destinations=expanded_destinations,
+            )
+            airline_mode_pre = (
+                query.airline_selection_mode.value
+                if isinstance(query.airline_selection_mode, Enum)
+                else str(query.airline_selection_mode).strip().upper()
+            )
+            date_mode_pre = (
+                query.date_selection_mode
+                if isinstance(query.date_selection_mode, DateSelectionMode)
+                else DateSelectionMode(str(query.date_selection_mode))
+            )
+            is_live_elal_bonus_pre = (
+                airline_mode_pre == "EL_AL_ONLY"
+                and bool(query.search_elal_bonus_tickets)
+                and self._has_live_only_inventory()
+            )
+
+            def _generate_unbudgeted_workplace_windows() -> list[CandidateVacationWindow]:
+                unbudgeted_q = FlightSearchQuery.from_dict(
+                    {**query.to_dict(), "max_workdays_off": None}
+                )
+                resolved_ty_attr = getattr(query, "_resolved_target_year", None)
+                if resolved_ty_attr is not None:
+                    setattr(unbudgeted_q, "_resolved_target_year", resolved_ty_attr)
+                return self.maximizer.generate_candidate_windows(unbudgeted_q, active_profile)
+
+            if not prelim_windows:
+                if is_workplace_mode and query.max_workdays_off is not None:
+                    unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
+                    if unbudgeted_workplace_windows:
+                        workdays_budget_blocked_rt = True
+                        if is_live_elal_bonus_pre:
+                            # Flexible one-way bonus cards carry `workplace_vacation_days_cost=None`.
+                            # Keep unbudgeted windows as Layer 2 date-scope anchors while skipping
+                            # Layer 1 RT synthesis and suppressing over-budget RT pairs in Layer 2.
+                            one_way_only_anchor_windows = list(unbudgeted_workplace_windows)
+                            prelim_windows = list(unbudgeted_workplace_windows)
+                        else:
+                            self.last_workdays_budget_exceeded = True
+                # Opposite-endpoint Yom Kippur fallback for SPECIFIC_DATES live bonus search:
+                # if the user's opposite date fell on Yom Kippur while the other endpoint is open
+                # (and max_workdays_off did NOT cause the empty window set), allow Layer 2 one-way
+                # discovery on the open endpoint without inventing a round-trip leg.
+                if (
+                    not prelim_windows
+                    and not workdays_budget_blocked_rt
+                    and date_mode_pre == DateSelectionMode.SPECIFIC_DATES
+                    and query.specific_departure_date is not None
+                    and query.specific_return_date is not None
+                    and query.specific_return_date > query.specific_departure_date
+                    and is_live_elal_bonus_pre
+                ):
+                    dep_b = query.specific_departure_date
+                    ret_b = query.specific_return_date
+                    flex_b = max(0, int(query.flex_days_plus_minus or 0))
+                    has_open_out = any(
+                        not self.calendar_service.is_tlv_airport_closed(
+                            dep_b + timedelta(days=delta)
+                        )
+                        for delta in range(-flex_b, flex_b + 1)
+                    )
+                    has_open_in = any(
+                        not self.calendar_service.is_tlv_airport_closed(
+                            ret_b + timedelta(days=delta)
+                        )
+                        for delta in range(-flex_b, flex_b + 1)
+                    )
+                    if has_open_out or has_open_in:
+                        anchor_w = CandidateVacationWindow(
+                            start_date=dep_b,
+                            end_date=ret_b,
+                            trip_nights=max(1, (ret_b - dep_b).days),
+                            window_set_type="SPECIFIC_USER_WINDOW",
+                            calendar_mode="WORKPLACE" if is_workplace_mode else "MOE",
+                            has_tlv_airport_closure_on_endpoints=True,
+                        )
+                        one_way_only_anchor_windows = [anchor_w]
+                        prelim_windows = [anchor_w]
+                if not prelim_windows:
+                    if persist_results:
+                        self.repository.save_search_query(query)
+                    return []
+            elif (
+                is_workplace_mode
+                and query.max_workdays_off is not None
+                and is_live_elal_bonus_pre
+            ):
+                unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
 
         # When ANYWHERE (45 destinations) is requested:
         # - In live mode or when DB holds live-only inventory: check all 45 destinations.
@@ -3926,7 +3956,19 @@ class BonusVacationPlannerService:
                     and str(meta_sw.get("operating_carrier")) == "2U"
                 ):
                     continue
-                if date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
+                if is_one_way_search:
+                    target_r_dir = (
+                        "OUTBOUND" if search_direction == "OUTBOUND_ONLY" else "INBOUND"
+                    )
+                    if r_dir != target_r_dir:
+                        continue
+                    if (
+                        dep_base_sw is None
+                        or ret_base_sw is None
+                        or not (dep_base_sw <= r_date <= ret_base_sw)
+                    ):
+                        continue
+                elif date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
                     if r_dir == "OUTBOUND":
                         if dep_base_sw is None or abs((r_date - dep_base_sw).days) > flex_sw:
                             continue
@@ -4118,6 +4160,19 @@ class BonusVacationPlannerService:
                 )
             else:
                 tie_breakers = (len(strategy_rank), 0, "", "", "", "", "", "", "")
+            if is_one_way_search:
+                ow_date_iso = ""
+                if p.flight_date is not None:
+                    ow_date_iso = p.flight_date.isoformat()
+                elif itin is not None:
+                    f_d = itin.flight_date or itin.departure_date or itin.return_date
+                    if f_d is not None:
+                        ow_date_iso = f_d.isoformat()
+                return (
+                    -float(p.flight_bonus_value_score or 0.0),
+                    ow_date_iso or "9999-12-31",
+                    *tie_breakers,
+                )
             wss_val = float(p.weather_suitability_score if p.weather_suitability_score is not None else 0.0)
             if is_workplace_mode:
                 if airline_mode == "EL_AL_ONLY" and query.search_elal_bonus_tickets:
@@ -4463,6 +4518,7 @@ class BonusVacationPlannerService:
 
         # Best first
         raw_proposals.sort(key=_proposal_sort_key)
+        self.last_total_proposals_before_cap = len(raw_proposals)
 
         # Keep top proposals while ensuring strategy, destination, and canonical benchmark diversity
         selected_proposals: list[VacationOptionProposal] = []

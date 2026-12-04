@@ -349,12 +349,23 @@
         <div class="search-step-block" data-search-step="2">
           <span class="search-step-label" data-he="2. מתי?" data-en="2. When?">2. מתי?</span>
           <div class="mode-tabs" role="tablist" aria-label="מצבי בחירת חופשה ותאריכים" data-aria-he="מצבי בחירת חופשה ותאריכים" data-aria-en="Date selection modes">
-            <button type="button" class="mode-tab-btn active" data-mode="SPECIFIC_DATES" id="tab-mode-specific" data-he="📅 תאריכים מסוימים" data-en="📅 Specific Dates">
-              📅 תאריכים מסוימים
+            <button type="button" class="mode-tab-btn active" data-mode="SPECIFIC_DATES" id="tab-mode-specific" role="tab" aria-selected="true">
+              <span class="mode-tab-label-full" data-he="📅 חופשה בתאריכים" data-en="📅 Vacation by Dates">📅 חופשה בתאריכים</span>
+              <span class="mode-tab-label-short" data-he="📅 תאריכים" data-en="📅 Dates">📅 תאריכים</span>
             </button>
-            <button type="button" class="mode-tab-btn" data-mode="HOLIDAY_DIRECT_INTENT" id="tab-mode-holiday" data-he="✨ לפי חג וחופשה" data-en="✨ By Holiday">
-              ✨ לפי חג וחופשה
+            <button type="button" class="mode-tab-btn" data-mode="HOLIDAY_DIRECT_INTENT" id="tab-mode-holiday" role="tab" aria-selected="false">
+              <span class="mode-tab-label-full" data-he="✨ חופשה לפי חג" data-en="✨ Vacation by Holiday">✨ חופשה לפי חג</span>
+              <span class="mode-tab-label-short" data-he="✨ חג" data-en="✨ Holiday">✨ חג</span>
             </button>
+            <button type="button" class="mode-tab-btn" data-mode="ONE_WAY_SEARCH" id="tab-mode-oneway" role="tab" aria-selected="false">
+              <span class="mode-tab-label-full" data-he="🛫 כיוון אחד" data-en="🛫 One Way">🛫 כיוון אחד</span>
+              <span class="mode-tab-label-short" data-he="🛫 כיוון אחד" data-en="🛫 One Way">🛫 כיוון אחד</span>
+            </button>
+          </div>
+
+          <div id="controls-one-way-direction" class="oneway-direction-controls" role="group" aria-label="כיוון הטיסה" data-aria-he="כיוון הטיסה" data-aria-en="Flight direction" hidden style="display: none;">
+            <button type="button" class="ow-dir-btn active" id="btn-ow-dir-outbound" data-ow-direction="OUTBOUND_ONLY" aria-pressed="true" data-he="🛫 יציאה מישראל (הלוך)" data-en="🛫 Leaving Israel (outbound)">🛫 יציאה מישראל (הלוך)</button>
+            <button type="button" class="ow-dir-btn" id="btn-ow-dir-inbound" data-ow-direction="INBOUND_ONLY" aria-pressed="false" data-he="🛬 חזרה לישראל (חזור)" data-en="🛬 Returning to Israel (return)">🛬 חזרה לישראל (חזור)</button>
           </div>
 
           <!-- Mode-Specific Controls (2 spacious columns: Departure & Return) -->
@@ -385,6 +396,12 @@
               </div>
             </div>
             <p id="dates-flex-helper-line" class="dates-flex-helper-line" data-he="כולל גמישות של ±2 ימים (ניתן לשנות בסינון נוסף)" data-en="Includes ±2 days flexibility (adjustable in More Filters)">כולל גמישות של ±2 ימים (ניתן לשנות בסינון נוסף)</p>
+            <div class="form-field oneway-date-window-field" id="controls-one-way-date-window" hidden>
+              <button type="button" id="btn-ow-date-window-trigger" class="date-trigger-btn date-trigger-btn-wide" aria-haspopup="dialog" aria-expanded="false" aria-controls="date-range-popover">
+                <span class="date-trigger-icon" aria-hidden="true">📅</span>
+                <span class="date-trigger-value" id="ow-date-window-display"></span>
+              </button>
+            </div>
           </div>
 
           <div id="controls-holiday-direct" class="form-grid" style="display: none;">

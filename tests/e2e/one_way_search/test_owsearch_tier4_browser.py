@@ -1190,3 +1190,705 @@ def test_t4_s3a_stale_optin_desync_recovery_and_multicabin_edit_preservation() -
             assert two_cab_after[0]["window_start_date"] == "2027-05-08", two_cab_after
             assert two_cab_after[0]["window_end_date"] == "2027-05-12", two_cab_after
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="s3a_t6_regressions")
+
+
+# ===========================================================================
+# Stage 4 (Feature 3B): One-Way Search Mode Browser E2E Scenarios
+# ===========================================================================
+def test_s4_t1_oneway_tab_wide_date_picker_single_day_and_range_and_rt_restore() -> None:
+    """Tab switch -> direction toggle, v3 single wide date field (2-box RT hidden), vacation controls hidden, CTA copy, picker 1-click/2-click/max-31 disabled, 1-click live sync + open-popover search (no 422), and RT date restore."""
+    with M7TestEnv() as env:
+        user, _ = env.make_user_client(email="ow.picker@gmail.com")
+        clear_env_bonus_rows(env)
+        sync_one_way_leg(
+            env,
+            "FCO",
+            "2027-04-20",
+            "OUTBOUND",
+            flight_number="LY385",
+            dep_time="07:15",
+            arr_time="10:00",
+            economy_seats="2+",
+            premium_seats=0,
+            business_seats=0,
+            client=user,
+        )
+        base_url, _ = env.start_live_server()
+
+        with OneWayDesktopCDPSession(width=1440, height=900) as browser:
+            browser.reset_for_test(base_url, width=1440, height=900)
+            wait_spa_boot(browser)
+            _install_alert_fetch_spy(browser)
+
+            # Set known RT dates before entering OW mode
+            browser.eval(
+                """
+                (() => {
+                  const dep = document.getElementById('input-dep-date');
+                  const ret = document.getElementById('input-ret-date');
+                  dep.value = '2027-04-12';
+                  ret.value = '2027-04-19';
+                  dep.dispatchEvent(new Event('change', { bubbles: true }));
+                  ret.dispatchEvent(new Event('change', { bubbles: true }));
+                })()
+                """
+            )
+            browser.pump(120)
+
+            # Switch to ONE_WAY_SEARCH tab
+            browser.real_click("#tab-mode-oneway", after_ms=260)
+            ow_ui = browser.eval(
+                """
+                (() => {
+                  const vis = (sel) => {
+                    const el = document.querySelector(sel);
+                    if (!el || el.hidden) return false;
+                    const cs = getComputedStyle(el);
+                    return cs.display !== 'none' && cs.visibility !== 'hidden' && el.getBoundingClientRect().height > 0;
+                  };
+                  return {
+                    tabSelected: document.getElementById('tab-mode-oneway')?.getAttribute('aria-selected'),
+                    dirVis: vis('#controls-one-way-direction'),
+                    wideDateVis: vis('#btn-ow-date-window-trigger'),
+                    rtDepVis: vis('#btn-dep-date-trigger'),
+                    rtRetVis: vis('#btn-ret-date-trigger'),
+                    flexHelperVis: vis('#dates-flex-helper-line'),
+                    nightsPillVis: vis('#dates-nights-pill'),
+                    ctaText: (document.getElementById('btn-run-search')?.innerText || '').trim(),
+                    owLabel: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                    depVal: document.getElementById('input-dep-date')?.value,
+                    retVal: document.getElementById('input-ret-date')?.value,
+                  };
+                })()
+                """
+            )
+            assert ow_ui["tabSelected"] == "true", ow_ui
+            assert ow_ui["dirVis"] is True, ow_ui
+            assert ow_ui["wideDateVis"] is True, ow_ui
+            assert ow_ui["rtDepVis"] is False and ow_ui["rtRetVis"] is False, ow_ui
+            assert ow_ui["flexHelperVis"] is False and ow_ui["nightsPillVis"] is False, ow_ui
+            assert ow_ui["ctaText"] == "✈️ מצא טיסות בונוס", ow_ui
+            assert "5 ימים" in ow_ui["owLabel"], ow_ui
+
+            # Open secondary drawer in OW mode -> ONLY cabin filter visible (workdays budget, flex, vacation style all hidden!)
+            browser.real_click("#btn-toggle-search-filters", after_ms=220)
+            drawer_vis = browser.eval(
+                """
+                (() => {
+                  const vis = (id) => {
+                    const el = document.getElementById(id);
+                    if (!el || el.hidden) return false;
+                    const cs = getComputedStyle(el);
+                    return cs.display !== 'none' && el.getBoundingClientRect().height > 0;
+                  };
+                  return {
+                    cabin: vis('cabin-filter-panel'),
+                    vacType: vis('vacation-type-filter-panel'),
+                    workdays: vis('controls-workday-budget'),
+                    dateFlex: vis('controls-date-flex-drawer'),
+                    holDur: vis('controls-holiday-duration'),
+                  };
+                })()
+                """
+            )
+            assert drawer_vis == {
+                "cabin": True,
+                "vacType": False,
+                "workdays": False,
+                "dateFlex": False,
+                "holDur": False,
+            }, drawer_vis
+            browser.real_click("#btn-toggle-search-filters", after_ms=180)
+
+            # Open picker via single wide trigger: 1 click + Close ("סגירה") = single day (NOT +7d!)
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=250)
+            browser.wait_until(
+                "Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden)",
+                "DRP open in OW mode",
+                timeout_ms=6000,
+            )
+            # Click 2027-04-12 (first click), verify day 32 (2027-05-13, +31 days) is disabled while day 31 (2027-05-12, +30 days) is enabled!
+            browser.real_click('button[data-drp-iso="2027-04-12"]', after_ms=220)
+            cap_check = browser.eval(
+                """
+                (() => {
+                  const d31 = document.querySelector('button[data-drp-iso="2027-05-12"]');
+                  const d32 = document.querySelector('button[data-drp-iso="2027-05-13"]');
+                  const step = (document.getElementById('drp-step-pill')?.innerText || '').trim();
+                  return {
+                    d31Exists: Boolean(d31),
+                    d31Disabled: d31 ? Boolean(d31.disabled) : null,
+                    d32Exists: Boolean(d32),
+                    d32Disabled: d32 ? Boolean(d32.disabled) : null,
+                    step,
+                  };
+                })()
+                """
+            )
+            assert cap_check["d31Exists"] and cap_check["d31Disabled"] is False, cap_check
+            assert cap_check["d32Exists"] and cap_check["d32Disabled"] is True, cap_check
+            assert "31" in cap_check["step"], cap_check
+
+            # Click Close after 1 click -> commits single day 2027-04-12..2027-04-12 (NOT +7d!)
+            browser.real_click('[data-drp-close="1"]', after_ms=220)
+            after_one_click = browser.eval(
+                """
+                (() => ({
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                }))()
+                """
+            )
+            assert after_one_click["dep"] == "2027-04-12" and after_one_click["ret"] == "2027-04-12", after_one_click
+            assert "יום אחד" in after_one_click["label"], after_one_click
+
+            # Open again, click 2027-04-14 twice (2nd click on same day) -> commits single day 2027-04-14
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            browser.real_click('button[data-drp-iso="2027-04-14"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-14"]', after_ms=220)
+            assert browser.eval("document.getElementById('input-dep-date')?.value === '2027-04-14' && document.getElementById('input-ret-date')?.value === '2027-04-14'")
+
+            # Open again, 2 clicks (2027-04-10 -> 2027-04-14) -> 5-day window
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            browser.real_click('button[data-drp-iso="2027-04-10"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-14"]', after_ms=220)
+            after_range = browser.eval(
+                """
+                (() => ({
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                }))()
+                """
+            )
+            assert after_range["dep"] == "2027-04-10" and after_range["ret"] == "2027-04-14", after_range
+            assert "5 ימים" in after_range["label"], after_range
+
+            # Finding 1 regression (A): from multi-day window 2027-04-10..2027-04-14,
+            # 1 click on a day < old ret (2027-04-12) AND then an earlier day (2027-04-11) while popover stays open
+            # must immediately sync #input-dep-date, #input-ret-date, and sessionStorage (no stale ret=2027-04-14!).
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            browser.real_click('button[data-drp-iso="2027-04-12"]', after_ms=200)
+            mid_lt = browser.eval(
+                """
+                (() => ({
+                  open: Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert mid_lt["open"] is True, mid_lt
+            assert mid_lt["dep"] == "2027-04-12" and mid_lt["ret"] == "2027-04-12", mid_lt
+            assert mid_lt["ss"] and mid_lt["ss"]["dep"] == "2027-04-12" and mid_lt["ss"]["ret"] == "2027-04-12", mid_lt
+
+            # Click earlier day (iso < dateRangeDraftDep branch) while still in 'ret' step -> also syncs dep=ret=iso
+            browser.real_click('button[data-drp-iso="2027-04-11"]', after_ms=200)
+            mid_earlier = browser.eval(
+                """
+                (() => ({
+                  open: Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert mid_earlier["open"] is True, mid_earlier
+            assert mid_earlier["dep"] == "2027-04-11" and mid_earlier["ret"] == "2027-04-11", mid_earlier
+            assert mid_earlier["ss"] and mid_earlier["ss"]["dep"] == "2027-04-11" and mid_earlier["ss"]["ret"] == "2027-04-11", mid_earlier
+
+            # Restore multi-day 2027-04-10..2027-04-14 window via 2nd click (2027-04-14) after 2027-04-10
+            browser.real_click('button[data-drp-iso="2027-04-10"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-14"]', after_ms=220)
+            assert browser.eval("document.getElementById('input-dep-date')?.value === '2027-04-10' && document.getElementById('input-ret-date')?.value === '2027-04-14'")
+
+            # Finding 1 regression (B): from multi-day 2027-04-10..2027-04-14, open picker, 1 click on 2027-04-20 (> old ret),
+            # verify live DOM & sessionStorage sync while popover is STILL open, then invoke #btn-run-search immediately while open ->
+            # popover closes, HTTP 200 single-day OUTBOUND_ONLY search fires (never HTTP 422!), and FCO card renders.
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=200)
+            mid_gt = browser.eval(
+                """
+                (() => ({
+                  open: Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert mid_gt["open"] is True, mid_gt
+            assert mid_gt["dep"] == "2027-04-20" and mid_gt["ret"] == "2027-04-20", mid_gt
+            assert mid_gt["ss"] and mid_gt["ss"]["dep"] == "2027-04-20" and mid_gt["ss"]["ret"] == "2027-04-20", mid_gt
+
+            _reset_spy(browser)
+            browser.eval("document.getElementById('btn-run-search')?.click()")
+            browser.wait_until(
+                "Boolean(document.getElementById('date-range-popover')?.hidden) && document.querySelectorAll('.proposal-card[data-destination-iata=\"FCO\"]').length === 1",
+                "search while picker open closed popover and rendered FCO card",
+                timeout_ms=10000,
+            )
+            ow_search_calls = [
+                e for e in _get_spy_log(browser) if e["method"] == "POST" and "/vacations/search" in e["url"]
+            ]
+            assert len(ow_search_calls) == 1, ow_search_calls
+            assert ow_search_calls[0]["status"] == 200, ow_search_calls
+            assert ow_search_calls[0]["body"].get("search_direction") == "OUTBOUND_ONLY", ow_search_calls[0]
+            assert ow_search_calls[0]["body"].get("specific_departure_date") == "2027-04-20", ow_search_calls[0]
+            assert ow_search_calls[0]["body"].get("specific_return_date") == "2027-04-20", ow_search_calls[0]
+
+            # Finding 1 regression (C): after 1 click (2027-04-20), clicking a 2nd day (2027-04-24) still widens cleanly to 5-day range!
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-24"]', after_ms=220)
+            widened = browser.eval(
+                """
+                (() => ({
+                  closed: Boolean(document.getElementById('date-range-popover')?.hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert widened["closed"] is True, widened
+            assert widened["dep"] == "2027-04-20" and widened["ret"] == "2027-04-24", widened
+            assert "5 ימים" in widened["label"], widened
+            assert widened["ss"] and widened["ss"]["dep"] == "2027-04-20" and widened["ss"]["ret"] == "2027-04-24", widened
+
+            # Toggle EN -> CTA becomes "✈️ Find Bonus Flights"
+            toggle_locale_via_ui(browser)
+            assert browser.eval("(document.getElementById('btn-run-search')?.innerText || '').trim()") == "✈️ Find Bonus Flights"
+            toggle_locale_via_ui(browser)
+
+            # Switch back to RT tab -> restores saved RT dates (2027-04-12..2027-04-19) & RT CTA
+            browser.real_click("#tab-mode-specific", after_ms=240)
+            rt_restored = browser.eval(
+                """
+                (() => ({
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  cta: (document.getElementById('btn-run-search')?.innerText || '').trim(),
+                }))()
+                """
+            )
+            assert rt_restored == {
+                "dep": "2027-04-12",
+                "ret": "2027-04-19",
+                "cta": "✈️ מצא לי חופשות",
+            }, rt_restored
+
+            def _drp_navigate_to_iso(target_iso: str) -> None:
+                for _ in range(18):
+                    found = browser.eval(
+                        f"Boolean(document.querySelector('#date-range-popover button[data-drp-iso=\"{target_iso}\"]'))"
+                    )
+                    if found:
+                        return
+                    first_iso = browser.eval(
+                        "document.querySelector('#date-range-popover button[data-drp-iso]')?.getAttribute('data-drp-iso') || ''"
+                    )
+                    nav_dir = "prev" if (first_iso and target_iso < first_iso) else "next"
+                    browser.real_click(f'#date-range-popover [data-drp-nav="{nav_dir}"]', after_ms=100)
+                raise AssertionError(f"Could not navigate date-range-popover to {target_iso}")
+
+            # Challenge 1 regression (P5.2): Saved 5-day OW (2027-04-10..2027-04-14) -> switch to RT ->
+            # 1-click 2027-05-20 (popover open) -> real-click #tab-mode-oneway while open ->
+            # saved 5-day OW window MUST be preserved intact in DOM & sessionStorage (NOT collapsed to 1 day!).
+            browser.real_click("#tab-mode-oneway", after_ms=220)
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            _drp_navigate_to_iso("2027-04-10")
+            browser.real_click('button[data-drp-iso="2027-04-10"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-14"]', after_ms=220)
+            browser.real_click("#tab-mode-specific", after_ms=220)
+            browser.real_click("#btn-dep-date-trigger", after_ms=220)
+            _drp_navigate_to_iso("2027-05-20")
+            browser.real_click('button[data-drp-iso="2027-05-20"]', after_ms=200)
+            assert browser.eval(
+                "Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden)"
+            ) is True, "DRP should remain open after RT 1st click"
+            browser.real_click("#tab-mode-oneway", after_ms=240)
+            p52_state = browser.eval(
+                """
+                (() => ({
+                  closed: Boolean(document.getElementById('date-range-popover')?.hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert p52_state["closed"] is True, p52_state
+            assert p52_state["dep"] == "2027-04-10" and p52_state["ret"] == "2027-04-14", p52_state
+            assert "5 ימים" in p52_state["label"], p52_state
+            assert p52_state["ss"] and p52_state["ss"]["dep"] == "2027-04-10" and p52_state["ss"]["ret"] == "2027-04-14", p52_state
+
+            # Reverse direction (OW 1-click 2027-04-20 -> #tab-mode-specific while open -> #tab-mode-oneway):
+            # commits single-day OW cleanly before restoring valid RT (2027-05-20..2027-05-27), then restores OW single-day.
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            _drp_navigate_to_iso("2027-04-20")
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=200)
+            browser.real_click("#tab-mode-specific", after_ms=240)
+            rev_rt = browser.eval(
+                """
+                (() => ({
+                  closed: Boolean(document.getElementById('date-range-popover')?.hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  ss: sessionStorage.getItem('fvp_oneway_ui_state_v1'),
+                }))()
+                """
+            )
+            assert rev_rt["closed"] is True, rev_rt
+            assert rev_rt["dep"] == "2027-05-20" and rev_rt["ret"] == "2027-05-27", rev_rt
+            assert rev_rt["ss"] is None, rev_rt
+            browser.real_click("#tab-mode-oneway", after_ms=240)
+            rev_ow = browser.eval(
+                """
+                (() => ({
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                }))()
+                """
+            )
+            assert rev_ow["dep"] == "2027-04-20" and rev_ow["ret"] == "2027-04-20", rev_ow
+            assert "יום אחד" in rev_ow["label"], rev_ow
+
+            # Challenge 1 regression (P5.1): Clean fresh boot (sessionStorage cleared + reload) ->
+            # RT 1-click 2027-05-20 -> real-click #tab-mode-oneway while open -> OW gets 5-day default (2027-05-18..2027-05-22, "5 ימים") ->
+            # real-click #tab-mode-specific restores RT (2027-05-20..2027-05-27) -> #btn-run-search returns HTTP 200 (never 422!).
+            browser.eval("sessionStorage.clear()")
+            browser.reload()
+            wait_spa_boot(browser)
+            _install_alert_fetch_spy(browser)
+            browser.real_click("#btn-dep-date-trigger", after_ms=220)
+            _drp_navigate_to_iso("2027-05-20")
+            browser.real_click('button[data-drp-iso="2027-05-20"]', after_ms=200)
+            assert browser.eval(
+                "Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden)"
+            ) is True, "DRP should remain open after fresh RT 1st click"
+            browser.real_click("#tab-mode-oneway", after_ms=240)
+            p51_ow = browser.eval(
+                """
+                (() => ({
+                  closed: Boolean(document.getElementById('date-range-popover')?.hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert p51_ow["closed"] is True, p51_ow
+            assert p51_ow["dep"] == "2027-05-18" and p51_ow["ret"] == "2027-05-22", p51_ow
+            assert "5 ימים" in p51_ow["label"], p51_ow
+            assert p51_ow["ss"] and p51_ow["ss"]["dep"] == "2027-05-18" and p51_ow["ss"]["ret"] == "2027-05-22", p51_ow
+
+            browser.real_click("#tab-mode-specific", after_ms=240)
+            p51_rt = browser.eval(
+                """
+                (() => ({
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                }))()
+                """
+            )
+            assert p51_rt == {"dep": "2027-05-20", "ret": "2027-05-27"}, p51_rt
+
+            _reset_spy(browser)
+            browser.real_click("#btn-run-search", after_ms=250)
+            browser.wait_until(
+                "(window.__ow3aLog || []).some((e) => e.method === 'POST' && e.url.includes('/vacations/search') && e.status !== null)",
+                "P5.1 RT search response received",
+                timeout_ms=10000,
+            )
+            p51_calls = [
+                e for e in _get_spy_log(browser) if e["method"] == "POST" and "/vacations/search" in e["url"]
+            ]
+            assert len(p51_calls) == 1, p51_calls
+            assert p51_calls[0]["status"] == 200, p51_calls
+            assert p51_calls[0]["body"].get("specific_departure_date") == "2027-05-20", p51_calls[0]
+            assert p51_calls[0]["body"].get("specific_return_date") == "2027-05-27", p51_calls[0]
+
+            settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="s4_t1_picker")
+
+
+def test_s4_t2_oneway_results_v3_order_no_score_en_clean_and_favorites_parity() -> None:
+    """Full OW search E2E: v3 seats-first->date order (no points!), zero score header, zero group divider, zero 3-letter EN caps on fronts, and save-to-favorites + reload parity."""
+    with M7TestEnv() as env:
+        user, _sess = env.make_user_client(email="ow.fav@gmail.com", display_name="OW Fav Tester")
+        clear_env_bonus_rows(env)
+        # Seed 3 outbound flights designed to verify v3 ranking without points:
+        # 1) Apr 12 FCO Business 2+ (high points, full seats, earlier date) -> MUST be #1
+        # 2) Apr 15 ATH Economy 2+ (low points, full seats, later date) -> MUST be #2
+        # 3) Apr 11 MAD Economy 1 (low points, partial seats, earliest date) -> MUST be #3
+        sync_one_way_leg(env, "MAD", "2027-04-11", "OUTBOUND", flight_number="LY395", economy_seats=1, premium_seats=0, business_seats=0, client=user)
+        sync_one_way_leg(env, "FCO", "2027-04-12", "OUTBOUND", flight_number="LY385", economy_seats=0, premium_seats=0, business_seats="2+", client=user)
+        sync_one_way_leg(env, "ATH", "2027-04-15", "OUTBOUND", flight_number="LY541", economy_seats="2+", premium_seats=0, business_seats=0, client=user)
+
+        base_url, _ = env.start_live_server()
+        with OneWayDesktopCDPSession(width=1440, height=900) as browser:
+            browser.reset_for_test(base_url, width=1440, height=900)
+            browser.inject_session_cookie(base_url, user)
+            browser.navigate(f"{base_url}/")
+            wait_spa_boot(browser)
+
+            browser.real_click("#tab-mode-oneway", after_ms=250)
+            browser.eval(
+                """
+                (() => {
+                  const dep = document.getElementById('input-dep-date');
+                  const ret = document.getElementById('input-ret-date');
+                  dep.value = '2027-04-11';
+                  ret.value = '2027-04-16';
+                  dep.dispatchEvent(new Event('input', { bubbles: true }));
+                  ret.dispatchEvent(new Event('input', { bubbles: true }));
+                })()
+                """
+            )
+            browser.real_click("#btn-run-search", after_ms=500)
+            browser.wait_until(
+                "document.querySelectorAll('.proposal-card').length === 3",
+                "3 OW cards rendered",
+                timeout_ms=12000,
+            )
+
+            res_he = browser.eval(
+                """
+                (() => ({
+                  dests: Array.from(document.querySelectorAll('.proposal-card')).map((c) => c.getAttribute('data-destination-iata')),
+                  headerTitle: (document.querySelector('.results-oneway-header-title')?.innerText || '').trim(),
+                  headerSub: (document.querySelector('.results-oneway-header-sub')?.innerText || '').trim(),
+                  scoreHeaders: document.querySelectorAll('.stub-score-header').length,
+                  dividers: document.querySelectorAll('.results-group-divider').length,
+                }))()
+                """
+            )
+            assert res_he["dests"] == ["FCO", "ATH", "MAD"], f"Expected v3 order FCO->ATH->MAD: {res_he}"
+            assert "טיסות בונוס בכיוון אחד" in res_he["headerTitle"] and "יציאה מישראל" in res_he["headerTitle"], res_he
+            assert res_he["headerSub"] == "מסודר לפי זמינות מושבים ותאריך", res_he
+            assert "נקודות" not in res_he["headerSub"], res_he
+            assert res_he["scoreHeaders"] == 0 and res_he["dividers"] == 0, res_he
+
+            # Toggle EN -> verify subtitle (no "points") & ZERO 3-letter all-caps IATA tokens on visible card fronts!
+            toggle_locale_via_ui(browser)
+            en_check = browser.eval(
+                """
+                (() => {
+                  const sub = (document.querySelector('.results-oneway-header-sub')?.innerText || '').trim();
+                  const fronts = Array.from(document.querySelectorAll('.proposal-card')).map((c) => {
+                    const clone = c.cloneNode(true);
+                    clone.querySelectorAll('details, .kpi-tooltip, .card-more-menu').forEach((n) => n.remove());
+                    return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+                  });
+                  return { sub, fronts };
+                })()
+                """
+            )
+            assert en_check["sub"] == "Sorted by seat availability and date", en_check
+            assert "points" not in en_check["sub"].lower(), en_check
+            for idx, txt in enumerate(en_check["fronts"]):
+                bad_caps = [t for t in re.findall(r"\b[A-Z]{3}\b", txt) if t not in ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")]
+                assert bad_caps == [], f"EN OW card {idx} leaked 3-letter caps {bad_caps}: {txt}"
+
+            toggle_locale_via_ui(browser)
+
+            # Save top OW result (FCO Business) to favorites & verify via Favorites view after reload!
+            browser.real_click('.proposal-card[data-destination-iata="FCO"] .btn-save-favorite', after_ms=600)
+            browser.wait_until(
+                "document.querySelector('.proposal-card[data-destination-iata=\"FCO\"] .btn-save-favorite')?.getAttribute('aria-pressed') === 'true'",
+                "FCO OW card marked as saved favorite",
+                timeout_ms=8000,
+            )
+            browser.navigate(f"{base_url}/")
+            wait_spa_boot(browser)
+            open_favorites_view(browser)
+            browser.wait_until(
+                "document.querySelectorAll('.m6-fav-card-wrap .proposal-card').length >= 1",
+                "saved OW favorite rendered after reload",
+                timeout_ms=10000,
+            )
+            fav_dest = browser.eval(
+                "document.querySelector('.m6-fav-card-wrap .proposal-card')?.getAttribute('data-destination-iata')"
+            )
+            assert fav_dest == "FCO", f"Expected FCO in favorites after reload, got {fav_dest}"
+
+            settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="s4_t2_results_and_fav")
+
+
+def test_s4_t3_oneway_signout_delete_profile_and_bridge_open_picker() -> None:
+    """Live CDP regressions for M7.1 (sign out from single-day OW), M7.2 (delete saved profile from single-day OW), and M7.3 (FVP_BRIDGE.applySearchFromHuntOrMatch while OW date picker is open)."""
+    with M7TestEnv() as env:
+        user, _sess = env.make_user_client(email="ow.m7reg@gmail.com", display_name="OW M7 Tester")
+        clear_env_bonus_rows(env)
+        sync_one_way_leg(env, "FCO", "2027-04-20", "OUTBOUND", flight_number="LY385", economy_seats="2+", client=user)
+        sync_one_way_leg(env, "ATH", "2027-05-12", "OUTBOUND", flight_number="LY541", economy_seats="2+", client=user)
+
+        base_url, _ = env.start_live_server()
+        with OneWayDesktopCDPSession(width=1440, height=900) as browser:
+            browser.reset_for_test(base_url, width=1440, height=900)
+            browser.inject_session_cookie(base_url, user)
+            browser.navigate(f"{base_url}/")
+            wait_spa_boot(browser)
+            _install_alert_fetch_spy(browser)
+
+            def _drp_nav(target_iso: str) -> None:
+                for _ in range(18):
+                    if browser.eval(
+                        f"Boolean(document.querySelector('#date-range-popover button[data-drp-iso=\"{target_iso}\"]'))"
+                    ):
+                        return
+                    first_iso = browser.eval(
+                        "document.querySelector('#date-range-popover button[data-drp-iso]')?.getAttribute('data-drp-iso') || ''"
+                    )
+                    nav_dir = "prev" if (first_iso and target_iso < first_iso) else "next"
+                    browser.real_click(f'#date-range-popover [data-drp-nav="{nav_dir}"]', after_ms=100)
+                raise AssertionError(f"Could not navigate date-range-popover to {target_iso}")
+
+            # M7.3: In OUTBOUND_ONLY, 1-click 2027-04-20 (popover remains open) ->
+            # FVP_BRIDGE.applySearchFromHuntOrMatch(5-day OW 2027-05-10..2027-05-14, same dir) ->
+            # popover closes and search sends full 5-day window (NOT collapsed to 1 day!).
+            browser.real_click("#tab-mode-oneway", after_ms=220)
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            _drp_nav("2027-04-20")
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=200)
+            assert browser.eval(
+                "Boolean(document.getElementById('date-range-popover') && !document.getElementById('date-range-popover').hidden)"
+            ) is True, "OW DRP should stay open after 1-click before bridge call"
+
+            _reset_spy(browser)
+            browser.eval(
+                """
+                window.FVP_BRIDGE.applySearchFromHuntOrMatch({
+                  match_direction: 'OUTBOUND_ONLY',
+                  departure_date: '2027-05-10',
+                  return_date: '2027-05-14',
+                })
+                """
+            )
+            browser.wait_until(
+                "(window.__ow3aLog || []).some((e) => e.method === 'POST' && e.url.includes('/vacations/search') && e.status !== null)",
+                "M7.3 bridge OW search completed",
+                timeout_ms=10000,
+            )
+            m73_state = browser.eval(
+                """
+                (() => ({
+                  closed: Boolean(document.getElementById('date-range-popover')?.hidden),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  label: (document.getElementById('ow-date-window-display')?.innerText || '').trim(),
+                  ss: JSON.parse(sessionStorage.getItem('fvp_oneway_ui_state_v1') || 'null'),
+                }))()
+                """
+            )
+            assert m73_state["closed"] is True, m73_state
+            assert m73_state["dep"] == "2027-05-10" and m73_state["ret"] == "2027-05-14", m73_state
+            assert "5 ימים" in m73_state["label"], m73_state
+            assert m73_state["ss"] and m73_state["ss"]["dep"] == "2027-05-10" and m73_state["ss"]["ret"] == "2027-05-14", m73_state
+            m73_calls = [
+                e for e in _get_spy_log(browser) if e["method"] == "POST" and "/vacations/search" in e["url"]
+            ]
+            assert len(m73_calls) == 1, m73_calls
+            assert m73_calls[0]["status"] == 200, m73_calls
+            assert m73_calls[0]["body"].get("search_direction") == "OUTBOUND_ONLY", m73_calls[0]
+            assert m73_calls[0]["body"].get("specific_departure_date") == "2027-05-10", m73_calls[0]
+            assert m73_calls[0]["body"].get("specific_return_date") == "2027-05-14", m73_calls[0]
+
+            # M7.2: Signed-in user selects single-day OW 2027-04-20 -> deletes saved profile ->
+            # auto-fired POST /api/v1/vacations/search MUST return HTTP 200 with ret > dep (never HTTP 422!).
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            _drp_nav("2027-04-20")
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=220)
+            assert browser.eval(
+                "document.getElementById('input-dep-date')?.value === '2027-04-20' && document.getElementById('input-ret-date')?.value === '2027-04-20'"
+            ), "Expected single-day OW 2027-04-20 before delete-profile"
+
+            browser.real_click("#btn-header-account", after_ms=220)
+            browser.real_click("#btn-delete-profile", after_ms=200)
+            _reset_spy(browser)
+            browser.real_click("#btn-confirm-delete-profile", after_ms=250)
+            browser.wait_until(
+                "(window.__ow3aLog || []).some((e) => e.method === 'POST' && e.url.includes('/vacations/search') && e.status !== null)"
+                " && (document.getElementById('auth-save-feedback')?.textContent || '').includes('נמחקו')",
+                "M7.2 delete-profile auto-search completed",
+                timeout_ms=12000,
+            )
+            m72_state = browser.eval(
+                """
+                (() => ({
+                  tab: document.querySelector('.mode-tab-btn.active')?.getAttribute('data-mode'),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  ssLen: sessionStorage.length,
+                  lsLen: localStorage.length,
+                }))()
+                """
+            )
+            assert m72_state["tab"] == "SPECIFIC_DATES", m72_state
+            assert m72_state["dep"] and m72_state["ret"] and m72_state["ret"] > m72_state["dep"], m72_state
+            assert m72_state["ssLen"] == 0 and m72_state["lsLen"] == 0, m72_state
+            m72_calls = [
+                e for e in _get_spy_log(browser) if e["method"] == "POST" and "/vacations/search" in e["url"]
+            ]
+            assert len(m72_calls) == 1, m72_calls
+            assert m72_calls[0]["status"] == 200, m72_calls
+            assert m72_calls[0]["body"].get("specific_return_date") > m72_calls[0]["body"].get("specific_departure_date"), m72_calls[0]
+
+            # M7.1: Signed-in user selects single-day OW 2027-04-20 -> clicks #btn-header-signout ->
+            # active tab is SPECIFIC_DATES, ret > dep, sessionStorage.length === 0, localStorage.length === 0,
+            # and clicking #btn-run-search returns HTTP 200 (never HTTP 422!).
+            browser.real_click("#tab-mode-oneway", after_ms=220)
+            browser.real_click("#btn-ow-date-window-trigger", after_ms=220)
+            _drp_nav("2027-04-20")
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=180)
+            browser.real_click('button[data-drp-iso="2027-04-20"]', after_ms=220)
+            assert browser.eval(
+                "document.getElementById('input-dep-date')?.value === '2027-04-20' && document.getElementById('input-ret-date')?.value === '2027-04-20' && Boolean(sessionStorage.getItem('fvp_oneway_ui_state_v1'))"
+            ), "Expected single-day OW 2027-04-20 + sessionStorage before sign-out"
+
+            browser.real_click("#btn-header-signout", after_ms=250)
+            browser.wait_until(
+                "Boolean(document.getElementById('btn-header-signout')?.hidden) && !document.getElementById('btn-header-auth')?.hidden",
+                "M7.1 sign-out completed",
+                timeout_ms=10000,
+            )
+            m71_state = browser.eval(
+                """
+                (() => ({
+                  tab: document.querySelector('.mode-tab-btn.active')?.getAttribute('data-mode'),
+                  dep: document.getElementById('input-dep-date')?.value,
+                  ret: document.getElementById('input-ret-date')?.value,
+                  ssLen: sessionStorage.length,
+                  lsLen: localStorage.length,
+                }))()
+                """
+            )
+            assert m71_state["tab"] == "SPECIFIC_DATES", m71_state
+            assert m71_state["dep"] and m71_state["ret"] and m71_state["ret"] > m71_state["dep"], m71_state
+            assert m71_state["ssLen"] == 0 and m71_state["lsLen"] == 0, m71_state
+
+            _reset_spy(browser)
+            browser.real_click("#btn-run-search", after_ms=250)
+            browser.wait_until(
+                "(window.__ow3aLog || []).some((e) => e.method === 'POST' && e.url.includes('/vacations/search') && e.status !== null)",
+                "M7.1 post-signout RT search completed",
+                timeout_ms=10000,
+            )
+            m71_calls = [
+                e for e in _get_spy_log(browser) if e["method"] == "POST" and "/vacations/search" in e["url"]
+            ]
+            assert len(m71_calls) == 1, m71_calls
+            assert m71_calls[0]["status"] == 200, m71_calls
+            assert m71_calls[0]["body"].get("specific_return_date") > m71_calls[0]["body"].get("specific_departure_date"), m71_calls[0]
+
+            settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="s4_t3_m7_regressions")
+
+

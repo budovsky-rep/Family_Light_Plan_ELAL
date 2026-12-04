@@ -4976,7 +4976,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
         self.assertEqual(boot_tabs["dir"], "rtl")
-        self.assertEqual(boot_tabs["tabIds"], ["tab-mode-specific", "tab-mode-holiday"])
+        self.assertEqual(
+            boot_tabs["tabIds"],
+            ["tab-mode-specific", "tab-mode-holiday", "tab-mode-oneway"],
+        )
         self.assertTrue(boot_tabs["specActive"])
         self.assertFalse(boot_tabs["holActive"])
         self.assertGreaterEqual(boot_tabs["specLeft"], boot_tabs["holRight"])

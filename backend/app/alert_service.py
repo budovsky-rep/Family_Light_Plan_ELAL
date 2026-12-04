@@ -483,6 +483,11 @@ def build_zero_bonus_alert_suggestion(
         if str(c).upper() in _VALID_CABINS
     ] or ["ECONOMY"]
 
+    raw_sdir = str(getattr(query, "search_direction", "ROUND_TRIP") or "ROUND_TRIP").strip().upper()
+    suggested_match_dir = (
+        raw_sdir if raw_sdir in ("OUTBOUND_ONLY", "INBOUND_ONLY") else "BOTH_DIRECTIONS"
+    )
+
     return {
         "should_prompt": True,
         "reason": "NO_BONUS_SEATS_IN_WINDOW",
@@ -499,7 +504,7 @@ def build_zero_bonus_alert_suggestion(
         "min_trip_nights": max(1, int(getattr(query, "min_trip_nights", 4) or 4)),
         "max_trip_nights": max(1, int(getattr(query, "max_trip_nights", 10) or 10)),
         "required_seats": required_seats,
-        "match_direction": "BOTH_DIRECTIONS",
+        "match_direction": suggested_match_dir,
         "preferred_cabins": pref_cabins,
         "allow_split_cabin": True,
         "include_sundor_flights": bool(getattr(query, "include_sundor_flights", True)),

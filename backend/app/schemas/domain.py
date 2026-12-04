@@ -156,6 +156,14 @@ BONUS_DIRECTION_COVERAGE_VALUES: tuple[str, ...] = (
     "NONE",
 )
 
+# Search direction mode for FlightSearchQuery (ROUND_TRIP default; OUTBOUND_ONLY / INBOUND_ONLY for one-way search).
+SEARCH_DIRECTION_VALUES: tuple[str, ...] = (
+    "ROUND_TRIP",
+    "OUTBOUND_ONLY",
+    "INBOUND_ONLY",
+)
+MAX_ONE_WAY_WINDOW_DAYS: int = 31
+
 
 class VacationType(str, Enum):
     ANY = "ANY"
@@ -785,6 +793,7 @@ class FlightSearchQuery(_DomainModelBase):
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     family_profile_id: str = "default-family-profile"
     date_selection_mode: DateSelectionMode | str = DateSelectionMode.HOLIDAY_DIRECT_INTENT
+    search_direction: str = "ROUND_TRIP"
     airline_selection_mode: AirlineSelectionMode | str = AirlineSelectionMode.EL_AL_ONLY
     search_elal_bonus_tickets: bool = True
     include_sundor_flights: bool = True
@@ -823,6 +832,18 @@ class FlightSearchQuery(_DomainModelBase):
             else str(self.date_selection_mode)
         )
         self.date_selection_mode = DateSelectionMode(dm_str)
+
+        if self.search_direction is None:
+            self.search_direction = "ROUND_TRIP"
+        elif not isinstance(self.search_direction, str):
+            raise ValueError(f"Invalid search_direction: {self.search_direction!r}")
+        else:
+            sd_norm = self.search_direction.strip().upper()
+            if sd_norm not in SEARCH_DIRECTION_VALUES:
+                raise ValueError(
+                    f"Invalid search_direction: {self.search_direction!r}. Allowed: {SEARCH_DIRECTION_VALUES}"
+                )
+            self.search_direction = sd_norm
 
         am_str = (
             self.airline_selection_mode.value
@@ -876,7 +897,31 @@ class FlightSearchQuery(_DomainModelBase):
 
         self.specific_departure_date = _parse_optional_date(self.specific_departure_date)
         self.specific_return_date = _parse_optional_date(self.specific_return_date)
-        if (
+        self.flex_days_plus_minus = int(self.flex_days_plus_minus)
+        if self.flex_days_plus_minus < 0 or self.flex_days_plus_minus > 7:
+            raise ValueError(
+                f"flex_days_plus_minus must be between 0 and 7, got {self.flex_days_plus_minus}"
+            )
+        if self.search_direction in ("OUTBOUND_ONLY", "INBOUND_ONLY"):
+            if self.date_selection_mode != DateSelectionMode.SPECIFIC_DATES:
+                raise ValueError(
+                    "One-way search requires date_selection_mode='SPECIFIC_DATES' and cannot be combined with HOLIDAY_DIRECT_INTENT"
+                )
+            if self.specific_departure_date is None or self.specific_return_date is None:
+                raise ValueError(
+                    "One-way search requires both specific_departure_date and specific_return_date"
+                )
+            if self.specific_return_date < self.specific_departure_date:
+                raise ValueError(
+                    "specific_return_date must be on or after specific_departure_date for one-way search"
+                )
+            ow_days = (self.specific_return_date - self.specific_departure_date).days + 1
+            if ow_days > MAX_ONE_WAY_WINDOW_DAYS:
+                raise ValueError(
+                    f"One-way search window cannot exceed {MAX_ONE_WAY_WINDOW_DAYS} inclusive days (got {ow_days})"
+                )
+            self.flex_days_plus_minus = 0
+        elif (
             self.date_selection_mode == DateSelectionMode.SPECIFIC_DATES
             and self.specific_departure_date is not None
             and self.specific_return_date is not None
@@ -884,12 +929,6 @@ class FlightSearchQuery(_DomainModelBase):
         ):
             raise ValueError(
                 "specific_return_date must be strictly after specific_departure_date"
-            )
-
-        self.flex_days_plus_minus = int(self.flex_days_plus_minus)
-        if self.flex_days_plus_minus < 0 or self.flex_days_plus_minus > 7:
-            raise ValueError(
-                f"flex_days_plus_minus must be between 0 and 7, got {self.flex_days_plus_minus}"
             )
 
         self.target_holiday_codes = [
@@ -996,6 +1035,9 @@ class FlightSearchQuery(_DomainModelBase):
         else:
             self.max_workdays_off = None
 
+        if self.search_direction in ("OUTBOUND_ONLY", "INBOUND_ONLY"):
+            self.max_workdays_off = None
+
         self.as_of_date = _parse_optional_date(self.as_of_date)
 
         self.allow_hybrid_bonus_cash = _parse_bool(self.allow_hybrid_bonus_cash, True)
@@ -1012,6 +1054,7 @@ class FlightSearchQuery(_DomainModelBase):
                 if isinstance(self.date_selection_mode, Enum)
                 else str(self.date_selection_mode)
             ),
+            "search_direction": self.search_direction,
             "airline_selection_mode": (
                 self.airline_selection_mode.value
                 if isinstance(self.airline_selection_mode, Enum)
@@ -1092,6 +1135,7 @@ class FlightSearchQuery(_DomainModelBase):
             date_selection_mode=data.get(
                 "date_selection_mode", DateSelectionMode.HOLIDAY_DIRECT_INTENT
             ),
+            search_direction=data.get("search_direction", "ROUND_TRIP"),
             airline_selection_mode=data.get(
                 "airline_selection_mode", AirlineSelectionMode.EL_AL_ONLY
             ),

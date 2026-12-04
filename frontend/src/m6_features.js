@@ -813,6 +813,11 @@
     const holOpt = holSel && holSel.selectedOptions && holSel.selectedOptions[0];
     return {
       dateSelectionMode: st.dateSelectionMode || 'HOLIDAY_DIRECT_INTENT',
+      uiDateMode:
+        b && typeof b.getUiDateMode === 'function'
+          ? b.getUiDateMode()
+          : (st.dateSelectionMode || 'HOLIDAY_DIRECT_INTENT'),
+      searchDirection: st.searchDirection || 'ROUND_TRIP',
       directHolidayCode: (holSel && holSel.value) || 'PESACH',
       directTargetYear: holOpt && holOpt.dataset && holOpt.dataset.year ? Number(holOpt.dataset.year) : null,
       depDate: (document.getElementById('input-dep-date') || {}).value || null,
@@ -875,8 +880,15 @@
   function restoreSearchStateDom(searchState) {
     if (!searchState || typeof searchState !== 'object') return;
     const b = bridge();
-    if (searchState.dateSelectionMode && b && b.setDateMode) {
-      b.setDateMode(searchState.dateSelectionMode);
+    const uiMode = searchState.uiDateMode || searchState.dateSelectionMode;
+    if (uiMode && b && b.setDateMode) {
+      if (uiMode === 'ONE_WAY_SEARCH') {
+        b.setDateMode('ONE_WAY_SEARCH', {
+          direction: searchState.searchDirection || 'OUTBOUND_ONLY'
+        });
+      } else {
+        b.setDateMode(uiMode);
+      }
     }
     const setVal = (id, v) => {
       const el = document.getElementById(id);
@@ -2722,6 +2734,9 @@
       .slice(0, 5);
     const today = getTodayIso();
     const isSpecific = criteria.dateSelectionMode === 'SPECIFIC_DATES' && criteria.departureDate && criteria.returnDate;
+    const sd = String(criteria.searchDirection || '').trim().toUpperCase();
+    const matchDir =
+      sd === 'OUTBOUND_ONLY' || sd === 'INBOUND_ONLY' ? sd : 'BOTH_DIRECTIONS';
     return {
       destination_iatas: dests,
       date_selection_mode: isSpecific ? 'SPECIFIC_DATES' : 'HOLIDAY_DIRECT_INTENT',
@@ -2738,7 +2753,7 @@
         criteria.preferredCabins.length < 3
           ? criteria.preferredCabins.slice()
           : ['ECONOMY'],
-      match_direction: 'BOTH_DIRECTIONS',
+      match_direction: matchDir,
       allow_split_cabin: true,
       include_sundor_flights: true,
       avoid_shabbat_and_yom_kippur: false,
@@ -2785,10 +2800,14 @@
 
       const periodHolidayText = resolveHolidayDisplayLabel(sug.holiday_code, sug.holiday_label_he, he);
       const showPeriodYear = Boolean(sug.target_year && String(sug.holiday_code || '').toUpperCase() !== 'BEST_YEAR_MAXIMIZER');
+      const isSingleDayWindow =
+        Boolean(sug.window_start_date && sug.window_end_date && sug.window_start_date === sug.window_end_date);
       const periodChip =
         sug.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && periodHolidayText
           ? `<span class="m6-crit-chip">📅 ${esc(periodHolidayText)}${showPeriodYear ? ` <span class="m6-num" dir="ltr">${esc(sug.target_year)}</span>` : ''}</span>`
-          : `<span class="m6-crit-chip">📅 <span class="m6-num" dir="ltr">${esc(formatShortDate(sug.window_start_date))}–${esc(formatShortDate(sug.window_end_date))}</span></span>`;
+          : isSingleDayWindow
+            ? `<span class="m6-crit-chip">📅 <span class="m6-num" dir="ltr">${esc(formatShortDate(sug.window_start_date))}</span></span>`
+            : `<span class="m6-crit-chip">📅 <span class="m6-num" dir="ltr">${esc(formatShortDate(sug.window_start_date))}–${esc(formatShortDate(sug.window_end_date))}</span></span>`;
 
       const seatsChip = `<span class="m6-crit-chip">💺 ${esc(sug.required_seats || 2)} ${he ? 'מושבים' : 'seats'}</span>`;
       const cabinChip = `<span class="m6-crit-chip">✈️ ${esc((sug.preferred_cabins || ['ECONOMY']).map(formatCabinLabel).join(', '))}</span>`;
@@ -4878,6 +4897,33 @@
         const destCode = normalizeDestCodeForCatalog(match.destination_iata);
         const mDep = String(match.departure_date || '').slice(0, 10);
         const mRet = String(match.return_date || '').slice(0, 10);
+        const dirU = String(al.match_direction || '').trim().toUpperCase();
+        const isOwMatch =
+          dirU === 'OUTBOUND_ONLY' ||
+          dirU === 'INBOUND_ONLY' ||
+          (Boolean(mDep) !== Boolean(mRet));
+        if (isOwMatch) {
+          const owDir =
+            dirU === 'OUTBOUND_ONLY' || dirU === 'INBOUND_ONLY'
+              ? dirU
+              : (mDep ? 'OUTBOUND_ONLY' : 'INBOUND_ONLY');
+          const exactDate =
+            owDir === 'INBOUND_ONLY'
+              ? (mRet || mDep || String(al.window_end_date || al.window_start_date || '').slice(0, 10))
+              : (mDep || mRet || String(al.window_start_date || al.window_end_date || '').slice(0, 10));
+          b.applySearchFromHuntOrMatch({
+            destination_iatas: destCode ? [destCode] : al.destination_iatas,
+            date_selection_mode: 'SPECIFIC_DATES',
+            match_direction: owDir,
+            departure_date: exactDate,
+            return_date: exactDate,
+            preferred_cabins:
+              Array.isArray(al.preferred_cabins) && al.preferred_cabins.length
+                ? al.preferred_cabins.slice()
+                : null
+          });
+          return;
+        }
         const today = getTodayIso();
         let searchDep = mDep || String(al.window_start_date || '').slice(0, 10);
         let searchRet = mRet || String(al.window_end_date || '').slice(0, 10);
@@ -4888,7 +4934,6 @@
           searchDep = mDep;
           searchRet = addDaysIso(mDep, 5);
         } else if (searchDep && searchRet && searchRet <= searchDep) {
-          const dirU = String(al.match_direction || '').trim().toUpperCase();
           if (dirU === 'INBOUND_ONLY') {
             searchDep = clampInboundSearchStart(searchRet, today);
           } else {

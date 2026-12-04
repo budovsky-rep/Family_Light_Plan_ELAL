@@ -380,8 +380,10 @@ def test_t5_bug03_view_in_search_same_day_inbound_only_match_returns_200() -> No
             req_body = search_log[-1]["reqBody"] or {}
             dep_sent = str(req_body.get("specific_departure_date") or "")
             ret_sent = str(req_body.get("specific_return_date") or "")
-            assert dep_sent == target_iso, f"Expected dep == {target_iso}, got {req_body}"
-            assert ret_sent > dep_sent, f"Expected ret > dep to avoid HTTP 422, got dep={dep_sent}, ret={ret_sent}"
+            assert req_body.get("search_direction") == "INBOUND_ONLY", f"Expected Stage 4 ONE_WAY_SEARCH INBOUND_ONLY, got {req_body}"
+            assert dep_sent == target_iso and ret_sent == target_iso, (
+                f"Expected exact single-day match date {target_iso} without invented return/departure, got dep={dep_sent}, ret={ret_sent}"
+            )
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t5_bug03")
 
 
@@ -2159,7 +2161,9 @@ def test_t5_ow_view_in_search_outbound_and_any_dir_same_day_plus_inbound_split_c
             )
             log_1 = browser.eval("window.__t5Gap10SearchLog[0]")
             assert log_1["status"] == 200, log_1
-            assert str(log_1["reqBody"]["specific_return_date"]) > str(log_1["reqBody"]["specific_departure_date"]), log_1
+            assert log_1["reqBody"].get("search_direction") == "OUTBOUND_ONLY", log_1
+            assert str(log_1["reqBody"]["specific_departure_date"]) == target_iso, log_1
+            assert str(log_1["reqBody"]["specific_return_date"]) == target_iso, log_1
 
             # 2. ANY_DIRECTION same-day unpaired inbound View in Search (ATH)
             open_hunter_view(browser)
@@ -2182,7 +2186,9 @@ def test_t5_ow_view_in_search_outbound_and_any_dir_same_day_plus_inbound_split_c
             )
             log_2 = browser.eval("window.__t5Gap10SearchLog[1]")
             assert log_2["status"] == 200, log_2
-            assert str(log_2["reqBody"]["specific_return_date"]) > str(log_2["reqBody"]["specific_departure_date"]), log_2
+            assert log_2["reqBody"].get("search_direction") == "INBOUND_ONLY", log_2
+            assert str(log_2["reqBody"]["specific_departure_date"]) == target_iso, log_2
+            assert str(log_2["reqBody"]["specific_return_date"]) == target_iso, log_2
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t5_gap10")
 
 

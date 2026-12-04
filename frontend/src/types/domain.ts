@@ -22,6 +22,11 @@ export type DateSelectionMode =
   | 'SPECIFIC_DATES'
   | 'HOLIDAY_DIRECT_INTENT';
 
+export type SearchDirection =
+  | 'ROUND_TRIP'
+  | 'OUTBOUND_ONLY'
+  | 'INBOUND_ONLY';
+
 export type CalendarPlanningMode = 'MOE' | 'WORKPLACE';
 
 export type WorkplaceHolidayGroupId =
@@ -209,6 +214,7 @@ export interface FlightSearchQuery {
   origin_iata: string;
   destination_iatas: string[];
   date_selection_mode: DateSelectionMode;
+  search_direction?: SearchDirection;
   school_year?: string;
   direct_holiday_code?: DirectHolidayCode;
   direct_target_year?: number;

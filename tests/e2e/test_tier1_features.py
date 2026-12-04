@@ -4410,7 +4410,10 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         mode_tabs = soup.find(class_="mode-tabs")
         self.assertIsNotNone(mode_tabs)
         tab_btns = mode_tabs.find_all("button", class_="mode-tab-btn")
-        self.assertEqual([b.get("id") for b in tab_btns], ["tab-mode-specific", "tab-mode-holiday"])
+        self.assertEqual(
+            [b.get("id") for b in tab_btns],
+            ["tab-mode-specific", "tab-mode-holiday", "tab-mode-oneway"],
+        )
         tab_specific = tab_btns[0]
         tab_holiday = tab_btns[1]
         self.assertFalse(tab_specific.has_attr("hidden"))
@@ -4447,7 +4450,7 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertNotIn("padding-block: 18px 88px", css)
         self.assertNotIn("scroll-snap-type: x mandatory", css)
         self.assertRegex(css, r"\.mobile-bottom-nav\s*\{[^}]*display:\s*none\s*!important")
-        self.assertRegex(css, r"\.mode-tabs\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)")
+        self.assertRegex(css, r"\.mode-tabs\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)")
         self.assertNotIn("#tab-mode-specific[hidden]", css)
         self.assertNotIn(".brand-badge", css)
         self.assertRegex(css, r"\.form-grid-2\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)")

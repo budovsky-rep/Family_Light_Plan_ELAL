@@ -81,9 +81,11 @@ from backend.app.schemas.domain import (
     FlightSearchQuery,
     HolidayExtensionMode,
     LoyaltyProgramCode,
+    MAX_ONE_WAY_WINDOW_DAYS,
     MoEFrameworkType,
     OVERLAP_POLICIES,
     PASSENGER_FARE_TYPES,
+    SEARCH_DIRECTION_VALUES,
     VACATION_TYPES,
     VACATION_TYPE_ICONS,
     VACATION_TYPE_LABELS_EN,
@@ -105,6 +107,7 @@ _SCHOOL_YEAR_RE = re.compile(r"^(\d{4})-(\d{4})$")
 _VALID_FRAMEWORKS = {e.value for e in MoEFrameworkType}
 _VALID_PROGRAMS = {e.value for e in LoyaltyProgramCode}
 _VALID_DATE_MODES = {e.value for e in DateSelectionMode}
+_VALID_SEARCH_DIRECTIONS = set(SEARCH_DIRECTION_VALUES)
 _VALID_AIRLINE_MODES = {e.value for e in AirlineSelectionMode}
 _VALID_HOLIDAY_CODES = set(DIRECT_HOLIDAY_CODES) | {
     "YOM_KIPPUR_SUKKOT_BRIDGE",
@@ -1035,6 +1038,23 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
     else:
         d_mode = "HOLIDAY_DIRECT_INTENT"
 
+    if "search_direction" in payload and payload["search_direction"] is not None:
+        raw_sdir = payload["search_direction"]
+        if not isinstance(raw_sdir, str) or raw_sdir.strip().upper() not in _VALID_SEARCH_DIRECTIONS:
+            raise ValueError(
+                f"Invalid search_direction: {raw_sdir!r}. Allowed: {sorted(_VALID_SEARCH_DIRECTIONS)}"
+            )
+        s_dir = raw_sdir.strip().upper()
+        payload["search_direction"] = s_dir
+    else:
+        s_dir = "ROUND_TRIP"
+
+    if s_dir in ("OUTBOUND_ONLY", "INBOUND_ONLY") and d_mode != "SPECIFIC_DATES":
+        raise ValueError(
+            "One-way search (OUTBOUND_ONLY/INBOUND_ONLY) requires date_selection_mode='SPECIFIC_DATES' "
+            "and cannot be combined with HOLIDAY_DIRECT_INTENT"
+        )
+
     if "airline_selection_mode" in payload:
         a_mode = payload["airline_selection_mode"]
         if not isinstance(a_mode, str) or a_mode not in _VALID_AIRLINE_MODES:
@@ -1078,7 +1098,24 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
                 payload["specific_return_date"], "specific_return_date"
             )
 
-    if dep_d is not None and ret_d is not None:
+    if s_dir in ("OUTBOUND_ONLY", "INBOUND_ONLY"):
+        if dep_d is None or ret_d is None:
+            raise ValueError(
+                "One-way search requires both specific_departure_date and specific_return_date"
+            )
+        if ret_d < dep_d:
+            raise ValueError(
+                f"specific_return_date ({ret_d}) must be >= specific_departure_date ({dep_d}) for one-way search"
+            )
+        ow_window_days = (ret_d - dep_d).days + 1
+        if ow_window_days > MAX_ONE_WAY_WINDOW_DAYS:
+            raise ValueError(
+                f"One-way search window cannot exceed {MAX_ONE_WAY_WINDOW_DAYS} inclusive days "
+                f"(got {ow_window_days} days from {dep_d} to {ret_d})"
+            )
+        flex = 0
+        payload["flex_days_plus_minus"] = 0
+    elif dep_d is not None and ret_d is not None:
         if d_mode == "SPECIFIC_DATES":
             if ret_d <= dep_d:
                 raise ValueError(
@@ -2573,6 +2610,17 @@ class VacationPlannerAPIRouter:
                         self.planner_service, "last_workdays_budget_exceeded", False
                     )
                 )
+                total_proposals_before_cap = max(
+                    len(proposals),
+                    int(
+                        getattr(
+                            self.planner_service,
+                            "last_total_proposals_before_cap",
+                            len(proposals),
+                        )
+                        or 0
+                    ),
+                )
                 weather_fallback_he = getattr(
                     self.planner_service, "last_weather_fallback_message_he", None
                 )
@@ -2649,6 +2697,8 @@ class VacationPlannerAPIRouter:
                     search_meta_dict["trigger"] = "autoload"
                 if set(query.preferred_cabins) != _ALL_CABINS:
                     search_meta_dict["preferred_cabins"] = list(query.preferred_cabins)
+                if query.search_direction != "ROUND_TRIP":
+                    search_meta_dict["search_direction"] = query.search_direction
                 search_meta: Optional[dict[str, Any]] = search_meta_dict or None
                 self.analytics_service.record_event(
                     event_type="search_executed",
@@ -2678,6 +2728,7 @@ class VacationPlannerAPIRouter:
                     "calendar_mode": calendar_mode,
                     "expanded_destinations": expanded_dests,
                     "count": len(proposals),
+                    "total_proposals_before_cap": total_proposals_before_cap,
                     "live_fetch_mode": live_mode,
                     "workdays_budget_exceeded": workdays_budget_exceeded,
                     "status_message_he": status_msg_he,
