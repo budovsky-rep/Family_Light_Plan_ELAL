@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v28", r_sw.text)
+            self.assertIn("family-vacation-planner-v29", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------

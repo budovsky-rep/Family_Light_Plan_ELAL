@@ -10322,12 +10322,41 @@ body.is-keyboard-open .profile-sheet-footer {
    figure sit in one row behind the same tear line that separates the stub, on the stub's paper tint. The fields
    lose their tile frames; a hairline rule separates them. */
 .proposal-card.has-facts-strip .proposal-pass-main {
-  padding-block: 14px 0;
+  padding-block: 12px 0;
   padding-inline: 16px;
 }
 
+.proposal-card.has-facts-strip .proposal-pass-main > .boarding-route-bar {
+  margin-block: auto;
+}
+
+.proposal-card.has-facts-strip .proposal-pass-stub {
+  padding-block: 10px;
+  padding-inline: 10px;
+  gap: 7px;
+}
+
+.proposal-card.has-facts-strip .stub-ctos-badge {
+  padding-block: 5px;
+}
+
+.proposal-card.has-facts-strip .stub-weather-card {
+  padding-block: 5px;
+  padding-inline: 7px;
+  gap: 3px;
+}
+
+.proposal-card.has-facts-strip .stub-weather-meta {
+  gap: 2px 5px;
+  font-size: 0.72rem;
+}
+
+.proposal-card.has-facts-strip .stub-weather-datum {
+  gap: 2px;
+}
+
 .proposal-card.has-facts-strip .proposal-pass-main:has(> .pass-facts-strip:not(:last-child)) {
-  padding-block-end: 14px;
+  padding-block-end: 12px;
 }
 
 .proposal-card.has-facts-strip .pass-facts-strip {
@@ -10337,7 +10366,7 @@ body.is-keyboard-open .profile-sheet-footer {
   display: flex;
   flex-wrap: nowrap;
   align-items: stretch;
-  margin-block-start: 0;
+  margin-block-start: auto;
   margin-inline: -16px;
   border-block-start: 1.5px dashed #C2D1E5;
   background: #F8FAFD;
@@ -10346,7 +10375,7 @@ body.is-keyboard-open .profile-sheet-footer {
 }
 
 .proposal-card.has-facts-strip .pass-facts-strip:last-child {
-  flex: 1 0 auto;
+  flex: 0 0 auto;
 }
 
 .proposal-card.has-facts-strip .pass-facts-strip:not(:last-child) {
