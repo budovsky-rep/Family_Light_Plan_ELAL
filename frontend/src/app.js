@@ -1157,7 +1157,8 @@
     return `child-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   }
 
-  const DEFAULT_ONE_WAY_WINDOW_DAYS = 5;
+  const ONE_WAY_FLEX_OPTIONS = [0, 1, 3, 7];
+  const DEFAULT_ONE_WAY_FLEX_DAYS = 3;
   const MAX_ONE_WAY_WINDOW_DAYS = 31;
   const ONE_WAY_UI_STATE_KEY = 'fvp_oneway_ui_state_v1';
 
@@ -1169,6 +1170,8 @@
     lastOneWayDirection: 'OUTBOUND_ONLY',
     savedRoundTripDates: null,
     savedOneWayDates: null,
+    oneWayTargetDate: null,
+    oneWayFlexDays: DEFAULT_ONE_WAY_FLEX_DAYS,
     totalProposalsBeforeCap: 0,
     airlineSelectionMode: 'EL_AL_ONLY',
     selectedVacationTypes: [],
@@ -2204,6 +2207,73 @@
     return isOneWaySearchMode() ? 'ONE_WAY_SEARCH' : state.dateSelectionMode;
   }
 
+  function normalizeOneWayFlexDays(val) {
+    const n = Number(val);
+    if (ONE_WAY_FLEX_OPTIONS.includes(n)) return n;
+    return DEFAULT_ONE_WAY_FLEX_DAYS;
+  }
+
+  function computeOneWayWindowFromTarget(targetIso, flexDays) {
+    const todayIso = drpGetTodayIso();
+    const safeTarget = drpIsIso(targetIso)
+      ? (targetIso < todayIso ? todayIso : targetIso)
+      : addDaysIso(todayIso, 21);
+    const flex = normalizeOneWayFlexDays(flexDays);
+    let startIso = flex > 0 ? addDaysIso(safeTarget, -flex) : safeTarget;
+    if (!drpIsIso(startIso) || startIso < todayIso) {
+      startIso = todayIso;
+    }
+    let endIso = flex > 0 ? addDaysIso(safeTarget, flex) : safeTarget;
+    if (!drpIsIso(endIso) || endIso < startIso) {
+      endIso = startIso;
+    }
+    return { target: safeTarget, flex, dep: startIso, ret: endIso };
+  }
+
+  function syncOneWayFlexButtons() {
+    const activeFlex = normalizeOneWayFlexDays(state.oneWayFlexDays);
+    document.querySelectorAll('#ow-flex-pills .ow-flex-pill').forEach((btn) => {
+      const f = Number(btn.getAttribute('data-ow-flex'));
+      const isActive = f === activeFlex;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+  }
+
+  function applyOneWayTargetAndFlex(targetIso, flexDays, opts) {
+    const options = opts || {};
+    const computed = computeOneWayWindowFromTarget(targetIso, flexDays);
+    state.oneWayTargetDate = computed.target;
+    state.oneWayFlexDays = computed.flex;
+    state.savedOneWayDates = {
+      target: computed.target,
+      flex: computed.flex,
+      dep: computed.dep,
+      ret: computed.ret
+    };
+    const depEl = document.getElementById('input-dep-date');
+    const retEl = document.getElementById('input-ret-date');
+    if (options.markEdited) {
+      state.userEditedManualDates = true;
+    }
+    if (depEl) depEl.value = computed.dep;
+    if (retEl) retEl.value = computed.ret;
+    if (options.fireEvents) {
+      if (depEl) {
+        depEl.dispatchEvent(new Event('input', { bubbles: true }));
+        depEl.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (retEl) {
+        retEl.dispatchEvent(new Event('input', { bubbles: true }));
+        retEl.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    syncOneWayFlexButtons();
+    syncDateRangeTriggers();
+    persistOneWayUiState();
+    return computed;
+  }
+
   function persistOneWayUiState() {
     try {
       if (typeof sessionStorage === 'undefined') return;
@@ -2222,11 +2292,18 @@
           ret = addDaysIso(dep, MAX_ONE_WAY_WINDOW_DAYS - 1);
         }
       }
+      const flex = normalizeOneWayFlexDays(state.oneWayFlexDays);
+      const target =
+        (drpIsIso(state.oneWayTargetDate) && state.oneWayTargetDate) ||
+        (state.savedOneWayDates && drpIsIso(state.savedOneWayDates.target) && state.savedOneWayDates.target) ||
+        dep;
       sessionStorage.setItem(
         ONE_WAY_UI_STATE_KEY,
         JSON.stringify({
           mode: 'ONE_WAY_SEARCH',
           direction: state.searchDirection,
+          target,
+          flex,
           dep,
           ret
         })
@@ -2251,7 +2328,15 @@
       if (dep && ret && drpDiffDays(dep, ret) + 1 > MAX_ONE_WAY_WINDOW_DAYS) {
         ret = addDaysIso(dep, MAX_ONE_WAY_WINDOW_DAYS - 1);
       }
-      return { direction: dir, dep, ret };
+      const hasExplicitFlex =
+        parsed.flex !== undefined && parsed.flex !== null && ONE_WAY_FLEX_OPTIONS.includes(Number(parsed.flex));
+      const flex = hasExplicitFlex
+        ? Number(parsed.flex)
+        : (dep && ret && dep === ret ? 0 : DEFAULT_ONE_WAY_FLEX_DAYS);
+      const target = drpIsIso(parsed.target)
+        ? parsed.target
+        : (dep && ret ? addDaysIso(dep, Math.floor(drpDiffDays(dep, ret) / 2)) : dep);
+      return { direction: dir, target, flex, dep, ret };
     } catch (_e) {
       return null;
     }
@@ -2263,12 +2348,7 @@
       direction === 'INBOUND_ONLY'
         ? (drpIsIso(rtRet) ? rtRet : (drpIsIso(rtDep) ? rtDep : addDaysIso(todayIso, 21)))
         : (drpIsIso(rtDep) ? rtDep : addDaysIso(todayIso, 21));
-    let startIso = addDaysIso(anchor, -2);
-    if (!drpIsIso(startIso) || startIso < todayIso) {
-      startIso = todayIso;
-    }
-    const endIso = addDaysIso(startIso, DEFAULT_ONE_WAY_WINDOW_DAYS - 1);
-    return { dep: startIso, ret: endIso };
+    return computeOneWayWindowFromTarget(anchor, state.oneWayFlexDays);
   }
 
   function syncOneWayDirectionButtons() {
@@ -3544,41 +3624,63 @@
       : `between ${d1} ${OW_LONG_MONTH_EN[m1]} and ${d2} ${OW_LONG_MONTH_EN[m2]}`;
   }
 
-  function formatOneWayTriggerLabel(depIso, retIso, isHe) {
-    if (!drpIsIso(depIso)) {
-      return isHe ? 'בחרו תאריך או טווח תאריכים לטיסה' : 'Pick a flight date or date range';
-    }
+  function formatOneWayFlexTag(flexDays, isHe) {
+    const f = normalizeOneWayFlexDays(flexDays);
+    if (f === 0) return isHe ? 'מדויק' : 'Exact';
+    if (f === 1) return isHe ? '±1 יום' : '±1 day';
+    return isHe ? `±${f} ימים` : `±${f} days`;
+  }
+
+  function formatOneWayShortWindow(depIso, retIso, isHe) {
+    if (!drpIsIso(depIso)) return '';
     const effRet = drpIsIso(retIso) && retIso >= depIso ? retIso : depIso;
-    const days = drpDiffDays(depIso, effRet) + 1;
-    if (days <= 1) {
-      return isHe
-        ? `תאריך טיסה: ${drpFormatTriggerDate(depIso, true)} (יום אחד)`
-        : `Flight date: ${drpFormatTriggerDate(depIso, false)} (1 day)`;
-    }
+    if (effRet === depIso) return drpFormatTriggerDate(depIso, isHe);
     const dt1 = drpParseUtc(depIso);
     const dt2 = drpParseUtc(effRet);
-    if (!dt1 || !dt2) {
-      return isHe
-        ? `טווח תאריכים לטיסה: ${depIso} – ${effRet} (${drpFormatOneWayDays(days, true)})`
-        : `Flight date range: ${depIso} – ${effRet} (${drpFormatOneWayDays(days, false)})`;
-    }
+    if (!dt1 || !dt2) return `${depIso} – ${effRet}`;
     const d1 = dt1.getUTCDate();
     const m1 = dt1.getUTCMonth();
     const y1 = dt1.getUTCFullYear();
     const d2 = dt2.getUTCDate();
     const m2 = dt2.getUTCMonth();
     const y2 = dt2.getUTCFullYear();
-    const refDt = drpParseUtc(drpGetTodayIso());
-    const refYear = refDt ? refDt.getUTCFullYear() : y1;
-    const yrSuffix = y2 !== refYear ? ` '${String(y2).slice(-2)}` : '';
     if (m1 === m2 && y1 === y2) {
       return isHe
-        ? `טווח תאריכים לטיסה: ${d1}–${d2} ${DRP_SHORT_HE_BET[m1]}${yrSuffix} (${drpFormatOneWayDays(days, true)})`
-        : `Flight date range: ${DRP_SHORT_EN[m1]} ${d1}–${d2}${yrSuffix} (${drpFormatOneWayDays(days, false)})`;
+        ? `${d1}–${d2} ${DRP_SHORT_HE_BET[m1]}`
+        : `${DRP_SHORT_EN[m1]} ${d1}–${d2}`;
     }
     return isHe
-      ? `טווח תאריכים לטיסה: ${d1} ${DRP_SHORT_HE_BET[m1]} – ${d2} ${DRP_SHORT_HE_BET[m2]}${yrSuffix} (${drpFormatOneWayDays(days, true)})`
-      : `Flight date range: ${DRP_SHORT_EN[m1]} ${d1} – ${DRP_SHORT_EN[m2]} ${d2}${yrSuffix} (${drpFormatOneWayDays(days, false)})`;
+      ? `${d1} ${DRP_SHORT_HE_BET[m1]} – ${d2} ${DRP_SHORT_HE_BET[m2]}`
+      : `${DRP_SHORT_EN[m1]} ${d1} – ${DRP_SHORT_EN[m2]} ${d2}`;
+  }
+
+  function formatOneWayTriggerLabel(depIso, retIso, isHe, targetIso, flexDays) {
+    const effTarget = drpIsIso(targetIso)
+      ? targetIso
+      : (drpIsIso(depIso) && drpIsIso(retIso) && retIso >= depIso
+        ? addDaysIso(depIso, Math.floor(drpDiffDays(depIso, retIso) / 2))
+        : depIso);
+    if (!drpIsIso(effTarget)) {
+      return isHe ? 'בחרו תאריך לטיסה' : 'Pick a flight date';
+    }
+    const effRet = drpIsIso(retIso) && retIso >= depIso ? retIso : depIso;
+    const days = drpIsIso(depIso) && drpIsIso(effRet) ? drpDiffDays(depIso, effRet) + 1 : 1;
+    const expectedWin = computeOneWayWindowFromTarget(effTarget, flexDays);
+    const matchesFlexWindow =
+      drpIsIso(depIso) &&
+      drpIsIso(effRet) &&
+      depIso === expectedWin.dep &&
+      effRet === expectedWin.ret;
+    if (!matchesFlexWindow && days > 1 && drpIsIso(depIso) && drpIsIso(effRet)) {
+      const shortWin = formatOneWayShortWindow(depIso, effRet, isHe);
+      return isHe
+        ? `טווח תאריכים לטיסה: ${shortWin} (${drpFormatOneWayDays(days, true)})`
+        : `Flight date range: ${shortWin} (${drpFormatOneWayDays(days, false)})`;
+    }
+    const flexTag = formatOneWayFlexTag(flexDays, isHe);
+    return isHe
+      ? `תאריך טיסה: ${drpFormatTriggerDate(effTarget, true)} (${flexTag})`
+      : `Flight date: ${drpFormatTriggerDate(effTarget, false)} (${flexTag})`;
   }
 
   function drpFormatTriggerDate(iso, isHe) {
@@ -3639,29 +3741,38 @@
       : ((retInput && retInput.value) || '');
 
     if (isOw) {
-      const hoverValidOw =
-        state.isDateRangePickerOpen &&
-        state.dateRangeActiveField === 'ret' &&
-        drpIsIso(depIso) &&
-        drpIsIso(state.dateRangeHoverIso) &&
-        state.dateRangeHoverIso > depIso &&
-        drpDiffDays(depIso, state.dateRangeHoverIso) + 1 <= MAX_ONE_WAY_WINDOW_DAYS
+      const flex = normalizeOneWayFlexDays(state.oneWayFlexDays);
+      const hoverTargetOw =
+        state.isDateRangePickerOpen && drpIsIso(state.dateRangeHoverIso)
           ? state.dateRangeHoverIso
           : '';
-      const effEndOw = hoverValidOw || (drpIsIso(retIso) && retIso >= depIso ? retIso : depIso);
+      const baseTargetOw =
+        (drpIsIso(state.oneWayTargetDate) && state.oneWayTargetDate) ||
+        (drpIsIso(depIso) && drpIsIso(retIso) && retIso >= depIso
+          ? addDaysIso(depIso, Math.floor(drpDiffDays(depIso, retIso) / 2))
+          : depIso);
+      const previewWin = hoverTargetOw
+        ? computeOneWayWindowFromTarget(hoverTargetOw, flex)
+        : null;
+      const shownTargetOw = previewWin ? previewWin.target : baseTargetOw;
+      const shownDepOw = previewWin ? previewWin.dep : depIso;
+      const shownRetOw = previewWin
+        ? previewWin.ret
+        : (drpIsIso(retIso) && retIso >= depIso ? retIso : depIso);
       if (owDisp) {
-        owDisp.textContent = formatOneWayTriggerLabel(depIso, effEndOw, isHe);
+        owDisp.textContent = formatOneWayTriggerLabel(shownDepOw, shownRetOw, isHe, shownTargetOw, flex);
       }
       if (owBtn) {
         owBtn.classList.toggle('is-active', Boolean(state.isDateRangePickerOpen));
-        owBtn.classList.toggle('is-empty', !drpIsIso(depIso));
+        owBtn.classList.toggle('is-empty', !drpIsIso(shownTargetOw));
         owBtn.setAttribute('aria-expanded', state.isDateRangePickerOpen ? 'true' : 'false');
-        owBtn.title = drpIsIso(depIso)
-          ? (effEndOw && effEndOw !== depIso
-            ? `${drpFormatFullDate(depIso, isHe)} – ${drpFormatFullDate(effEndOw, isHe)}`
-            : drpFormatFullDate(depIso, isHe))
+        owBtn.title = drpIsIso(shownTargetOw)
+          ? (shownRetOw && shownRetOw !== shownDepOw
+            ? `${drpFormatFullDate(shownTargetOw, isHe)} (${drpFormatFullDate(shownDepOw, isHe)} – ${drpFormatFullDate(shownRetOw, isHe)})`
+            : drpFormatFullDate(shownTargetOw, isHe))
           : '';
       }
+      syncOneWayFlexButtons();
       if (nightsPill) {
         nightsPill.textContent = '';
         nightsPill.hidden = true;
@@ -3751,18 +3862,28 @@
   }
 
   function renderDateRangeMonthHtml(year, month0, ctx) {
-    const { isHe, todayIso, depIso, retIso, previewEnd, activeField, isOneWay } = ctx;
+    const {
+      isHe,
+      todayIso,
+      depIso,
+      retIso,
+      previewEnd,
+      activeField,
+      isOneWay,
+      owTargetIso,
+      owHoverTargetIso,
+      owFlexStart,
+      owFlexEnd
+    } = ctx;
     const title = drpFormatMonthTitle(year, month0, isHe);
     const daysHdr = isHe ? DRP_DAYS_HE : DRP_DAYS_EN;
     const firstDow = new Date(Date.UTC(year, month0, 1)).getUTCDay();
     const daysInMonth = new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate();
 
     const activeEnd = previewEnd || retIso;
-    const hasRange = Boolean(drpIsIso(depIso) && drpIsIso(activeEnd) && activeEnd > depIso);
-    const maxOwEndIso =
-      isOneWay && activeField === 'ret' && drpIsIso(depIso)
-        ? addDaysIso(depIso, MAX_ONE_WAY_WINDOW_DAYS - 1)
-        : '';
+    const hasRange = !isOneWay && Boolean(drpIsIso(depIso) && drpIsIso(activeEnd) && activeEnd > depIso);
+    const owEffTarget = isOneWay ? (owHoverTargetIso || owTargetIso || '') : '';
+    const owIsPreview = Boolean(isOneWay && owHoverTargetIso);
 
     let cellsHtml = '';
     for (let i = 0; i < firstDow; i += 1) {
@@ -3772,14 +3893,25 @@
       const iso = drpToIso(year, month0, day);
       const dow = (firstDow + day - 1) % 7;
       const isPast = iso < todayIso;
-      const isBeyondOwMax = Boolean(maxOwEndIso && iso > maxOwEndIso);
-      const isDisabled = isPast || isBeyondOwMax;
-      const isStart = drpIsIso(depIso) && iso === depIso;
-      const isEnd = !previewEnd && drpIsIso(retIso) && iso === retIso;
-      const isHoverEnd = Boolean(previewEnd && iso === previewEnd);
+      const isDisabled = isPast;
+      const isStart = isOneWay
+        ? (!owIsPreview && drpIsIso(owTargetIso) && iso === owTargetIso)
+        : (drpIsIso(depIso) && iso === depIso);
+      const isOwHoverTarget = Boolean(owIsPreview && iso === owHoverTargetIso);
+      const isOwFlexDay = Boolean(
+        isOneWay &&
+        !isDisabled &&
+        drpIsIso(owFlexStart) &&
+        drpIsIso(owFlexEnd) &&
+        iso >= owFlexStart &&
+        iso <= owFlexEnd &&
+        iso !== owEffTarget
+      );
+      const isEnd = !isOneWay && !previewEnd && drpIsIso(retIso) && iso === retIso;
+      const isHoverEnd = Boolean(!isOneWay && previewEnd && iso === previewEnd);
       const inRange = hasRange && iso > depIso && iso < activeEnd;
       const isBeforeDep = Boolean(
-        !isDisabled && activeField === 'ret' && drpIsIso(depIso) && iso < depIso
+        !isOneWay && !isDisabled && activeField === 'ret' && drpIsIso(depIso) && iso < depIso
       );
 
       let cellCls = 'drp-cell';
@@ -3792,7 +3924,11 @@
       let btnCls = 'drp-day';
       if (isStart) {
         btnCls += ' is-start';
-        if (activeField === 'ret') btnCls += ' is-dep-anchor';
+        if (!isOneWay && activeField === 'ret') btnCls += ' is-dep-anchor';
+      } else if (isOwHoverTarget) {
+        btnCls += ' is-ow-hover-target';
+      } else if (isOwFlexDay) {
+        btnCls += owIsPreview ? ' is-ow-flex-preview' : ' is-ow-flex-day';
       } else if (isEnd) {
         btnCls += ' is-end';
       } else if (isHoverEnd) {
@@ -3805,19 +3941,19 @@
       if (isBeforeDep) btnCls += ' is-before-dep';
 
       let tip = '';
-      if (isStart) {
-        tip = isOneWay
-          ? (isHe ? 'תחילת החלון (לחיצה נוספת = יום אחד)' : 'Window start (click again for 1 day)')
-          : (isHe ? 'תאריך יציאה' : 'Departure date');
+      if (isOneWay) {
+        if (isStart || isOwHoverTarget) {
+          tip = isHe ? 'תאריך הטיסה שנבחר' : 'Selected flight date';
+        } else if (isOwFlexDay) {
+          tip = isHe ? 'בתוך טווח הגמישות' : 'Within flexibility range';
+        }
+      } else if (isStart) {
+        tip = isHe ? 'תאריך יציאה' : 'Departure date';
       } else if (isHoverEnd || isEnd) {
         const n = drpIsIso(depIso) ? drpDiffDays(depIso, iso) : 0;
-        tip = isOneWay
-          ? drpFormatOneWayDays(n + 1, isHe)
-          : (n > 0 ? drpFormatNights(n, isHe) : '');
+        tip = n > 0 ? drpFormatNights(n, isHe) : '';
       } else if (isBeforeDep) {
-        tip = isOneWay
-          ? (isHe ? 'בחירה כתחילת חלון חדשה' : 'Set as new start date')
-          : (isHe ? 'בחירה כיציאה חדשה' : 'Set as new departure');
+        tip = isHe ? 'בחירה כיציאה חדשה' : 'Set as new departure';
       }
 
       const ariaLabel = `${drpFormatFullDate(iso, isHe)}${tip ? ` — ${tip}` : ''}`;
@@ -3839,23 +3975,35 @@
 
   function drpComputeStepAndFooter(isHe, activeField, depIso, retIso, previewEnd) {
     if (isOneWaySearchMode()) {
-      const arrowBetween = isHe ? '←' : '→';
-      const shownEnd =
-        previewEnd ||
-        (drpIsIso(retIso) && drpIsIso(depIso) && retIso >= depIso ? retIso : depIso);
-      const days =
-        drpIsIso(depIso) && drpIsIso(shownEnd) && shownEnd >= depIso
-          ? drpDiffDays(depIso, shownEnd) + 1
-          : 0;
-      const stepText = isHe
-        ? 'בחרו יום. לחיצה על יום נוסף מרחיבה לחלון של עד 31 ימים.'
-        : 'Pick a day. Tap another day to widen to a window of up to 31 days.';
-      const isDurationPill = Boolean(previewEnd && days > 1);
+      const flex = normalizeOneWayFlexDays(state.oneWayFlexDays);
+      const flexTag = formatOneWayFlexTag(flex, isHe);
+      const hoverTarget = drpIsIso(state.dateRangeHoverIso) ? state.dateRangeHoverIso : '';
+      const baseTarget =
+        (drpIsIso(state.oneWayTargetDate) && state.oneWayTargetDate) ||
+        (drpIsIso(depIso) && drpIsIso(retIso) && retIso >= depIso
+          ? addDaysIso(depIso, Math.floor(drpDiffDays(depIso, retIso) / 2))
+          : depIso);
+      const effTarget = hoverTarget || baseTarget;
+      const win = drpIsIso(effTarget)
+        ? computeOneWayWindowFromTarget(effTarget, flex)
+        : null;
+      const stepText =
+        flex === 0
+          ? (isHe ? 'בחרו תאריך לטיסה (תאריך מדויק)' : 'Pick your flight date (exact date)')
+          : (isHe
+            ? `בחרו תאריך לטיסה · נבדוק גם ${flexTag} סביבו`
+            : `Pick your flight date · we'll also check ${flexTag} around it`);
+      const isDurationPill = Boolean(hoverTarget);
       let footerSummary = '';
-      if (drpIsIso(depIso) && drpIsIso(shownEnd) && shownEnd > depIso) {
-        footerSummary = `${drpFormatFullDate(depIso, isHe)} ${arrowBetween} ${drpFormatFullDate(shownEnd, isHe)} · ${drpFormatOneWayDays(days, isHe)}`;
-      } else if (drpIsIso(depIso)) {
-        footerSummary = `${drpFormatFullDate(depIso, isHe)} · ${drpFormatOneWayDays(1, isHe)}`;
+      if (win && drpIsIso(win.target)) {
+        if (flex > 0 && win.ret > win.dep) {
+          const shortWin = formatOneWayShortWindow(win.dep, win.ret, isHe);
+          footerSummary = `${drpFormatFullDate(win.target, isHe)} · ${flexTag} (${shortWin})`;
+        } else {
+          footerSummary = isHe
+            ? `${drpFormatFullDate(win.target, true)} · תאריך מדויק`
+            : `${drpFormatFullDate(win.target, false)} · Exact date`;
+        }
       } else {
         footerSummary = isHe ? 'בחרו יום לטיסה' : 'Pick a flight day';
       }
@@ -3909,12 +4057,65 @@
     const retIso = state.dateRangeDraftRet || '';
     const activeField = state.dateRangeActiveField === 'ret' ? 'ret' : 'dep';
     const isOw = isOneWaySearchMode();
+
+    if (isOw) {
+      const flex = normalizeOneWayFlexDays(state.oneWayFlexDays);
+      const owTargetIso =
+        (drpIsIso(state.oneWayTargetDate) && state.oneWayTargetDate) ||
+        (drpIsIso(depIso) && drpIsIso(retIso) && retIso >= depIso
+          ? addDaysIso(depIso, Math.floor(drpDiffDays(depIso, retIso) / 2))
+          : depIso);
+      const owHoverTargetIso = drpIsIso(state.dateRangeHoverIso) ? state.dateRangeHoverIso : '';
+      const owIsPreview = Boolean(owHoverTargetIso);
+      const effTarget = owHoverTargetIso || owTargetIso;
+      const win = drpIsIso(effTarget) ? computeOneWayWindowFromTarget(effTarget, flex) : null;
+      const flexStart = win ? win.dep : '';
+      const flexEnd = win ? win.ret : '';
+
+      pop.querySelectorAll('button[data-drp-iso]').forEach((btn) => {
+        const iso = btn.getAttribute('data-drp-iso') || '';
+        const isDisabled = Boolean(btn.disabled);
+        const isStart = !owIsPreview && drpIsIso(owTargetIso) && iso === owTargetIso;
+        const isHoverTarget = Boolean(owIsPreview && iso === owHoverTargetIso);
+        const isFlexDay = Boolean(
+          !isDisabled &&
+          drpIsIso(flexStart) &&
+          drpIsIso(flexEnd) &&
+          iso >= flexStart &&
+          iso <= flexEnd &&
+          iso !== effTarget
+        );
+        btn.classList.toggle('is-start', isStart);
+        btn.classList.toggle('is-ow-hover-target', isHoverTarget);
+        btn.classList.toggle('is-ow-flex-day', Boolean(isFlexDay && !owIsPreview));
+        btn.classList.toggle('is-ow-flex-preview', Boolean(isFlexDay && owIsPreview));
+      });
+
+      const { stepText, isDurationPill, footerSummary } = drpComputeStepAndFooter(
+        isHe,
+        activeField,
+        depIso,
+        retIso,
+        null
+      );
+      const pillEl = document.getElementById('drp-step-pill');
+      if (pillEl) {
+        pillEl.textContent = stepText;
+        pillEl.classList.toggle('is-duration', isDurationPill);
+      }
+      const footerEl = document.getElementById('drp-footer-summary');
+      if (footerEl) {
+        footerEl.textContent = footerSummary;
+      }
+      syncDateRangeTriggers();
+      return;
+    }
+
     const previewEnd =
       activeField === 'ret' &&
       drpIsIso(depIso) &&
       drpIsIso(state.dateRangeHoverIso) &&
-      state.dateRangeHoverIso > depIso &&
-      (!isOw || drpDiffDays(depIso, state.dateRangeHoverIso) + 1 <= MAX_ONE_WAY_WINDOW_DAYS)
+      state.dateRangeHoverIso > depIso
         ? state.dateRangeHoverIso
         : null;
     const activeEnd = previewEnd || retIso;
@@ -3939,7 +4140,7 @@
       btn.classList.toggle('is-in-range', Boolean(inRange && !previewEnd));
       if (isHoverEnd && drpIsIso(depIso)) {
         const n = drpDiffDays(depIso, iso);
-        if (n > 0) btn.title = isOw ? drpFormatOneWayDays(n + 1, isHe) : drpFormatNights(n, isHe);
+        if (n > 0) btn.title = drpFormatNights(n, isHe);
       }
     });
 
@@ -3993,13 +4194,33 @@
     const activeField = state.dateRangeActiveField === 'ret' ? 'ret' : 'dep';
     const isOw = isOneWaySearchMode();
     const previewEnd =
+      !isOw &&
       activeField === 'ret' &&
       drpIsIso(depIso) &&
       drpIsIso(state.dateRangeHoverIso) &&
-      state.dateRangeHoverIso > depIso &&
-      (!isOw || drpDiffDays(depIso, state.dateRangeHoverIso) + 1 <= MAX_ONE_WAY_WINDOW_DAYS)
+      state.dateRangeHoverIso > depIso
         ? state.dateRangeHoverIso
         : null;
+
+    let owTargetIso = '';
+    let owHoverTargetIso = '';
+    let owFlexStart = '';
+    let owFlexEnd = '';
+    if (isOw) {
+      const flex = normalizeOneWayFlexDays(state.oneWayFlexDays);
+      owTargetIso =
+        (drpIsIso(state.oneWayTargetDate) && state.oneWayTargetDate) ||
+        (drpIsIso(depIso) && drpIsIso(retIso) && retIso >= depIso
+          ? addDaysIso(depIso, Math.floor(drpDiffDays(depIso, retIso) / 2))
+          : depIso);
+      owHoverTargetIso = drpIsIso(state.dateRangeHoverIso) ? state.dateRangeHoverIso : '';
+      const effTarget = owHoverTargetIso || owTargetIso;
+      if (drpIsIso(effTarget)) {
+        const win = computeOneWayWindowFromTarget(effTarget, flex);
+        owFlexStart = win.dep;
+        owFlexEnd = win.ret;
+      }
+    }
 
     const { stepText, isDurationPill, footerSummary } = drpComputeStepAndFooter(
       isHe,
@@ -4016,7 +4237,19 @@
 
     const wide = drpIsDesktopWide();
     state.dateRangeLastWide = wide;
-    const ctx = { isHe, todayIso, depIso, retIso, previewEnd, activeField, isOneWay: isOw };
+    const ctx = {
+      isHe,
+      todayIso,
+      depIso,
+      retIso,
+      previewEnd,
+      activeField,
+      isOneWay: isOw,
+      owTargetIso,
+      owHoverTargetIso,
+      owFlexStart,
+      owFlexEnd
+    };
     let monthsHtml = renderDateRangeMonthHtml(state.dateRangeViewYear, state.dateRangeViewMonth, ctx);
     if (wide) {
       const m2 = (state.dateRangeViewMonth + 1) % 12;
@@ -4028,7 +4261,7 @@
     pop.setAttribute(
       'aria-label',
       isOw
-        ? (isHe ? 'בחירת תאריך או טווח תאריכים לטיסה' : 'Select flight date or date range')
+        ? (isHe ? 'בחירת תאריך לטיסה' : 'Select flight date')
         : (isHe ? 'בחירת תאריכי יציאה וחזרה' : 'Select departure and return dates')
     );
     pop.innerHTML = `
@@ -4057,17 +4290,21 @@
     const depIso = depInput && drpIsIso(depInput.value) ? depInput.value : '';
     const retIso = retInput && drpIsIso(retInput.value) ? retInput.value : '';
     const nextField = field === 'ret' ? 'ret' : 'dep';
+    const isOw = isOneWaySearchMode();
 
     state.dateRangeDraftDep = depIso || null;
     state.dateRangeDraftRet = retIso || null;
-    state.dateRangeActiveField = nextField;
+    state.dateRangeActiveField = isOw ? 'dep' : nextField;
     state.dateRangeHoverIso = null;
     state.isDateRangePickerOpen = true;
 
-    const anchorIso =
-      nextField === 'ret'
+    const anchorIso = isOw
+      ? (drpIsIso(state.oneWayTargetDate)
+        ? state.oneWayTargetDate
+        : (drpIsIso(depIso) ? depIso : drpGetTodayIso()))
+      : (nextField === 'ret'
         ? (drpIsIso(depIso) ? depIso : (drpIsIso(retIso) ? retIso : drpGetTodayIso()))
-        : (drpIsIso(depIso) ? depIso : drpGetTodayIso());
+        : (drpIsIso(depIso) ? depIso : drpGetTodayIso()));
     const anchorDt = drpParseUtc(anchorIso) || drpParseUtc(drpGetTodayIso()) || new Date();
     state.dateRangeViewYear = anchorDt.getUTCFullYear();
     state.dateRangeViewMonth = anchorDt.getUTCMonth();
@@ -4085,7 +4322,6 @@
     if (depInput && retInput && drpIsIso(depInput.value)) {
       if (isOw) {
         if (
-          !drpIsIso(state.dateRangeDraftRet) ||
           !drpIsIso(retInput.value) ||
           retInput.value < depInput.value ||
           drpDiffDays(depInput.value, retInput.value) + 1 > MAX_ONE_WAY_WINDOW_DAYS
@@ -4094,7 +4330,16 @@
           retInput.dispatchEvent(new Event('input', { bubbles: true }));
           retInput.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        state.savedOneWayDates = { dep: depInput.value, ret: retInput.value };
+        const curTarget = drpIsIso(state.oneWayTargetDate)
+          ? state.oneWayTargetDate
+          : addDaysIso(depInput.value, Math.floor(drpDiffDays(depInput.value, retInput.value) / 2));
+        state.oneWayTargetDate = curTarget;
+        state.savedOneWayDates = {
+          target: curTarget,
+          flex: normalizeOneWayFlexDays(state.oneWayFlexDays),
+          dep: depInput.value,
+          ret: retInput.value
+        };
         persistOneWayUiState();
       } else if (!drpIsIso(retInput.value) || retInput.value <= depInput.value) {
         retInput.value = addDaysIso(depInput.value, 7);
@@ -10616,14 +10861,36 @@
                 state.savedRoundTripDates && state.savedRoundTripDates.dep,
                 state.savedRoundTripDates && state.savedRoundTripDates.ret
               );
-        state.savedOneWayDates = { dep: nextOw.dep, ret: nextOw.ret };
+        const restoredTarget = drpIsIso(nextOw.target)
+          ? nextOw.target
+          : addDaysIso(nextOw.dep, Math.floor(drpDiffDays(nextOw.dep, nextOw.ret) / 2));
+        const restoredFlex =
+          nextOw.flex !== undefined && nextOw.flex !== null
+            ? normalizeOneWayFlexDays(nextOw.flex)
+            : (nextOw.dep === nextOw.ret ? 0 : normalizeOneWayFlexDays(state.oneWayFlexDays));
+        state.oneWayTargetDate = restoredTarget;
+        state.oneWayFlexDays = restoredFlex;
+        state.savedOneWayDates = {
+          target: restoredTarget,
+          flex: restoredFlex,
+          dep: nextOw.dep,
+          ret: nextOw.ret
+        };
         if (depEl) depEl.value = nextOw.dep;
         if (retEl) retEl.value = nextOw.ret;
       }
     } else {
       if (wasOw && depEl && retEl && drpIsIso(depEl.value)) {
         const curRet = drpIsIso(retEl.value) && retEl.value >= depEl.value ? retEl.value : depEl.value;
-        state.savedOneWayDates = { dep: depEl.value, ret: curRet };
+        const curTarget = drpIsIso(state.oneWayTargetDate)
+          ? state.oneWayTargetDate
+          : addDaysIso(depEl.value, Math.floor(drpDiffDays(depEl.value, curRet) / 2));
+        state.savedOneWayDates = {
+          target: curTarget,
+          flex: normalizeOneWayFlexDays(state.oneWayFlexDays),
+          dep: depEl.value,
+          ret: curRet
+        };
       }
       const normMode = mode === 'SPECIFIC_DATES' ? 'SPECIFIC_DATES' : 'HOLIDAY_DIRECT_INTENT';
       state.dateSelectionMode = normMode;
@@ -10681,6 +10948,7 @@
     }
 
     syncDateRangeTriggers();
+    syncOneWayFlexButtons();
     syncWorkplaceHolidayControlsVisibility();
     syncDateFlexPresetsUi();
     syncDurationPresetsUi();
@@ -11068,6 +11336,8 @@
 
     setDateMode('SPECIFIC_DATES');
     state.savedOneWayDates = null;
+    state.oneWayTargetDate = null;
+    state.oneWayFlexDays = DEFAULT_ONE_WAY_FLEX_DAYS;
     state.savedRoundTripDates = null;
     await scrubBrowserClientState();
     syncPlanningModeUi();
@@ -11103,6 +11373,8 @@
       state.saveFeedbackEn = '✓ Saved profile data deleted from your account.';
       setDateMode('SPECIFIC_DATES');
       state.savedOneWayDates = null;
+      state.oneWayTargetDate = null;
+      state.oneWayFlexDays = DEFAULT_ONE_WAY_FLEX_DAYS;
       state.savedRoundTripDates = null;
       await scrubBrowserClientState();
       syncPlanningModeUi();
@@ -11222,14 +11494,24 @@
     setMobileActiveTab('search', { scrollTop: false });
     const restoredOw = restoreOneWayUiStateFromSession();
     if (restoredOw) {
+      state.oneWayFlexDays = normalizeOneWayFlexDays(restoredOw.flex);
+      if (drpIsIso(restoredOw.target)) {
+        state.oneWayTargetDate = restoredOw.target;
+      }
       if (restoredOw.dep && restoredOw.ret) {
-        state.savedOneWayDates = { dep: restoredOw.dep, ret: restoredOw.ret };
+        state.savedOneWayDates = {
+          target: restoredOw.target || restoredOw.dep,
+          flex: state.oneWayFlexDays,
+          dep: restoredOw.dep,
+          ret: restoredOw.ret
+        };
       }
       setDateMode('ONE_WAY_SEARCH', { direction: restoredOw.direction });
       const depEl = document.getElementById('input-dep-date');
       const retEl = document.getElementById('input-ret-date');
       if (depEl && restoredOw.dep) depEl.value = restoredOw.dep;
       if (retEl && restoredOw.ret) retEl.value = restoredOw.ret;
+      syncOneWayFlexButtons();
       syncDateRangeTriggers();
       persistOneWayUiState();
     } else {
@@ -11830,7 +12112,19 @@
             inputRetDateEl && drpIsIso(inputRetDateEl.value) && inputRetDateEl.value >= inputDepDateEl.value
               ? inputRetDateEl.value
               : inputDepDateEl.value;
-          state.savedOneWayDates = { dep: inputDepDateEl.value, ret: curRet };
+          const curTarget =
+            drpIsIso(state.oneWayTargetDate) &&
+            state.oneWayTargetDate >= inputDepDateEl.value &&
+            state.oneWayTargetDate <= curRet
+              ? state.oneWayTargetDate
+              : addDaysIso(inputDepDateEl.value, Math.floor(drpDiffDays(inputDepDateEl.value, curRet) / 2));
+          state.oneWayTargetDate = curTarget;
+          state.savedOneWayDates = {
+            target: curTarget,
+            flex: normalizeOneWayFlexDays(state.oneWayFlexDays),
+            dep: inputDepDateEl.value,
+            ret: curRet
+          };
           persistOneWayUiState();
         }
         syncDateRangeTriggers();
@@ -11842,7 +12136,19 @@
             inputRetDateEl && drpIsIso(inputRetDateEl.value) && inputRetDateEl.value >= inputDepDateEl.value
               ? inputRetDateEl.value
               : inputDepDateEl.value;
-          state.savedOneWayDates = { dep: inputDepDateEl.value, ret: curRet };
+          const curTarget =
+            drpIsIso(state.oneWayTargetDate) &&
+            state.oneWayTargetDate >= inputDepDateEl.value &&
+            state.oneWayTargetDate <= curRet
+              ? state.oneWayTargetDate
+              : addDaysIso(inputDepDateEl.value, Math.floor(drpDiffDays(inputDepDateEl.value, curRet) / 2));
+          state.oneWayTargetDate = curTarget;
+          state.savedOneWayDates = {
+            target: curTarget,
+            flex: normalizeOneWayFlexDays(state.oneWayFlexDays),
+            dep: inputDepDateEl.value,
+            ret: curRet
+          };
           persistOneWayUiState();
         }
         syncDateRangeTriggers();
@@ -11856,7 +12162,19 @@
             drpIsIso(inputRetDateEl.value) && inputRetDateEl.value >= inputDepDateEl.value
               ? inputRetDateEl.value
               : inputDepDateEl.value;
-          state.savedOneWayDates = { dep: inputDepDateEl.value, ret: curRet };
+          const curTarget =
+            drpIsIso(state.oneWayTargetDate) &&
+            state.oneWayTargetDate >= inputDepDateEl.value &&
+            state.oneWayTargetDate <= curRet
+              ? state.oneWayTargetDate
+              : addDaysIso(inputDepDateEl.value, Math.floor(drpDiffDays(inputDepDateEl.value, curRet) / 2));
+          state.oneWayTargetDate = curTarget;
+          state.savedOneWayDates = {
+            target: curTarget,
+            flex: normalizeOneWayFlexDays(state.oneWayFlexDays),
+            dep: inputDepDateEl.value,
+            ret: curRet
+          };
           persistOneWayUiState();
         }
         syncDateRangeTriggers();
@@ -11872,6 +12190,31 @@
           closeDateRangePicker({ restoreFocus: false });
         } else {
           openDateRangePicker('dep');
+        }
+      });
+    }
+
+    const owFlexPillsEl = document.getElementById('ow-flex-pills');
+    if (owFlexPillsEl) {
+      owFlexPillsEl.addEventListener('click', (ev) => {
+        const pill = ev.target.closest('.ow-flex-pill[data-ow-flex]');
+        if (!pill) return;
+        const nextFlex = normalizeOneWayFlexDays(pill.getAttribute('data-ow-flex'));
+        const depEl = document.getElementById('input-dep-date');
+        const retEl = document.getElementById('input-ret-date');
+        const curTarget =
+          (drpIsIso(state.oneWayTargetDate) && state.oneWayTargetDate) ||
+          (depEl && retEl && drpIsIso(depEl.value) && drpIsIso(retEl.value) && retEl.value >= depEl.value
+            ? addDaysIso(depEl.value, Math.floor(drpDiffDays(depEl.value, retEl.value) / 2))
+            : (depEl && drpIsIso(depEl.value) ? depEl.value : addDaysIso(drpGetTodayIso(), 21)));
+        const applied = applyOneWayTargetAndFlex(curTarget, nextFlex, {
+          fireEvents: true,
+          markEdited: true
+        });
+        if (state.isDateRangePickerOpen && isOneWaySearchMode()) {
+          state.dateRangeDraftDep = applied.dep;
+          state.dateRangeDraftRet = applied.ret;
+          renderDateRangePopover();
         }
       });
     }
@@ -11930,14 +12273,21 @@
         const iso = dayBtn.getAttribute('data-drp-iso');
         if (!drpIsIso(iso)) return;
 
+        if (isOneWaySearchMode()) {
+          const applied = applyOneWayTargetAndFlex(iso, state.oneWayFlexDays, {
+            fireEvents: true,
+            markEdited: true
+          });
+          state.dateRangeDraftDep = applied.dep;
+          state.dateRangeDraftRet = applied.ret;
+          closeDateRangePicker({ restoreFocus: true, focusField: 'dep' });
+          return;
+        }
+
         if (state.dateRangeActiveField === 'dep') {
           state.dateRangeDraftDep = iso;
           // Clear draft return so user picks a fresh return with Departure clearly marked
           state.dateRangeDraftRet = null;
-          if (isOneWaySearchMode()) {
-            if (inputRetDateEl) inputRetDateEl.value = iso;
-            state.savedOneWayDates = { dep: iso, ret: iso };
-          }
           if (inputDepDateEl) {
             inputDepDateEl.value = iso;
             state.userEditedManualDates = true;
@@ -11952,10 +12302,6 @@
           if (!state.dateRangeDraftDep || iso < state.dateRangeDraftDep) {
             state.dateRangeDraftDep = iso;
             state.dateRangeDraftRet = null;
-            if (isOneWaySearchMode()) {
-              if (inputRetDateEl) inputRetDateEl.value = iso;
-              state.savedOneWayDates = { dep: iso, ret: iso };
-            }
             if (inputDepDateEl) {
               inputDepDateEl.value = iso;
               state.userEditedManualDates = true;
@@ -11966,22 +12312,8 @@
             state.dateRangeHoverIso = null;
             renderDateRangePopover();
           } else if (iso === state.dateRangeDraftDep) {
-            if (!isOneWaySearchMode()) return;
-            state.dateRangeDraftRet = iso;
-            if (inputRetDateEl) {
-              inputRetDateEl.value = iso;
-              state.userEditedManualDates = true;
-              inputRetDateEl.dispatchEvent(new Event('input', { bubbles: true }));
-              inputRetDateEl.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-            closeDateRangePicker({ restoreFocus: true, focusField: 'ret' });
+            return;
           } else {
-            if (
-              isOneWaySearchMode() &&
-              drpDiffDays(state.dateRangeDraftDep, iso) + 1 > MAX_ONE_WAY_WINDOW_DAYS
-            ) {
-              return;
-            }
             state.dateRangeDraftRet = iso;
             if (inputRetDateEl) {
               inputRetDateEl.value = iso;
@@ -11995,17 +12327,23 @@
       });
 
       dateRangePopoverEl.addEventListener('mouseover', (ev) => {
-        if (!state.isDateRangePickerOpen || state.dateRangeActiveField !== 'ret' || !state.dateRangeDraftDep) {
-          return;
-        }
+        if (!state.isDateRangePickerOpen) return;
         const dayBtn = ev.target.closest('button[data-drp-iso]');
         if (!dayBtn || dayBtn.disabled) return;
         const iso = dayBtn.getAttribute('data-drp-iso');
-        const withinOwMax =
-          !isOneWaySearchMode() ||
-          (drpIsIso(iso) && drpDiffDays(state.dateRangeDraftDep, iso) + 1 <= MAX_ONE_WAY_WINDOW_DAYS);
+        if (isOneWaySearchMode()) {
+          const nextHover = drpIsIso(iso) ? iso : null;
+          if (nextHover !== state.dateRangeHoverIso) {
+            state.dateRangeHoverIso = nextHover;
+            updateDateRangeHoverUi();
+          }
+          return;
+        }
+        if (state.dateRangeActiveField !== 'ret' || !state.dateRangeDraftDep) {
+          return;
+        }
         const nextHover =
-          drpIsIso(iso) && iso > state.dateRangeDraftDep && withinOwMax ? iso : null;
+          drpIsIso(iso) && iso > state.dateRangeDraftDep ? iso : null;
         if (nextHover !== state.dateRangeHoverIso) {
           state.dateRangeHoverIso = nextHover;
           updateDateRangeHoverUi();
@@ -13836,7 +14174,22 @@
           const retEl = document.getElementById('input-ret-date');
           if (depEl) depEl.value = owDepIso;
           if (retEl) retEl.value = owRetIso;
-          state.savedOneWayDates = { dep: owDepIso, ret: owRetIso };
+          const spanDiff = drpIsIso(owDepIso) && drpIsIso(owRetIso) ? drpDiffDays(owDepIso, owRetIso) : 0;
+          const bridgeTarget =
+            spanDiff > 0 ? addDaysIso(owDepIso, Math.floor(spanDiff / 2)) : owDepIso;
+          const bridgeFlex =
+            spanDiff === 0
+              ? 0
+              : (spanDiff === 2 ? 1 : (spanDiff === 6 ? 3 : (spanDiff === 14 ? 7 : state.oneWayFlexDays)));
+          state.oneWayTargetDate = bridgeTarget;
+          state.oneWayFlexDays = normalizeOneWayFlexDays(bridgeFlex);
+          state.savedOneWayDates = {
+            target: bridgeTarget,
+            flex: state.oneWayFlexDays,
+            dep: owDepIso,
+            ret: owRetIso
+          };
+          syncOneWayFlexButtons();
           syncDateRangeTriggers();
           persistOneWayUiState();
           applyCabinFilterForProgrammaticSearch(p.preferred_cabins);

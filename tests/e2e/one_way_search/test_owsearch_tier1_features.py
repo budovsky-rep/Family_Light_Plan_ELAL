@@ -70,7 +70,7 @@ def test_t1_ow_html_three_equal_tabs_leaf_spans_direction_and_wide_date_field() 
         assert (b.get("data-he") or "").strip()
         assert (b.get("data-en") or "").strip()
 
-    # v3 single wide date field inside #controls-specific-dates
+    # v3 single wide date field + flexibility pills inside #controls-specific-dates
     c_spec = soup.find(id="controls-specific-dates")
     assert c_spec is not None
     ow_date_wrap = c_spec.find(id="controls-one-way-date-window")
@@ -79,6 +79,14 @@ def test_t1_ow_html_three_equal_tabs_leaf_spans_direction_and_wide_date_field() 
     assert ow_trigger is not None
     assert ow_trigger.get("aria-controls") == "date-range-popover"
     assert ow_trigger.find(id="ow-date-window-display") is not None
+    ow_flex_row = ow_date_wrap.find(id="controls-one-way-flex")
+    assert ow_flex_row is not None
+    flex_pills = ow_flex_row.find_all("button", class_="ow-flex-pill")
+    assert [p.get("data-ow-flex") for p in flex_pills] == ["0", "1", "3", "7"]
+    for p in flex_pills:
+        assert p.find() is None
+        assert (p.get("data-he") or "").strip()
+        assert (p.get("data-en") or "").strip()
 
 
 def test_t1_ow_css_three_columns_logical_properties_and_exact_breakpoints() -> None:
@@ -99,6 +107,8 @@ def test_t1_ow_css_three_columns_logical_properties_and_exact_breakpoints() -> N
         ".ow-dir-btn",
         "#controls-specific-dates.is-oneway-mode",
         ".date-trigger-btn-wide",
+        ".oneway-flex-row",
+        ".ow-flex-pill",
         ".results-oneway-header",
         ".results-truncation-note",
     ):

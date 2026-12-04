@@ -1012,10 +1012,74 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 
 .oneway-date-window-field {
   grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .oneway-date-window-field[hidden] {
   display: none;
+}
+
+.oneway-flex-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.oneway-flex-label {
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.oneway-flex-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ow-flex-pill {
+  min-width: 0;
+  min-height: 34px;
+  padding-block: 4px;
+  padding-inline: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ow-flex-pill:hover {
+  color: var(--ink-flightdeck);
+  border-color: var(--azure-border);
+  background: var(--surface-boarding);
+}
+
+.ow-flex-pill:focus-visible {
+  outline: none;
+  border-color: var(--azure-elal);
+  box-shadow: 0 0 0 2.5px rgba(20, 82, 166, 0.2);
+}
+
+.ow-flex-pill.active {
+  border-color: var(--azure-elal);
+  background: var(--azure-tint);
+  color: var(--azure-elal);
+  box-shadow: 0 2px 6px rgba(11, 31, 58, 0.08);
 }
 
 .date-trigger-btn-wide {
@@ -1376,6 +1440,24 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 }
 
 .drp-day.is-hover-end {
+  background-color: #2b6bc4;
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.drp-day.is-ow-flex-day {
+  background-color: var(--azure-tint);
+  color: var(--ink-flightdeck);
+  font-weight: 700;
+}
+
+.drp-day.is-ow-flex-preview {
+  background-color: #E8F3FC;
+  color: var(--ink-flightdeck);
+  font-weight: 700;
+}
+
+.drp-day.is-ow-hover-target {
   background-color: #2b6bc4;
   color: #ffffff;
   font-weight: 800;
