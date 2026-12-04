@@ -99,7 +99,7 @@ WINTER_SKI_DATE = "2027-01-11"                # Mon, Jan 2027 winter date for SN
 DATA_DB_EXPECTED_SHA256 = "7ab3b5022820df872453b562db6214493d2b61c68d8f1c4e2d16a0005b85f00b"
 ARCH_PDF_EXPECTED_SHA256 = "d09734beb214564130bbdee7f05d5b079c22ba0cf5fe15aadc17653394e26c9d"
 EXPECTED_APP_CSS_MIN_WIDTHS = [560, 640, 768, 900, 1024, 1180, 1260, 1280, 1360, 1440]
-EXPECTED_SW_CACHE_NAME = "family-vacation-planner-v24"
+EXPECTED_SW_CACHE_NAME = "family-vacation-planner-v25"
 FORBIDDEN_CLIENT_FILES = (
     "frontend/index.html",
     "frontend/src/app.js",

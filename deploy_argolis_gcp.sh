@@ -11,6 +11,7 @@
 #         DOMAIN is provided), and prints the live URL.
 # ==============================================================================
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 MODE="${1:-help}"
 PROJECT_ID="${2:-}"
@@ -27,6 +28,12 @@ Usage:
      ./deploy_argolis_gcp.sh gce-vm <YOUR_ARGOLIS_PROJECT_ID> [me-west1-a] [breezyflights.com]
 EOF
   exit 0
+fi
+
+if [[ "${SKIP_WHATS_NEW_CHECK:-0}" == "1" ]]; then
+  echo "WARNING: SKIP_WHATS_NEW_CHECK=1 is set — skipping What's New review check." >&2
+else
+  (cd "$SCRIPT_DIR" && python3 scripts/whats_new_check.py --require-reviewed)
 fi
 
 gcloud config set project "$PROJECT_ID"

@@ -3,16 +3,19 @@
  * Caches core application shell assets for offline resilience and fast mobile startup.
  */
 
-const CACHE_NAME = 'family-vacation-planner-v24';
+const CACHE_NAME = 'family-vacation-planner-v25';
 const STATIC_ASSETS = [
   '/',
   '/privacy.html',
   '/manifest.webmanifest',
   '/vacation-awaiting-flights.jpg',
+  '/whats_new.json',
   '/src/styles/app.css',
   '/src/styles/m6_features.css',
+  '/src/styles/whats_new.css',
   '/src/app.js',
-  '/src/m6_features.js'
+  '/src/m6_features.js',
+  '/src/whats_new.js'
 ];
 
 self.addEventListener('install', (event) => {

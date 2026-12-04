@@ -1828,13 +1828,16 @@ def test_s4_t3_oneway_signout_delete_profile_and_bridge_open_picker() -> None:
                   dep: document.getElementById('input-dep-date')?.value,
                   ret: document.getElementById('input-ret-date')?.value,
                   ssLen: sessionStorage.length,
-                  lsLen: localStorage.length,
+                  lsKeys: Object.keys(localStorage),
                 }))()
                 """
             )
             assert m72_state["tab"] == "SPECIFIC_DATES", m72_state
             assert m72_state["dep"] and m72_state["ret"] and m72_state["ret"] > m72_state["dep"], m72_state
-            assert m72_state["ssLen"] == 0 and m72_state["lsLen"] == 0, m72_state
+            assert m72_state["ssLen"] == 0 and set(m72_state["lsKeys"]) <= {
+                "fvp_whats_new_seen_v1",
+                "fvp_ignore_analytics_v1",
+            }, m72_state
             m72_calls = [
                 e for e in _get_spy_log(browser) if e["method"] == "POST" and "/vacations/search" in e["url"]
             ]
@@ -1867,13 +1870,16 @@ def test_s4_t3_oneway_signout_delete_profile_and_bridge_open_picker() -> None:
                   dep: document.getElementById('input-dep-date')?.value,
                   ret: document.getElementById('input-ret-date')?.value,
                   ssLen: sessionStorage.length,
-                  lsLen: localStorage.length,
+                  lsKeys: Object.keys(localStorage),
                 }))()
                 """
             )
             assert m71_state["tab"] == "SPECIFIC_DATES", m71_state
             assert m71_state["dep"] and m71_state["ret"] and m71_state["ret"] > m71_state["dep"], m71_state
-            assert m71_state["ssLen"] == 0 and m71_state["lsLen"] == 0, m71_state
+            assert m71_state["ssLen"] == 0 and set(m71_state["lsKeys"]) <= {
+                "fvp_whats_new_seen_v1",
+                "fvp_ignore_analytics_v1",
+            }, m71_state
 
             _reset_spy(browser)
             browser.real_click("#btn-run-search", after_ms=250)

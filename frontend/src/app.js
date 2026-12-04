@@ -10934,9 +10934,16 @@
       const keepIgnoreAnalytics =
         typeof localStorage !== 'undefined' &&
         localStorage.getItem('fvp_ignore_analytics_v1') === '1';
+      const keepWhatsNewSeen =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('fvp_whats_new_seen_v1')
+          : null;
       localStorage.clear();
       if (keepIgnoreAnalytics) {
         localStorage.setItem('fvp_ignore_analytics_v1', '1');
+      }
+      if (keepWhatsNewSeen !== null) {
+        localStorage.setItem('fvp_whats_new_seen_v1', keepWhatsNewSeen);
       }
     } catch (_e2) {
       // Ignore storage access errors in restricted contexts
@@ -13665,6 +13672,24 @@
       setDesktopMenuOpen,
       setMobileMoreOpen,
       setSearchFiltersOpen,
+      openCabinFilter: () => {
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
+        }
+        setMobileActiveTab('search', { scrollTop: false });
+        setSearchFiltersOpen(true);
+        const panel = document.getElementById('cabin-filter-panel');
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ block: 'nearest', behavior: getScrollBehavior() });
+        }
+        const selector = document.getElementById('cabin-filter-selector');
+        const targetBtn =
+          (selector && selector.querySelector('button.active')) ||
+          (selector && selector.querySelector('button'));
+        if (targetBtn && typeof targetBtn.focus === 'function') {
+          targetBtn.focus();
+        }
+      },
       setMobileActiveTab,
       syncMobileTabUi,
       closeAllOverlaysForHome: () => {

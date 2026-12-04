@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "one-way-search",
+      "published_on": "2026-12-04",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "חיפוש טיסת בונוס בכיוון אחד",
+      "title_en": "Search for a one-way bonus flight",
+      "body_he": "מחפשים רק הלוך או רק חזור? בוחרים כיוון וחלון תאריכים, ורואים את טיסות הבונוס הפנויות בחלון.",
+      "body_en": "Need only an outbound or only a return flight? Pick a direction and a date window to see the open bonus flights in it.",
+      "cta": {
+        "action": "OPEN_ONE_WAY_SEARCH",
+        "label_he": "לחיפוש כיוון אחד",
+        "label_en": "Search one way"
+      }
+    },
+    {
+      "id": "cabin-filter",
+      "published_on": "2026-12-04",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "חיפוש לפי מחלקה: תיירים, פרימיום או עסקים",
+      "title_en": "Search by cabin: Economy, Premium or Business",
+      "body_he": "מאגר מושבי הבונוס כולל עכשיו גם את מחלקת עסקים, ואפשר לסנן את החיפוש לפי מחלקה.",
+      "body_en": "Bonus seats now include Business, and you can filter your search by cabin.",
+      "cta": {
+        "action": "OPEN_CABIN_FILTER",
+        "label_he": "לסינון לפי מחלקה",
+        "label_en": "Filter by cabin"
+      }
+    },
+    {
+      "id": "one-click-alert",
+      "published_on": "2026-12-04",
+      "kind": "NEW",
+      "major": false,
+      "title_he": "התראה על הכיוון החסר, בלחיצה אחת",
+      "title_en": "One-click alert for the missing direction",
+      "body_he": "נמצא בונוס רק בכיוון אחד? לחיצה אחת יוצרת התראה על הכיוון השני.",
+      "body_en": "Found a bonus seat in one direction only? One click sets an alert for the other.",
+      "cta": {
+        "action": "OPEN_ALERTS",
+        "label_he": "להתראות שלי",
+        "label_en": "My alerts"
+      }
+    },
+    {
+      "id": "award-available-guide",
+      "published_on": "2026-12-04",
+      "kind": "IMPROVED",
+      "major": false,
+      "title_he": "איך מזהים כרטיס בונוס באתר אל על",
+      "title_en": "How to spot a bonus ticket on EL AL's site",
+      "body_he": "מדריך ההזמנה מראה עכשיו איך נראה התג Award available, ומה לבדוק כשהוא לא מופיע.",
+      "body_en": "The booking guide now shows what the Award available tag looks like, and what to check when it's missing."
+    }
+  ]
+}

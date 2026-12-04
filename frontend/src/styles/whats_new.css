@@ -1,0 +1,410 @@
+/* ==========================================================================
+   What's New — Departure-Board Surface & Quiet Entry Controls
+   Uses existing CSS variables from app.css only; strict logical CSS; mobile-first.
+   ========================================================================== */
+
+/* Desktop header trigger (inherits .desktop-nav-btn sizing across 1024/1280/1440px) */
+.wn-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.wn-nav-btn:focus-visible {
+  outline: 2px solid var(--brass-matmid);
+  outline-offset: 2px;
+}
+
+/* Unread indicator dot — static brass circle, no blinking */
+.wn-dot {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 999px;
+  background: var(--brass-matmid);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(198, 122, 18, 0.24);
+}
+
+.wn-dot[hidden] {
+  display: none;
+}
+
+/* Mobile "More" sheet item */
+.wn-mobile-more-item {
+  justify-content: flex-start;
+}
+
+.wn-mobile-more-item .wn-dot {
+  margin-inline-start: auto;
+}
+
+.wn-mobile-more-item:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+/* Unread indicator dot inside #btn-mobile-dock-more (span, not interactive control) */
+.wn-dock-dot {
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: 18px;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 999px;
+  background: var(--brass-matmid);
+  box-shadow: 0 0 0 2px var(--surface-boarding);
+  pointer-events: none;
+}
+
+.wn-dock-dot[hidden] {
+  display: none;
+}
+
+/* Quiet single-line returning-visitor strip inside #zone-results */
+.wn-results-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-block-end: 10px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--brass-border);
+  border-inline-start: 3px solid var(--brass-matmid);
+  background: var(--brass-tint);
+  color: var(--ink-flightdeck);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  line-height: 1.4;
+}
+
+.wn-results-banner[hidden] {
+  display: none;
+}
+
+.wn-banner-copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+  flex: 1 1 220px;
+  font-weight: 600;
+}
+
+.wn-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wn-banner-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  padding-block: 4px;
+  padding-inline: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--azure-elal);
+  background: var(--azure-elal);
+  color: var(--surface-boarding);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wn-banner-cta:hover {
+  background: var(--azure-elal-hover);
+  border-color: var(--azure-elal-hover);
+}
+
+.wn-banner-cta:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.wn-banner-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-boarding);
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wn-banner-dismiss:hover {
+  border-color: var(--ink-secondary);
+  color: var(--ink-flightdeck);
+}
+
+.wn-banner-dismiss:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Departure-Board Native <dialog> — Signature Element
+   Mobile-first bottom sheet base; centered modal from 768px upward.
+   ========================================================================== */
+#whats-new-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--surface-boarding);
+  max-inline-size: 100vw;
+  max-block-size: 92dvh;
+  inline-size: 100%;
+  margin-block-start: auto;
+  margin-block-end: 0;
+  margin-inline: auto;
+  overflow: visible;
+}
+
+#whats-new-dialog::backdrop {
+  background: rgba(11, 31, 58, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+#whats-new-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.wn-dialog-surface {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  max-block-size: 86dvh;
+  background: var(--ink-flightdeck);
+  color: var(--surface-boarding);
+  border-start-start-radius: var(--radius-lg);
+  border-start-end-radius: var(--radius-lg);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  border-block-start: 2px solid var(--brass-matmid);
+  box-shadow: var(--shadow-hover);
+  overflow: hidden;
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+}
+
+.wn-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 16px;
+  padding-inline: 18px;
+  border-block-end: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.wn-dialog-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--surface-boarding);
+  letter-spacing: -0.01em;
+}
+
+.wn-dialog-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--surface-boarding);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wn-dialog-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.wn-dialog-close:focus-visible {
+  outline: 2px solid var(--brass-matmid);
+  outline-offset: 2px;
+}
+
+/* Departure-board rows */
+.wn-board-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.wn-board-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 16px;
+  padding-inline: 18px;
+  border-block-end: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.wn-board-row:last-child {
+  border-block-end: 0;
+}
+
+.wn-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wn-status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-block: 2px;
+  padding-inline: 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+
+.wn-status-new {
+  background: rgba(198, 122, 18, 0.22);
+  color: var(--brass-border);
+  border: 1px solid rgba(243, 206, 142, 0.42);
+}
+
+.wn-status-improved {
+  background: rgba(12, 122, 96, 0.24);
+  color: var(--pine-border);
+  border: 1px solid rgba(140, 224, 201, 0.4);
+}
+
+.wn-row-date {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(234, 241, 251, 0.68);
+  font-variant-numeric: tabular-nums;
+  unicode-bidi: isolate;
+}
+
+.wn-row-content {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.wn-row-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-strong);
+  font-weight: 700;
+  color: var(--surface-boarding);
+  line-height: 1.38;
+}
+
+.wn-row-body {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--fs-body);
+  color: rgba(234, 241, 251, 0.86);
+  line-height: 1.5;
+}
+
+.wn-row-cta-wrap {
+  margin-block-start: 6px;
+}
+
+.wn-row-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 44px;
+  padding-block: 6px;
+  padding-inline: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--azure-border);
+  background: rgba(20, 82, 166, 0.34);
+  color: var(--azure-tint);
+  font-family: var(--font-body);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wn-row-cta:hover {
+  background: var(--azure-elal);
+  border-color: var(--azure-tint);
+  color: var(--surface-boarding);
+}
+
+.wn-row-cta:focus-visible {
+  outline: 2px solid var(--brass-matmid);
+  outline-offset: 2px;
+}
+
+@media (min-width: 768px) {
+  #whats-new-dialog {
+    inline-size: min(640px, calc(100vw - 32px));
+    margin: auto;
+  }
+
+  .wn-dialog-surface {
+    border-radius: var(--radius-lg);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-block-start: 3px solid var(--brass-matmid);
+    max-block-size: 80dvh;
+    padding-block-end: 0;
+  }
+
+  .wn-dialog-header {
+    padding-block: 18px;
+    padding-inline: 24px;
+  }
+
+  .wn-board-row {
+    grid-template-columns: 112px minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+    padding-block: 18px;
+    padding-inline: 24px;
+  }
+
+  .wn-row-meta {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding-block-start: 2px;
+  }
+
+  .wn-row-cta {
+    min-block-size: 36px;
+    padding-block: 5px;
+    padding-inline: 13px;
+  }
+}
