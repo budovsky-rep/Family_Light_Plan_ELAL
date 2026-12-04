@@ -9706,6 +9706,25 @@ body.is-keyboard-open .profile-sheet-footer {
     padding-inline: 24px;
   }
 
+  /* Sidebar narrows to 412-416px on 2-column desktop; restore compact tab labels so 3 tabs never overflow */
+  .mode-tabs {
+    gap: 3px;
+    padding: 2px;
+  }
+
+  .mode-tab-btn {
+    padding-inline: 4px;
+    font-size: var(--fs-tag);
+  }
+
+  .mode-tab-label-full {
+    display: none;
+  }
+
+  .mode-tab-label-short {
+    display: inline;
+  }
+
   .proposal-pass-grid {
     grid-template-columns: minmax(0, 1fr);
   }

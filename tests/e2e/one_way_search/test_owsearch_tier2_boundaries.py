@@ -449,3 +449,39 @@ def test_t2_ow_mobile_360x640_single_row_tabs_and_cta_above_dock_he_and_en() -> 
                     )
 
             settle_and_assert_clean_ow(browser, expected_dir="ltr", expected_lang="en", context="t2_ow_360x640")
+
+
+def test_t2_desktop_sidebar_three_mode_tabs_never_overflow() -> None:
+    """At 2-column desktop widths (1180px, 1440px), the 412-416px sidebar must fit all 3 tabs cleanly without overflow."""
+    with M7TestEnv() as env:
+        base_url, _ = env.start_live_server()
+        for width, height in ((1180, 800), (1440, 900)):
+            with OneWayDesktopCDPSession(width=width, height=height) as browser:
+                browser.navigate(f"{base_url}/")
+                wait_spa_boot(browser)
+                for locale in ("he", "en"):
+                    if locale == "en":
+                        toggle_locale_via_ui(browser)
+                        browser.pump(250)
+                    tabs = browser.eval(
+                        """
+                        (() => Array.from(document.querySelectorAll('.mode-tab-btn')).map((b) => {
+                          const r = b.getBoundingClientRect();
+                          return {
+                            id: b.id,
+                            top: r.top,
+                            height: r.height,
+                            clientWidth: b.clientWidth,
+                            scrollWidth: b.scrollWidth,
+                          };
+                        }))()
+                        """
+                    )
+                    assert len(tabs) == 3, tabs
+                    tops = [t["top"] for t in tabs]
+                    assert max(tops) - min(tops) <= 2.0, f"{width}px/{locale} tabs wrapped: {tabs}"
+                    for t in tabs:
+                        assert t["scrollWidth"] <= t["clientWidth"] + 1, (
+                            f"{width}px/{locale} tab {t['id']} overflows its pill: {t}"
+                        )
+
