@@ -97,14 +97,16 @@ def test_t1_award_tag_present_in_all_three_touchpoints_he_and_en() -> None:
     assert "award-tag-figure" in modal_fn
     assert "award-tag-pill" in modal_fn
     assert "handoff-balance-note" in modal_fn
+    assert "בונוס זמין" in modal_fn
     assert modal_fn.count("Award available") >= 3, "Expected `Award available` in pill + HE/EN balance note"
-    assert "כך מזהים כרטיס בונוס באתר אל על" in modal_fn
-    assert "How to spot a bonus ticket on EL AL\\'s site" in modal_fn
+    assert "דוגמה להמחשה — כך נראה תא בונוס באתר אל על" in modal_fn
+    assert "Example illustration — how a bonus cell looks on EL AL\\'s site" in modal_fn
 
-    # Touchpoint 2: post-click rescue strip
+    # Touchpoint 2: post-click rescue strip (no reopen-guide button per user decision)
     assert "award-help-strip" in strip_fn
-    assert "award-help-guide-btn" in strip_fn
-    assert 'data-booking-guide-trigger="true"' in strip_fn
+    assert "award-help-guide-btn" not in strip_fn
+    assert 'data-booking-guide-trigger="true"' not in strip_fn
+    assert "בונוס זמין" in strip_fn
     assert strip_fn.count("Award available") >= 2, "Expected `Award available` in HE & EN rescue strip"
     assert "לא רואים" in strip_fn and "Not seeing" in strip_fn
     assert "bf-details-toggle" not in strip_fn
@@ -215,10 +217,10 @@ def test_t1_app_css_preserves_logical_properties_and_ten_breakpoints() -> None:
         ".handoff-balance-note",
         ".award-help-strip",
         ".award-help-strip-summary",
-        ".award-help-guide-btn",
         ".results-info-award-tag",
     ):
         assert selector in css, f"Missing CSS selector {selector} in app.css"
+    assert ".award-help-guide-btn" not in css
 
     sw_text = SW_JS_PATH.read_text(encoding="utf-8")
     m = re.search(r"const CACHE_NAME = 'family-vacation-planner-v(\d+)';", sw_text)

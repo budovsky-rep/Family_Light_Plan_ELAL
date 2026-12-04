@@ -4329,7 +4329,7 @@
       ? 'הסימון <span dir="ltr">«2+»</span> מציין שלפחות 2 מושבי בונוס הופיעו במחשבון אל על (הזמינות החיה במנוע ההזמנות, במיוחד בסאן דור, עלולה להיות נמוכה יותר). הזמינות והנקודות הסופיות נקבעות באתר אל על בעת ההזמנה.'
       : '“<span dir="ltr">2+</span>” means at least 2 bonus seats appeared in EL AL’s calculator (live booking availability, especially on Sun d’Or, may be lower). Final availability and points are confirmed on EL AL when booking.';
     const awardTagExplainHtml = isHe
-      ? 'באתר אל על, כרטיס בונוס מסומן בתג <span class="award-help-tag-inline" dir="ltr">Award available</span>. התג מופיע רק אחרי התחברות לחשבון המתמיד, וכשיש בחשבון מספיק נקודות עבור כיוון אחד לנוסע (במחלקה שנבחרה). בלי התג, אותה טיסה דורשת יותר נקודות.'
+      ? 'באתר אל על, כרטיס בונוס מסומן בתג <span class="award-help-tag-inline">בונוס זמין</span> (ובאנגלית <span class="award-help-tag-inline" dir="ltr">Award available</span>). התג מופיע רק אחרי התחברות לחשבון המתמיד, וכשיש בחשבון מספיק נקודות עבור כיוון אחד לנוסע (במחלקה שנבחרה). בלי התג, אותה טיסה דורשת יותר נקודות.'
       : 'On EL AL’s site, a bonus ticket carries the <span class="award-help-tag-inline" dir="ltr">Award available</span> tag. It appears only after you sign in to your Matmid account, and when the account holds enough points for one direction per traveller (in the chosen cabin). Without the tag, the same flight requires more points.';
     const nonAffilText = isHe
       ? 'אתר breezyflights הוא כלי תכנון עצמאי ואינו שייך לאל על.'
@@ -5671,34 +5671,44 @@
       : 'On EL AL\'s site, bonus ticket availability and bonus fares only appear after you sign in.';
 
     const awardFigureTitle = isHe
-      ? 'כך מזהים כרטיס בונוס באתר אל על'
-      : 'How to spot a bonus ticket on EL AL\'s site';
-    const awardBonusCellTitle = isHe ? 'כרטיס בונוס' : 'Bonus ticket';
-    const awardBonusCellSub = isHe ? 'תעריף בונוס' : 'Bonus fare';
-    const awardDynamicCellTitle = isHe ? 'בלי התג' : 'Without the tag';
-    const awardDynamicCellSub = isHe ? 'יותר נקודות' : 'More points';
+      ? 'דוגמה להמחשה — כך נראה תא בונוס באתר אל על'
+      : 'Example illustration — how a bonus cell looks on EL AL\'s site';
+    const awardBonusVerdict = isHe ? '✓ כרטיס בונוס' : '✓ Bonus ticket';
+    const awardDynamicVerdict = isHe ? '✕ ללא בונוס' : '✕ Not a bonus';
+    const awardDemoCabin = isHe ? 'תיירים' : 'Economy';
+    const awardDemoBonusPts = isHe ? '10,200 נקודות' : '10,200 points';
+    const awardDemoDynPts = isHe ? '32,400 נקודות' : '32,400 points';
+    const awardDemoTaxes = isHe ? '+ מיסים' : '+ taxes';
+    const awardPillText = isHe ? 'בונוס זמין' : 'Award available';
+    const awardPillDir = isHe ? 'rtl' : 'ltr';
+    const awardDynMissingLabel = isHe ? 'ללא תג «בונוס זמין»' : 'No Award available tag';
     const awardFigureCaption = isHe
-      ? 'אין תג? בדרך כלל חסרות נקודות בחשבון, לא התחברתם, או שחיפשתם לכמה נוסעים יחד.'
-      : 'No tag? Usually the account is short on points, you\'re not signed in, or you searched for several travellers at once.';
+      ? 'המספרים להמחשה בלבד (בגרסה האנגלית התג נקרא Award available). אין תג? בדרך כלל חסרות נקודות בחשבון, לא התחברתם, או שחיפשתם לכמה נוסעים יחד.'
+      : 'Illustrative numbers only. No tag? Usually the account is short on points, you\'re not signed in, or you searched for several travellers at once.';
     const awardTagFigureHtml = `
       <div class="award-tag-figure">
         <div class="award-tag-figure-title">${escapeHtml(awardFigureTitle)}</div>
         <div class="award-tag-cells">
           <div class="award-tag-cell is-bonus">
-            <span class="award-tag-cell-head">${escapeHtml(awardBonusCellTitle)}</span>
-            <span class="award-tag-cell-sub">${escapeHtml(awardBonusCellSub)}</span>
-            <span class="award-tag-pill" dir="ltr">Award available</span>
+            <span class="award-tag-verdict is-good">${escapeHtml(awardBonusVerdict)}</span>
+            <span class="award-tag-cabin">${escapeHtml(awardDemoCabin)}</span>
+            <span class="award-tag-points">${escapeHtml(awardDemoBonusPts)}</span>
+            <span class="award-tag-taxes">${escapeHtml(awardDemoTaxes)}</span>
+            <span class="award-tag-pill" dir="${awardPillDir}">${escapeHtml(awardPillText)}</span>
           </div>
           <div class="award-tag-cell is-dynamic">
-            <span class="award-tag-cell-head">${escapeHtml(awardDynamicCellTitle)}</span>
-            <span class="award-tag-cell-sub">${escapeHtml(awardDynamicCellSub)}</span>
+            <span class="award-tag-verdict is-bad">${escapeHtml(awardDynamicVerdict)}</span>
+            <span class="award-tag-cabin">${escapeHtml(awardDemoCabin)}</span>
+            <span class="award-tag-points is-struck">${escapeHtml(awardDemoDynPts)}</span>
+            <span class="award-tag-taxes">${escapeHtml(awardDemoTaxes)}</span>
+            <span class="award-tag-no-pill">${escapeHtml(awardDynMissingLabel)}</span>
           </div>
         </div>
         <p class="award-tag-caption">${escapeHtml(awardFigureCaption)}</p>
       </div>
     `;
     const balanceNoteHtml = isHe
-      ? 'כדי שהתג <span class="award-help-tag-inline" dir="ltr">Award available</span> יופיע באתר אל על, נדרשת בחשבון יתרת נקודות שמספיקה לפחות לכיוון אחד לנוסע. נקודות שנמצאות בכרטיס האשראי ועוד לא הומרו למתמיד אינן נספרות — המירו אותן קודם.'
+      ? 'כדי שהתג <span class="award-help-tag-inline">בונוס זמין</span> (<span class="award-help-tag-inline" dir="ltr">Award available</span>) יופיע באתר אל על, נדרשת בחשבון יתרת נקודות שמספיקה לפחות לכיוון אחד לנוסע. נקודות שנמצאות בכרטיס האשראי ועוד לא הומרו למתמיד אינן נספרות — המירו אותן קודם.'
       : 'For the <span class="award-help-tag-inline" dir="ltr">Award available</span> tag to appear on EL AL\'s site, your Matmid account must hold enough points for at least one direction per traveller. Credit-card points that haven\'t been converted yet don\'t count — convert them first.';
     const step2BalanceNoteHtml = `<div class="handoff-balance-note"><span aria-hidden="true">⚠️</span> <span>${balanceNoteHtml}</span></div>`;
 
@@ -9325,11 +9335,11 @@
     `;
   }
 
-  function renderAwardHelpStripHtml(proposalId, isHe, isOpen, idx, proposalKey) {
+  function renderAwardHelpStripHtml(proposalId, isHe, isOpen, _idx, _proposalKey) {
     const pid = String(proposalId || '').trim();
     if (!pid) return '';
     const summaryHtml = isHe
-      ? '💡 לא רואים <span class="award-help-tag-inline" dir="ltr">Award available</span> באתר אל על?'
+      ? '💡 לא רואים <span class="award-help-tag-inline">בונוס זמין</span> (<span class="award-help-tag-inline" dir="ltr">Award available</span>) באתר אל על?'
       : '💡 Not seeing <span class="award-help-tag-inline" dir="ltr">Award available</span> on EL AL\'s site?';
     const introText = isHe
       ? 'כשהתג לא מופיע, אל על מבקשת יותר נקודות על אותה טיסה. בדרך כלל זו אחת משלוש סיבות:'
@@ -9343,12 +9353,6 @@
     const reason3 = isHe
       ? 'חיפשתם לכמה נוסעים יחד. כשיש רק מושב בונוס אחד או שניים, חפשו קודם לנוסע אחד והוסיפו בהדרגה.'
       : 'You searched for several travellers at once. When only one or two bonus seats exist, search for one traveller first and add the others gradually.';
-    const guideBtnLabel = isHe ? 'פתיחת מדריך ההזמנה' : 'Open the booking guide';
-    const idxAttr =
-      idx !== null && idx !== undefined && String(idx) !== ''
-        ? ` data-proposal-idx="${escapeHtml(String(idx))}"`
-        : '';
-    const keyAttr = proposalKey ? ` data-proposal-key="${escapeHtml(String(proposalKey))}"` : '';
     return `
       <details class="award-help-strip" data-award-help-proposal-id="${escapeHtml(pid)}"${isOpen ? ' open' : ''}>
         <summary class="award-help-strip-summary">
@@ -9362,7 +9366,6 @@
             <li>${escapeHtml(reason2)}</li>
             <li>${escapeHtml(reason3)}</li>
           </ol>
-          <button type="button" class="award-help-guide-btn" data-booking-guide-trigger="true" data-proposal-id="${escapeHtml(pid)}"${idxAttr}${keyAttr} aria-haspopup="dialog" aria-controls="booking-handoff-modal">${escapeHtml(guideBtnLabel)}</button>
         </div>
       </details>
     `;

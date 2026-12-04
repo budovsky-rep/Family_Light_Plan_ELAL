@@ -132,21 +132,15 @@ def test_t4_modal_step2_comparison_figure_balance_note_and_geometry_mobile_deskt
             assert audit["hasBonusCell"] is True and audit["hasDynamicCell"] is True
             assert audit["dynHasPill"] is False
             assert audit["dynBorderStyle"] == "dashed"
-            assert audit["pillText"] == "Award available"
-            assert audit["pillDir"] == "ltr"
+            assert audit["pillText"] == "בונוס זמין"
+            assert audit["pillDir"] == "rtl"
             assert audit["forbiddenInteractive"] == 0
 
-            # v3 override: zero estimated points numbers and zero cabin names inside .award-tag-figure
-            assert not re.search(r"\d", audit["bonusCellText"]), (
-                f"Bonus cell must not display estimated points numbers: {audit['bonusCellText']!r}"
-            )
-            assert not re.search(r"\d", audit["dynCellText"]), (
-                f"Dynamic cell must not display numbers: {audit['dynCellText']!r}"
-            )
-            for cabin_tok in _CABIN_LABELS:
-                assert cabin_tok not in audit["figureText"].upper() and cabin_tok not in audit["figureText"], (
-                    f"Cabin name {cabin_tok!r} must not appear in .award-tag-figure: {audit['figureText']!r}"
-                )
+            # Authentic EL AL dummy illustration (clearly labeled as illustrative, zero '$')
+            assert "10,200" in audit["bonusCellText"]
+            assert "32,400" in audit["dynCellText"]
+            assert "להמחשה" in audit["figureText"]
+            assert "$" not in audit["figureText"]
 
             # Fixed balance note in Step 2; .handoff-warning-callout still resolves to Step 3
             assert audit["hasBalanceNoteInStep2"] is True
@@ -155,6 +149,7 @@ def test_t4_modal_step2_comparison_figure_balance_note_and_geometry_mobile_deskt
                 "document.querySelector('.handoff-warning-callout') MUST still resolve inside Step 3"
             )
             assert "לכיוון אחד לנוסע" in audit["balanceNoteText"]
+            assert "בונוס זמין" in audit["balanceNoteText"]
             assert "Award available" in audit["balanceNoteText"]
             assert "מחיר" not in audit["step2DescText"]
 
@@ -291,16 +286,7 @@ def test_t4_post_click_rescue_strip_triggers_card_movement_zero_stub_shift_and_g
             assert drawer_audit["isOpen"] is True
             assert drawer_audit["reasonCount"] == 3
             assert "כיוון אחד לנוסע" in drawer_audit["bodyText"]
-            assert drawer_audit["hasGuideBtn"] is True
-
-            # Click reopen booking guide button -> reopens #booking-handoff-modal
-            browser.real_click(".award-help-guide-btn", after_ms=300)
-            browser.wait_until(
-                "Boolean(document.querySelector('#booking-handoff-modal.is-open') && window.__fvpTest.vis('#booking-handoff-modal'))",
-                "reopened booking handoff modal",
-                timeout_ms=6000,
-            )
-            browser.real_click("#btn-close-booking-handoff", after_ms=220)
+            assert drawer_audit["hasGuideBtn"] is False
 
             # 3. Trigger (b): Direct card click when guide is suppressed -> moves strip to Card 1
             browser.eval("localStorage.setItem('fvp_elal_handoff_suppress_v1', '1'); true;")
@@ -463,7 +449,7 @@ def test_t4_info_banner_disclosure_and_bilingual_he_en_switch_preserves_open_str
 
             assert en_state["stripOpen"] is True, "Open .award-help-strip must remain open across HE->EN switch"
             assert "Not seeing Award available on EL AL's site?" in en_state["stripText"]
-            assert "Open the booking guide" in en_state["stripText"]
+            assert "Open the booking guide" not in en_state["stripText"]
             assert _HEBREW_RE.findall(en_state["stripText"]) == []
             assert _THREE_UPPER_RE.findall(en_state["cardFrontText"]) == [], (
                 f"3-letter ALL-CAPS token leaked onto EN card front: {_THREE_UPPER_RE.findall(en_state['cardFrontText'])}"
@@ -472,13 +458,9 @@ def test_t4_info_banner_disclosure_and_bilingual_he_en_switch_preserves_open_str
                 assert tok not in en_state["infoAward"].casefold()
                 assert tok not in en_state["stripText"].casefold()
 
-            # 4. Reopen modal via the EN rescue strip button and verify Touchpoint 1 in English
-            browser.real_click(".award-help-guide-btn", after_ms=300)
-            browser.wait_until(
-                "Boolean(document.querySelector('#booking-handoff-modal.is-open') && window.__fvpTest.vis('#booking-handoff-modal'))",
-                "reopened EN booking modal",
-                timeout_ms=6000,
-            )
+            # 4. Reopen modal via the card booking CTA and verify Touchpoint 1 in English
+            browser.eval("localStorage.removeItem('fvp_elal_handoff_suppress_v1'); true;")
+            open_booking_modal(browser)
             modal_en = browser.eval(
                 """
                 (() => {
@@ -491,7 +473,8 @@ def test_t4_info_banner_disclosure_and_bilingual_he_en_switch_preserves_open_str
                 """
             )
             assert modal_en["pillText"] == "Award available"
-            assert "How to spot a bonus ticket on EL AL's site" in modal_en["step2Text"]
+            assert "Example illustration — how a bonus cell looks on EL AL's site" in modal_en["step2Text"]
+            assert "10,200 points" in modal_en["step2Text"]
             assert "one direction per traveller" in modal_en["step2Text"]
             assert _HEBREW_RE.findall(modal_en["step2Text"]) == []
             for tok in _FORBIDDEN_RUNTIME_TOKENS:
