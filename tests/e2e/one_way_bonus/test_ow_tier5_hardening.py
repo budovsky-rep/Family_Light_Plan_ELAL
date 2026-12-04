@@ -58,6 +58,7 @@ from tests.e2e.one_way_bonus.helpers import (
     install_share_pdf_and_whatsapp_spies,
     make_one_way_share_payload,
     open_booking_modal,
+    open_edit_alert_modal_from_trigger_selector,
     open_favorites_view,
     open_hunter_view,
     open_missing_leg_alert_modal,
@@ -1132,6 +1133,15 @@ def test_t5_ow_modal_keyboard_a11y_and_hunter_form_inbound_only_create_edit() ->
                 f"Escape did not restore focus to .route-alert-trigger: {restore_check}"
             )
 
+            # Part A created 1 BKK OUTBOUND_ONLY alert via 1-click; clean it up so Part B starts with 0 alerts
+            # (preserving Part B's auto-expanded #m6-hunt-form and len == 1 assertions).
+            part_a_alerts = get_alerts(user)
+            assert len(part_a_alerts) == 1 and part_a_alerts[0]["match_direction"] == "OUTBOUND_ONLY", part_a_alerts
+            for existing_a in part_a_alerts:
+                assert user.delete(f"/api/v1/alerts/{existing_a['id']}").status_code == 200
+            browser.reload()
+            wait_spa_boot(browser, expected_email="t5.gap07@gmail.com")
+
             # Part B: Main Alerts workspace (/?view=hunter) — create INBOUND_ONLY alert via main form & edit to OUTBOUND_ONLY
             open_hunter_view(browser)
             browser.wait_until(
@@ -1893,11 +1903,10 @@ def test_t5_ow_favorites_alert_trigger_and_sold_out_to_hunter_inbound_prefill() 
                 "t5_gap09 .route-alert-trigger inside favorites card visible",
                 timeout_ms=10000,
             )
-            browser.real_click(".m6-fav-card-wrap .route-alert-trigger", after_ms=250)
-            browser.wait_until(
-                "Boolean(document.querySelector('#m6-oneway-alert-modal'))",
-                "t5_gap09 compact alert modal opened from favorites card",
-                timeout_ms=6000,
+            open_edit_alert_modal_from_trigger_selector(
+                browser,
+                ".m6-fav-card-wrap .route-alert-trigger",
+                what="t5_gap09 favorites card alert trigger",
             )
             fav_modal_state = browser.eval(
                 """
@@ -2835,8 +2844,11 @@ def test_t5_ow_degraded_open_jaw_outbound_only_metro_mobile_drawer_and_date_pass
             assert "מילאנו" in out_share_txt and "TLV → MXP" in out_share_txt and "רומא" not in out_share_txt, out_share_txt
             browser.real_key("Escape", after_ms=200)
 
-            browser.real_click(f"{out_card_sel} .route-alert-trigger", after_ms=250)
-            browser.wait_until("Boolean(document.querySelector('#m6-oneway-alert-modal'))", "t5_gap11 out OJ alert modal", timeout_ms=6000)
+            open_edit_alert_modal_from_trigger_selector(
+                browser,
+                f"{out_card_sel} .route-alert-trigger",
+                what="t5_gap11 out OJ alert trigger",
+            )
             out_modal_txt = browser.eval("document.querySelector('#m6-oneway-alert-modal')?.innerText || ''")
             assert "רומא" in out_modal_txt, f"Expected missing inbound leg alert modal for Rome (ROM): {out_modal_txt!r}"
             submit_compact_alert_modal(browser, wait_close=True)
@@ -2880,8 +2892,11 @@ def test_t5_ow_degraded_open_jaw_outbound_only_metro_mobile_drawer_and_date_pass
             assert all("CDG" not in name for name in dl_names), f"PDF filename leaked CDG: {dl_names}"
             browser.real_key("Escape", after_ms=200)
 
-            browser.real_click(f"{metro_card_sel} .route-alert-trigger", after_ms=250)
-            browser.wait_until("Boolean(document.querySelector('#m6-oneway-alert-modal'))", "t5_gap11 metro OJ alert modal", timeout_ms=6000)
+            open_edit_alert_modal_from_trigger_selector(
+                browser,
+                f"{metro_card_sel} .route-alert-trigger",
+                what="t5_gap11 metro OJ alert trigger",
+            )
             metro_modal_txt = browser.eval("document.querySelector('#m6-oneway-alert-modal')?.innerText || ''")
             assert "פריז" in metro_modal_txt, f"Expected missing outbound leg alert modal for Paris (PAR): {metro_modal_txt!r}"
             submit_compact_alert_modal(browser, wait_close=True)

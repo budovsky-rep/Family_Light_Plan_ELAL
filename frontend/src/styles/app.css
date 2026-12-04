@@ -2125,6 +2125,10 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   grid-column: 1 / -1;
   position: relative;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   margin-block: 10px 4px;
   padding-block: 12px 10px;
   padding-inline: 16px;
@@ -2181,14 +2185,57 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   max-inline-size: 62ch;
 }
 
+.results-group-divider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  min-width: 0;
+  max-inline-size: 100%;
+}
+
+.results-group-action-btn {
+  appearance: none;
+  background: #FFFFFF;
+  color: var(--azure-action);
+  border: 1px solid #C6D8EE;
+  border-radius: 999px;
+  min-block-size: 36px;
+  padding-block: 4px;
+  padding-inline: 12px;
+  font-family: inherit;
+  font-size: var(--fs-caption);
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  max-inline-size: 100%;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.results-group-action-btn:hover {
+  background: #EDF4FC;
+  border-color: var(--azure-action);
+}
+
+.results-group-action-btn:focus-visible {
+  outline: 2px solid var(--azure-action);
+  outline-offset: 2px;
+}
+
 .results-group-divider.is-top-notice {
   margin-block: 2px 4px;
   padding-block: 10px;
+  align-items: flex-start;
   text-align: start;
 }
 
 .results-group-divider.is-top-notice .results-group-divider-head {
   align-items: flex-start;
+}
+
+.results-group-divider.is-top-notice .results-group-divider-actions {
+  justify-content: flex-start;
 }
 
 .proposals-grid {
@@ -8753,6 +8800,23 @@ body.is-keyboard-open .profile-sheet-footer {
     font-size: 0.72rem;
     padding-block: 3px;
     padding-inline: 9px;
+  }
+
+  .results-group-divider.has-group-actions {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    text-align: start;
+    gap: 12px;
+  }
+
+  .results-group-divider.has-group-actions .results-group-divider-head {
+    align-items: flex-start;
+  }
+
+  .results-group-divider.has-group-actions .results-group-divider-actions {
+    flex: 0 0 auto;
+    justify-content: flex-end;
   }
 
   .admin-periods-grid {

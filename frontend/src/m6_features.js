@@ -137,6 +137,120 @@
     }, 4200);
   }
 
+  function showActionToast(message, actions, opts) {
+    const root = document.getElementById('m6-toast-root');
+    if (!root) return null;
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const isError = options.isError === true;
+    const durationMs = Math.max(1200, Number(options.durationMs) || 8000);
+    const replaceExisting = options.replaceActionToasts !== false;
+
+    if (replaceExisting) {
+      root.querySelectorAll('.m6-toast.is-action-toast').forEach((existing) => {
+        if (typeof existing._dismissActionToast === 'function') {
+          existing._dismissActionToast();
+        } else if (existing.parentNode) {
+          existing.parentNode.removeChild(existing);
+        }
+      });
+    }
+
+    const el = document.createElement('div');
+    el.className = 'm6-toast is-action-toast' + (isError ? ' is-error' : '');
+    el.setAttribute('role', 'status');
+    el.setAttribute('data-action-toast', 'true');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'm6-toast-message';
+    msgSpan.textContent = String(message || '');
+    el.appendChild(msgSpan);
+
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'm6-toast-actions';
+
+    let dismissed = false;
+    let timerId = null;
+    let remainingMs = durationMs;
+    let startedAt = 0;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimer();
+      if (el.parentNode) el.parentNode.removeChild(el);
+    };
+    el._dismissActionToast = dismiss;
+
+    const startTimer = () => {
+      if (dismissed) return;
+      clearTimer();
+      startedAt = Date.now();
+      timerId = setTimeout(dismiss, Math.max(1200, remainingMs));
+    };
+
+    const pauseTimer = () => {
+      if (dismissed || timerId === null) return;
+      clearTimer();
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      remainingMs = Math.max(1200, remainingMs - elapsed);
+    };
+
+    const resumeTimer = () => {
+      if (dismissed) return;
+      const isHovered = typeof el.matches === 'function' && el.matches(':hover');
+      const isFocusedInside = document.activeElement && el.contains(document.activeElement);
+      if (!isHovered && !isFocusedInside) {
+        startTimer();
+      }
+    };
+
+    const buttons = [];
+    (Array.isArray(actions) ? actions : []).forEach((act) => {
+      if (!act || !act.label) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'm6-toast-action-btn' + (act.variant ? ` is-${String(act.variant)}` : '');
+      if (act.id) btn.setAttribute('data-toast-action', String(act.id));
+      btn.textContent = String(act.label);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (dismissed || btn.disabled) return;
+        buttons.forEach((b) => {
+          b.disabled = true;
+        });
+        dismiss();
+        if (typeof act.onClick === 'function') {
+          act.onClick();
+        }
+      });
+      buttons.push(btn);
+      actionsWrap.appendChild(btn);
+    });
+
+    if (buttons.length > 0) {
+      el.appendChild(actionsWrap);
+    }
+
+    el.addEventListener('mouseenter', pauseTimer);
+    el.addEventListener('mouseleave', resumeTimer);
+    el.addEventListener('focusin', pauseTimer);
+    el.addEventListener('focusout', () => {
+      setTimeout(resumeTimer, 0);
+    });
+
+    root.appendChild(el);
+    startTimer();
+    return { dismiss, el };
+  }
+
   function getTodayIso() {
     if (typeof window !== 'undefined' && window.__FVP_REFERENCE_DATE__) {
       const cand = String(window.__FVP_REFERENCE_DATE__).trim().slice(0, 10);
@@ -176,6 +290,42 @@
     }
   }
 
+  const SHORT_MONTHS_HE_WITH_BET = [
+    'בינו׳', 'בפבר׳', 'במרץ', 'באפר׳', 'במאי', 'ביונ׳',
+    'ביול׳', 'באוג׳', 'בספט׳', 'באוק׳', 'בנוב׳', 'בדצמ׳'
+  ];
+  const SHORT_MONTHS_EN = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
+
+  function formatToastDateRange(startIso, endIso, useHe) {
+    const he = typeof useHe === 'boolean' ? useHe : isHe();
+    const parseIso = (isoStr) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoStr || '').trim());
+      if (!m) return null;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      return { y, mo, d };
+    };
+    const s = parseIso(startIso);
+    const e = parseIso(endIso || startIso);
+    if (!s || !e) {
+      if (!endIso || startIso === endIso) return formatShortDate(startIso);
+      return `${formatShortDate(startIso)}–${formatShortDate(endIso)}`;
+    }
+    const months = he ? SHORT_MONTHS_HE_WITH_BET : SHORT_MONTHS_EN;
+    const mStart = months[s.mo - 1];
+    const mEnd = months[e.mo - 1];
+    if (s.y === e.y && s.mo === e.mo) {
+      if (s.d === e.d) return `${s.d} ${mStart}`;
+      return `${s.d}–${e.d} ${mStart}`;
+    }
+    return `${s.d} ${mStart}–${e.d} ${mEnd}`;
+  }
+
   function formatShortDate(isoStr) {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoStr || ''));
     if (!m) return String(isoStr || '');
@@ -198,7 +348,8 @@
     ];
   }
 
-  function resolveDestDisplay(code) {
+  function resolveDestDisplay(code, useHeOverride) {
+    const he = typeof useHeOverride === 'boolean' ? useHeOverride : isHe();
     const norm = String(code || '').trim().toUpperCase();
     const mapped = AIRPORT_TO_METRO[norm] || norm;
     const cat = getDestCatalog();
@@ -206,8 +357,8 @@
     if (hit) {
       return {
         code: hit.code,
-        name: isHe() ? hit.shortHe : hit.shortEn,
-        fullLabel: isHe() ? hit.labelHe : hit.labelEn,
+        name: he ? hit.shortHe : hit.shortEn,
+        fullLabel: he ? hit.labelHe : hit.labelEn,
         icon: hit.icon || '✈️'
       };
     }
@@ -274,12 +425,29 @@
     return (mapped && mapped.en) || String(norm);
   }
 
-  function formatCabinLabel(cabin) {
+  function formatCabinLabelForLocale(cabin, useHe) {
+    const he = typeof useHe === 'boolean' ? useHe : isHe();
     const c = String(cabin || 'ECONOMY').trim().toUpperCase();
-    if (isHe()) {
+    if (he) {
       return { ECONOMY: 'תיירים', PREMIUM: 'פרימיום', BUSINESS: 'עסקים' }[c] || c;
     }
     return { ECONOMY: 'Economy', PREMIUM: 'Premium', BUSINESS: 'Business' }[c] || c;
+  }
+
+  function formatCabinListForLocale(cabins, useHe) {
+    const valid = ['ECONOMY', 'PREMIUM', 'BUSINESS'];
+    const arr = Array.isArray(cabins) ? cabins : [cabins];
+    const seen = new Set();
+    arr.forEach((raw) => {
+      const c = String(raw || '').trim().toUpperCase();
+      if (valid.includes(c)) seen.add(c);
+    });
+    const list = seen.size > 0 ? valid.filter((c) => seen.has(c)) : ['ECONOMY'];
+    return list.map((c) => formatCabinLabelForLocale(c, useHe)).join(' + ');
+  }
+
+  function formatCabinLabel(cabin) {
+    return formatCabinLabelForLocale(cabin, isHe());
   }
 
   function formatDirectionLabel(dir) {
@@ -871,6 +1039,7 @@
       }
     }
     m6State.alerts = Array.isArray(alData.alerts) ? alData.alerts : [];
+    const nextNotifEnabled = Boolean(alData.notifications_enabled);
     m6State.alertsMeta = {
       totalUnseenMatches: Number(alData.total_unseen_matches || 0),
       activeCount: Number(
@@ -883,11 +1052,14 @@
       lastBonusSyncAt: alData.last_bonus_sync_at || null,
       lastSyncAgeHours: derivedSyncAgeHours,
       syncHealthStatus: String(alData.sync_health_status || 'empty'),
-      notificationsEnabled: Boolean(alData.notifications_enabled),
+      notificationsEnabled: nextNotifEnabled,
       emailConfigured: Boolean(alData.email_configured),
       notificationEmail: alData.notification_email || (st && st.auth && st.auth.user && st.auth.user.email) || '',
       emailVerified: Boolean(alData.email_verified)
     };
+    if (st) st.notificationsOptIn = nextNotifEnabled;
+    const optEl = document.getElementById('input-notifications-opt-in');
+    if (optEl) optEl.checked = nextNotifEnabled;
   }
 
   async function refreshAccountShortlistAndAlerts() {
@@ -1284,6 +1456,16 @@
         ? (modalState.errorFallbackHe || 'מספר המושבים חייב להיות בין 1 ל-8.')
         : (modalState.errorFallbackEn || 'Required seats must be between 1 and 8.');
     }
+    if (code === 'not_found') {
+      return he
+        ? 'ההתראה כבר אינה קיימת (ייתכן שנמחקה).'
+        : 'This alert no longer exists (it may have been deleted).';
+    }
+    if (code === 'notifications_opt_in_required') {
+      return he
+        ? 'התראות המייל בחשבונך כבויות כרגע. לחצו שוב על "שמירת השינוי" כדי לאשר הפעלת מייל, או בטלו את הסימון למעקב באתר בלבד.'
+        : 'Email alerts are currently off for your account. Click "Save change" again to confirm enabling email, or uncheck it for on-site tracking only.';
+    }
     if (code) {
       return he
         ? (modalState.errorFallbackHe || modalState.errorFallback || 'שמירת ההתראה נכשלה')
@@ -1506,12 +1688,274 @@
     };
   }
 
+  function normalizeFilteredOneWayCabins(rawCabins) {
+    const valid = ['ECONOMY', 'PREMIUM', 'BUSINESS'];
+    if (!Array.isArray(rawCabins) || rawCabins.length === 0) return [];
+    const seen = new Set();
+    rawCabins.forEach((raw) => {
+      const c = String(raw || '').trim().toUpperCase();
+      if (valid.includes(c)) seen.add(c);
+    });
+    if (seen.size === 0 || seen.size >= valid.length) return [];
+    return valid.filter((c) => seen.has(c));
+  }
+
+  function canAutoEnableEmailForCurrentUser(st) {
+    if (m6State.loadedForUserId) {
+      return Boolean(
+        m6State.alertsMeta.notificationsEnabled &&
+        m6State.alertsMeta.emailConfigured &&
+        m6State.alertsMeta.emailVerified
+      );
+    }
+    return Boolean(
+      st &&
+      st.notificationsOptIn &&
+      st.auth &&
+      st.auth.emailShareConfigured &&
+      st.auth.user &&
+      st.auth.user.email_verified !== false
+    );
+  }
+
+  function buildOneWayAlertPayload(proposal, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : {};
+    const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
+    const ctx = resolveOneWayAlertContext(proposal, options);
+    const isAuthed = Boolean(st.auth && st.auth.authenticated);
+    const he = isHe();
+
+    let preferredCabins = [ctx.defaultCabin];
+    if (!options.fromFavorite) {
+      const criteria = b && typeof b.getCurrentSearchCriteria === 'function' ? b.getCurrentSearchCriteria() : null;
+      const lastQ = criteria && criteria.lastSearchQuery ? criteria.lastSearchQuery : null;
+      const rawCabins = lastQ ? lastQ.preferred_cabins : (criteria && criteria.preferredCabins);
+      const executedFiltered = normalizeFilteredOneWayCabins(rawCabins);
+      if (executedFiltered.length > 0) {
+        preferredCabins = executedFiltered;
+      }
+    }
+
+    const seatsVal = Math.max(1, Math.min(8, Number((pax && pax.seatedCount) || 2)));
+    const winStart = ctx.defaultRangeStart;
+    const winEnd = ctx.defaultRangeEnd;
+    const destInfo = resolveDestDisplay(ctx.catalogDest, he);
+    const isMissingOutbound = ctx.missingDir === 'OUTBOUND_ONLY';
+    const dirTextShort = isMissingOutbound
+      ? (he ? 'הלוך בלבד' : 'Outbound only')
+      : (he ? 'חזור בלבד' : 'Return only');
+    const dateTag = winStart === winEnd ? formatShortDate(winStart) : `${formatShortDate(winStart)}–${formatShortDate(winEnd)}`;
+    const alertName = `${destInfo.name} · ${dirTextShort} (${dateTag})`.slice(0, 120);
+
+    let notifyEmail;
+    if (typeof options.notifyEmail === 'boolean') {
+      notifyEmail = options.notifyEmail;
+    } else if (isAuthed) {
+      notifyEmail = canAutoEnableEmailForCurrentUser(st);
+    } else {
+      notifyEmail = true;
+    }
+
+    const payload = {
+      alert_name: alertName,
+      origin_iata: ctx.originIata,
+      destination_iatas: [ctx.catalogDest],
+      date_selection_mode: 'SPECIFIC_DATES',
+      window_start_date: winStart,
+      window_end_date: winEnd,
+      min_trip_nights: 1,
+      max_trip_nights: 14,
+      required_seats: seatsVal,
+      preferred_cabins: preferredCabins.slice(),
+      match_direction: ctx.missingDir,
+      allow_split_cabin: true,
+      include_sundor_flights: true,
+      avoid_shabbat_and_yom_kippur: false,
+      notify_email: Boolean(notifyEmail),
+      enable_notifications: false,
+      created_from_zero_bonus: false
+    };
+    return { ctx, payload };
+  }
+
+  function buildOneWayGuestTitleResolver(ctx, payload) {
+    const isMissingOutbound = ctx.missingDir === 'OUTBOUND_ONLY';
+    const seatsVal = Math.max(1, Math.min(8, Number((payload && payload.required_seats) || 2)));
+    const winStart = (payload && payload.window_start_date) || ctx.defaultRangeStart;
+    const winEnd = (payload && payload.window_end_date) || ctx.defaultRangeEnd;
+    const cabins =
+      payload && Array.isArray(payload.preferred_cabins) && payload.preferred_cabins.length > 0
+        ? payload.preferred_cabins
+        : [ctx.defaultCabin];
+    return (useHe) => {
+      const he = Boolean(useHe);
+      const dName = resolveDestDisplay(ctx.catalogDest, he).name;
+      const dateRange = formatToastDateRange(winStart, winEnd, he);
+      const seatsTxt = he
+        ? `${seatsVal} ${seatsVal === 1 ? 'מושב' : 'מושבים'}`
+        : `${seatsVal} ${seatsVal === 1 ? 'seat' : 'seats'}`;
+      const cabinsTxt = formatCabinListForLocale(cabins, he);
+      if (isMissingOutbound) {
+        return he
+          ? `הפעלת התראת מושבי בונוס להלוך אל ${dName} · ${dateRange} · ${seatsTxt} · ${cabinsTxt}`
+          : `Enable Outbound Bonus Seat Alert to ${dName} · ${dateRange} · ${seatsTxt} · ${cabinsTxt}`;
+      }
+      return he
+        ? `הפעלת התראת מושבי בונוס לחזור מ${dName} · ${dateRange} · ${seatsTxt} · ${cabinsTxt}`
+        : `Enable Return Bonus Seat Alert from ${dName} · ${dateRange} · ${seatsTxt} · ${cabinsTxt}`;
+    };
+  }
+
+  async function createOneWayAlertInOneClick(proposal, btnEl, opts) {
+    if (!proposal) return;
+    if (btnEl && (btnEl.disabled || (btnEl.dataset && btnEl.dataset.busy === '1'))) return;
+    const options = opts && typeof opts === 'object' ? opts : {};
+    if (btnEl) {
+      if (btnEl.dataset) btnEl.dataset.busy = '1';
+      btnEl.disabled = true;
+      btnEl.setAttribute('aria-busy', 'true');
+    }
+
+    recordOpenProposalBeacon(proposal, 'oneway_alert');
+    const { ctx, payload } = buildOneWayAlertPayload(proposal, options);
+
+    const buildCreatedToastMsg = (created) => {
+      const heNow = isHe();
+      const dName = resolveDestDisplay(ctx.catalogDest, heNow).name;
+      const isMissingOutbound = ctx.missingDir === 'OUTBOUND_ONLY';
+      const dirDest = isMissingOutbound
+        ? (heNow ? `הלוך אל ${dName}` : `outbound to ${dName}`)
+        : (heNow ? `חזור מ${dName}` : `return from ${dName}`);
+      const ws = (created && created.window_start_date) || payload.window_start_date;
+      const we = (created && created.window_end_date) || payload.window_end_date;
+      const dateRange = formatToastDateRange(ws, we, heNow);
+      const seatsN = Math.max(1, Math.min(8, Number((created && created.required_seats) || payload.required_seats || 2)));
+      const seatsTxt = heNow
+        ? `${seatsN} ${seatsN === 1 ? 'מושב' : 'מושבים'}`
+        : `${seatsN} ${seatsN === 1 ? 'seat' : 'seats'}`;
+      const cabinsArr =
+        created && Array.isArray(created.preferred_cabins) && created.preferred_cabins.length > 0
+          ? created.preferred_cabins
+          : payload.preferred_cabins;
+      const cabinsTxt = formatCabinListForLocale(cabinsArr, heNow);
+      const willEmail = Boolean(created && created.notify_email);
+      const channelTxt = heNow
+        ? (willEmail ? 'נעדכן גם במייל' : 'עדכון באתר בלבד')
+        : (willEmail ? "we'll also email you" : 'updates on the site only');
+      const details = `${dirDest} · ${dateRange} · ${seatsTxt} · ${cabinsTxt} · ${channelTxt}`;
+      const matchedN = Number((created && created.live_matches_count) || 0);
+      if (matchedN > 0) {
+        const prefix = heNow
+          ? (matchedN === 1
+              ? '🎉 נוצרה התראה, וכבר נמצאה טיסה מתאימה אחת'
+              : `🎉 נוצרה התראה, וכבר נמצאו ${matchedN} טיסות מתאימות`)
+          : (matchedN === 1
+              ? '🎉 Alert created, and 1 matching flight is already available'
+              : `🎉 Alert created, and ${matchedN} matching flights are already available`);
+        return `${prefix} · ${details}`;
+      }
+      return heNow ? `🔔 נוצרה התראה: ${details}` : `🔔 Alert created: ${details}`;
+    };
+
+    const presentCreatedActionToast = (created) => {
+      const heNow = isHe();
+      const createdId = created && created.id ? String(created.id) : '';
+      const actions = [];
+      if (createdId) {
+        actions.push({
+          id: 'change',
+          label: heNow ? 'שינוי' : 'Change',
+          variant: 'primary',
+          onClick: () => {
+            openOneWayAlertModal(proposal, {
+              opener: btnEl || null,
+              missingDirection: ctx.missingDir,
+              fromFavorite: Boolean(options.fromFavorite),
+              editAlertId: createdId,
+              savedAlert: created
+            });
+          }
+        });
+        actions.push({
+          id: 'undo',
+          label: heNow ? 'בטל' : 'Undo',
+          variant: 'secondary',
+          onClick: async () => {
+            try {
+              await apiReq('DELETE', `/api/v1/alerts/${encodeURIComponent(createdId)}`);
+              await refreshAccountShortlistAndAlerts();
+              showToast(isHe() ? 'ההתראה בוטלה.' : 'Alert removed.');
+            } catch (delErr) {
+              if (delErr && delErr.status === 404) {
+                await refreshAccountShortlistAndAlerts();
+                showToast(isHe() ? 'ההתראה בוטלה.' : 'Alert removed.');
+                return;
+              }
+              showToast(
+                isHe()
+                  ? 'הביטול לא הצליח. ההתראה עדיין פעילה, ואפשר למחוק אותה ברשימת ההתראות.'
+                  : "Undo didn't go through. The alert is still active; you can delete it in your alerts list.",
+                true
+              );
+            }
+          }
+        });
+      }
+      showActionToast(buildCreatedToastMsg(created), actions, { durationMs: 8000 });
+    };
+
+    try {
+      const created = await apiReq('POST', '/api/v1/alerts', payload);
+      await refreshAccountShortlistAndAlerts();
+      presentCreatedActionToast(created);
+    } catch (err) {
+      const heNow = isHe();
+      const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
+      if (err && err.status === 401) {
+        const guestPayload = Object.assign({}, payload, { notify_email: true, enable_notifications: false });
+        lastOverlayOpener = btnEl || null;
+        openContextualValueSheet('alert', buildOneWayGuestTitleResolver(ctx, guestPayload), {
+          type: 'CREATE_ALERT',
+          payload: guestPayload
+        });
+      } else if (code === 'notifications_opt_in_required') {
+        lastOverlayOpener = btnEl || null;
+        openAlertConsentModal(payload, async (created) => {
+          await refreshAccountShortlistAndAlerts();
+          presentCreatedActionToast(created);
+        });
+      } else if (code === 'duplicate_alert') {
+        openHunterView({ highlightAlertId: err.payload && err.payload.existing_alert_id });
+        showToast(heNow ? 'התראה זהה כבר פעילה אצלך — סימנו אותה ברשימה.' : 'An identical alert is already active.');
+      } else if (code === 'alert_limit_reached') {
+        showToast(
+          heNow
+            ? 'הגעת למכסה של 15 התראות פעילות. השהו או מחקו התראה כדי להוסיף חדשה.'
+            : 'Maximum 15 active alerts reached. Pause or delete one first.',
+          true
+        );
+      } else {
+        showToast((err && err.message) || (heNow ? 'שמירת ההתראה נכשלה' : 'Could not save alert'), true);
+      }
+    } finally {
+      if (btnEl) {
+        if (btnEl.dataset) delete btnEl.dataset.busy;
+        btnEl.disabled = false;
+        btnEl.removeAttribute('aria-busy');
+      }
+    }
+  }
+
   function openOneWayAlertModal(proposal, opts) {
     const root = document.getElementById('m6-overlay-root');
     if (!root || !proposal) return;
 
     const options = opts && typeof opts === 'object' ? opts : {};
-    if (!options._draftState) {
+    const editAlertId = options.editAlertId ? String(options.editAlertId).trim() : '';
+    const isEditMode = Boolean(editAlertId);
+    if (!options._draftState && !isEditMode) {
       recordOpenProposalBeacon(proposal, 'oneway_alert');
     }
     if (options.opener) {
@@ -1525,26 +1969,64 @@
     const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
     const ctx = resolveOneWayAlertContext(proposal, options);
     const isAuthed = Boolean(st.auth && st.auth.authenticated);
+    const savedAlert =
+      options.savedAlert ||
+      (isEditMode ? (m6State.alerts.find((a) => a && String(a.id) === editAlertId) || null) : null);
     const defaultNotify = isAuthed
-      ? Boolean(m6State.alertsMeta.notificationsEnabled && m6State.alertsMeta.emailConfigured && m6State.alertsMeta.emailVerified)
+      ? canAutoEnableEmailForCurrentUser(st)
       : true;
 
-    const modalState = options._draftState || {
-      dateMode: 'RANGE', // 'RANGE' | 'EXACT'
-      rangeStart: ctx.defaultRangeStart,
-      rangeEnd: ctx.defaultRangeEnd,
-      exactDate: ctx.defaultExactDate,
-      seats: Math.max(1, Math.min(8, Number(pax.seatedCount || 2))),
-      cabin: ctx.defaultCabin,
-      notifyEmail: defaultNotify,
-      errorCode: null,
-      errorFallback: '',
-      errorFallbackHe: '',
-      errorFallbackEn: '',
-      errorMsg: '',
-      errorField: null,
-      submitting: false
-    };
+    let initialDraft;
+    if (options._draftState) {
+      initialDraft = options._draftState;
+    } else if (isEditMode && savedAlert) {
+      const ws = String(savedAlert.window_start_date || ctx.defaultRangeStart).slice(0, 10);
+      const we = String(savedAlert.window_end_date || ctx.defaultRangeEnd).slice(0, 10);
+      const savedCabinsRaw = Array.isArray(savedAlert.preferred_cabins) ? savedAlert.preferred_cabins : [ctx.defaultCabin];
+      const validCabins = ['ECONOMY', 'PREMIUM', 'BUSINESS'];
+      const savedCabins = savedCabinsRaw
+        .map((c) => String(c || '').trim().toUpperCase())
+        .filter((c, i, arr) => validCabins.includes(c) && arr.indexOf(c) === i);
+      const normCabins = savedCabins.length > 0 ? savedCabins : [ctx.defaultCabin];
+      initialDraft = {
+        dateMode: ws === we ? 'EXACT' : 'RANGE',
+        rangeStart: ws,
+        rangeEnd: we,
+        exactDate: ws === we ? ws : ctx.defaultExactDate,
+        seats: Math.max(1, Math.min(8, Number(savedAlert.required_seats || pax.seatedCount || 2))),
+        cabin: normCabins[0],
+        originalCabins: normCabins.slice(),
+        cabinEdited: false,
+        notifyEmail: Boolean(savedAlert.notify_email),
+        errorCode: null,
+        errorFallback: '',
+        errorFallbackHe: '',
+        errorFallbackEn: '',
+        errorMsg: '',
+        errorField: null,
+        submitting: false
+      };
+    } else {
+      initialDraft = {
+        dateMode: 'RANGE', // 'RANGE' | 'EXACT'
+        rangeStart: ctx.defaultRangeStart,
+        rangeEnd: ctx.defaultRangeEnd,
+        exactDate: ctx.defaultExactDate,
+        seats: Math.max(1, Math.min(8, Number(pax.seatedCount || 2))),
+        cabin: ctx.defaultCabin,
+        originalCabins: [ctx.defaultCabin],
+        cabinEdited: false,
+        notifyEmail: defaultNotify,
+        errorCode: null,
+        errorFallback: '',
+        errorFallbackHe: '',
+        errorFallbackEn: '',
+        errorMsg: '',
+        errorField: null,
+        submitting: false
+      };
+    }
+    const modalState = initialDraft;
 
     activeValueSheetCtx = null;
     activeAlertConsentCtx = null;
@@ -1559,9 +2041,11 @@
       const origName = ctx.originIata === 'TLV' ? (he ? 'תל אביב' : 'Tel Aviv') : ctx.originIata;
       const isMissingOutbound = ctx.missingDir === 'OUTBOUND_ONLY';
 
-      const modalTitle = isMissingOutbound
-        ? (he ? 'התראת מושבי בונוס — כיוון הלוך' : 'Bonus Seat Alert — Outbound')
-        : (he ? 'התראת מושבי בונוס — כיוון חזור' : 'Bonus Seat Alert — Return');
+      const modalTitle = isEditMode
+        ? (he ? 'שינוי ההתראה' : 'Change alert')
+        : isMissingOutbound
+          ? (he ? 'התראת מושבי בונוס — כיוון הלוך' : 'Bonus Seat Alert — Outbound')
+          : (he ? 'התראת מושבי בונוס — כיוון חזור' : 'Bonus Seat Alert — Return');
 
       const dirPillText = isMissingOutbound
         ? (he ? `הלוך בלבד · ${origName} ← ${destInfo.name}` : `Outbound only · ${origName} → ${destInfo.name}`)
@@ -1611,7 +2095,9 @@
       const verifiedEmail = authedNow
         ? (m6State.alertsMeta.notificationEmail || (stLive.auth && stLive.auth.user && stLive.auth.user.email) || '')
         : '';
-      const isNotifEnabled = Boolean(m6State.alertsMeta.notificationsEnabled || (stLive && stLive.notificationsOptIn));
+      const isNotifEnabled = m6State.loadedForUserId
+        ? Boolean(m6State.alertsMeta.notificationsEnabled)
+        : Boolean(stLive && stLive.notificationsOptIn);
       const emailHintHtml = !authedNow
         ? `<p class="m6-form-hint">${he ? 'נבקש התחברות מהירה עם Gmail בשלב הבא לשמירת ההתראה.' : 'You will sign in with Gmail on the next step to save this alert.'}</p>`
         : modalState.notifyEmail && !isNotifEnabled
@@ -1621,11 +2107,15 @@
             : '';
 
       const activeErrorText = resolveOneWayModalErrorText(modalState, he);
-      const submitLabel = modalState.submitting
-        ? (he ? 'שומר התראה...' : 'Saving alert...')
-        : authedNow
-          ? (he ? '🔔 שמור התראה' : '🔔 Save Alert')
-          : (he ? '🔔 המשך לשמירת ההתראה' : '🔔 Continue to Save Alert');
+      const submitLabel = isEditMode
+        ? (modalState.submitting
+            ? (he ? 'שומר שינוי...' : 'Saving change...')
+            : (he ? 'שמירת השינוי' : 'Save change'))
+        : modalState.submitting
+          ? (he ? 'שומר התראה...' : 'Saving alert...')
+          : authedNow
+            ? (he ? '🔔 שמור התראה' : '🔔 Save Alert')
+            : (he ? '🔔 המשך לשמירת ההתראה' : '🔔 Continue to Save Alert');
 
       root.innerHTML = `
         <div class="m6-backdrop" data-m6-close="1"></div>
@@ -1637,6 +2127,7 @@
           aria-labelledby="m6-ow-modal-title"
           data-missing-direction="${esc(ctx.missingDir)}"
           data-destination-code="${esc(ctx.catalogDest)}"
+          ${isEditMode ? `data-edit-alert-id="${esc(editAlertId)}"` : ''}
           tabindex="-1"
         >
           <div class="m6-modal-header">
@@ -1729,13 +2220,22 @@
       };
 
       // Live DOM -> modalState sync on date & cabin changes (preserves edits on locale toggle)
-      ['#m6-ow-date-start', '#m6-ow-date-end', '#m6-ow-date-exact', '#m6-ow-cabin'].forEach((sel) => {
+      ['#m6-ow-date-start', '#m6-ow-date-end', '#m6-ow-date-exact'].forEach((sel) => {
         const el = formEl.querySelector(sel);
         if (el) {
           el.addEventListener('change', syncDomToModalState);
           el.addEventListener('input', syncDomToModalState);
         }
       });
+      const cabSelectEl = formEl.querySelector('#m6-ow-cabin');
+      if (cabSelectEl) {
+        const onCabinInput = () => {
+          modalState.cabinEdited = true;
+          syncDomToModalState();
+        };
+        cabSelectEl.addEventListener('change', onCabinInput);
+        cabSelectEl.addEventListener('input', onCabinInput);
+      }
 
       // Keyboard focus trap inside modal
       modalEl.addEventListener('keydown', (ev) => {
@@ -1863,6 +2363,13 @@
         const alertName = `${destInfo.name} · ${dirTextShort} (${dateTag})`.slice(0, 120);
         const seatsVal = Math.max(1, Math.min(8, Number(modalState.seats || 2)));
         const cabinVal = ['ECONOMY', 'PREMIUM', 'BUSINESS'].includes(modalState.cabin) ? modalState.cabin : 'ECONOMY';
+        const effectiveCabins =
+          isEditMode &&
+          !modalState.cabinEdited &&
+          Array.isArray(modalState.originalCabins) &&
+          modalState.originalCabins.length > 1
+            ? modalState.originalCabins.slice()
+            : [cabinVal];
 
         const basePayload = {
           alert_name: alertName,
@@ -1874,7 +2381,7 @@
           min_trip_nights: 1,
           max_trip_nights: 14,
           required_seats: seatsVal,
-          preferred_cabins: [cabinVal],
+          preferred_cabins: effectiveCabins,
           match_direction: ctx.missingDir,
           allow_split_cabin: true,
           include_sundor_flights: true,
@@ -1884,16 +2391,7 @@
           created_from_zero_bonus: false
         };
 
-        const guestTitleResolver = (useHe) => {
-          const dName = resolveDestDisplay(ctx.catalogDest).name;
-          return isMissingOutbound
-            ? (useHe
-                ? `הפעלת התראת מושבי בונוס להלוך אל ${dName} (${seatsVal} ${seatsVal === 1 ? 'מושב' : 'מושבים'})`
-                : `Enable Outbound Bonus Seat Alert to ${dName} (${seatsVal} ${seatsVal === 1 ? 'seat' : 'seats'})`)
-            : (useHe
-                ? `הפעלת התראת מושבי בונוס לחזור מ${dName} (${seatsVal} ${seatsVal === 1 ? 'מושב' : 'מושבים'})`
-                : `Enable Return Bonus Seat Alert from ${dName} (${seatsVal} ${seatsVal === 1 ? 'seat' : 'seats'})`);
-        };
+        const guestTitleResolver = buildOneWayGuestTitleResolver(ctx, basePayload);
 
         if (!authedNow) {
           activeOneWayModalCtx = null;
@@ -1919,20 +2417,63 @@
           );
         };
 
+        const onUpdatedSuccess = (updated) => {
+          const heNow = isHe();
+          const matchedN = Number((updated && updated.live_matches_count) || 0);
+          if (matchedN > 0) {
+            showToast(
+              heNow
+                ? (matchedN === 1
+                    ? '🎉 השינוי נשמר וכבר נמצאה טיסה מתאימה אחת!'
+                    : `🎉 השינוי נשמר וכבר נמצאו ${matchedN} טיסות מתאימות!`)
+                : (matchedN === 1
+                    ? '🎉 Alert updated — 1 matching flight is already available!'
+                    : `🎉 Alert updated — ${matchedN} matching flights are already available!`)
+            );
+          } else {
+            showToast(heNow ? '✓ השינוי בהתראה נשמר.' : '✓ Alert changes saved.');
+          }
+        };
+
         modalState.submitting = true;
         setModalError(null, null);
         renderModal('#m6-ow-alert-submit');
 
         try {
-          const created = await apiReq('POST', '/api/v1/alerts', authedPayload);
-          if (authedPayload.enable_notifications) {
-            if (stLive) stLive.notificationsOptIn = true;
-            const mainOpt = document.getElementById('input-notifications-opt-in');
-            if (mainOpt) mainOpt.checked = true;
+          let saved;
+          if (isEditMode) {
+            const patchPayload = {
+              alert_name: alertName,
+              date_selection_mode: 'SPECIFIC_DATES',
+              window_start_date: winStart,
+              window_end_date: winEnd,
+              required_seats: seatsVal,
+              preferred_cabins: effectiveCabins,
+              notify_email: Boolean(modalState.notifyEmail),
+              enable_notifications: Boolean(modalState.notifyEmail && !isNotifEnabled)
+            };
+            saved = await apiReq('PATCH', `/api/v1/alerts/${encodeURIComponent(editAlertId)}`, patchPayload);
+            if (patchPayload.enable_notifications) {
+              if (stLive) stLive.notificationsOptIn = true;
+              m6State.alertsMeta.notificationsEnabled = true;
+              const mainOpt = document.getElementById('input-notifications-opt-in');
+              if (mainOpt) mainOpt.checked = true;
+            }
+            closeOverlay();
+            await refreshAccountShortlistAndAlerts();
+            onUpdatedSuccess(saved);
+          } else {
+            saved = await apiReq('POST', '/api/v1/alerts', authedPayload);
+            if (authedPayload.enable_notifications) {
+              if (stLive) stLive.notificationsOptIn = true;
+              m6State.alertsMeta.notificationsEnabled = true;
+              const mainOpt = document.getElementById('input-notifications-opt-in');
+              if (mainOpt) mainOpt.checked = true;
+            }
+            closeOverlay();
+            await refreshAccountShortlistAndAlerts();
+            onCreatedSuccess(saved);
           }
-          closeOverlay();
-          await refreshAccountShortlistAndAlerts();
-          onCreatedSuccess(created);
         } catch (err) {
           modalState.submitting = false;
           const heNow = isHe();
@@ -1941,10 +2482,19 @@
             activeOneWayModalCtx = null;
             openContextualValueSheet('alert', guestTitleResolver, { type: 'CREATE_ALERT', payload: basePayload });
           } else if (code === 'notifications_opt_in_required') {
-            activeOneWayModalCtx = null;
-            openAlertConsentModal(basePayload, (created) => {
-              onCreatedSuccess(created);
-            });
+            m6State.alertsMeta.notificationsEnabled = false;
+            if (stLive) stLive.notificationsOptIn = false;
+            const mainOpt = document.getElementById('input-notifications-opt-in');
+            if (mainOpt) mainOpt.checked = false;
+            if (!isEditMode) {
+              activeOneWayModalCtx = null;
+              openAlertConsentModal(basePayload, (created) => {
+                onCreatedSuccess(created);
+              });
+            } else {
+              setModalError('notifications_opt_in_required', null);
+              renderModal('#m6-ow-alert-submit');
+            }
           } else if (code === 'duplicate_alert') {
             closeOverlay({ restoreFocus: false });
             openHunterView({ highlightAlertId: err.payload.existing_alert_id });
@@ -5252,10 +5802,28 @@
           }
         }
         if (prop) {
-          openOneWayAlertModal(prop, {
-            opener: owAlertBtn,
-            missingDirection: owAlertBtn.getAttribute('data-missing-direction') || null
-          });
+          const missingDirection = owAlertBtn.getAttribute('data-missing-direction') || null;
+          const fromFavorite = Boolean(owAlertBtn.closest('.m6-fav-card-wrap')) || m6State.dedicatedView === 'favorites';
+          const stNow = b && b.getState ? b.getState() : {};
+          const isAuthedNow = Boolean(stNow.auth && stNow.auth.authenticated);
+          if (isAuthedNow) {
+            createOneWayAlertInOneClick(prop, owAlertBtn, {
+              missingDirection,
+              fromFavorite
+            });
+          } else {
+            recordOpenProposalBeacon(prop, 'oneway_alert');
+            const { ctx, payload } = buildOneWayAlertPayload(prop, {
+              missingDirection,
+              fromFavorite,
+              notifyEmail: true
+            });
+            lastOverlayOpener = owAlertBtn;
+            openContextualValueSheet('alert', buildOneWayGuestTitleResolver(ctx, payload), {
+              type: 'CREATE_ALERT',
+              payload
+            });
+          }
         }
         return;
       }

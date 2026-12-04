@@ -843,6 +843,8 @@ def test_t2_f8_alert_modal_validation_rejects_inverted_date_range_in_ui() -> Non
                 browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ANYWHERE", min_cards=3
             )
             open_missing_leg_alert_modal(browser, dest_iata="FCO", bonus_direction="outbound")
+            before_items = get_alerts(user)
+            assert len(before_items) == 1, f"Expected 1-click alert created before opening edit modal, got {before_items}"
             toggle_alert_modal_date_mode(browser, "range")
             set_compact_alert_dates(browser, "2027-05-20", "2027-05-12")
             submit_compact_alert_modal(browser, wait_close=False)
@@ -850,7 +852,10 @@ def test_t2_f8_alert_modal_validation_rejects_inverted_date_range_in_ui() -> Non
             after = inspect_compact_alert_modal(browser)
             assert after.get("open") is True, "Modal must stay open on inverted date range"
             items = get_alerts(user)
-            assert items == [], f"No alert should be persisted for inverted range, got {items}"
+            assert len(items) == 1, f"Inverted edit must neither duplicate nor delete the 1-click alert, got {items}"
+            assert items[0]["id"] == before_items[0]["id"], (before_items, items)
+            assert items[0]["window_start_date"] == before_items[0]["window_start_date"], (before_items, items)
+            assert items[0]["window_end_date"] == before_items[0]["window_end_date"], (before_items, items)
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t2_f8_inverted")
 
 
@@ -867,15 +872,25 @@ def test_t2_f8_alert_modal_closes_via_escape_and_backdrop_click() -> None:
             run_browser_search_and_wait_cards(
                 browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ANYWHERE", min_cards=3
             )
-            # Close via Escape
+            # Close via Escape: discards unsaved edit while keeping the 1-click BKK alert intact
             open_missing_leg_alert_modal(browser, dest_iata="BKK", bonus_direction="inbound")
+            before_bkk = get_alerts(user)
+            assert len(before_bkk) == 1, f"Expected 1-click BKK alert before Escape, got {before_bkk}"
+            set_compact_alert_dates(browser, "2027-06-01", "2027-06-05")
             browser.real_key("Escape", after_ms=300)
             assert inspect_compact_alert_modal(browser).get("open") is False, "Alert modal did not close on Escape"
+            after_bkk = get_alerts(user)
+            assert len(after_bkk) == 1 and after_bkk[0]["id"] == before_bkk[0]["id"], (before_bkk, after_bkk)
+            assert after_bkk[0]["window_start_date"] == before_bkk[0]["window_start_date"], (before_bkk, after_bkk)
+            assert after_bkk[0]["window_end_date"] == before_bkk[0]["window_end_date"], (before_bkk, after_bkk)
 
             # Open for FCO and verify fresh state (no stale BKK prefill), then close strictly via backdrop click
             info_fco = open_missing_leg_alert_modal(browser, dest_iata="FCO", bonus_direction="outbound")
             assert "רומא" in info_fco["text"] or "FCO" in info_fco["text"]
             assert "בנגקוק" not in info_fco["text"]
+            before_both = {a["id"]: (a["window_start_date"], a["window_end_date"]) for a in get_alerts(user)}
+            assert len(before_both) == 2, f"Expected both BKK and FCO 1-click alerts intact, got {before_both}"
+            set_compact_alert_dates(browser, "2027-06-10", "2027-06-14")
             clicked_backdrop = browser.eval(
                 """
                 (() => {
@@ -890,6 +905,10 @@ def test_t2_f8_alert_modal_closes_via_escape_and_backdrop_click() -> None:
             browser.pump(300)
             assert inspect_compact_alert_modal(browser).get("open") is False, (
                 "Alert modal did NOT close on backdrop click"
+            )
+            after_both = {a["id"]: (a["window_start_date"], a["window_end_date"]) for a in get_alerts(user)}
+            assert after_both == before_both, (
+                f"Backdrop close must discard edit and preserve both original 1-click alerts: {before_both} vs {after_both}"
             )
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t2_f8_close")
 

@@ -1152,7 +1152,9 @@ def test_t1_f8_signed_in_user_saves_missing_leg_alert_via_modal_and_sees_it_in_a
             fco_saved = [
                 a for a in items if a.get("match_direction") == "INBOUND_ONLY" and alert_matches_dest(a, "FCO")
             ]
-            assert fco_saved, f"Expected saved INBOUND_ONLY FCO alert, got {items}"
+            assert len(fco_saved) == 1, f"Expected single updated INBOUND_ONLY FCO alert (no duplicate), got {items}"
+            assert fco_saved[0].get("window_start_date") == "2027-05-08", fco_saved[0]
+            assert fco_saved[0].get("window_end_date") == "2027-05-12", fco_saved[0]
             assert bool(fco_saved[0].get("notify_email")) is True, (
                 f"Expected notify_email=True persisted via compact modal checkbox, got {fco_saved[0]}"
             )

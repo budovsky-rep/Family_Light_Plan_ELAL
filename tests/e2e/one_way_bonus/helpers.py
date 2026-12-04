@@ -99,7 +99,7 @@ WINTER_SKI_DATE = "2027-01-11"                # Mon, Jan 2027 winter date for SN
 DATA_DB_EXPECTED_SHA256 = "7ab3b5022820df872453b562db6214493d2b61c68d8f1c4e2d16a0005b85f00b"
 ARCH_PDF_EXPECTED_SHA256 = "d09734beb214564130bbdee7f05d5b079c22ba0cf5fe15aadc17653394e26c9d"
 EXPECTED_APP_CSS_MIN_WIDTHS = [560, 640, 768, 900, 1024, 1180, 1260, 1280, 1360, 1440]
-EXPECTED_SW_CACHE_NAME = "family-vacation-planner-v22"
+EXPECTED_SW_CACHE_NAME = "family-vacation-planner-v23"
 FORBIDDEN_CLIENT_FILES = (
     "frontend/index.html",
     "frontend/src/app.js",
@@ -2243,23 +2243,144 @@ _FIND_OPEN_ALERT_MODAL_JS = """
 """
 
 
+_FIND_ACTION_TOAST_JS = """
+(() => {
+  const root = document.getElementById('m6-toast-root');
+  if (!root) return null;
+  const isVis = (el) => {
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const toasts = Array.from(root.querySelectorAll('.m6-toast.is-action-toast, .m6-toast[data-action-toast="true"], .m6-toast')).filter(isVis);
+  for (let i = toasts.length - 1; i >= 0; i -= 1) {
+    const t = toasts[i];
+    if (t.querySelector('button[data-toast-action], .m6-toast-action-btn, button')) return t;
+  }
+  return null;
+})()
+"""
+
+
+def clear_m6_toasts(browser: OneWayCDPSession) -> None:
+    """Remove any visible `#m6-toast-root .m6-toast` elements before a fresh 1-click alert trigger."""
+    browser.eval(
+        """
+        (() => {
+          const root = document.getElementById('m6-toast-root');
+          if (!root) return false;
+          root.querySelectorAll('.m6-toast').forEach((el) => {
+            if (typeof el._dismissActionToast === 'function') el._dismissActionToast();
+            else if (el.parentNode) el.parentNode.removeChild(el);
+          });
+          return true;
+        })()
+        """
+    )
+
+
+def wait_for_action_toast(browser: OneWayCDPSession, *, timeout_ms: int = 8000) -> dict[str, Any]:
+    """Wait for an interactive action toast inside `#m6-toast-root` and inspect its text & action buttons."""
+    browser.wait_until(
+        f"Boolean(({_FIND_ACTION_TOAST_JS}))",
+        "interactive action toast inside #m6-toast-root",
+        timeout_ms=timeout_ms,
+    )
+    return browser.eval(
+        f"""
+        (() => {{
+          const t = ({_FIND_ACTION_TOAST_JS});
+          if (!t) return {{ visible: false, text: '', messageText: '', isError: false, actions: [], hasChange: false, hasUndo: false }};
+          const btns = Array.from(t.querySelectorAll('button')).map((b) => ({{
+            action: b.getAttribute('data-toast-action') || '',
+            text: (b.innerText || b.textContent || '').trim(),
+            disabled: Boolean(b.disabled),
+          }}));
+          const msgEl = t.querySelector('.m6-toast-message');
+          const msgText = (msgEl ? (msgEl.innerText || msgEl.textContent) : (t.innerText || t.textContent) || '').trim();
+          const fullText = (t.innerText || t.textContent || '').trim();
+          const hasChange = btns.some((b) => b.action === 'change' || /שינוי|change/i.test(b.text));
+          const hasUndo = btns.some((b) => b.action === 'undo' || /בטל|undo/i.test(b.text));
+          const rect = t.getBoundingClientRect();
+          return {{
+            visible: true,
+            text: fullText,
+            messageText: msgText,
+            isError: t.classList.contains('is-error'),
+            actions: btns,
+            hasChange,
+            hasUndo,
+            rect: {{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }},
+          }};
+        }})()
+        """
+    )
+
+
+def click_action_toast_button(
+    browser: OneWayCDPSession,
+    action: Literal["change", "undo"],
+    *,
+    timeout_ms: int = 8000,
+) -> None:
+    """Real-click the 'change' (שינוי) or 'undo' (בטל) action button on the active action toast."""
+    label_re = "/שינוי|change/i" if action == "change" else "/בטל|undo/i"
+    btn_finder = f"""
+    (() => {{
+      const t = ({_FIND_ACTION_TOAST_JS});
+      if (!t) return null;
+      const byAttr = t.querySelector('button[data-toast-action="{action}"]');
+      if (byAttr) return byAttr;
+      const btns = Array.from(t.querySelectorAll('button'));
+      return btns.find((b) => {label_re}.test((b.innerText || b.textContent || '').trim())) || null;
+    }})()
+    """
+    browser.wait_until(f"Boolean(({btn_finder}))", f"action toast button ({action})", timeout_ms=timeout_ms)
+    browser.real_click_element_js(btn_finder, what=f"action toast {action} button", after_ms=300)
+
+
+def open_edit_alert_modal_from_trigger_selector(
+    browser: OneWayCDPSession,
+    trigger: str,
+    *,
+    is_js: bool = False,
+    what: str = "missing-leg alert trigger",
+) -> dict[str, Any]:
+    """Trigger 1-click alert creation on a card, then click 'Change'/'שינוי' in the action toast to open the edit modal."""
+    clear_m6_toasts(browser)
+    if is_js:
+        browser.wait_until(f"Boolean(({trigger}))", what, timeout_ms=10000)
+        browser.real_click_element_js(trigger, what=what, after_ms=300)
+    else:
+        browser.wait_until(f"Boolean(document.querySelector({json.dumps(trigger)}))", what, timeout_ms=10000)
+        browser.real_click(trigger, after_ms=300)
+    wait_for_action_toast(browser, timeout_ms=8000)
+    click_action_toast_button(browser, "change", timeout_ms=8000)
+    browser.wait_until(
+        f"Boolean(({_FIND_OPEN_ALERT_MODAL_JS}))",
+        "compact missing-leg alert modal open and visible (edit mode)",
+        timeout_ms=8000,
+    )
+    browser.pump(200)
+    return inspect_compact_alert_modal(browser)
+
+
 def open_missing_leg_alert_modal(
     browser: OneWayCDPSession,
     *,
     dest_iata: str,
     bonus_direction: Literal["inbound", "outbound"],
 ) -> dict[str, Any]:
-    """Click the inline alert trigger on the card's missing side and wait for the compact alert modal."""
+    """Click the inline alert trigger (creating the 1-click alert), then click 'Change' in the toast to open the edit modal."""
     finder_js = find_missing_leg_alert_trigger_js(dest_iata, bonus_direction)
-    browser.wait_until(f"Boolean(({finder_js}))", f"missing-leg alert trigger on {dest_iata} ({bonus_direction})", timeout_ms=10000)
-    browser.real_click_element_js(finder_js, what=f"missing-leg alert trigger ({dest_iata})", after_ms=350)
-    browser.wait_until(
-        f"Boolean(({_FIND_OPEN_ALERT_MODAL_JS}))",
-        "compact missing-leg alert modal open and visible",
-        timeout_ms=8000,
+    return open_edit_alert_modal_from_trigger_selector(
+        browser,
+        finder_js,
+        is_js=True,
+        what=f"missing-leg alert trigger on {dest_iata} ({bonus_direction})",
     )
-    browser.pump(200)
-    return inspect_compact_alert_modal(browser)
 
 
 def inspect_compact_alert_modal(browser: OneWayCDPSession) -> dict[str, Any]:
@@ -2562,7 +2683,7 @@ def submit_compact_alert_modal(browser: OneWayCDPSession, *, wait_close: bool = 
       const primary = modal.querySelector('button[type="submit"], .m6-btn-primary');
       if (primary && isVis(primary)) return primary;
       const btns = Array.from(modal.querySelectorAll('button')).filter(isVis);
-      return btns.find((b) => /(שמור|צור|התראה|הפעל|save|create|set alert)/i.test(b.innerText || '')) || null;
+      return btns.find((b) => /(שמירת|שמור|עדכן|צור|התראה|הפעל|save|update|create|set alert)/i.test(b.innerText || '')) || null;
     }})()
     """
     browser.wait_until(f"Boolean(({submit_finder}))", "compact alert modal submit button", timeout_ms=6000)
@@ -2582,20 +2703,26 @@ def trigger_guest_alert_auth_gate(
     dest_iata: str,
     bonus_direction: Literal["inbound", "outbound"],
 ) -> None:
-    """Click the missing-leg alert trigger as an unauthenticated guest and reach the OAuth login gate.
-
-    Resilient to both M3 designs:
-    - Path A: Trigger opens compact modal first -> clicking Save opens `#m6-btn-oauth-continue` auth gate.
-    - Path B: Trigger opens `#m6-btn-oauth-continue` auth gate directly.
-    """
-    info = open_missing_leg_alert_modal(browser, dest_iata=dest_iata, bonus_direction=bonus_direction)
-    if not info.get("hasOauthBtn"):
-        submit_compact_alert_modal(browser, wait_close=False)
+    """Click the missing-leg alert trigger as an unauthenticated guest and verify immediate OAuth value sheet (zero form/toast)."""
+    clear_m6_toasts(browser)
+    finder_js = find_missing_leg_alert_trigger_js(dest_iata, bonus_direction)
+    browser.wait_until(f"Boolean(({finder_js}))", f"guest missing-leg alert trigger on {dest_iata} ({bonus_direction})", timeout_ms=10000)
+    browser.real_click_element_js(finder_js, what=f"guest missing-leg alert trigger ({dest_iata})", after_ms=300)
     browser.wait_until(
         "Boolean(document.querySelector('#m6-overlay-root .m6-modal #m6-btn-oauth-continue') && window.__fvpTest.vis('#m6-btn-oauth-continue'))",
         "guest contextual OAuth login gate (#m6-btn-oauth-continue)",
         timeout_ms=8000,
     )
+    gate_check = browser.eval(
+        f"""
+        (() => ({{
+          hasOneWayModal: Boolean(document.querySelector('#m6-oneway-alert-modal')),
+          hasActionToast: Boolean(({_FIND_ACTION_TOAST_JS})),
+        }}))()
+        """
+    )
+    assert gate_check["hasOneWayModal"] is False, f"Guest click must skip #m6-oneway-alert-modal: {gate_check}"
+    assert gate_check["hasActionToast"] is False, f"Guest click must not render signed-in action toast: {gate_check}"
     browser.pump(200)
 
 

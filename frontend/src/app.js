@@ -9021,8 +9021,8 @@
     const alertWide = isHe ? 'התראה לכיוון זה' : 'Alert for this leg';
     const alertNarrow = isHe ? 'התראה' : 'Alert';
     const alertAria = isOutboundMissing
-      ? (isHe ? 'הגדרת התראה כשייפתחו מושבי בונוס בכיוון ההלוך' : 'Set alert when outbound bonus seats open')
-      : (isHe ? 'הגדרת התראה כשייפתחו מושבי בונוס בכיוון החזור' : 'Set alert when return bonus seats open');
+      ? (isHe ? 'יצירת התראה כשייפתחו מושבי בונוס בכיוון ההלוך' : 'Create an alert for when outbound bonus seats open')
+      : (isHe ? 'יצירת התראה כשייפתחו מושבי בונוס בכיוון החזור' : 'Create an alert for when return bonus seats open');
 
     return `
       <div class="route-empty-leg" data-empty-leg="${escapeHtml(missingKind)}">
@@ -9042,8 +9042,6 @@
           data-missing-direction="${escapeHtml(missingAlertDir)}"
           data-proposal-idx="${idx}"${keyAttr}
           aria-label="${escapeHtml(alertAria)}"
-          aria-haspopup="dialog"
-          aria-controls="m6-oneway-alert-modal"
         >
           <span class="route-alert-bell" aria-hidden="true">🔔</span>
           <span class="ow-copy-wide">${escapeHtml(alertWide)}</span>
@@ -10132,10 +10130,40 @@
     state.visibleRenderableProposals = visibleList;
 
     const visibleTwoWayCount = Math.min(twoWayList.length, visibleList.length);
+    const lastQ = state.lastSearchQuery || null;
+    const showAllCabinsAction = activeQueryCabins.length > 0;
+    const lastMode = String((lastQ && lastQ.date_selection_mode) || state.dateSelectionMode || '').toUpperCase();
+    const rawLastFlex =
+      lastQ && lastQ.flex_days_plus_minus !== undefined && lastQ.flex_days_plus_minus !== null
+        ? lastQ.flex_days_plus_minus
+        : ((document.getElementById('input-flex-days') || {}).value ?? 2);
+    const lastFlex = Number(rawLastFlex);
+    const showWidenFlexAction = lastMode === 'SPECIFIC_DATES' && Number.isFinite(lastFlex) && lastFlex < 4;
+    const groupActionButtons = [];
+    if (showAllCabinsAction) {
+      groupActionButtons.push(
+        `<button type="button" class="results-group-action-btn" data-group-action="show-all-cabins">${
+          isHe ? 'הצגת כל המחלקות' : 'Show all cabins'
+        }</button>`
+      );
+    }
+    if (showWidenFlexAction) {
+      groupActionButtons.push(
+        `<button type="button" class="results-group-action-btn" data-group-action="widen-flex-4">${
+          isHe ? 'הרחבה ל-±4 ימים' : 'Widen to ±4 days'
+        }</button>`
+      );
+    }
+    const groupActionsHtml =
+      groupActionButtons.length > 0
+        ? `<div class="results-group-divider-actions">${groupActionButtons.join('')}</div>`
+        : '';
+    const dividerActionsClass = groupActionsHtml ? ' has-group-actions' : '';
+
     const oneWayOnlyTopNoticeHtml =
       twoWayList.length === 0 && visibleList.length > 0
         ? `
-          <div class="results-group-divider is-top-notice" data-results-divider="oneway-only" role="status">
+          <div class="results-group-divider is-top-notice${dividerActionsClass}" data-results-divider="oneway-only" role="status">
             <div class="results-group-divider-head">
               <strong class="results-group-divider-title">${
                 isHe
@@ -10143,13 +10171,14 @@
                   : 'No bonus found in both directions. These flights have a bonus seat in one direction:'
               }</strong>
             </div>
+            ${groupActionsHtml}
           </div>
         `
         : '';
     const mixedDividerHtml =
       visibleTwoWayCount > 0 && visibleTwoWayCount < visibleList.length
         ? `
-          <div class="results-group-divider" data-results-divider="oneway" role="separator">
+          <div class="results-group-divider${dividerActionsClass}" data-results-divider="oneway" role="separator">
             <div class="results-group-divider-head">
               <strong class="results-group-divider-title">${
                 isHe ? 'בונוס בכיוון אחד בלבד' : 'Bonus in one direction only'
@@ -10160,6 +10189,7 @@
                   : 'These flights have a bonus seat in one direction only. Book the other direction separately.'
               }</p>
             </div>
+            ${groupActionsHtml}
           </div>
         `
         : '';
@@ -12772,6 +12802,26 @@
         applyCabinFilterForProgrammaticSearch(null);
         runVacationSearch();
         return;
+      }
+      const groupActionBtn = target.closest('[data-group-action]');
+      if (groupActionBtn) {
+        const action = String(groupActionBtn.getAttribute('data-group-action') || '');
+        if (action === 'show-all-cabins') {
+          applyCabinFilterForProgrammaticSearch(null);
+          runVacationSearch();
+          return;
+        }
+        if (action === 'widen-flex-4') {
+          if (state.dateSelectionMode !== 'SPECIFIC_DATES') {
+            setDateMode('SPECIFIC_DATES');
+          }
+          const flexEl = document.getElementById('input-flex-days');
+          if (flexEl) flexEl.value = '4';
+          syncDateFlexPresetsUi();
+          syncSearchFiltersSummary();
+          runVacationSearch();
+          return;
+        }
       }
       const toggleFeedBtn = target.closest('[data-toggle-all-proposals]');
       if (toggleFeedBtn) {
