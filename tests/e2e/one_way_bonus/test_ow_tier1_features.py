@@ -1199,7 +1199,7 @@ def test_t1_f9_two_schema_sql_files_byte_identical_and_17_tables() -> None:
         guest = env.make_guest_client()
         health = guest.get("/api/v1/health")
         assert health.status_code == 200
-        assert int(health.json().get("tables_count") or 0) == 17
+        assert int(health.json().get("tables_count") or 0) == 18
 
         # Prove live SQLite INSERT accepts all 4 match_direction values including INBOUND_ONLY
         user, _ = env.make_user_client(email="schema.check@gmail.com")
@@ -1229,14 +1229,14 @@ def test_t1_f9_legacy_pre_migration_db_upgrades_idempotently_to_17_tables() -> N
         cli1 = VacationPlannerTestClient(db_path=legacy_path)
         try:
             h1 = cli1.get("/api/v1/health")
-            assert h1.status_code == 200 and int(h1.json().get("tables_count") or 0) == 17
+            assert h1.status_code == 200 and int(h1.json().get("tables_count") or 0) == 18
         finally:
             cli1.router.repository.close()
 
         cli2 = VacationPlannerTestClient(db_path=legacy_path)
         try:
             h2 = cli2.get("/api/v1/health")
-            assert h2.status_code == 200 and int(h2.json().get("tables_count") or 0) == 17
+            assert h2.status_code == 200 and int(h2.json().get("tables_count") or 0) == 18
             conn = sqlite3.connect(str(legacy_path))
             try:
                 assert conn.execute("SELECT COUNT(*) FROM saved_proposals WHERE id = ?", (seeded["favorite_id"],)).fetchone()[0] == 1

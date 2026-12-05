@@ -366,7 +366,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             repo = SQLiteRepository(db_path=db_path, auto_seed=False)
             try:
                 health = repo.get_health_status()
-                self.assertEqual(health["tables_count"], 17)
+                self.assertEqual(health["tables_count"], 18)
                 self.assertNotIn("bonus_inventory_snapshots", repo.list_tables())
 
                 # Insert a live outbound bonus row and reconcile its Economy bucket
@@ -406,7 +406,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(reconciled, 1)
-                self.assertEqual(repo.get_health_status()["tables_count"], 17)
+                self.assertEqual(repo.get_health_status()["tables_count"], 18)
                 with repo.connection() as conn:
                     remaining = conn.execute(
                         "SELECT COUNT(*) AS c FROM elal_bonus_availability WHERE id = 'elal-live-fco-1'"
@@ -468,7 +468,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             # Upgrade via SQLiteRepository — must drop bonus_inventory_snapshots and add all 10 columns
             upgraded = SQLiteRepository(db_path=db_path, auto_seed=False)
             try:
-                self.assertEqual(upgraded.get_health_status()["tables_count"], 17)
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 18)
                 self.assertNotIn("bonus_inventory_snapshots", upgraded.list_tables())
                 self.assertNotIn("proposal_share_links", upgraded.list_tables())
                 self.assertNotIn("idx_inventory_snap_month_dest", upgraded.list_indexes())
@@ -523,7 +523,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
                 # Re-running init_schema() must be completely idempotent
                 upgraded.init_schema()
-                self.assertEqual(upgraded.get_health_status()["tables_count"], 17)
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 18)
             finally:
                 upgraded.close()
 
@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v29", r_sw.text)
+            self.assertIn("family-vacation-planner-v30", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------

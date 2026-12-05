@@ -44,6 +44,10 @@ from backend.app.auth_service import (
     redact_pii,
     sha256_hex,
 )
+from backend.app.feedback_service import (
+    FeedbackError,
+    FeedbackService,
+)
 from backend.app.share_email_service import (
     ShareEmailError,
     ShareEmailService,
@@ -1305,6 +1309,10 @@ class VacationPlannerAPIRouter:
             on_signin_callback=self._on_gmail_signin,
         )
         self.share_email_service = ShareEmailService()
+        self.feedback_service = FeedbackService(
+            repository=self.repository,
+            share_email_service=self.share_email_service,
+        )
         self.calendar_service = MoECalendarService(self.repository)
         self.auto_updater = MoECalendarAutoUpdaterService(self.repository)
         self.maximizer_engine = VacationMaximizerEngine(self.calendar_service)
@@ -1644,6 +1652,28 @@ class VacationPlannerAPIRouter:
                     200,
                     private_json_headers,
                     json.dumps(share_res, ensure_ascii=False),
+                )
+
+            if method_u == "POST" and path == "/api/v1/feedback":
+                session = self.auth_service.resolve_session(request_headers)
+                if session is not None:
+                    self.auth_service.verify_csrf(session, request_headers)
+                if not isinstance(json_body, dict):
+                    raise FeedbackError(
+                        400,
+                        "Request body must be a JSON object.",
+                        error_code="invalid_body",
+                    )
+                fb_res = self.feedback_service.submit_feedback(
+                    body=dict(json_body),
+                    session=session,
+                    request_headers=request_headers,
+                    remote_addr=remote_addr,
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps(fb_res, ensure_ascii=False),
                 )
 
             # 1c. M6 First-Party Analytics Beacon & Owner-Only Admin Analytics
@@ -2867,6 +2897,19 @@ class VacationPlannerAPIRouter:
                 share_exc.status_code,
                 private_json_headers,
                 json.dumps(err_body, ensure_ascii=False),
+            )
+        except FeedbackError as fb_exc:
+            fb_err_body: dict[str, Any] = {
+                "error": fb_exc.error_code,
+                "error_code": fb_exc.error_code,
+                "detail": fb_exc.detail,
+            }
+            if fb_exc.extra:
+                fb_err_body.update(fb_exc.extra)
+            return (
+                fb_exc.status_code,
+                private_json_headers,
+                json.dumps(fb_err_body, ensure_ascii=False),
             )
         except AnalyticsError as an_exc:
             return (

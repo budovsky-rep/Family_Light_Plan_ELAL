@@ -2894,8 +2894,8 @@ def test_tier1_f10_repo_invariants_sw_v8_schema_and_protected_files() -> None:
     """
     # 1. Service Worker cache bump to v9 (the card redesign changed `app.js` / `app.css`)
     sw_text = (REPO_ROOT / "frontend/public/sw.js").read_text(encoding="utf-8")
-    assert "const CACHE_NAME = 'family-vacation-planner-v29';" in sw_text, (
-        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v29'"
+    assert "const CACHE_NAME = 'family-vacation-planner-v30';" in sw_text, (
+        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v30'"
     )
     assert "family-vacation-planner-v8" not in sw_text, "the previous cache name must not remain in frontend/public/sw.js"
 

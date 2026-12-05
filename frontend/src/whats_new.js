@@ -140,10 +140,21 @@
     }
   }
 
+  function executeOpenFeedback() {
+    try {
+      if (window.FVP_FEEDBACK && typeof window.FVP_FEEDBACK.open === 'function') {
+        window.FVP_FEEDBACK.open(null);
+      }
+    } catch (_err) {
+      // Fail gracefully without noisy console errors
+    }
+  }
+
   const SUPPORTED_CTA_ACTIONS = Object.freeze({
     OPEN_ONE_WAY_SEARCH: executeOpenOneWaySearch,
     OPEN_CABIN_FILTER: executeOpenCabinFilter,
-    OPEN_ALERTS: executeOpenAlerts
+    OPEN_ALERTS: executeOpenAlerts,
+    OPEN_FEEDBACK: executeOpenFeedback
   });
 
   function isValidEntry(entry) {

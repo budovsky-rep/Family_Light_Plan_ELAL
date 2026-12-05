@@ -4021,7 +4021,7 @@ class TestTier1F29RestApiEndpoints(Tier1BaseTestCase):
         h_json = h_resp.json()
         self.assertEqual(h_json["status"], "ok")
         self.assertTrue(bool(h_json["wal_mode"]))
-        self.assertEqual(h_json["tables_count"], 17)
+        self.assertEqual(h_json["tables_count"], 18)
 
         # Unauthenticated profile access is strictly rejected (401) and never leaks shared profiles
         unauth_get = client.get("/api/v1/profile")

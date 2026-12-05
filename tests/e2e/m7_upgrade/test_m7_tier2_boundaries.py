@@ -118,7 +118,7 @@ def test_f1_b_health_endpoint_reports_16_tables() -> None:
         resp = guest.get("/api/v1/health")
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        assert data.get("tables_count") == 17, f"Expected tables_count == 17, got {data.get('tables_count')}"
+        assert data.get("tables_count") == 18, f"Expected tables_count == 18, got {data.get('tables_count')}"
 
 
 # ===========================================================================

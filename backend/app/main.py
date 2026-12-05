@@ -31,6 +31,7 @@ FRONTEND_DIR = (PROJECT_ROOT / "frontend").resolve()
 
 MAX_BEACON_BODY_BYTES = 2048
 MAX_JSON_BODY_BYTES = 128 * 1024
+MAX_FEEDBACK_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB for optional client-compressed feedback screenshot
 MAX_SYNC_BODY_BYTES = 4 * 1024 * 1024  # 4 MiB for full 60-destination 14-day bonus/Tuesday sync payloads
 
 _LARGE_SYNC_BODY_PATHS = frozenset(
@@ -45,6 +46,8 @@ def _max_request_body_bytes(req_path: str) -> int:
     norm_path = req_path.rstrip("/") or "/"
     if norm_path == "/api/v1/analytics/events":
         return MAX_BEACON_BODY_BYTES
+    if norm_path == "/api/v1/feedback":
+        return MAX_FEEDBACK_BODY_BYTES
     if norm_path in _LARGE_SYNC_BODY_PATHS:
         return MAX_SYNC_BODY_BYTES
     return MAX_JSON_BODY_BYTES

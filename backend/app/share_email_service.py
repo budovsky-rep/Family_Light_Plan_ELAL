@@ -732,11 +732,12 @@ class ShareEmailService:
         html_body: str,
         reply_to: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
+        attachments: Optional[list[dict[str, Any]]] = None,
         request_headers: Optional[dict[str, str]] = None,
         fallback_gmail_compose_url: str = "",
         outbox_meta: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
-        """Reusable pure-stdlib EmailTransport used by plan sharing and bonus-seat alerts."""
+        """Reusable pure-stdlib EmailTransport used by plan sharing, bonus-seat alerts, and feedback."""
         if not self.is_configured(request_headers):
             raise ShareEmailError(
                 503,
@@ -768,6 +769,31 @@ class ShareEmailService:
         msg.set_content(plain_body, subtype="plain", charset="utf-8")
         msg.add_alternative(html_body, subtype="html", charset="utf-8")
 
+        attachment_meta: list[dict[str, Any]] = []
+        if attachments:
+            for att in attachments:
+                if not isinstance(att, dict):
+                    continue
+                raw_data = att.get("data")
+                if not isinstance(raw_data, (bytes, bytearray)) or not raw_data:
+                    continue
+                maintype = _clean_single_line(att.get("maintype") or "application", 32).lower()
+                subtype = _clean_single_line(att.get("subtype") or "octet-stream", 32).lower()
+                filename = _clean_single_line(att.get("filename") or "attachment.bin", 120) or "attachment.bin"
+                msg.add_attachment(
+                    bytes(raw_data),
+                    maintype=maintype,
+                    subtype=subtype,
+                    filename=filename,
+                )
+                attachment_meta.append(
+                    {
+                        "filename": filename,
+                        "content_type": f"{maintype}/{subtype}",
+                        "size_bytes": len(raw_data),
+                    }
+                )
+
         if self.smtp_transport_override is None and self.is_test_mode_allowed(request_headers):
             entry: dict[str, Any] = {
                 "recipients": list(recipients),
@@ -781,6 +807,8 @@ class ShareEmailService:
                     if msg.get(k) is not None
                 },
             }
+            if attachment_meta:
+                entry["attachments"] = attachment_meta
             if outbox_meta:
                 entry.update(outbox_meta)
             with self._lock:

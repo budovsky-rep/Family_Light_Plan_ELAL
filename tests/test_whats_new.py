@@ -158,7 +158,7 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
         supported_actions = _extract_supported_actions_from_js(WHATS_NEW_JS.read_text(encoding="utf-8"))
         self.assertEqual(
             supported_actions,
-            {"OPEN_ONE_WAY_SEARCH", "OPEN_CABIN_FILTER", "OPEN_ALERTS"},
+            {"OPEN_ONE_WAY_SEARCH", "OPEN_CABIN_FILTER", "OPEN_ALERTS", "OPEN_FEEDBACK"},
         )
 
         seen_ids: set[str] = set()
@@ -213,11 +213,18 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
         self.assertIsNone(VERSION_RE.search(raw_text))
         self.assertIsNone(COMMIT_SHA_RE.search(raw_text))
 
-        # Verify expected 4 launch entries and Deviation 23 (no CTA on award-available-guide)
+        # Verify expected entries and Deviation 23 (no CTA on award-available-guide)
         self.assertEqual(
-            [e["id"] for e in entries[:4]],
-            ["one-way-search", "cabin-filter", "one-click-alert", "award-available-guide"],
+            [e["id"] for e in entries[:5]],
+            [
+                "feedback-report",
+                "one-way-search",
+                "cabin-filter",
+                "one-click-alert",
+                "award-available-guide",
+            ],
         )
+        self.assertFalse(entries_by_id["feedback-report"]["major"])
         self.assertTrue(entries_by_id["one-way-search"]["major"])
         self.assertTrue(entries_by_id["cabin-filter"]["major"])
         self.assertFalse(entries_by_id["one-click-alert"]["major"])

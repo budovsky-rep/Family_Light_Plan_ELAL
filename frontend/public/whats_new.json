@@ -2,6 +2,21 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "feedback-report",
+      "published_on": "2026-12-05",
+      "kind": "NEW",
+      "major": false,
+      "title_he": "שליחת פידבק ודיווח תקלות ישירות מהאתר",
+      "title_en": "Send feedback and bug reports right from the site",
+      "body_he": "נתקלתם בתקלה או שיש לכם רעיון לשיפור? אפשר לשלוח לנו הודעה ישירות מהתפריט או מתחתית הדף, כולל צירוף צילום מסך.",
+      "body_en": "Spotted a bug or have an idea? Send us a note straight from the menu or footer, with an optional screenshot.",
+      "cta": {
+        "action": "OPEN_FEEDBACK",
+        "label_he": "לשליחת פידבק",
+        "label_en": "Send feedback"
+      }
+    },
+    {
       "id": "one-way-search",
       "published_on": "2026-12-04",
       "kind": "NEW",

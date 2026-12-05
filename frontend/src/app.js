@@ -14043,6 +14043,9 @@
         if (state.isBookingHandoffOpen) closeBookingHandoffModal({ restoreFocus: false });
         if (state.isSharePlanOpen) closeSharePlanModal({ restoreFocus: false });
         if (state.isTuesdayDealOpen) closeTuesdayDealModal({ restoreFocus: false });
+        if (window.FVP_FEEDBACK && typeof window.FVP_FEEDBACK.close === 'function') {
+          window.FVP_FEEDBACK.close({ restoreFocus: false });
+        }
         if (state.isDestPickerOpen) setDestPickerOpen(false);
         closeAllCardMoreMenus(null);
       },

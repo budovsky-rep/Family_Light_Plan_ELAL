@@ -503,3 +503,23 @@ CREATE TABLE IF NOT EXISTS elal_tuesday_deals (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_elal_tuesday_deals_scanned ON elal_tuesday_deals(scanned_at DESC);
+
+-- 18. FeedbackSubmission: Audit trail of visitor/user feedback & bug reports emailed to breezyflights.planner@gmail.com
+CREATE TABLE IF NOT EXISTS feedback_submissions (
+    id TEXT PRIMARY KEY,
+    ref_code TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL CHECK (category IN ('bug', 'idea', 'general')),
+    message TEXT NOT NULL CHECK (length(message) <= 2500),
+    reply_email TEXT NOT NULL DEFAULT '',
+    user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    is_authenticated INTEGER NOT NULL DEFAULT 0 CHECK (is_authenticated IN (0, 1)),
+    locale TEXT NOT NULL DEFAULT 'he' CHECK (locale IN ('he', 'en')),
+    context_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(context_json)),
+    has_screenshot INTEGER NOT NULL DEFAULT 0 CHECK (has_screenshot IN (0, 1)),
+    delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (delivery_status IN (
+        'PENDING', 'SENT', 'TEST_OUTBOX', 'FAILED_SMTP', 'NOT_CONFIGURED'
+    )),
+    error_code TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_submissions_created ON feedback_submissions(created_at DESC);

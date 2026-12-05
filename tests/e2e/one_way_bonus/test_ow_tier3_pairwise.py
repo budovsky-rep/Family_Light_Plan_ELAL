@@ -347,7 +347,7 @@ def test_t3_p10_f1_x_f5_legacy_db_migration_preserves_rows_and_unlocks_ow() -> N
         cli = VacationPlannerTestClient(db_path=legacy_path)
         try:
             health = cli.get("/api/v1/health").json()
-            assert int(health.get("tables_count") or 0) == 17
+            assert int(health.get("tables_count") or 0) == 18
 
             # Login as the migrated legacy user via test-login and verify preserved rows + new INBOUND_ONLY & one-way favorite
             login = cli.post(

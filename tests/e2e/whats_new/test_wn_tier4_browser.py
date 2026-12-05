@@ -153,7 +153,7 @@ def test_wn_t4_first_visit_seeds_seen_key_and_reload_stays_clean() -> None:
             assert "🛫" not in state["btnText"]
             assert state["dotVis"] is False
             assert state["bannerVis"] is False
-            assert state["seen"] == "one-way-search"
+            assert state["seen"] == "feedback-report"
 
             # Reloading in the same visit must stay clean (no dot, no banner)
             browser.normal_reload()
@@ -165,7 +165,7 @@ def test_wn_t4_first_visit_seeds_seen_key_and_reload_stays_clean() -> None:
                   bannerVis: window.__fvpTest.vis('#whats-new-banner'),
                 }))()"""
             )
-            assert after_reload["seen"] == "one-way-search"
+            assert after_reload["seen"] == "feedback-report"
             assert after_reload["dotVis"] is False
             assert after_reload["bannerVis"] is False
             _assert_zero_errors(browser)
@@ -211,10 +211,10 @@ def test_wn_t4_returning_visitor_with_older_seen_key_and_dialog_clears_unread() 
             )
             assert opened["dialogOpen"] is True
             assert opened["title"] == "מה חדש ב-breezyflights"
-            assert opened["rowCount"] == 4
+            assert opened["rowCount"] == 5
             assert opened["dotVis"] is False
             assert opened["bannerVis"] is False
-            assert opened["seenAfterOpen"] == "one-way-search"
+            assert opened["seenAfterOpen"] == "feedback-report"
             _assert_zero_errors(browser)
 
 
@@ -298,7 +298,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             )
             assert after_dismiss["bannerVis"] is False
             assert after_dismiss["dotVis"] is False
-            assert after_dismiss["seen"] == "one-way-search"
+            assert after_dismiss["seen"] == "feedback-report"
 
             # Sign out through real UI (#btn-header-account -> #btn-signout)
             browser.wait_until("window.__fvpTest.vis('#btn-header-account')", "account button visible")
@@ -308,7 +308,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             browser.wait_until("window.__fvpTest.vis('#btn-header-auth')", "guest auth button visible")
 
             # Seen key MUST survive scrubBrowserClientState()
-            assert browser.eval("localStorage.getItem('fvp_whats_new_seen_v1')") == "one-way-search"
+            assert browser.eval("localStorage.getItem('fvp_whats_new_seen_v1')") == "feedback-report"
 
             # Reloading after sign-out must NOT re-announce old entries even though SW controls page
             browser.normal_reload()
@@ -322,7 +322,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             )
             assert after_signout_reload["bannerVis"] is False
             assert after_signout_reload["dotVis"] is False
-            assert after_signout_reload["seen"] == "one-way-search"
+            assert after_signout_reload["seen"] == "feedback-report"
 
             # Also verify signing out when key was absent leaves it absent (never synthesized)
             user_client2, _ = env.make_user_client("wn_signout2@gmail.com", display_name="Test User 2")
@@ -365,6 +365,7 @@ def test_wn_t4_dialog_ctas_no_cta_for_award_guide_and_escape_focus() -> None:
                 })()"""
             )
             assert cta_map == [
+                {"id": "feedback-report", "action": "OPEN_FEEDBACK"},
                 {"id": "one-way-search", "action": "OPEN_ONE_WAY_SEARCH"},
                 {"id": "cabin-filter", "action": "OPEN_CABIN_FILTER"},
                 {"id": "one-click-alert", "action": "OPEN_ALERTS"},

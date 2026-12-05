@@ -198,6 +198,7 @@ class SQLiteRepository:
                 "saved_alerts",
                 "alert_deliveries",
                 "elal_tuesday_deals",
+                "feedback_submissions",
             }
             existing_indexes = {
                 str(r["name"])
@@ -223,6 +224,7 @@ class SQLiteRepository:
                 "idx_alert_deliveries_alert_time",
                 "idx_alert_deliveries_retry",
                 "idx_elal_tuesday_deals_scanned",
+                "idx_feedback_submissions_created",
             }
             if not expected_tables.issubset(existing_tables) or not expected_indexes.issubset(
                 existing_indexes
@@ -2791,3 +2793,117 @@ class SQLiteRepository:
                 (self.TUESDAY_FEATURE_CONFIG_KEY, cfg_json, now_iso, now_iso),
             )
         return flag
+
+    # ------------------------------------------------------------------
+    # Feedback & Bug Report Submissions
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_feedback_submission(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            ctx = json.loads(str(row["context_json"] or "{}"))
+            if not isinstance(ctx, dict):
+                ctx = {}
+        except (ValueError, TypeError):
+            ctx = {}
+        return {
+            "id": str(row["id"]),
+            "ref_code": str(row["ref_code"]),
+            "category": str(row["category"]),
+            "message": str(row["message"]),
+            "reply_email": str(row["reply_email"] or ""),
+            "user_id": str(row["user_id"]) if row["user_id"] is not None else None,
+            "is_authenticated": bool(row["is_authenticated"]),
+            "locale": str(row["locale"] or "he"),
+            "context": ctx,
+            "has_screenshot": bool(row["has_screenshot"]),
+            "delivery_status": str(row["delivery_status"]),
+            "error_code": str(row["error_code"]) if row["error_code"] is not None else None,
+            "created_at": str(row["created_at"]),
+        }
+
+    def create_feedback_submission(
+        self,
+        *,
+        submission_id: str,
+        ref_code: str,
+        category: str,
+        message: str,
+        reply_email: str = "",
+        user_id: Optional[str] = None,
+        is_authenticated: bool = False,
+        locale: str = "he",
+        context: Optional[dict[str, Any]] = None,
+        has_screenshot: bool = False,
+        delivery_status: str = "PENDING",
+    ) -> dict[str, Any]:
+        """Insert a privacy-preserving feedback/bug submission audit record."""
+        now_iso = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        ctx_json = json.dumps(context if isinstance(context, dict) else {}, ensure_ascii=False)
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO feedback_submissions (
+                    id, ref_code, category, message, reply_email, user_id,
+                    is_authenticated, locale, context_json, has_screenshot,
+                    delivery_status, error_code, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (
+                    submission_id,
+                    ref_code,
+                    category,
+                    message,
+                    reply_email,
+                    user_id,
+                    1 if is_authenticated else 0,
+                    "en" if locale == "en" else "he",
+                    ctx_json,
+                    1 if has_screenshot else 0,
+                    delivery_status,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM feedback_submissions WHERE id = ?",
+                (submission_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_feedback_submission(row)
+
+    def update_feedback_delivery_status(
+        self,
+        submission_id: str,
+        *,
+        delivery_status: str,
+        error_code: Optional[str] = None,
+    ) -> None:
+        """Update email dispatch outcome for an existing feedback submission."""
+        with self.connection() as conn:
+            conn.execute(
+                """
+                UPDATE feedback_submissions
+                SET delivery_status = ?, error_code = ?
+                WHERE id = ?
+                """,
+                (delivery_status, error_code, submission_id),
+            )
+
+    def get_feedback_submission_by_ref(self, ref_code: str) -> Optional[dict[str, Any]]:
+        """Fetch a feedback submission by its public reference code (e.g. `BF-7K2M`)."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM feedback_submissions WHERE ref_code = ?",
+                (str(ref_code or "").strip(),),
+            ).fetchone()
+        return self._row_to_feedback_submission(row) if row is not None else None
+
+    def list_recent_feedback_submissions(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent feedback submissions ordered newest-first."""
+        safe_limit = max(1, min(100, int(limit)))
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM feedback_submissions ORDER BY created_at DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+        return [self._row_to_feedback_submission(r) for r in rows]
