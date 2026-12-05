@@ -4435,6 +4435,8 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         h_opts = holiday_sel.find_all("option")
         self.assertEqual(len(h_opts), 12)
         self.assertEqual(h_opts[0].get("value"), "BEST_YEAR_MAXIMIZER")
+        self.assertTrue(h_opts[0].has_attr("selected"))
+        self.assertFalse(h_opts[1].has_attr("selected"))
         for opt in h_opts[1:]:
             self.assertRegex(opt.text.strip(), r"\b20\d{2}\s*\(\d+\s*(?:ימים|יום)\)$")
 

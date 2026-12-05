@@ -3283,7 +3283,7 @@
       return;
     }
     const selectEl = document.getElementById('select-direct-holiday');
-    const code = (selectEl && selectEl.value) || 'PESACH';
+    const code = (selectEl && selectEl.value) || 'BEST_YEAR_MAXIMIZER';
     const item = findWorkplaceHolidayItem(code);
     if (!item) {
       briefEl.hidden = true;
@@ -3434,6 +3434,7 @@
         Boolean(options.preserveSelection) &&
         allItems.some((h) => h.holiday_code === prevVal);
       const defaultCode =
+        (bestOpt && bestOpt.holiday_code) ||
         (indGroup.items && indGroup.items[0] && indGroup.items[0].holiday_code) ||
         allItems[0].holiday_code;
       const activeCode = hasPrev ? prevVal : defaultCode;
@@ -3483,7 +3484,7 @@
     const hasPrev =
       Boolean(options.preserveSelection) &&
       (prevVal === 'BEST_YEAR_MAXIMIZER' || holidaysList.some((h) => h.holiday_code === prevVal));
-    const activeCode = hasPrev ? prevVal : holidaysList[0].holiday_code;
+    const activeCode = hasPrev ? prevVal : 'BEST_YEAR_MAXIMIZER';
 
     const bestFamSelAttr = activeCode === 'BEST_YEAR_MAXIMIZER' ? ' selected' : '';
     const bestFamOptionHtml = `<option value="BEST_YEAR_MAXIMIZER"${bestFamSelAttr} data-holiday-group="best_year" data-days="7" data-rec-days="7" data-calendar-mode="${escapeHtml(fallbackCalMode)}" data-he="${escapeHtml(bestLabelHe)}" data-en="${escapeHtml(bestLabelEn)}">${escapeHtml(isHe ? bestLabelHe : bestLabelEn)}</option>`;
@@ -3514,14 +3515,24 @@
         .join('');
 
     selectEl.value = activeCode;
-    state.activeHolidayGroup = null;
+    state.activeHolidayGroup = activeCode === 'BEST_YEAR_MAXIMIZER' ? 'BEST_YEAR' : null;
     if (options.applyDurationDefault || (!hasPrev && !state.userEditedMaxNights)) {
-      const chosen = holidaysList.find((h) => h.holiday_code === activeCode) || holidaysList[0];
-      applyHolidayDurationDefault({
-        holidayDays: chosen.holiday_days,
-        recommendedTripDays: chosen.recommended_trip_days,
-        calendarMode: chosen.calendar_mode || fallbackCalMode
-      });
+      if (activeCode === 'BEST_YEAR_MAXIMIZER') {
+        applyHolidayDurationDefault({
+          holidayCode: 'BEST_YEAR_MAXIMIZER',
+          holidayDays: 7,
+          recommendedTripDays: 7,
+          calendarMode: fallbackCalMode
+        });
+      } else {
+        const chosen = holidaysList.find((h) => h.holiday_code === activeCode) || holidaysList[0];
+        applyHolidayDurationDefault({
+          holidayCode: chosen.holiday_code,
+          holidayDays: chosen.holiday_days,
+          recommendedTripDays: chosen.recommended_trip_days,
+          calendarMode: chosen.calendar_mode || fallbackCalMode
+        });
+      }
     }
     syncWorkplaceHolidayControlsVisibility();
   }
@@ -11674,8 +11685,7 @@
     const destCodes = getSelectedDestinationCodes();
     const selectHolidayEl = document.getElementById('select-direct-holiday');
     const holidayVal =
-      (selectHolidayEl && selectHolidayEl.value) ||
-      (isWorkplaceModeProfile(state.profile) ? 'PESACH' : 'HANUKKAH');
+      (selectHolidayEl && selectHolidayEl.value) || 'BEST_YEAR_MAXIMIZER';
     const selectedHolidayOpt =
       selectHolidayEl && selectHolidayEl.selectedOptions && selectHolidayEl.selectedOptions[0];
     const yearVal =

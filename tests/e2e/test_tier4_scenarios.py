@@ -8218,6 +8218,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         self.assertEqual(len(grp_snap["topOpts"]), 1)
         self.assertEqual(grp_snap["topOpts"][0]["val"], "BEST_YEAR_MAXIMIZER")
+        self.assertEqual(grp_snap["val"], "BEST_YEAR_MAXIMIZER")
         self.assertIn("החופשה הכי משתלמת בשנה הקרובה", grp_snap["topOpts"][0]["txt"])
         self.assertEqual(len(grp_snap["grps"]), 2)
         self.assertEqual(grp_snap["grps"][0]["group"], "individual")
@@ -8407,6 +8408,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 optgroups: sel.querySelectorAll('optgroup').length,
                 opts: sel.options.length,
                 firstOpt: sel.options[0] ? sel.options[0].value : '',
+                selectedVal: sel.value,
                 bestRemoved: document.getElementById('btn-best-year-quick') === null,
                 briefVis: document.getElementById('workplace-holiday-brief')?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
                 budgetVis: document.getElementById('controls-workday-budget')?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
@@ -8418,6 +8420,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(fam_snap["optgroups"], 0)
         self.assertEqual(fam_snap["opts"], 12)
         self.assertEqual(fam_snap["firstOpt"], "BEST_YEAR_MAXIMIZER")
+        self.assertEqual(fam_snap["selectedVal"], "BEST_YEAR_MAXIMIZER")
         self.assertTrue(fam_snap["bestRemoved"])
         self.assertFalse(fam_snap["briefVis"])
         self.assertFalse(fam_snap["budgetVis"])

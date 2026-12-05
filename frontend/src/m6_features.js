@@ -818,7 +818,7 @@
           ? b.getUiDateMode()
           : (st.dateSelectionMode || 'HOLIDAY_DIRECT_INTENT'),
       searchDirection: st.searchDirection || 'ROUND_TRIP',
-      directHolidayCode: (holSel && holSel.value) || 'PESACH',
+      directHolidayCode: (holSel && holSel.value) || 'BEST_YEAR_MAXIMIZER',
       directTargetYear: holOpt && holOpt.dataset && holOpt.dataset.year ? Number(holOpt.dataset.year) : null,
       depDate: (document.getElementById('input-dep-date') || {}).value || null,
       retDate: (document.getElementById('input-ret-date') || {}).value || null,
