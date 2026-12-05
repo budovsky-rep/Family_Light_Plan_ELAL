@@ -3365,12 +3365,30 @@
     const health = meta.syncHealthStatus || 'empty';
     const syncTime = meta.lastBonusSyncAt ? formatTimestampLocal(meta.lastBonusSyncAt) : '';
     const ageDays = meta.lastSyncAgeHours != null ? Math.max(1, Math.round(meta.lastSyncAgeHours / 24)) : 3;
+    const activeCount = Math.max(0, Number(meta.activeCount || 0));
+    const maxActive = Math.max(1, Number(meta.maxActive || 15));
+    const matchedCount = Math.max(0, Number(meta.matchedCount || 0));
+    const quotaPct = Math.min(100, Math.max(0, Math.round((activeCount / maxActive) * 100)));
+    const isQuotaFull = activeCount >= maxActive;
+    const isQuotaNear = !isQuotaFull && activeCount >= Math.ceil(maxActive * 0.8);
+
+    const checkedSummaryHtml = he
+      ? activeCount === 0
+        ? 'אין התראות פעילות לבדיקה'
+        : activeCount === 1
+          ? 'התראה פעילה אחת נבדקה'
+          : `נבדקו <span class="m6-num" dir="ltr">${activeCount}</span> התראות פעילות`
+      : activeCount === 0
+        ? 'No active alerts to check'
+        : activeCount === 1
+          ? '1 active alert checked'
+          : `<span class="m6-num" dir="ltr">${activeCount}</span> active alerts checked`;
 
     let pulseCopy = '';
     if (health === 'fresh') {
       pulseCopy = he
-        ? `מאגר אל על עודכן לאחרונה: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount} מתוך ${meta.maxActive} התראות פעילות נבדקו`
-        : `EL AL inventory synced: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${meta.activeCount}/${meta.maxActive} active alerts checked`;
+        ? `מאגר אל על עודכן: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${checkedSummaryHtml}`
+        : `EL AL inventory synced: <span class="m6-num" dir="ltr">${esc(syncTime)}</span> · ${checkedSummaryHtml}`;
     } else if (health === 'partial') {
       pulseCopy = he
         ? `מאגר אל על עודכן חלקית ב-<span class="m6-num" dir="ltr">${esc(syncTime)}</span> · חלק מהתקופות ממתינות לסנכרון`
@@ -3389,20 +3407,56 @@
         : 'No live award inventory synced yet — alerts will trigger automatically on the first sync';
     }
 
+    const quotaTooltip = he
+      ? isQuotaFull
+        ? `הגעת למכסה של ${maxActive} התראות פעילות בחשבון. השהו או מחקו התראה כדי להוסיף חדשה.`
+        : `${activeCount} מתוך ${maxActive} התראות פעילות מותרות בחשבון`
+      : isQuotaFull
+        ? `Account limit of ${maxActive} active alerts reached. Pause or delete an alert to add a new one.`
+        : `${activeCount} of ${maxActive} active alerts allowed in your account`;
+
+    const matchesPillHtml = `
+      <span class="m6-telemetry-pill m6-matches-pill ${matchedCount > 0 ? 'has-matches' : ''}" id="m6-live-matches-pill">
+        <span aria-hidden="true">🎯</span>
+        <span>${he ? 'התאמות חיות:' : 'Live matches:'}</span>
+        <span class="m6-num" dir="ltr">${matchedCount}</span>
+      </span>
+    `;
+
+    const quotaPillHtml = `
+      <span
+        class="m6-telemetry-pill m6-quota-pill ${isQuotaFull ? 'is-full' : isQuotaNear ? 'is-near-limit' : ''}"
+        id="m6-alert-quota-pill"
+        title="${esc(quotaTooltip)}"
+        aria-label="${esc(quotaTooltip)}"
+      >
+        <span>${isQuotaFull ? (he ? 'מכסה מלאה:' : 'Quota full:') : (he ? 'מכסת התראות:' : 'Alert quota:')}</span>
+        <span class="m6-num" dir="ltr">${activeCount}/${maxActive}</span>
+        <span class="m6-quota-meter" aria-hidden="true">
+          <span class="m6-quota-meter-fill" style="width: ${quotaPct}%"></span>
+        </span>
+      </span>
+    `;
+
     let emailChannelHtml = '';
     if (!meta.emailConfigured) {
-      emailChannelHtml = `<span class="m6-email-channel-pill">📱 ${he ? 'מעקב באתר פעיל · שליחת מייל תפעל עם חיבור שרת דוא״ל' : 'In-app tracking active · email requires SMTP setup'}</span>`;
+      emailChannelHtml = `<span class="m6-telemetry-pill m6-email-channel-pill">📱 ${he ? 'מעקב באתר פעיל · שליחת מייל תפעל עם חיבור שרת דוא״ל' : 'In-app tracking active · email requires SMTP setup'}</span>`;
     } else if (meta.notificationsEnabled) {
       emailChannelHtml = `
-        <span class="m6-email-channel-pill is-enabled">
-          ✉️ ${he ? 'מייל פעיל' : 'Email active'} (<span class="m6-num" dir="ltr">${esc(meta.notificationEmail)}</span>)
+        <span class="m6-telemetry-pill m6-email-channel-pill is-enabled">
+          <span class="m6-email-channel-meta">
+            <span>✉️ ${he ? 'מייל פעיל' : 'Email active'}</span>
+            <span class="m6-pill-sep" aria-hidden="true">·</span>
+            <span class="m6-email-addr m6-num" dir="ltr">${esc(meta.notificationEmail)}</span>
+          </span>
+          <span class="m6-pill-sep m6-pill-sep-action" aria-hidden="true">·</span>
           <button type="button" class="m6-inline-link-btn" id="m6-toggle-email-channel" ${m6State.togglingEmailChannel ? 'disabled aria-busy="true"' : ''}>${he ? 'כיבוי' : 'Disable'}</button>
         </span>
       `;
     } else {
       emailChannelHtml = `
-        <span class="m6-email-channel-pill">
-          📱 ${he ? 'מעקב באתר בלבד · מייל כבוי' : 'In-app only · email off'}
+        <span class="m6-telemetry-pill m6-email-channel-pill">
+          <span class="m6-email-channel-meta">📱 ${he ? 'מעקב באתר בלבד · מייל כבוי' : 'In-app only · email off'}</span>
           <button type="button" class="m6-inline-link-btn" id="m6-toggle-email-channel" ${m6State.togglingEmailChannel ? 'disabled aria-busy="true"' : ''}>${he ? 'הפעלת מייל' : 'Enable email'}</button>
         </span>
       `;
@@ -3416,7 +3470,8 @@
             <span>${pulseCopy}</span>
           </div>
           <div class="m6-sync-pulse-secondary">
-            <span>🎯 ${he ? `התאמות חיות: ${meta.matchedCount}` : `Matched alerts: ${meta.matchedCount}`}</span>
+            ${matchesPillHtml}
+            ${quotaPillHtml}
             ${emailChannelHtml}
           </div>
         </div>

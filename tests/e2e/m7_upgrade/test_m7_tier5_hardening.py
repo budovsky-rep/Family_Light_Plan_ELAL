@@ -557,6 +557,23 @@ def test_t5_04_browser_409_duplicate_15_cap_and_422_clean_hebrew_errors() -> Non
             _wait_spa_boot(browser, "t5.04.errors@gmail.com")
             _open_hunter_view(browser)
 
+            # Verify separated quota telemetry pill renders full-capacity state (15/15) cleanly
+            quota_full_audit = browser.eval(
+                """
+                (() => {
+                  const primary = document.querySelector('.m6-sync-pulse-primary');
+                  const quota = document.querySelector('#m6-alert-quota-pill');
+                  return {
+                    primaryText: primary ? primary.textContent.trim() : '',
+                    quotaText: quota ? quota.textContent.trim() : '',
+                    quotaIsFull: Boolean(quota && quota.classList.contains('is-full')),
+                  };
+                })()
+                """
+            )
+            assert "מתוך 15" not in quota_full_audit["primaryText"], quota_full_audit
+            assert "15/15" in quota_full_audit["quotaText"] and quota_full_audit["quotaIsFull"], quota_full_audit
+
             # 3a) Attempt 16th creation via UI form -> clean Hebrew toast mentioning 15 (no 409 / no JSON)
             browser.real_click("#m6-btn-toggle-new-hunt", after_ms=300)
             browser.wait_until("window.__fvpTest.vis('#m6-hunt-form')", "hunt form visible for 16th", timeout_ms=8000)
@@ -673,10 +690,29 @@ def test_t5_05_browser_mobile_390x844_touch_targets_ge_44px_hunter_and_favorites
             assert hunter_audit["violations"] == [], f"Hunter 390px touch-target violations (<44px): {hunter_audit['violations']}"
 
             # Verify Sync Pulse Primary dot stays inline (flex-wrap: nowrap) at 390x844
-            pulse_wrap = browser.eval(
-                "(() => { const el = document.querySelector('.m6-sync-pulse-primary'); return el ? getComputedStyle(el).flexWrap : null; })()"
+            # and verify clear separation between checked-alerts summary and account quota pill
+            pulse_audit = browser.eval(
+                """
+                (() => {
+                  const primary = document.querySelector('.m6-sync-pulse-primary');
+                  const quota = document.querySelector('#m6-alert-quota-pill');
+                  const matches = document.querySelector('#m6-live-matches-pill');
+                  return {
+                    flexWrap: primary ? getComputedStyle(primary).flexWrap : null,
+                    primaryText: primary ? primary.textContent.trim() : '',
+                    quotaText: quota ? quota.textContent.trim() : '',
+                    quotaIsFull: Boolean(quota && quota.classList.contains('is-full')),
+                    quotaIsNear: Boolean(quota && quota.classList.contains('is-near-limit')),
+                    matchesText: matches ? matches.textContent.trim() : '',
+                    matchesHasActive: Boolean(matches && matches.classList.contains('has-matches')),
+                  };
+                })()
+                """
             )
-            assert pulse_wrap == "nowrap", f"Expected .m6-sync-pulse-primary flex-wrap: nowrap at 390px, got {pulse_wrap}"
+            assert pulse_audit["flexWrap"] == "nowrap", f"Expected .m6-sync-pulse-primary flex-wrap: nowrap at 390px, got {pulse_audit}"
+            assert "מתוך 15" not in pulse_audit["primaryText"], pulse_audit
+            assert "1/15" in pulse_audit["quotaText"] and not pulse_audit["quotaIsFull"] and not pulse_audit["quotaIsNear"], pulse_audit
+            assert "1" in pulse_audit["matchesText"] and pulse_audit["matchesHasActive"], pulse_audit
 
             # 2) Favorites at 390x844 (bookable full card + SOLD_OUT card)
             _open_favorites_view(browser)
@@ -1157,7 +1193,8 @@ def test_t5_08_legacy_18_table_head_db_migration_idempotency_and_row_preservatio
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                     ).fetchall()
                 }
-                assert len(post_tables) == 17, f"Expected 17 tables after migration, got {len(post_tables)}: {sorted(post_tables)}"
+                assert len(post_tables) == 18, f"Expected 18 tables after migration, got {len(post_tables)}: {sorted(post_tables)}"
+                assert "feedback_submissions" in post_tables
                 assert "bonus_inventory_snapshots" not in post_tables
                 assert "proposal_share_links" not in post_tables
 
