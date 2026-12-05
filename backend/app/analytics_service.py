@@ -1042,6 +1042,8 @@ class AnalyticsService:
                         THEN event_date || ':' || visitor_day_hash
                     END) AS engaged_users,
                     SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} THEN 1 ELSE 0 END) AS total_searches,
+                    COUNT(DISTINCT CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL}
+                        THEN event_date || ':' || visitor_day_hash END) AS unique_searchers,
                     SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_authenticated = 0 THEN 1 ELSE 0 END) AS guest_searches,
                     SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_authenticated = 1 THEN 1 ELSE 0 END) AS signed_in_searches,
                     SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} AND is_zero_result = 1 THEN 1 ELSE 0 END) AS zero_result_searches,
@@ -1189,6 +1191,36 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
+            # Metric 3b — Device viewport split (organic page visits)
+            device_rows = conn.execute(
+                f"""
+                SELECT
+                    COALESCE(NULLIF(LOWER(TRIM(viewport_bucket)), ''), 'unknown') AS viewport_bucket,
+                    COUNT(DISTINCT event_date || ':' || visitor_day_hash) AS unique_visitors
+                FROM usage_events
+                WHERE event_type = 'page_visit'
+                  AND event_date BETWEEN :start_date AND :end_date
+                  {adm_sql}
+                GROUP BY COALESCE(NULLIF(LOWER(TRIM(viewport_bucket)), ''), 'unknown')
+                """,
+                q_args,
+            ).fetchall()
+
+            # Metric 3c — Interface locale split (organic page visits)
+            locale_rows = conn.execute(
+                f"""
+                SELECT
+                    CASE WHEN LOWER(TRIM(COALESCE(locale, 'he'))) = 'en' THEN 'en' ELSE 'he' END AS locale,
+                    COUNT(DISTINCT event_date || ':' || visitor_day_hash) AS unique_visitors
+                FROM usage_events
+                WHERE event_type = 'page_visit'
+                  AND event_date BETWEEN :start_date AND :end_date
+                  {adm_sql}
+                GROUP BY CASE WHEN LOWER(TRIM(COALESCE(locale, 'he'))) = 'en' THEN 'en' ELSE 'he' END
+                """,
+                q_args,
+            ).fetchall()
+
         organic_visits = int((kpi_row["organic_visits"] if kpi_row else 0) or 0)
         unique_organic_visitors = int((kpi_row["unique_organic_visitors"] if kpi_row else 0) or 0)
         engaged_users = int((kpi_row["engaged_users"] if kpi_row else 0) or 0)
@@ -1198,10 +1230,49 @@ class AnalyticsService:
             else 0.0
         )
         total_searches = int((kpi_row["total_searches"] if kpi_row else 0) or 0)
+        unique_searchers = int((kpi_row["unique_searchers"] if kpi_row else 0) or 0)
+        avg_searches_per_searcher = (
+            round(total_searches / unique_searchers, 1) if unique_searchers > 0 else 0.0
+        )
         guest_searches = int((kpi_row["guest_searches"] if kpi_row else 0) or 0)
         signed_in_searches = int((kpi_row["signed_in_searches"] if kpi_row else 0) or 0)
         zero_res = int((kpi_row["zero_result_searches"] if kpi_row else 0) or 0)
         zero_bon = int((kpi_row["zero_bonus_searches"] if kpi_row else 0) or 0)
+
+        device_counts = {str(r["viewport_bucket"]): int(r["unique_visitors"] or 0) for r in device_rows}
+        known_device_total = sum(device_counts.get(k, 0) for k in ("mobile", "desktop", "tablet"))
+        device_total = known_device_total if known_device_total > 0 else sum(device_counts.values())
+        device_split = [
+            {
+                "viewport_bucket": vp_key,
+                "unique_visitors": device_counts.get(vp_key, 0),
+                "share_pct": round(100.0 * device_counts.get(vp_key, 0) / device_total, 1)
+                if device_total > 0
+                else 0.0,
+            }
+            for vp_key in ("mobile", "desktop", "tablet")
+        ]
+        if known_device_total == 0 and device_counts.get("unknown", 0) > 0:
+            device_split.append(
+                {
+                    "viewport_bucket": "unknown",
+                    "unique_visitors": device_counts["unknown"],
+                    "share_pct": 100.0,
+                }
+            )
+
+        locale_counts = {str(r["locale"]): int(r["unique_visitors"] or 0) for r in locale_rows}
+        locale_total = sum(locale_counts.values())
+        locale_split = [
+            {
+                "locale": loc_key,
+                "unique_visitors": locale_counts.get(loc_key, 0),
+                "share_pct": round(100.0 * locale_counts.get(loc_key, 0) / locale_total, 1)
+                if locale_total > 0
+                else 0.0,
+            }
+            for loc_key in ("he", "en")
+        ]
 
         modes_by_key = {
             str(r["airline_selection_mode"]): {
@@ -1243,6 +1314,8 @@ class AnalyticsService:
                 "engaged_users": engaged_users,
                 "engaged_rate_pct": engaged_rate_pct,
                 "total_searches": total_searches,
+                "unique_searchers": unique_searchers,
+                "avg_searches_per_searcher": avg_searches_per_searcher,
                 "guest_searches": guest_searches,
                 "signed_in_searches": signed_in_searches,
                 "guest_share_pct": round(100.0 * guest_searches / total_searches, 1) if total_searches else 0.0,
@@ -1272,6 +1345,8 @@ class AnalyticsService:
                 "frontend_all_airlines_toggle_enabled": False,
                 "modes": modes_out,
             },
+            "device_split": device_split,
+            "locale_split": locale_split,
             "popular_holidays": [
                 {
                     "holiday_bucket": str(r["holiday_bucket"]),

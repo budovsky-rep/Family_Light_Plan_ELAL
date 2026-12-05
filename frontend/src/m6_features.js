@@ -77,7 +77,7 @@
     // Workspace Navigation & Admin
     dedicatedView: null, // null | 'favorites' | 'hunter' | 'admin_analytics'
     lastWorkspaceTab: 'favorites',
-    adminRange: '30d',
+    adminRange: '1d',
     adminExcludeAdmin: true,
     adminResetPanelOpen: false,
     adminResetMode: 'before',
@@ -5028,10 +5028,16 @@
     document.body.classList.add('m6-dedicated-active');
     viewEl.removeAttribute('hidden');
     syncNavActiveStates();
-    viewEl.innerHTML = `<div class="admin-analytics-shell"><div class="atc-container"><div class="atc-panel">${he ? 'טוען טלמטריית ניהול...' : 'Loading admin telemetry...'}</div></div></div>`;
+    const alreadyMounted = Boolean(viewEl.querySelector('#admin-analytics-view'));
+    if (!alreadyMounted) {
+      viewEl.innerHTML = `<div class="admin-analytics-shell"><div class="atc-container"><div class="atc-panel">${he ? 'טוען טלמטריית ניהול...' : 'Loading admin telemetry...'}</div></div></div>`;
+    } else {
+      const refBtn = viewEl.querySelector('#atc-refresh-btn');
+      if (refBtn) refBtn.disabled = true;
+    }
 
     try {
-      const r = m6State.adminRange || '30d';
+      const r = m6State.adminRange || '1d';
       const exAdm = m6State.adminExcludeAdmin ? '1' : '0';
       const urlParams = new URLSearchParams(window.location.search || '');
       const tueAsOf = urlParams.get('tuesday_now') || urlParams.get('as_of') || '';
@@ -5063,14 +5069,22 @@
       const steps = funnel.ordered_steps || [];
       const funnelHtml = steps
         .map((s, idx) => {
+          const isOptionalStep = s.event_type === 'gmail_signin';
+          const isBranchFromStep3 = s.event_type === 'outbound_booking_click';
           const drop =
             idx > 0
-              ? `<div class="atc-gate-dropoff"><span class="m6-num" dir="ltr">${s.step_conversion_pct}%</span><span class="m6-num" dir="ltr">(-${s.drop_off_pct}%)</span></div>`
+              ? `<div class="atc-gate-dropoff"><span class="m6-num" dir="ltr">${s.step_conversion_pct}%</span><span class="m6-num" dir="ltr">(-${s.drop_off_pct}%)</span>${
+                  isBranchFromStep3
+                    ? `<span class="atc-gate-dropoff-sub">${he ? 'משלב 3' : 'from step 3'}</span>`
+                    : ''
+                }</div>`
               : '';
           return `
             ${drop}
-            <div class="atc-gate-node">
-              <span class="atc-gate-step">${s.step}. ${esc(he ? s.label_he : s.label_en)}</span>
+            <div class="atc-gate-node${isOptionalStep ? ' is-optional' : ''}">
+              <span class="atc-gate-step">${s.step}. ${esc(he ? s.label_he : s.label_en)}${
+                isOptionalStep ? ` <span class="atc-gate-badge">${he ? 'אופציונלי' : 'Optional'}</span>` : ''
+              }</span>
               <span class="atc-gate-count"><span class="m6-num" dir="ltr">${Number(s.count || 0).toLocaleString()}</span></span>
               <span class="atc-gate-meta"><span class="m6-num" dir="ltr">${s.pct_of_visits}%</span> · ${he ? 'גולמי:' : 'raw:'} <span class="m6-num" dir="ltr">${s.raw_count}</span></span>
             </div>
@@ -5078,30 +5092,106 @@
         })
         .join('');
 
-      const days = summary.daily_searches || [];
-      const maxDay = Math.max(1, ...days.map((d) => Number(d.total_searches || 0)));
-      const svgW = Math.max(360, days.length * 22);
-      const barsSvg = days
+      const rawDays = summary.daily_searches || [];
+      const daysByDate = new Map(rawDays.map((d) => [String(d.event_date || ''), d]));
+      const rangeMeta = summary.range || {};
+      const rangeDaysCount = Number(rangeMeta.days || 0);
+      let chartDays = rawDays;
+      if (rangeMeta.start_date && rangeMeta.end_date && rangeDaysCount > 0 && rangeDaysCount <= 31) {
+        const filled = [];
+        const startDt = new Date(`${rangeMeta.start_date}T00:00:00Z`);
+        const endDt = new Date(`${rangeMeta.end_date}T00:00:00Z`);
+        if (!Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime())) {
+          for (let cur = new Date(startDt); cur <= endDt; cur.setUTCDate(cur.getUTCDate() + 1)) {
+            const iso = cur.toISOString().slice(0, 10);
+            filled.push(
+              daysByDate.get(iso) || {
+                event_date: iso,
+                total_searches: 0,
+                guest_searches: 0,
+                signed_in_searches: 0,
+                unique_searchers: 0,
+                zero_result_searches: 0,
+                zero_bonus_searches: 0
+              }
+            );
+          }
+          chartDays = filled;
+        }
+      }
+
+      const totalChartSearches = chartDays.reduce((acc, d) => acc + Number(d.total_searches || 0), 0);
+      const maxDay = Math.max(1, ...chartDays.map((d) => Number(d.total_searches || 0)));
+      const padStart = 34;
+      const padEnd = 14;
+      const plotTop = 26;
+      const plotBottom = 146;
+      const plotH = plotBottom - plotTop;
+      const colStep =
+        chartDays.length <= 1 ? 80 : chartDays.length <= 7 ? 56 : chartDays.length <= 14 ? 36 : 24;
+      const barW =
+        chartDays.length <= 1 ? 42 : chartDays.length <= 7 ? 28 : chartDays.length <= 14 ? 20 : 14;
+      const svgW = Math.max(360, padStart + padEnd + chartDays.length * colStep);
+      const contentWidth = chartDays.length * colStep;
+      const startXOffset =
+        chartDays.length <= 3
+          ? Math.round((svgW - padStart - padEnd - contentWidth) / 2) + padStart
+          : padStart;
+      const labelStride =
+        chartDays.length <= 8 ? 1 : chartDays.length <= 16 ? 2 : chartDays.length <= 35 ? 5 : 10;
+      const formatShortDay = (isoDate) => {
+        const parts = String(isoDate || '').split('-');
+        return parts.length === 3 ? `${parts[2]}/${parts[1]}` : String(isoDate || '');
+      };
+      const midVal = Math.round(maxDay / 2);
+      const gridSvg = `
+        <line x1="${padStart - 4}" y1="${plotTop}" x2="${svgW - padEnd}" y2="${plotTop}" stroke="rgba(148,163,184,0.18)" stroke-dasharray="3 3" />
+        <line x1="${padStart - 4}" y1="${Math.round(plotTop + plotH / 2)}" x2="${svgW - padEnd}" y2="${Math.round(plotTop + plotH / 2)}" stroke="rgba(148,163,184,0.14)" stroke-dasharray="3 3" />
+        <line x1="${padStart - 4}" y1="${plotBottom}" x2="${svgW - padEnd}" y2="${plotBottom}" stroke="rgba(148,163,184,0.32)" />
+        <text x="${padStart - 8}" y="${plotTop + 4}" text-anchor="end" font-size="10" fill="#94A3B8">${maxDay}</text>
+        ${midVal > 0 && midVal < maxDay ? `<text x="${padStart - 8}" y="${Math.round(plotTop + plotH / 2) + 4}" text-anchor="end" font-size="10" fill="#64748B">${midVal}</text>` : ''}
+        <text x="${padStart - 8}" y="${plotBottom + 4}" text-anchor="end" font-size="10" fill="#64748B">0</text>
+      `;
+      const barsSvg = chartDays
         .map((d, i) => {
-          const x = i * 22 + 4;
-          const totH = Math.round((Number(d.total_searches || 0) / maxDay) * 145);
-          const signH = Math.round((Number(d.signed_in_searches || 0) / maxDay) * 145);
+          const tot = Number(d.total_searches || 0);
+          const sign = Number(d.signed_in_searches || 0);
+          const cx = startXOffset + i * colStep + Math.round(colStep / 2);
+          const x = Math.round(cx - barW / 2);
+          const totH = tot > 0 ? Math.max(4, Math.round((tot / maxDay) * plotH)) : 0;
+          const signH = sign > 0 ? Math.max(3, Math.round((sign / maxDay) * plotH)) : 0;
           const guestH = Math.max(0, totH - signH);
-          const ySign = 160 - signH;
+          const ySign = plotBottom - signH;
           const yGuest = ySign - guestH;
+          const showDateLabel = i === 0 || i === chartDays.length - 1 || i % labelStride === 0;
+          const showValLabel = tot > 0 && (chartDays.length <= 14 || tot === maxDay);
           return `
             <g>
-              <title>${esc(d.event_date)} | ${he ? 'אורחים' : 'Guests'}: ${d.guest_searches} | ${he ? 'מחוברים' : 'Signed-in'}: ${d.signed_in_searches} | 0-bonus: ${d.zero_bonus_searches}</title>
-              <rect x="${x}" y="${yGuest}" width="14" height="${guestH}" rx="2" fill="#7CE3E6" />
-              <rect x="${x}" y="${ySign}" width="14" height="${signH}" rx="2" fill="#F5B841" />
+              <title>${esc(d.event_date)} | ${he ? 'סה״כ' : 'Total'}: ${tot} | ${he ? 'אורחים' : 'Guests'}: ${d.guest_searches} | ${he ? 'מחוברים' : 'Signed-in'}: ${sign} | ${he ? 'אפס בונוס' : '0-bonus'}: ${d.zero_bonus_searches}</title>
+              ${guestH > 0 ? `<rect x="${x}" y="${yGuest}" width="${barW}" height="${guestH}" rx="3" fill="#7CE3E6" />` : ''}
+              ${signH > 0 ? `<rect x="${x}" y="${ySign}" width="${barW}" height="${signH}" rx="3" fill="#F5B841" />` : ''}
+              ${showValLabel ? `<text x="${cx}" y="${Math.max(12, yGuest - 5)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#E2E8F0">${tot}</text>` : ''}
+              ${showDateLabel ? `<text x="${cx}" y="${plotBottom + 16}" text-anchor="middle" font-size="10" fill="#94A3B8">${esc(formatShortDay(d.event_date))}</text>` : ''}
             </g>
           `;
         })
         .join('');
+      const chartHtml =
+        totalChartSearches > 0
+          ? `<div class="atc-svg-wrap"><svg class="atc-svg-chart" viewBox="0 0 ${svgW} 174" role="img" aria-label="${he ? 'גרף חיפושים יומיים' : 'Daily searches bar chart'}">${gridSvg}${barsSvg}</svg></div>`
+          : `<div class="atc-chart-empty">${he ? 'אין חיפושים יזומים בטווח הזמן שנבחר.' : 'No user-initiated searches in the selected range.'}</div>`;
 
       const modes = (summary.airline_mode_split && summary.airline_mode_split.modes) || [];
-      const elalMode = modes.find((m) => m.airline_selection_mode === 'EL_AL_ONLY') || { search_count: 0, share_pct: 100 };
       const allMode = modes.find((m) => m.airline_selection_mode === 'ALL_AIRLINES') || { search_count: 0, share_pct: 0 };
+      const devList = summary.device_split || [];
+      const mobDev = devList.find((d) => d.viewport_bucket === 'mobile') || { unique_visitors: 0, share_pct: 0 };
+      const deskDev = devList.find((d) => d.viewport_bucket === 'desktop') || { unique_visitors: 0, share_pct: 0 };
+      const tabDev = devList.find((d) => d.viewport_bucket === 'tablet') || { unique_visitors: 0, share_pct: 0 };
+      const totalDevVisitors = devList.reduce((acc, d) => acc + Number(d.unique_visitors || 0), 0);
+      const locList = summary.locale_split || [];
+      const heLoc = locList.find((l) => l.locale === 'he') || { unique_visitors: 0, share_pct: 0 };
+      const enLoc = locList.find((l) => l.locale === 'en') || { unique_visitors: 0, share_pct: 0 };
+      const totalLocVisitors = locList.reduce((acc, l) => acc + Number(l.unique_visitors || 0), 0);
 
       const formatAdminDestLabel = (code) => {
         const norm = String(code || '').trim().toUpperCase();
@@ -5200,8 +5290,13 @@
             ? `<span class="m6-num" dir="ltr">${cntNum}</span> ${cntNum === 1 ? 'חיפוש' : 'חיפושים'}`
             : `<span class="m6-num" dir="ltr">${cntNum}</span>`;
           const lastSeenText = formatTimestampLocal(item.last_seen_at) || String(item.last_seen_at || '').slice(0, 16);
+          const isSelectedRow = Boolean(
+            m6State.adminCrossFilter &&
+              m6State.adminCrossFilter.dest === item.destination_iata &&
+              m6State.adminCrossFilter.holiday === item.holiday_code
+          );
           return `
-            <tr data-zr-dest="${esc(item.destination_iata)}" data-zr-hol="${esc(item.holiday_code)}">
+            <tr class="${isSelectedRow ? 'is-selected' : ''}" data-zr-dest="${esc(item.destination_iata)}" data-zr-hol="${esc(item.holiday_code)}">
               <td class="atc-zero-dest-cell">${esc(destText)}</td>
               <td>${periodHtml}</td>
               <td><span class="atc-cal-pill">${esc(calText)}</span></td>
@@ -5302,6 +5397,22 @@
       const uniqueOrganicVal = k.unique_organic_visitors != null ? Number(k.unique_organic_visitors) : Number(k.unique_visitor_days || 0);
       const engagedUsersVal = Number(k.engaged_users || 0);
       const engagedRateVal = Number(k.engaged_rate_pct || 0);
+      const totalSearchesVal = Number(k.total_searches || 0);
+      const uniqueSearchersVal = Number(k.unique_searchers || 0);
+      const avgSearchesVal = Number(k.avg_searches_per_searcher || 0);
+      const zeroBonusCntVal = Number(k.zero_bonus_searches || 0);
+      const updatedTimeStr = (() => {
+        try {
+          return new Intl.DateTimeFormat(he ? 'he-IL' : 'en-GB', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          }).format(new Date());
+        } catch (_e) {
+          return new Date().toTimeString().slice(0, 5);
+        }
+      })();
+      const hasCrossFilter = Boolean(m6State.adminCrossFilter && (m6State.adminCrossFilter.dest || m6State.adminCrossFilter.holiday));
 
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-view">
@@ -5309,11 +5420,15 @@
             <header class="atc-topbar">
               <div class="atc-title-group">
                 <h2>🛡️ ${he ? 'מרכז בקרה · אנליטיקה פרטית' : 'Control Tower · Private Analytics'}</h2>
-                <p class="atc-privacy-sub">🔒 ${he ? 'צד-ראשון ב-SQLite · ללא סקריפטים חיצוניים · ללא עוגיות אנליטיקס · ללא שמירת IP' : 'First-party SQLite · Zero external scripts · Zero analytics cookies · No raw IP'}</p>
+                <p class="atc-privacy-sub">
+                  🔒 ${he ? 'צד-ראשון ב-SQLite · ללא סקריפטים חיצוניים · ללא עוגיות אנליטיקס · ללא שמירת IP' : 'First-party SQLite · Zero external scripts · Zero analytics cookies · No raw IP'}
+                  <span class="atc-updated-meta" id="atc-last-updated">· ${he ? 'עודכן ב־' : 'Updated '}<span class="m6-num" dir="ltr">${esc(updatedTimeStr)}</span></span>
+                </p>
               </div>
               <div class="atc-controls">
                 <button type="button" class="atc-btn" id="m6-back-to-planner">← ${he ? 'חזרה למתכנן' : 'Back to Planner'}</button>
                 ${ranges.map(([rk, rl]) => `<button type="button" class="atc-btn ${r === rk ? 'is-active' : ''}" data-atc-range="${rk}">${esc(rl)}</button>`).join('')}
+                <button type="button" class="atc-btn" id="atc-refresh-btn" title="${he ? 'רענון נתונים' : 'Refresh data'}">↻ ${he ? 'רענן' : 'Refresh'}</button>
                 <a class="atc-btn" id="atc-export-csv-link" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=daily&exclude_admin=${exAdm}">CSV ⬇</a>
               </div>
             </header>
@@ -5382,25 +5497,35 @@
               <div class="atc-kpi-card is-engaged" id="atc-kpi-engaged-users">
                 <div class="atc-kpi-label">${he ? 'משתמשים מעורבים' : 'Engaged Users'}</div>
                 <div class="atc-kpi-val" style="color:var(--m6-guest-cyan);"><span class="m6-num" dir="ltr">${engagedUsersVal.toLocaleString()}</span></div>
-                <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement rate:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'חיפוש, פתיחת כרטיס, מועדפים או התראה' : 'Search, card open, favorite or alert'}</div>
+                <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'מועדפים:' : 'Saved:'} <span class="m6-num" dir="ltr">${k.proposals_saved || 0}</span> · ${he ? 'התראות:' : 'Alerts:'} <span class="m6-num" dir="ltr">${k.alerts_created || 0}</span></div>
               </div>
-              <div class="atc-kpi-card">
+              <div class="atc-kpi-card" id="atc-kpi-total-searches">
                 <div class="atc-kpi-label">${he ? 'סה״כ חיפושים' : 'Total Searches'}</div>
-                <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${Number(k.total_searches || 0).toLocaleString()}</span></div>
-                <div class="atc-kpi-sub">${he ? 'מבקרים יומיים:' : 'Visitor-days:'} <span class="m6-num" dir="ltr">${Number(k.unique_visitor_days || 0).toLocaleString()}</span></div>
+                <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${totalSearchesVal.toLocaleString()}</span></div>
+                <div class="atc-kpi-sub">${
+                  uniqueSearchersVal > 0
+                    ? (he
+                        ? `<span class="m6-num" dir="ltr">${uniqueSearchersVal.toLocaleString()}</span> מחפשים ייחודיים · ממוצע <span class="m6-num" dir="ltr">${avgSearchesVal}</span> למחפש`
+                        : `<span class="m6-num" dir="ltr">${uniqueSearchersVal.toLocaleString()}</span> searchers · avg <span class="m6-num" dir="ltr">${avgSearchesVal}</span>/searcher`)
+                    : (he ? 'אין חיפושים יזומים בטווח זה' : 'No user searches in range')
+                }</div>
               </div>
               <div class="atc-kpi-card" id="atc-kpi-guest-auth-split">
-                <div class="atc-kpi-label">${he ? 'אורחים מול מחוברים (Gmail)' : 'Guests vs. Signed-In'}</div>
+                <div class="atc-kpi-label">${he ? 'חלוקת חיפושים (אורחים מול מחוברים)' : 'Search Split (Guests vs. Signed-In)'}</div>
                 <div class="atc-kpi-split-vals">
                   <span class="atc-split-guest">${he ? 'אורחים:' : 'Guests:'} <strong class="m6-num" dir="ltr">${k.guest_share_pct || 0}%</strong></span>
-                  <span class="atc-split-auth">${he ? 'מחוברים:' : 'Signed-in:'} <strong class="m6-num" dir="ltr">${k.signed_in_share_pct || 0}%</strong></span>
+                  <span class="atc-split-auth">${he ? 'מחוברים (Gmail):' : 'Signed-in (Gmail):'} <strong class="m6-num" dir="ltr">${k.signed_in_share_pct || 0}%</strong></span>
                 </div>
-                <div class="atc-kpi-sub">${he ? 'אורחים:' : 'Guests:'} <span class="m6-num" dir="ltr">${k.guest_searches || 0}</span> · ${he ? 'מחוברים:' : 'Signed-in:'} <span class="m6-num" dir="ltr">${k.signed_in_searches || 0}</span></div>
+                <div class="atc-kpi-sub">${he ? 'חיפושי אורחים:' : 'Guest searches:'} <span class="m6-num" dir="ltr">${Number(k.guest_searches || 0).toLocaleString()}</span> · ${he ? 'מחוברים:' : 'Signed-in:'} <span class="m6-num" dir="ltr">${Number(k.signed_in_searches || 0).toLocaleString()}</span></div>
               </div>
-              <div class="atc-kpi-card">
+              <div class="atc-kpi-card" id="atc-kpi-zero-bonus">
                 <div class="atc-kpi-label">${he ? 'שיעור אפס מושבי בונוס' : 'Zero-Bonus Rate'}</div>
                 <div class="atc-kpi-val" style="color:var(--m6-coral-scarcity);"><span class="m6-num" dir="ltr">${k.zero_bonus_rate_pct || 0}%</span></div>
-                <div class="atc-kpi-sub">${he ? 'מועדפים:' : 'Saved:'} <span class="m6-num" dir="ltr">${k.proposals_saved || 0}</span> · ${he ? 'התראות:' : 'Alerts:'} <span class="m6-num" dir="ltr">${k.alerts_created || 0}</span></div>
+                <div class="atc-kpi-sub">${
+                  he
+                    ? `<span class="m6-num" dir="ltr">${zeroBonusCntVal.toLocaleString()}</span> מתוך <span class="m6-num" dir="ltr">${totalSearchesVal.toLocaleString()}</span> חיפושים ללא מושבי בונוס`
+                    : `<span class="m6-num" dir="ltr">${zeroBonusCntVal.toLocaleString()}</span> of <span class="m6-num" dir="ltr">${totalSearchesVal.toLocaleString()}</span> searches had 0 bonus seats`
+                }</div>
               </div>
             </section>
 
@@ -5412,42 +5537,73 @@
             <section class="atc-grid-2">
               <div class="atc-panel">
                 <h3 class="atc-panel-title">${he ? 'חיפושים יומיים — אורחים מול משתמשים מחוברים' : 'Daily Searches — Guests vs. Signed-In'}</h3>
-                <div class="atc-svg-wrap">
-                  <svg class="atc-svg-chart" viewBox="0 0 ${svgW} 175" role="img" aria-label="${he ? 'גרף חיפושים יומיים' : 'Daily searches bar chart'}">${barsSvg}</svg>
-                </div>
-                <div style="font-size:0.78rem;color:#CBD5E1;margin-top:0.4rem;">
-                  <span style="color:#7CE3E6;">■</span> ${he ? 'אורחים' : 'Guests'} &nbsp;
-                  <span style="color:#F5B841;">■</span> ${he ? 'מחוברים' : 'Signed-In'}
+                ${chartHtml}
+                <div style="font-size:0.78rem;color:#CBD5E1;margin-top:0.45rem;">
+                  <span style="color:#7CE3E6;">■</span> ${he ? 'חיפושי אורחים' : 'Guest searches'} &nbsp;
+                  <span style="color:#F5B841;">■</span> ${he ? 'חיפושי מחוברים' : 'Signed-in searches'}
                 </div>
               </div>
-              <div class="atc-panel">
-                <h3 class="atc-panel-title">${he ? 'פילוח מצב חברות תעופה' : 'Airline Mode Split'}</h3>
-                <div class="atc-mode-bar">
-                  <div class="atc-mode-seg-elal" style="width:${elalMode.share_pct}%"></div>
-                  <div class="atc-mode-seg-all" style="width:${allMode.share_pct}%"></div>
-                </div>
-                <div style="font-size:0.84rem;display:flex;flex-direction:column;gap:0.35rem;text-align:start;">
-                  <div>${he ? 'אל על בלבד:' : 'EL AL Only:'} <span class="m6-num" dir="ltr">${elalMode.search_count} (${elalMode.share_pct}%)</span></div>
-                  <div>${he ? 'כל חברות התעופה:' : 'All Airlines:'} <span class="m6-num" dir="ltr">${allMode.search_count} (${allMode.share_pct}%)</span></div>
-                  <div style="font-size:0.78rem;color:#94A3B8;margin-top:0.3rem;">ⓘ ${he ? 'ממשק האתר ממוקד באל על כברירת מחדל.' : 'Frontend defaults to EL AL only.'}</div>
-                </div>
+              <div class="atc-panel" id="atc-device-locale-panel">
+                <h3 class="atc-panel-title">${he ? 'מכשירים ושפת ממשק' : 'Devices & Interface Language'}</h3>
+                ${
+                  totalDevVisitors > 0
+                    ? `
+                      <div class="atc-device-bar" aria-label="${he ? 'התפלגות מכשירים' : 'Device distribution'}">
+                        <div class="atc-device-seg-mobile" style="width:${mobDev.share_pct}%"></div>
+                        <div class="atc-device-seg-desktop" style="width:${deskDev.share_pct}%"></div>
+                        <div class="atc-device-seg-tablet" style="width:${tabDev.share_pct}%"></div>
+                      </div>
+                      <div class="atc-split-list">
+                        <div class="atc-split-row"><span><span class="atc-dot atc-dot-mobile"></span>${he ? 'מובייל' : 'Mobile'}</span><span class="m6-num" dir="ltr">${mobDev.unique_visitors} (${mobDev.share_pct}%)</span></div>
+                        <div class="atc-split-row"><span><span class="atc-dot atc-dot-desktop"></span>${he ? 'דסקטופ' : 'Desktop'}</span><span class="m6-num" dir="ltr">${deskDev.unique_visitors} (${deskDev.share_pct}%)</span></div>
+                        ${tabDev.unique_visitors > 0 ? `<div class="atc-split-row"><span><span class="atc-dot atc-dot-tablet"></span>${he ? 'טאבלט' : 'Tablet'}</span><span class="m6-num" dir="ltr">${tabDev.unique_visitors} (${tabDev.share_pct}%)</span></div>` : ''}
+                      </div>
+                    `
+                    : `<div class="atc-panel-empty">${he ? 'אין עדיין נתוני מכשיר בטווח זה.' : 'No device data in this range yet.'}</div>`
+                }
+                <div class="atc-panel-divider"></div>
+                <div class="atc-split-subhead">${he ? 'שפת ממשק' : 'Interface language'}</div>
+                ${
+                  totalLocVisitors > 0
+                    ? `
+                      <div class="atc-split-list">
+                        <div class="atc-split-row"><span>${he ? 'עברית' : 'Hebrew'}</span><span class="m6-num" dir="ltr">${heLoc.unique_visitors} (${heLoc.share_pct}%)</span></div>
+                        <div class="atc-split-row"><span>${he ? 'אנגלית' : 'English'}</span><span class="m6-num" dir="ltr">${enLoc.unique_visitors} (${enLoc.share_pct}%)</span></div>
+                      </div>
+                    `
+                    : `<div class="atc-panel-empty">${he ? 'אין נתוני שפה בטווח זה.' : 'No language data in this range.'}</div>`
+                }
+                ${
+                  Number(allMode.search_count || 0) > 0
+                    ? `<div class="atc-panel-divider"></div><div class="atc-split-row" style="font-size:0.78rem;color:#94A3B8;"><span>${he ? 'כל חברות התעופה:' : 'All Airlines:'}</span><span class="m6-num" dir="ltr">${allMode.search_count} (${allMode.share_pct}%)</span></div>`
+                    : ''
+                }
               </div>
             </section>
 
             <section class="atc-grid-equal">
               <div class="atc-panel">
-                <h3 class="atc-panel-title">${he ? 'חגים מבוקשים' : 'Popular Holidays'}</h3>
+                <div class="atc-panel-header-row">
+                  <h3 class="atc-panel-title">${he ? 'חגים מבוקשים' : 'Popular Holidays'}</h3>
+                  ${hasCrossFilter ? `<button type="button" class="atc-btn atc-btn-sm atc-clear-filter-btn" data-atc-clear-filter="1">${he ? 'נקה הדגשה ×' : 'Clear highlight ×'}</button>` : ''}
+                </div>
                 <div class="atc-rank-list">${holHtml}</div>
               </div>
               <div class="atc-panel">
-                <h3 class="atc-panel-title">${he ? 'יעדים מבוקשים' : 'Popular Destinations'}</h3>
+                <div class="atc-panel-header-row">
+                  <h3 class="atc-panel-title">${he ? 'יעדים מבוקשים' : 'Popular Destinations'}</h3>
+                  ${hasCrossFilter ? `<button type="button" class="atc-btn atc-btn-sm atc-clear-filter-btn" data-atc-clear-filter="1">${he ? 'נקה הדגשה ×' : 'Clear highlight ×'}</button>` : ''}
+                </div>
                 <div class="atc-rank-list">${destHtml || `<div style="color:#94A3B8;">${he ? 'אין נתונים' : 'No data'}</div>`}</div>
               </div>
             </section>
 
             <section class="atc-panel">
-              <h3 class="atc-panel-title">⚠️ ${he ? 'חיפושים ללא תוצאות / אפס מושבי בונוס (לתעדוף סנכרון)' : 'Zero-Result & Zero-Bonus Searches (Sync Priority)'}</h3>
-              <p class="atc-panel-sub">${he ? 'יעדים ומועדים שבהם גולשים חיפשו ולא נמצאו מושבי בונוס זמינים (מסודר לפי ביקוש; הזמן מוצג בשעון מקומי).' : 'Destinations and dates where visitors found no available bonus seats (sorted by demand; local time).'}</p>
+              <div class="atc-panel-header-row">
+                <h3 class="atc-panel-title">⚠️ ${he ? 'חיפושים ללא תוצאות / אפס מושבי בונוס (לתעדוף סנכרון)' : 'Zero-Result & Zero-Bonus Searches (Sync Priority)'}</h3>
+                <a class="atc-btn atc-btn-sm" id="atc-export-zr-csv-link" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=zero_results&exclude_admin=${exAdm}">CSV ⬇</a>
+              </div>
+              <p class="atc-panel-sub">${he ? 'יעדים ומועדים שבהם גולשים חיפשו ולא נמצאו מושבי בונוס זמינים (לחיצה על שורה מדגישה את היעד והחג למעלה; לחיצה חוזרת מבטלת).' : 'Destinations and dates where visitors found no available bonus seats (click a row to highlight above; click again to clear).'}</p>
               <div style="overflow-x:auto;">
                 <table class="atc-zero-table">
                   <thead>
@@ -5469,6 +5625,13 @@
       `;
 
       viewEl.querySelector('#m6-back-to-planner').addEventListener('click', () => navigateToUrl('/'));
+      const refreshBtnEl = viewEl.querySelector('#atc-refresh-btn');
+      if (refreshBtnEl) {
+        refreshBtnEl.addEventListener('click', () => {
+          refreshBtnEl.disabled = true;
+          renderAdminAnalyticsView();
+        });
+      }
       viewEl.querySelectorAll('[data-atc-range]').forEach((bEl) => {
         bEl.addEventListener('click', () => {
           m6State.adminRange = bEl.getAttribute('data-atc-range');
@@ -5645,12 +5808,26 @@
         });
       }
 
+      viewEl.querySelectorAll('[data-atc-clear-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          m6State.adminCrossFilter = null;
+          renderAdminAnalyticsView();
+        });
+      });
+
       viewEl.querySelectorAll('tr[data-zr-dest]').forEach((tr) => {
         tr.addEventListener('click', () => {
-          m6State.adminCrossFilter = {
-            dest: tr.getAttribute('data-zr-dest'),
-            holiday: tr.getAttribute('data-zr-hol')
-          };
+          const dest = tr.getAttribute('data-zr-dest');
+          const holiday = tr.getAttribute('data-zr-hol');
+          if (
+            m6State.adminCrossFilter &&
+            m6State.adminCrossFilter.dest === dest &&
+            m6State.adminCrossFilter.holiday === holiday
+          ) {
+            m6State.adminCrossFilter = null;
+          } else {
+            m6State.adminCrossFilter = { dest, holiday };
+          }
           renderAdminAnalyticsView();
         });
       });

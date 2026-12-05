@@ -550,7 +550,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v30", r_sw.text)
+            self.assertIn("family-vacation-planner-v31", r_sw.text)
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -1486,6 +1486,102 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 t.join(timeout=3)
+
+    def test_admin_dashboard_v2_summary_metrics_and_ui_tokens(self) -> None:
+        """Verify additive KPI/device/locale summary metrics and upgraded admin dashboard UI tokens."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "admin_v2_metrics.db"
+            owner_email = "owner-v2@gmail.com"
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, owner_email)
+
+                visitor_a_ua = (
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+                )
+                visitor_b_ua = (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+                guest_a = VacationPlannerTestClient(db_path=db_path)
+                guest_b = VacationPlannerTestClient(db_path=db_path)
+
+                # Visitor A: mobile + Hebrew page_visit + 3 user searches
+                r_va = guest_a.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "viewport_bucket": "mobile", "locale": "he"},
+                    headers=_same_origin_beacon_headers(
+                        user_agent=visitor_a_ua,
+                        extra={"X-Forwarded-For": "203.0.113.41"},
+                    ),
+                )
+                self.assertEqual(r_va.status_code, 204, r_va.text)
+                for _ in range(3):
+                    r_sa = guest_a.post(
+                        "/api/v1/vacations/search",
+                        json={"calendar_mode": "WORKPLACE", "holiday_code": "PASSOVER", "target_year": 2026},
+                        headers={
+                            "X-Forwarded-For": "203.0.113.41",
+                            "User-Agent": visitor_a_ua,
+                            "Accept-Language": "he-IL,he;q=0.9",
+                        },
+                    )
+                    self.assertEqual(r_sa.status_code, 200)
+
+                # Visitor B: desktop + English page_visit + 1 user search
+                r_vb = guest_b.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "viewport_bucket": "desktop", "locale": "en"},
+                    headers=_same_origin_beacon_headers(
+                        user_agent=visitor_b_ua,
+                        extra={"X-Forwarded-For": "203.0.113.42", "Accept-Language": "en-US,en;q=0.9"},
+                    ),
+                )
+                self.assertEqual(r_vb.status_code, 204, r_vb.text)
+                r_sb = guest_b.post(
+                    "/api/v1/vacations/search",
+                    json={"calendar_mode": "WORKPLACE", "holiday_code": "PASSOVER", "target_year": 2026, "locale": "en"},
+                    headers={
+                        "X-Forwarded-For": "203.0.113.42",
+                        "User-Agent": visitor_b_ua,
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                )
+                self.assertEqual(r_sb.status_code, 200)
+
+                summary = owner.get("/api/v1/admin/analytics/summary?range=1d").json()
+                kpis = summary["kpis"]
+                self.assertEqual(kpis["total_searches"], 4)
+                self.assertEqual(kpis["unique_searchers"], 2)
+                self.assertEqual(kpis["avg_searches_per_searcher"], 2.0)
+
+                dev_by_bucket = {d["viewport_bucket"]: d for d in summary["device_split"]}
+                self.assertEqual(dev_by_bucket["mobile"]["unique_visitors"], 1)
+                self.assertEqual(dev_by_bucket["mobile"]["share_pct"], 50.0)
+                self.assertEqual(dev_by_bucket["desktop"]["unique_visitors"], 1)
+                self.assertEqual(dev_by_bucket["desktop"]["share_pct"], 50.0)
+                self.assertEqual(dev_by_bucket["tablet"]["unique_visitors"], 0)
+
+                loc_by_key = {l["locale"]: l for l in summary["locale_split"]}
+                self.assertEqual(loc_by_key["he"]["unique_visitors"], 1)
+                self.assertEqual(loc_by_key["en"]["unique_visitors"], 1)
+
+                # Verify upgraded frontend UI tokens and '1d' default
+                m6_js = owner.get("/src/m6_features.js").text
+                for tok in (
+                    "adminRange: '1d'",
+                    "חלוקת חיפושים (אורחים מול מחוברים)",
+                    "חיפושי אורחים:",
+                    "אופציונלי",
+                    "משלב 3",
+                    "atc-refresh-btn",
+                    "atc-last-updated",
+                    "atc-export-zr-csv-link",
+                    "atc-device-locale-panel",
+                    "data-atc-clear-filter",
+                ):
+                    self.assertIn(tok, m6_js, f"Missing upgraded dashboard token {tok!r}")
 
 
 if __name__ == "__main__":
