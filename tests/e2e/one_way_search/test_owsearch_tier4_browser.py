@@ -522,7 +522,8 @@ def test_t4_s3a_filtered_cabin_propagation_double_click_guard_and_favorites() ->
             )
             _reset_spy(browser)
             _open_filters_drawer(browser)
-            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=400)
+            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 "Boolean(document.querySelector('.results-filter-chip')) && document.querySelectorAll('#proposals-container .proposal-card').length >= 2",
                 "Business filtered search completed with 2 one-way cards",
@@ -652,7 +653,8 @@ def test_t4_s3a_guest_one_click_rich_value_sheet_and_oauth_consent_resume() -> N
                 browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ROM", min_cards=1
             )
             _open_filters_drawer(browser)
-            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=400)
+            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 "Boolean(document.querySelector('.results-filter-chip')) && Boolean(document.querySelector('.proposal-card[data-destination-iata=\"FCO\"][data-bonus-directions=\"outbound\"]'))",
                 "guest Business filtered FCO one-way card rendered",
@@ -853,7 +855,8 @@ def test_t4_s3a_group_divider_actions_aria_and_unchanged_delete_bar_and_radar() 
                 browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ANYWHERE", flex_days="2", min_cards=2
             )
             _open_filters_drawer(browser)
-            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=400)
+            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 "document.querySelectorAll('.results-group-divider [data-group-action]').length === 2",
                 "both group divider actions visible under Business filter + flex=2",
@@ -1146,8 +1149,9 @@ def test_t4_s3a_stale_optin_desync_recovery_and_multicabin_edit_preservation() -
             # --- Part C: Reviewer Minor #2 polish (2-cabin PREMIUM+BUSINESS filtered search -> 1-click -> Change dates only -> PATCH preserves both cabins) ---
             assert user.delete(f"/api/v1/alerts/{aid_mid}").status_code == 200
             _open_filters_drawer(browser)
-            browser.real_click('#cabin-filter-selector [data-cabin="PREMIUM"]', after_ms=350)
-            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=400)
+            browser.real_click('#cabin-filter-selector [data-cabin="PREMIUM"]', after_ms=220)
+            browser.real_click('#cabin-filter-selector [data-cabin="BUSINESS"]', after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 """
                 (() => {
@@ -1396,19 +1400,25 @@ def test_s4_t1_oneway_tab_wide_date_picker_single_day_and_range_and_rt_restore()
             assert "±7 ימים" in flex7["label"], flex7
             assert flex7["ss"] and flex7["ss"]["flex"] == 7, flex7
 
-            # Toggle EN -> CTA becomes "✈️ Find Bonus Flights" and flex label renders cleanly in English
+            # Toggle EN -> with unapplied flex=7 after an executed search, CTA is dirty ("Update Results");
+            # reverting flex back to 0 clears dirty and restores "✈️ Find Bonus Flights", while flex label renders cleanly in English.
             toggle_locale_via_ui(browser)
-            assert browser.eval("(document.getElementById('btn-run-search')?.innerText || '').trim()") == "✈️ Find Bonus Flights"
+            assert browser.eval("document.getElementById('btn-run-search')?.getAttribute('data-search-dirty')") == "true"
+            assert browser.eval("(document.getElementById('btn-run-search')?.innerText || '').trim()") == "Update Results"
             assert "±7 days" in browser.eval("(document.getElementById('ow-date-window-display')?.innerText || '').trim()")
+            browser.real_click('#ow-flex-pills button[data-ow-flex="0"]', after_ms=180)
+            assert browser.eval("document.getElementById('btn-run-search')?.getAttribute('data-search-dirty')") == "false"
+            assert browser.eval("(document.getElementById('btn-run-search')?.innerText || '').trim()") == "✈️ Find Bonus Flights"
             toggle_locale_via_ui(browser)
 
-            # Switch back to RT tab -> restores saved RT dates (2027-04-12..2027-04-19) & RT CTA
+            # Switch back to RT tab -> restores saved RT dates (2027-04-12..2027-04-19) & marks CTA dirty until clicked
             browser.real_click("#tab-mode-specific", after_ms=240)
             rt_restored = browser.eval(
                 """
                 (() => ({
                   dep: document.getElementById('input-dep-date')?.value,
                   ret: document.getElementById('input-ret-date')?.value,
+                  dirty: document.getElementById('btn-run-search')?.getAttribute('data-search-dirty'),
                   cta: (document.getElementById('btn-run-search')?.innerText || '').trim(),
                 }))()
                 """
@@ -1416,8 +1426,11 @@ def test_s4_t1_oneway_tab_wide_date_picker_single_day_and_range_and_rt_restore()
             assert rt_restored == {
                 "dep": "2027-04-12",
                 "ret": "2027-04-19",
-                "cta": "✈️ מצא לי חופשות",
+                "dirty": "true",
+                "cta": "עדכן תוצאות",
             }, rt_restored
+            browser.real_click("#btn-run-search", after_ms=350)
+            assert browser.eval("(document.getElementById('btn-run-search')?.innerText || '').trim()") == "✈️ מצא לי חופשות"
 
             def _drp_navigate_to_iso(target_iso: str) -> None:
                 for _ in range(18):

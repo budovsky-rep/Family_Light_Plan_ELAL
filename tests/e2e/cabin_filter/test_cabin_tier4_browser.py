@@ -133,10 +133,11 @@ def test_t4_cabin_filter_selection_chip_geometry_modal_and_clear() -> None:
             assert initial_state["payloads"], "Expected at least one captured search payload"
             assert "preferred_cabins" not in initial_state["payloads"][-1]
 
-            # Open drawer and select Business
+            # Open drawer, select Business, and trigger manual search via #btn-run-search
             prev_count = len(initial_state["payloads"])
             _open_filters_drawer(browser)
-            browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=400)
+            browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 f"(window.__cabinSpyPayloads || []).length > {prev_count} && Boolean(document.querySelector('.results-filter-chip'))",
                 "Business search completed and .results-filter-chip rendered",
@@ -173,8 +174,11 @@ def test_t4_cabin_filter_selection_chip_geometry_modal_and_clear() -> None:
             # --brass-matmid (#C67A12) == rgb(198, 122, 18)
             assert biz_state["chipBg"] == "rgb(198, 122, 18)", f"Unexpected brass bg: {biz_state['chipBg']}"
 
-            # Close drawer & verify .pass-facts-strip stays single-row across 900, 1024, 1180px
-            browser.real_click("#btn-toggle-search-filters", after_ms=220)
+            # Close drawer (if still open) & verify .pass-facts-strip stays single-row across 900, 1024, 1180px
+            if browser.eval(
+                "Boolean(document.getElementById('search-secondary-drawer') && !document.getElementById('search-secondary-drawer').hidden)"
+            ):
+                browser.real_click("#btn-toggle-search-filters", after_ms=220)
             for w in (900, 1024, 1180):
                 _assert_pass_facts_single_row(browser, w)
 
@@ -236,7 +240,8 @@ def test_t4_cabin_filtered_empty_state_and_restore() -> None:
             assert browser.eval("document.querySelectorAll('#proposals-container .proposal-card').length") >= 1
 
             _open_filters_drawer(browser)
-            browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=400)
+            browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 "Boolean(document.getElementById('btn-empty-show-all-cabins'))",
                 "Cabin-filtered empty state with #btn-empty-show-all-cabins",
@@ -377,7 +382,8 @@ def test_t4_cabin_filter_locale_switch_and_mobile_360_deferred_apply() -> None:
             wait_spa_boot(browser)
             run_specific_search_in_browser(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ANYWHERE")
             _open_filters_drawer(browser)
-            browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=400)
+            browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 "Boolean(document.querySelector('.results-filter-chip')) && Boolean(document.querySelector('.results-group-divider'))",
                 "Business filtered mixed results ready",
@@ -540,9 +546,10 @@ def test_t4_deviation_29_business_alert_and_tuesday_deal_reset() -> None:
             _install_search_payload_spy(browser)
             run_specific_search_in_browser(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ROM")
 
-            # Step A: User manually sets Economy filter
+            # Step A: User manually sets Economy filter and runs search
             _open_filters_drawer(browser)
-            browser.real_click("#cabin-filter-selector [data-cabin='ECONOMY']", after_ms=400)
+            browser.real_click("#cabin-filter-selector [data-cabin='ECONOMY']", after_ms=220)
+            browser.real_click("#btn-run-search", after_ms=400)
             browser.wait_until(
                 "Boolean(document.querySelector('.results-filter-chip'))",
                 "Economy filter active",

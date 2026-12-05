@@ -3697,6 +3697,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.querySelector('[data-dest-option="ATH"]').click();
               document.querySelector('[data-dest-option="BKK"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 150; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const iatas = Array.from(document.querySelectorAll('.proposal-card')).map((el) => (el.getAttribute('data-destination-iata') || '').toUpperCase());
@@ -3708,6 +3709,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const subsetTitles = Array.from(document.querySelectorAll('.proposal-dest-title')).map((el) => el.textContent.trim());
 
               document.getElementById('btn-dest-clear-all').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 150; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const lastReq = window.__fvpSearchRequests[window.__fvpSearchRequests.length - 1];
@@ -4265,6 +4267,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="ROM"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const cards = Array.from(document.querySelectorAll('.proposal-card'));
@@ -4391,6 +4394,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="ATH"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const cards = Array.from(document.querySelectorAll('.proposal-card'));
@@ -4512,6 +4516,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="BCN"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 if (document.querySelector('.awaiting-flights-showcase')) break;
@@ -4557,6 +4562,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="MAD"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 if (document.querySelectorAll('.proposal-card[data-bonus-directions="inbound"]').length >= 1) break;
@@ -5009,6 +5015,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.querySelector('[data-dest-option="PFO"]').click();
               document.querySelector('[data-dest-option="VIE"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 const cards = Array.from(document.querySelectorAll('.proposal-card'));
@@ -5489,6 +5496,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               }
               document.getElementById('btn-dest-clear-all').click();
               document.querySelector('[data-mode="HOLIDAY_DIRECT_INTENT"]').click();
+              document.getElementById('btn-run-search').click();
               for (let i = 0; i < 80; i++) {
                 await new Promise((r) => setTimeout(r, 30));
                 if (document.querySelectorAll('.proposal-card').length >= 2) break;
@@ -5582,6 +5590,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   document.getElementById('btn-dest-picker-toggle').click();
                   document.querySelector('[data-dest-option="{dest_opt}"]').click();
                   document.getElementById('btn-dest-popover-done').click();
+                  document.getElementById('btn-run-search').click();
                   for (let i = 0; i < 80; i++) {{
                     await new Promise((r) => setTimeout(r, 30));
                     const cards = Array.from(document.querySelectorAll('.proposal-card'));
@@ -6565,6 +6574,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="ROM"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
             })()"""
         )
         browser.wait_until(
@@ -7136,6 +7146,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="ROM"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
             })()"""
         )
         browser.wait_until(
@@ -7356,6 +7367,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="ROM"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
             })()"""
         )
         browser.wait_until(
@@ -7417,6 +7429,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               document.getElementById('btn-dest-picker-toggle').click();
               document.querySelector('[data-dest-option="ATH"]').click();
               document.getElementById('btn-dest-popover-done').click();
+              document.getElementById('btn-run-search').click();
             })()"""
         )
         browser.wait_until(
@@ -8340,6 +8353,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # Test tight budget 0 on FULL_TISHREI (inside collapsible filters drawer) -> actionable #btn-empty-clear-budget recovery!
         browser.ensure_search_filters_open(after_ms=120)
         browser.real_click('#workday-budget-presets .budget-preset-pill[data-budget-preset="0"]', after_ms=150)
+        browser.real_click("#btn-run-search", after_ms=180)
         browser.wait_until(
             "document.getElementById('btn-empty-clear-budget') !== null",
             "Tight budget empty state rendered with clear button",
@@ -8365,6 +8379,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(browser.eval("document.getElementById('input-max-nights').value"), "15")
         browser.ensure_search_filters_open(after_ms=120)
         browser.real_click('#workday-budget-presets .budget-preset-pill[data-budget-preset="2"]', after_ms=180)
+        browser.real_click("#btn-run-search", after_ms=180)
         browser.wait_until(
             "document.querySelectorAll('#zone-results .proposal-card').length >= 1",
             "Best-Year <=2 budget cards rendered",

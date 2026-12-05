@@ -43,7 +43,7 @@ def test_wn_t1_serves_whats_new_json_and_blocks_reviewed_marker() -> None:
 
 def test_wn_t1_sw_js_has_v25_and_three_whats_new_static_assets() -> None:
     sw_text = (REPO_ROOT / "frontend/public/sw.js").read_text(encoding="utf-8")
-    assert "const CACHE_NAME = 'family-vacation-planner-v31';" in sw_text
+    assert "const CACHE_NAME = 'family-vacation-planner-v32';" in sw_text
     for asset in ("'/whats_new.json'", "'/src/styles/whats_new.css'", "'/src/whats_new.js'"):
         assert asset in sw_text, f"Missing {asset} in frontend/public/sw.js STATIC_ASSETS"
 

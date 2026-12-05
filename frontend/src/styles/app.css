@@ -1805,8 +1805,64 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
 }
 
 #zone-search #btn-run-search {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   min-height: 44px;
   padding-block: 8px;
+}
+
+/* Armed "Update Results" CTA state — TLV Flight-Deck Marigold Brass (scoped strictly to #btn-run-search) */
+#zone-search #btn-run-search.is-search-dirty {
+  background: linear-gradient(135deg, #F6BE4F 0%, #E5A024 100%);
+  color: var(--ink-flightdeck);
+  border-color: #B5760D;
+  font-weight: 800;
+  box-shadow: 0 0 0 3px rgba(229, 160, 36, 0.24), 0 6px 18px rgba(181, 118, 13, 0.26);
+  animation: fvp-cta-dirty-engage 380ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+#zone-search #btn-run-search.is-search-dirty::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--ink-flightdeck);
+  box-shadow: 0 0 0 2px #FFF6E5;
+  flex: 0 0 auto;
+}
+
+#zone-search #btn-run-search.is-search-dirty:hover {
+  background: linear-gradient(135deg, #EEAE36 0%, #DDA024 100%);
+  border-color: #9E6509;
+  color: var(--ink-flightdeck);
+  box-shadow: 0 0 0 3px rgba(229, 160, 36, 0.32), 0 8px 22px rgba(158, 101, 9, 0.3);
+}
+
+#zone-search #btn-run-search.is-search-dirty:active {
+  transform: translateY(0);
+  background: linear-gradient(135deg, #E5A024 0%, #D4911B 100%);
+}
+
+#zone-search #btn-run-search.is-search-dirty:focus-visible {
+  outline: 2px solid var(--ink-flightdeck);
+  outline-offset: 3px;
+}
+
+@keyframes fvp-cta-dirty-engage {
+  0% {
+    box-shadow: 0 0 0 0 rgba(229, 160, 36, 0.48), 0 4px 12px rgba(181, 118, 13, 0.2);
+    transform: scale(0.99);
+  }
+  55% {
+    box-shadow: 0 0 0 5px rgba(229, 160, 36, 0.28), 0 8px 20px rgba(181, 118, 13, 0.28);
+    transform: scale(1.01);
+  }
+  100% {
+    box-shadow: 0 0 0 3px rgba(229, 160, 36, 0.24), 0 6px 18px rgba(181, 118, 13, 0.26);
+    transform: scale(1);
+  }
 }
 
 /* Multi-Child Calendar Heatmap: 2-column logical card stack below 768px; 7-column sticky table from 768px */
@@ -10560,5 +10616,9 @@ body.is-keyboard-open .profile-sheet-footer {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  #zone-search #btn-run-search.is-search-dirty {
+    animation: none !important;
   }
 }

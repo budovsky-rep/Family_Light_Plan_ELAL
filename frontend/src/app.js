@@ -1221,6 +1221,8 @@
     tuesdayPrefillNoticeEn: '',
     visibleRenderableProposals: [],
     hasExecutedSearch: false,
+    lastExecutedSearchSnapshot: null,
+    isSearchDirty: false,
     lastActiveMobileZone: 'zone-search',
     isDestPickerOpen: false,
     isDateRangePickerOpen: false,
@@ -2358,6 +2360,7 @@
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
+    syncSearchDirtyState();
   }
 
   function getActiveSearchFiltersCount() {
@@ -2543,6 +2546,103 @@
       if (cnt > 0) badgeEl.removeAttribute('hidden');
       else badgeEl.setAttribute('hidden', '');
     }
+    syncSearchDirtyState();
+  }
+
+  function buildSearchCriteriaSnapshot() {
+    const uiMode = getUiDateMode();
+    const isOw = uiMode === 'ONE_WAY_SEARCH';
+    const destCodes = getSelectedDestinationCodes().slice().sort();
+    const depVal = (document.getElementById('input-dep-date') || {}).value || '';
+    const retVal = (document.getElementById('input-ret-date') || {}).value || '';
+    const selectHolidayEl = document.getElementById('select-direct-holiday');
+    const holidayVal = (selectHolidayEl && selectHolidayEl.value) || 'BEST_YEAR_MAXIMIZER';
+    const selectedHolidayOpt =
+      selectHolidayEl && selectHolidayEl.selectedOptions && selectHolidayEl.selectedOptions[0];
+    const holidayYear =
+      selectedHolidayOpt && selectedHolidayOpt.dataset && selectedHolidayOpt.dataset.year
+        ? Number(selectedHolidayOpt.dataset.year)
+        : null;
+    const flexRaw = (document.getElementById('input-flex-days') || {}).value;
+    const flexVal = flexRaw === '' || flexRaw === undefined ? 2 : Number(flexRaw);
+    const minNights = Number((document.getElementById('input-min-nights') || {}).value || 4);
+    const maxNights = Number((document.getElementById('input-max-nights') || {}).value || 7);
+    const bridgeDays = Number((document.getElementById('input-bridge-days') || {}).value || 3);
+    const cabins = normalizeSelectedCabins(state.selectedCabins);
+    const vacTypes = isOw
+      ? []
+      : Array.from(new Set(state.selectedVacationTypes || []))
+          .filter((v) => v && v !== 'ANY')
+          .sort();
+    const children = ((state.profile && state.profile.children) || []).map((ch) => ({
+      age: Number(ch.child_age_years ?? 6),
+      fw: ch.framework_type || null,
+      swd: Number(ch.school_week_days || 5),
+      ext: ch.holiday_extension_mode || 'NITZANIM_FULL_WITH_JULY',
+      camp: ch.treat_camp_as_vacation !== false
+    }));
+    const adults = Number((state.profile && state.profile.adults_count) || 2);
+    const maxWorkdays =
+      !isOw &&
+      children.length === 0 &&
+      state.maxWorkdaysOffBudget !== null &&
+      Number.isFinite(state.maxWorkdaysOffBudget)
+        ? Number(state.maxWorkdaysOffBudget)
+        : null;
+
+    return JSON.stringify({
+      uiMode,
+      dir: isOw ? (state.searchDirection || 'OUTBOUND_ONLY') : 'ROUND_TRIP',
+      dests: destCodes,
+      dep: uiMode === 'HOLIDAY_DIRECT_INTENT' ? '' : depVal,
+      ret: uiMode === 'HOLIDAY_DIRECT_INTENT' ? '' : retVal,
+      owFlex: isOw ? normalizeOneWayFlexDays(state.oneWayFlexDays) : null,
+      hol: uiMode === 'HOLIDAY_DIRECT_INTENT' ? holidayVal : '',
+      holYr: uiMode === 'HOLIDAY_DIRECT_INTENT' ? holidayYear : null,
+      flex: uiMode === 'SPECIFIC_DATES' ? flexVal : null,
+      minN: uiMode === 'HOLIDAY_DIRECT_INTENT' ? minNights : null,
+      maxN: uiMode === 'HOLIDAY_DIRECT_INTENT' ? maxNights : null,
+      brg: uiMode === 'HOLIDAY_DIRECT_INTENT' ? bridgeDays : null,
+      cab: cabins,
+      vt: vacTypes,
+      wd: maxWorkdays,
+      ad: adults,
+      ch: children
+    });
+  }
+
+  function syncSearchCtaUi() {
+    const btn = document.getElementById('btn-run-search');
+    if (!btn) return;
+    const isHe = state.locale === 'he';
+    if (state.isSearchDirty) {
+      btn.classList.add('is-search-dirty');
+      btn.setAttribute('data-search-dirty', 'true');
+      btn.textContent = isHe ? 'עדכן תוצאות' : 'Update Results';
+      btn.setAttribute(
+        'aria-label',
+        isHe
+          ? 'עדכן תוצאות — קיימים שינויים שטרם הוחלו'
+          : 'Update Results — unsaved filter changes'
+      );
+    } else {
+      btn.classList.remove('is-search-dirty');
+      btn.setAttribute('data-search-dirty', 'false');
+      btn.textContent = isOneWaySearchMode()
+        ? (isHe ? '✈️ מצא טיסות בונוס' : '✈️ Find Bonus Flights')
+        : (isHe ? '✈️ מצא לי חופשות' : '✈️ Find My Vacations');
+      btn.removeAttribute('aria-label');
+    }
+  }
+
+  function syncSearchDirtyState() {
+    const nextDirty = Boolean(
+      state.hasExecutedSearch &&
+        state.lastExecutedSearchSnapshot !== null &&
+        buildSearchCriteriaSnapshot() !== state.lastExecutedSearchSnapshot
+    );
+    state.isSearchDirty = nextDirty;
+    syncSearchCtaUi();
   }
 
   function getSelectedDestinationCodes() {
@@ -2907,9 +3007,7 @@
     }
   }
 
-  let pendingDestSearchQueued = false;
-
-  function toggleDestinationSelection(code, triggerSearch) {
+  function toggleDestinationSelection(code) {
     const norm = String(code || '').trim().toUpperCase();
     if (!norm || norm === 'ANYWHERE' || norm === 'ALL') {
       state.selectedDestinations = [];
@@ -2927,13 +3025,7 @@
     }
     syncNativeSelectFromDestState();
     renderDestinationMultiSelect();
-    if (triggerSearch && !pendingDestSearchQueued) {
-      pendingDestSearchQueued = true;
-      Promise.resolve().then(() => {
-        pendingDestSearchQueued = false;
-        runVacationSearch();
-      });
-    }
+    syncSearchDirtyState();
   }
 
   function isTextEntryControl(el) {
@@ -3389,6 +3481,8 @@
     syncSearchFiltersSummary();
     if (triggerSearch) {
       runVacationSearch();
+    } else {
+      syncSearchDirtyState();
     }
   }
 
@@ -3788,6 +3882,7 @@
         nightsPill.textContent = '';
         nightsPill.hidden = true;
       }
+      syncSearchDirtyState();
       return;
     }
 
@@ -3833,6 +3928,7 @@
         nightsPill.hidden = true;
       }
     }
+    syncSearchDirtyState();
   }
 
   function positionDateRangePopover() {
@@ -5167,6 +5263,7 @@
     if (btnKidsMinus) btnKidsMinus.disabled = kidsCount <= 0;
     if (btnKidsPlus) btnKidsPlus.disabled = kidsCount >= 6;
     syncHouseholdDisplaySummary();
+    syncSearchDirtyState();
 
     const childrenContainer = document.getElementById('children-list-container');
     if (childrenContainer) {
@@ -10967,6 +11064,7 @@
     syncPlanningModeUi();
     renderProfileControls();
     persistOneWayUiState();
+    syncSearchDirtyState();
   }
 
   function syncPlanningModeUi() {
@@ -11044,12 +11142,7 @@
         : 'Pick a holiday or let us find the best value:';
     }
 
-    const btnRunSearch = document.getElementById('btn-run-search');
-    if (btnRunSearch) {
-      btnRunSearch.textContent = isOneWaySearchMode()
-        ? (isHe ? '✈️ מצא טיסות בונוס' : '✈️ Find Bonus Flights')
-        : (isHe ? '✈️ מצא לי חופשות' : '✈️ Find My Vacations');
-    }
+    syncSearchCtaUi();
 
     const zProfile = document.getElementById('zone-profile-title');
     if (zProfile) {
@@ -11171,6 +11264,7 @@
     if (state.isDateRangePickerOpen) {
       renderDateRangePopover();
     }
+    syncSearchCtaUi();
     if (window.FVP_M6 && typeof window.FVP_M6.onLocaleChanged === 'function') {
       window.FVP_M6.onLocaleChanged(state.locale);
     }
@@ -11340,6 +11434,9 @@
     state.proposals = [];
     state.totalProposalsBeforeCap = 0;
     state.hasExecutedSearch = false;
+    state.lastExecutedSearchSnapshot = null;
+    state.isSearchDirty = false;
+    syncSearchCtaUi();
     state.lastSearchProfile = null;
     state.showAllProposals = false;
     state.selectedCabins = [];
@@ -11682,6 +11779,8 @@
     }
     const mySearchSeq = ++latestSearchSeq;
     syncProfileStateFromDom();
+    state.lastExecutedSearchSnapshot = buildSearchCriteriaSnapshot();
+    syncSearchDirtyState();
     const destCodes = getSelectedDestinationCodes();
     const selectHolidayEl = document.getElementById('select-direct-holiday');
     const holidayVal =
@@ -11837,6 +11936,7 @@
     }
     renderProposals();
     syncSearchFiltersSummary();
+    syncSearchDirtyState();
     if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
       window.FVP_M6.onProposalsRendered();
     }
@@ -11883,7 +11983,7 @@
         if (inputDestFilterEl) inputDestFilterEl.value = '';
         syncNativeSelectFromDestState();
         renderDestinationMultiSelect();
-        runVacationSearch();
+        syncSearchDirtyState();
       });
     }
 
@@ -11891,7 +11991,7 @@
     if (btnDestDone) {
       btnDestDone.addEventListener('click', () => {
         setDestPickerOpen(false);
-        runVacationSearch();
+        syncSearchDirtyState();
       });
     }
 
@@ -11900,7 +12000,7 @@
       selectDestNative.addEventListener('change', () => {
         syncDestStateFromNativeSelect();
         renderDestinationMultiSelect();
-        runVacationSearch();
+        syncSearchDirtyState();
       });
     }
 
@@ -11933,6 +12033,7 @@
           { forceBoth: true }
         );
         renderWorkplaceHolidayBrief();
+        syncSearchDirtyState();
       });
     }
 
@@ -11945,8 +12046,7 @@
             : null;
         if (!pill) return;
         const presetVal = pill.getAttribute('data-budget-preset');
-        const isDesktop = typeof window === 'undefined' || window.innerWidth >= 1024;
-        setWorkdaysBudgetValue(presetVal === '' ? null : presetVal, isDesktop);
+        setWorkdaysBudgetValue(presetVal === '' ? null : presetVal, false);
       });
     }
 
@@ -11965,18 +12065,18 @@
         }
         syncDateFlexPresetsUi();
         syncSearchFiltersSummary();
-        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
-          runVacationSearch();
-        }
+        syncSearchDirtyState();
       });
     }
 
     const inputFlexDaysEl = document.getElementById('input-flex-days');
     if (inputFlexDaysEl) {
-      inputFlexDaysEl.addEventListener('change', () => {
+      const onFlexDaysEdited = () => {
         syncDateFlexPresetsUi();
         syncSearchFiltersSummary();
-      });
+      };
+      inputFlexDaysEl.addEventListener('input', onFlexDaysEdited);
+      inputFlexDaysEl.addEventListener('change', onFlexDaysEdited);
     }
 
     const durationPresetsWrap = document.getElementById('duration-presets');
@@ -11997,9 +12097,7 @@
         state.userEditedMaxNights = true;
         syncDurationPresetsUi();
         syncSearchFiltersSummary();
-        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
-          runVacationSearch();
-        }
+        syncSearchDirtyState();
       });
     }
 
@@ -12020,14 +12118,14 @@
       });
       inputMaxWorkdaysEl.addEventListener('change', () => {
         const raw = String(inputMaxWorkdaysEl.value || '').trim();
-        setWorkdaysBudgetValue(raw === '' ? null : raw, true);
+        setWorkdaysBudgetValue(raw === '' ? null : raw, false);
       });
     }
 
     const btnClearBudget = document.getElementById('btn-clear-workdays-budget');
     if (btnClearBudget) {
       btnClearBudget.addEventListener('click', () => {
-        setWorkdaysBudgetValue(null, true);
+        setWorkdaysBudgetValue(null, false);
       });
     }
 
@@ -12051,6 +12149,15 @@
       };
       inputMinNightsEl.addEventListener('input', markMinEdited);
       inputMinNightsEl.addEventListener('change', markMinEdited);
+    }
+
+    const inputBridgeDaysEl = document.getElementById('input-bridge-days');
+    if (inputBridgeDaysEl) {
+      const onBridgeDaysEdited = () => {
+        syncSearchDirtyState();
+      };
+      inputBridgeDaysEl.addEventListener('input', onBridgeDaysEdited);
+      inputBridgeDaysEl.addEventListener('change', onBridgeDaysEdited);
     }
 
     const btnToggleFilters = document.getElementById('btn-toggle-search-filters');
@@ -12407,9 +12514,7 @@
         }
         syncVacationTypePills();
         syncSearchFiltersSummary();
-        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
-          runVacationSearch();
-        }
+        syncSearchDirtyState();
       });
     });
 
@@ -12429,9 +12534,7 @@
         }
         syncCabinPills();
         syncSearchFiltersSummary();
-        if (typeof window === 'undefined' || window.innerWidth >= 1024) {
-          runVacationSearch();
-        }
+        syncSearchDirtyState();
       });
     });
 
@@ -13326,6 +13429,7 @@
           state.profile.children[idx].passenger_Current_type =
             newAge < 2 ? 'INFANT_LAP' : newAge <= 11 ? 'CHILD' : 'YOUTH';
           state.profileDirty = true;
+          syncSearchDirtyState();
         }
       }
     });
@@ -13348,12 +13452,14 @@
         state.profileDirty = true;
         renderProfileControls();
         refreshClientHolidaysOnProfileEdit();
+        syncSearchDirtyState();
       } else if (target.hasAttribute('data-child-fw')) {
         const idx = Number(target.getAttribute('data-child-fw'));
         const val = target.value;
         state.profile.children[idx].framework_type = val === '' ? null : val;
         state.profileDirty = true;
         refreshClientHolidaysOnProfileEdit();
+        syncSearchDirtyState();
       }
     });
 
@@ -13497,10 +13603,10 @@
       if (destQuickBtn) {
         const qCode = String(destQuickBtn.getAttribute('data-dest-quick') || '').trim().toUpperCase();
         if (qCode === 'ANYWHERE') {
-          toggleDestinationSelection('ANYWHERE', true);
+          toggleDestinationSelection('ANYWHERE');
           setDestPickerOpen(false);
         } else if (qCode) {
-          toggleDestinationSelection(qCode, true);
+          toggleDestinationSelection(qCode);
         }
         return;
       }
@@ -13636,7 +13742,7 @@
       const destOptBtn = target.closest('[data-dest-option]');
       if (destOptBtn) {
         const optCode = destOptBtn.getAttribute('data-dest-option');
-        toggleDestinationSelection(optCode, true);
+        toggleDestinationSelection(optCode);
         if (optCode === 'ANYWHERE') {
           setDestPickerOpen(false);
         }
@@ -13644,12 +13750,12 @@
       }
       const removeDestBtn = target.closest('[data-remove-dest]');
       if (removeDestBtn) {
-        toggleDestinationSelection(removeDestBtn.getAttribute('data-remove-dest'), true);
+        toggleDestinationSelection(removeDestBtn.getAttribute('data-remove-dest'));
         return;
       }
       const clearAllDestBtn = target.closest('#btn-dest-clear-all');
       if (clearAllDestBtn) {
-        toggleDestinationSelection('ANYWHERE', true);
+        toggleDestinationSelection('ANYWHERE');
         return;
       }
       if (state.isDestPickerOpen && !target.closest('#destination-multiselect')) {
