@@ -1216,20 +1216,27 @@
     }
 
     const alertBadgeIds = ['m6-nav-hunter-badge', 'm6-menu-alerts-badge', 'm6-mobile-more-alerts-badge'];
+    const he = isHe();
+    const unseenLabel =
+      unseenCnt > 0
+        ? (he
+            ? (unseenCnt === 1 ? 'התאמה חדשה אחת למושבי בונוס' : `${unseenCnt} התאמות חדשות למושבי בונוס`)
+            : (unseenCnt === 1 ? '1 new bonus seat match' : `${unseenCnt} new bonus seat matches`))
+        : '';
     alertBadgeIds.forEach((badgeId) => {
       const badgeEl = document.getElementById(badgeId);
       if (!badgeEl) return;
       if (unseenCnt > 0) {
         badgeEl.textContent = String(unseenCnt);
         badgeEl.classList.add('is-unseen');
-        badgeEl.removeAttribute('hidden');
-      } else if (activeCnt > 0) {
-        badgeEl.textContent = String(activeCnt);
-        badgeEl.classList.remove('is-unseen');
+        badgeEl.setAttribute('title', unseenLabel);
+        badgeEl.setAttribute('aria-label', unseenLabel);
         badgeEl.removeAttribute('hidden');
       } else {
         badgeEl.textContent = '0';
         badgeEl.classList.remove('is-unseen');
+        badgeEl.removeAttribute('title');
+        badgeEl.removeAttribute('aria-label');
         badgeEl.setAttribute('hidden', '');
       }
     });
@@ -1239,10 +1246,14 @@
       if (unseenCnt > 0) {
         acctBadge.textContent = String(unseenCnt);
         acctBadge.classList.add('is-unseen');
+        acctBadge.setAttribute('title', unseenLabel);
+        acctBadge.setAttribute('aria-label', unseenLabel);
         acctBadge.removeAttribute('hidden');
       } else {
         acctBadge.textContent = '0';
         acctBadge.classList.remove('is-unseen');
+        acctBadge.removeAttribute('title');
+        acctBadge.removeAttribute('aria-label');
         acctBadge.setAttribute('hidden', '');
       }
     }
