@@ -607,6 +607,7 @@ class IsraeliWorkplaceCalendarService:
     )
     RECOMMENDED_NIGHTS_BY_CODE: dict[str, tuple[int, int]] = {
         "BEST_YEAR_MAXIMIZER": (3, 15),
+        "WEEKEND_GETAWAY": (2, 4),
         "FULL_TISHREI": (16, 23),
         "YOM_KIPPUR_SUKKOT_BRIDGE": (10, 16),
         "YOM_KIPPUR_SUKKOT": (10, 16),
@@ -1454,6 +1455,37 @@ class IsraeliWorkplaceCalendarService:
             "calendar_mode": "WORKPLACE",
         }
 
+        rec_min_wk, rec_max_wk = cls.get_recommended_nights_range("WEEKEND_GETAWAY")
+        weekend_getaway_option: dict[str, Any] = {
+            "id": "workplace_weekend_getaway",
+            "holiday_code": "WEEKEND_GETAWAY",
+            "holiday_group": "SMART_PRESETS",
+            "is_mega_vacation": False,
+            "is_best_year_maximizer": False,
+            "is_smart_preset": True,
+            "name_he": "🗓️ סופ״שים (חמישי–שבת)",
+            "name_en": "🗓️ Weekends (Thu–Sat)",
+            "label_he": "🗓️ סופ״שים",
+            "label_en": "🗓️ Weekends",
+            "subtitle_he": "כולל חזרות במוצ״ש · סורק סופ״שים עם מושבי בונוס זמינים ב-12 החודשים הקרובים",
+            "subtitle_en": "Includes Saturday night returns · scans weekends with open bonus seats over the next 12 months",
+            "start_date": ref_date.isoformat(),
+            "end_date": win_end.isoformat(),
+            "target_year": win_end.year,
+            "recommended_window_start": ref_date.isoformat(),
+            "recommended_window_end": win_end.isoformat(),
+            "recommended_min_nights": rec_min_wk,
+            "recommended_max_nights": rec_max_wk,
+            "default_flex_days": 1,
+            "merged_holidays": [],
+            "includes_yom_kippur_abroad": False,
+            "calendar_mode": "WORKPLACE",
+        }
+        smart_presets: list[dict[str, Any]] = [
+            best_year_option,
+            weekend_getaway_option,
+        ]
+
         holiday_groups: list[dict[str, Any]] = [
             {
                 "group_id": "INDIVIDUAL_HOLIDAYS",
@@ -1471,6 +1503,7 @@ class IsraeliWorkplaceCalendarService:
         catalog_items = [*individual_items, *mega_items]
         return {
             "best_year_option": best_year_option,
+            "smart_presets": smart_presets,
             "holiday_groups": holiday_groups,
             "catalog_count": len(catalog_items),
             "catalog_items": catalog_items,
@@ -1503,6 +1536,12 @@ class IsraeliWorkplaceCalendarService:
             if item["holiday_code"] == lookup_code:
                 return {**item, "holiday_code": norm_code}
         return None
+
+
+# Module-level alias for direct callers/imports of recommended nights by holiday code.
+RECOMMENDED_NIGHTS_BY_CODE: dict[str, tuple[int, int]] = (
+    IsraeliWorkplaceCalendarService.RECOMMENDED_NIGHTS_BY_CODE
+)
 
 
 class MoECalendarAutoUpdaterService:

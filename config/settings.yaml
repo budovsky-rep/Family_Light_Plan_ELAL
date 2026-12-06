@@ -54,3 +54,9 @@ daily_state_penalties:
   SCHOOL_END_OF_YEAR_WANING: 0.50
   SCHOOL_REGULAR: 1.00
   EXAM_BLACKOUT: 999999.0
+
+demand_heatmap:
+  enabled: true
+  window_days: 30
+  min_unique_actors: 3
+  cache_ttl_sec: 600

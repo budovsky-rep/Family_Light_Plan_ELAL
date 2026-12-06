@@ -2,6 +2,36 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "demand-heatmap",
+      "published_on": "2026-12-06",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "מפת ביקושים וסימון יעדים בביקוש גבוה",
+      "title_en": "Demand map and high-demand indicators",
+      "body_he": "ראו אילו יעדים וחודשים נמצאים בביקוש שיא ואיפה התחרות רגועה יותר עם מושבי בונוס פנויים, והפעילו חיפוש או התראה ישירות מהמפה.",
+      "body_en": "See which routes and months are in peak demand versus calmer windows with open bonus seats, and launch a search or alert straight from the map."
+    },
+    {
+      "id": "smart-search-weekends",
+      "published_on": "2026-12-06",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "חיפוש חכם וגיחות סופ״ש (חמישי–שבת)",
+      "title_en": "Smart search and weekend getaways",
+      "body_he": "טאב החיפוש החכם מרכז בחירה מהירה בין החופשה הכי משתלמת, סופ״שים קרובים עם גמישות למוצ״ש וראשון, וכל החגים והגשרים.",
+      "body_en": "The Smart search tab brings together best-value trips, upcoming Thu–Sat weekend getaways with flexible returns, and all holidays and bridges."
+    },
+    {
+      "id": "flexible-range-search",
+      "published_on": "2026-12-06",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "חיפוש בטווח תאריכים גמיש עד 6 חודשים",
+      "title_en": "Flexible date range search up to 6 months",
+      "body_he": "בוחרים חודשים או טווח תאריכים רחב ומשך טיול רצוי בלילות, ואנחנו סורקים כל תאריך פנוי במאגר מושבי הבונוס בתוך החלון.",
+      "body_en": "Pick months or a wide date window along with your preferred trip length in nights, and we scan every open bonus date inside that window."
+    },
+    {
       "id": "feedback-report",
       "published_on": "2026-12-05",
       "kind": "NEW",

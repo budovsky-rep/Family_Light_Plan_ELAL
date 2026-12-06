@@ -124,7 +124,8 @@ class TestSchemaParityAndLegacyMigrations(unittest.TestCase):
         repo = SQLiteRepository(":memory:", auto_seed=False)
         try:
             tables = repo.list_tables()
-            self.assertEqual(len(tables), 17)
+            self.assertEqual(len(tables), 18)
+            self.assertIn("feedback_submissions", tables)
             self.assertIn("flight_itineraries", tables)
             self.assertIn("saved_proposals", tables)
             self.assertIn("saved_alerts", tables)
@@ -372,7 +373,7 @@ class TestSchemaParityAndLegacyMigrations(unittest.TestCase):
             repo = SQLiteRepository(db_path, auto_seed=False)
             try:
                 repo.init_schema()
-                self.assertEqual(len(repo.list_tables()), 17)
+                self.assertEqual(len(repo.list_tables()), 18)
                 with repo.connection() as conn:
                     fk_on = conn.execute("PRAGMA foreign_keys").fetchone()[0]
                     self.assertEqual(fk_on, 1)

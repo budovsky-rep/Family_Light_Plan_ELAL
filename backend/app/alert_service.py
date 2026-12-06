@@ -148,6 +148,7 @@ _HOLIDAY_LABELS_HE: dict[str, str] = {
     "ROSH_HASHANAH_KIPPUR_BRIDGE": "גשר ראש השנה–כיפור",
     "FULL_TISHREI": "חגי תשרי",
     "BEST_YEAR_MAXIMIZER": "החופשה הכי משתלמת בשנה הקרובה",
+    "WEEKEND_GETAWAY": "סופ״שים (חמישי–שבת)",
 }
 
 _CABIN_LABELS_HE: dict[str, str] = {
@@ -438,13 +439,23 @@ def build_zero_bonus_alert_suggestion(
         if str(d).strip().upper() not in ("", "ANYWHERE", "ALL", "*")
     ][:5]
     d_mode = str(getattr(query.date_selection_mode, "value", query.date_selection_mode))
-    holiday_code = str(getattr(query, "direct_holiday_code", None) or "").strip().upper() or None
-    target_year = getattr(query, "_resolved_target_year", None) or getattr(query, "direct_target_year", None)
+    dw_mode = str(getattr(query, "date_window_mode", "EXACT") or "EXACT").strip().upper()
+    holiday_code = (
+        str(getattr(query, "direct_holiday_code", None) or "").strip().upper() or None
+        if d_mode == "HOLIDAY_DIRECT_INTENT"
+        else None
+    )
+    target_year = (
+        getattr(query, "_resolved_target_year", None) or getattr(query, "direct_target_year", None)
+        if d_mode == "HOLIDAY_DIRECT_INTENT"
+        else None
+    )
 
     win_start = ""
     win_end = ""
+    min_nights_sugg = max(1, int(getattr(query, "min_trip_nights", 4) or 4))
+    max_nights_sugg = max(min_nights_sugg, int(getattr(query, "max_trip_nights", 10) or 10))
     if d_mode == "SPECIFIC_DATES" and query.specific_departure_date and query.specific_return_date:
-        flex = max(0, min(7, int(getattr(query, "flex_days_plus_minus", 0) or 0)))
         s_d = (
             query.specific_departure_date
             if isinstance(query.specific_departure_date, date)
@@ -455,8 +466,21 @@ def build_zero_bonus_alert_suggestion(
             if isinstance(query.specific_return_date, date)
             else date.fromisoformat(str(query.specific_return_date)[:10])
         )
-        win_start = (s_d - timedelta(days=flex)).isoformat()
-        win_end = (e_d + timedelta(days=flex)).isoformat()
+        if dw_mode == "FLEXIBLE_RANGE":
+            win_start = s_d.isoformat()
+            win_end = e_d.isoformat()
+            min_nights_sugg = max(1, int(getattr(query, "min_trip_nights", 4) or 4))
+            max_nights_sugg = max(min_nights_sugg, int(getattr(query, "max_trip_nights", 10) or 10))
+        else:
+            flex = max(0, min(7, int(getattr(query, "flex_days_plus_minus", 0) or 0)))
+            win_start = (s_d - timedelta(days=flex)).isoformat()
+            win_end = (e_d + timedelta(days=flex)).isoformat()
+    elif holiday_code == "WEEKEND_GETAWAY":
+        today = _utc_now().date()
+        win_start = (today + timedelta(days=7)).isoformat()
+        win_end = (today + timedelta(days=105)).isoformat()
+        min_nights_sugg = 2
+        max_nights_sugg = 4
     elif holiday_code and target_year:
         win_start, win_end = _resolve_holiday_window(repository, holiday_code, int(target_year))
     else:
@@ -488,7 +512,7 @@ def build_zero_bonus_alert_suggestion(
         raw_sdir if raw_sdir in ("OUTBOUND_ONLY", "INBOUND_ONLY") else "BOTH_DIRECTIONS"
     )
 
-    return {
+    suggestion: dict[str, Any] = {
         "should_prompt": True,
         "reason": "NO_BONUS_SEATS_IN_WINDOW",
         "origin_iata": str(getattr(query, "origin_iata", "TLV") or "TLV").upper(),
@@ -498,11 +522,11 @@ def build_zero_bonus_alert_suggestion(
         "date_selection_mode": d_mode if d_mode in _VALID_DATE_MODES else "HOLIDAY_DIRECT_INTENT",
         "holiday_code": holiday_code,
         "holiday_label_he": _HOLIDAY_LABELS_HE.get(holiday_code or "", holiday_code) if holiday_code else None,
-        "target_year": None if holiday_code == "BEST_YEAR_MAXIMIZER" else (int(target_year) if target_year else None),
+        "target_year": None if holiday_code in ("BEST_YEAR_MAXIMIZER", "WEEKEND_GETAWAY") else (int(target_year) if target_year else None),
         "window_start_date": win_start,
         "window_end_date": win_end,
-        "min_trip_nights": max(1, int(getattr(query, "min_trip_nights", 4) or 4)),
-        "max_trip_nights": max(1, int(getattr(query, "max_trip_nights", 10) or 10)),
+        "min_trip_nights": min_nights_sugg,
+        "max_trip_nights": max_nights_sugg,
         "required_seats": required_seats,
         "match_direction": suggested_match_dir,
         "preferred_cabins": pref_cabins,
@@ -517,6 +541,9 @@ def build_zero_bonus_alert_suggestion(
             else "נבדוק בכל סנכרון של אל על ונעדכן כאן באתר (ובאופציה גם במייל) ברגע שייפתחו מושבי בונוס מתאימים."
         ),
     }
+    if d_mode == "SPECIFIC_DATES" and dw_mode == "FLEXIBLE_RANGE":
+        suggestion["date_window_mode"] = "FLEXIBLE_RANGE"
+    return suggestion
 
 
 def _seat_match_candidates_for_flight(

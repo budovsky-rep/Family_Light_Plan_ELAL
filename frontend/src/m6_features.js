@@ -75,8 +75,20 @@
     radarAnywhereSelected: [],
 
     // Workspace Navigation & Admin
-    dedicatedView: null, // null | 'favorites' | 'hunter' | 'admin_analytics'
+    dedicatedView: null, // null | 'favorites' | 'hunter' | 'admin_analytics' | 'demand_heatmap'
     lastWorkspaceTab: 'favorites',
+    demandHeatmapEnabled: true,
+    demandFeatureChecked: false,
+    demandHeatmap: {
+      mode: 'months',
+      onlyAvailable: false,
+      loading: false,
+      error: null,
+      data: null,
+      fetchSeq: 0,
+      selectedCell: null,
+      mobileSelectedCol: null
+    },
     adminRange: '1d',
     adminExcludeAdmin: true,
     adminResetPanelOpen: false,
@@ -396,6 +408,7 @@
 
   const HOLIDAY_DISPLAY_LABELS = {
     BEST_YEAR_MAXIMIZER: { he: 'החופשה הכי משתלמת בשנה הקרובה', en: 'Best Value Vacation This Year' },
+    WEEKEND_GETAWAY: { he: 'סופ״שים (ה׳–ש׳)', en: 'Weekends (Thu–Sat)' },
     PESACH: { he: 'פסח', en: 'Passover' },
     SUKKOT: { he: 'סוכות', en: 'Sukkot' },
     HANUKKAH: { he: 'חנוכה', en: 'Hanukkah' },
@@ -818,6 +831,13 @@
           ? b.getUiDateMode()
           : (st.dateSelectionMode || 'HOLIDAY_DIRECT_INTENT'),
       searchDirection: st.searchDirection || 'ROUND_TRIP',
+      dateWindowMode: st.dateWindowMode || 'EXACT',
+      flexWindowStart: st.flexWindowStart || null,
+      flexWindowEnd: st.flexWindowEnd || null,
+      flexMinNights: st.flexMinNights != null ? Number(st.flexMinNights) : 6,
+      flexMaxNights: st.flexMaxNights != null ? Number(st.flexMaxNights) : 8,
+      smartPreset: st.smartPreset || 'BEST_YEAR_MAXIMIZER',
+      weekendFlexDays: st.weekendFlexDays != null ? Number(st.weekendFlexDays) : 1,
       directHolidayCode: (holSel && holSel.value) || 'BEST_YEAR_MAXIMIZER',
       directTargetYear: holOpt && holOpt.dataset && holOpt.dataset.year ? Number(holOpt.dataset.year) : null,
       depDate: (document.getElementById('input-dep-date') || {}).value || null,
@@ -880,6 +900,7 @@
   function restoreSearchStateDom(searchState) {
     if (!searchState || typeof searchState !== 'object') return;
     const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
     const uiMode = searchState.uiDateMode || searchState.dateSelectionMode;
     if (uiMode && b && b.setDateMode) {
       if (uiMode === 'ONE_WAY_SEARCH') {
@@ -903,8 +924,35 @@
     setVal('input-min-nights', searchState.minNights);
     setVal('input-max-nights', searchState.maxNights);
     setVal('input-bridge-days', searchState.bridgeDays);
+    if (st) {
+      if (searchState.flexWindowStart) st.flexWindowStart = String(searchState.flexWindowStart);
+      if (searchState.flexWindowEnd) st.flexWindowEnd = String(searchState.flexWindowEnd);
+      if (searchState.flexMinNights != null && Number.isFinite(Number(searchState.flexMinNights))) {
+        st.flexMinNights = Number(searchState.flexMinNights);
+      }
+      if (searchState.flexMaxNights != null && Number.isFinite(Number(searchState.flexMaxNights))) {
+        st.flexMaxNights = Number(searchState.flexMaxNights);
+      }
+    }
+    if (searchState.dateWindowMode && b && typeof b.setDateWindowMode === 'function') {
+      b.setDateWindowMode(searchState.dateWindowMode);
+    } else if (st && searchState.dateWindowMode) {
+      st.dateWindowMode = searchState.dateWindowMode;
+    }
     if (searchState.directHolidayCode) {
       setVal('select-direct-holiday', searchState.directHolidayCode);
+    }
+    if (searchState.smartPreset && b && typeof b.setSmartPreset === 'function') {
+      b.setSmartPreset(searchState.smartPreset, {
+        holidayCode: searchState.directHolidayCode || undefined
+      });
+    } else if (st && searchState.smartPreset) {
+      st.smartPreset = searchState.smartPreset;
+    }
+    if (searchState.weekendFlexDays != null && b && typeof b.setWeekendFlexDays === 'function') {
+      b.setWeekendFlexDays(Number(searchState.weekendFlexDays));
+    } else if (st && searchState.weekendFlexDays != null) {
+      st.weekendFlexDays = Number(searchState.weekendFlexDays);
     }
     if (Array.isArray(searchState.selectedCabins) && b && typeof b.setSelectedCabins === 'function') {
       b.setSelectedCabins(searchState.selectedCabins);
@@ -997,6 +1045,9 @@
         openFavoritesView();
       } else if (act.type === 'OPEN_HUNTER') {
         openHunterView(act.payload || null);
+      } else if (act.type === 'OPEN_HUNTER_PREFILL') {
+        const prefillObj = act.payload && act.payload.prefill ? act.payload.prefill : (act.payload || null);
+        openHunterView(prefillObj ? { prefill: prefillObj } : null);
       }
     } catch (err) {
       const code = (err && err.payload && (err.payload.error_code || err.payload.error)) || '';
@@ -1217,12 +1268,15 @@
   function syncNavActiveStates() {
     const isFav = m6State.dedicatedView === 'favorites';
     const isHunt = m6State.dedicatedView === 'hunter';
+    const isDemand = m6State.dedicatedView === 'demand_heatmap';
     const isWs = isFav || isHunt;
 
     const favBtn = document.getElementById('btn-open-favorites');
     const huntBtn = document.getElementById('btn-open-hunter');
     const menuAlertsBtn = document.getElementById('btn-menu-alerts');
     const mobMoreAlertsBtn = document.getElementById('btn-mobile-more-alerts');
+    const menuDemandBtn = document.getElementById('btn-menu-demand-heatmap');
+    const mobMoreDemandBtn = document.getElementById('btn-mobile-more-demand-heatmap');
     const mobSavedBtn = document.getElementById('btn-mobile-dock-saved');
     const mobBtn = document.getElementById('btn-mobile-dock-dossier');
 
@@ -1242,11 +1296,19 @@
       mobMoreAlertsBtn.classList.toggle('active', isHunt);
       mobMoreAlertsBtn.setAttribute('aria-current', isHunt ? 'page' : 'false');
     }
+    if (menuDemandBtn) {
+      menuDemandBtn.classList.toggle('active', isDemand);
+      menuDemandBtn.setAttribute('aria-current', isDemand ? 'page' : 'false');
+    }
+    if (mobMoreDemandBtn) {
+      mobMoreDemandBtn.classList.toggle('active', isDemand);
+      mobMoreDemandBtn.setAttribute('aria-current', isDemand ? 'page' : 'false');
+    }
     if (mobSavedBtn) {
       mobSavedBtn.classList.toggle('active', isFav);
       mobSavedBtn.setAttribute('aria-current', isFav ? 'page' : 'false');
     }
-    if (isWs) {
+    if (isWs || isDemand) {
       ['btn-mobile-dock-search', 'btn-mobile-dock-results', 'btn-mobile-dock-more'].forEach((id) => {
         const bEl = document.getElementById(id);
         if (bEl) {
@@ -1257,11 +1319,61 @@
     }
     if (mobBtn) {
       mobBtn.classList.toggle('active', isWs);
-      if (isWs) {
+      if (isWs || isDemand) {
         document.querySelectorAll('.mobile-dock-btn[data-dock-zone]').forEach((bEl) => {
           bEl.classList.remove('active');
         });
       }
+    }
+  }
+
+  function syncDemandHeatmapMenuVisibility() {
+    const disabled = m6State.demandHeatmapEnabled === false;
+    ['btn-menu-demand-heatmap', 'btn-mobile-more-demand-heatmap'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (disabled) {
+        el.setAttribute('hidden', '');
+      } else {
+        el.removeAttribute('hidden');
+      }
+    });
+  }
+
+  async function syncDemandHeatmapFeatureFlag(sessionData) {
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : null;
+    let flag = undefined;
+    if (sessionData && typeof sessionData.demand_heatmap_enabled === 'boolean') {
+      flag = sessionData.demand_heatmap_enabled;
+    } else if (st && st.auth && typeof st.auth.demandHeatmapEnabled === 'boolean') {
+      flag = st.auth.demandHeatmapEnabled;
+    } else if (st && st.auth && typeof st.auth.demand_heatmap_enabled === 'boolean') {
+      flag = st.auth.demand_heatmap_enabled;
+    } else if (st && typeof st.demandHeatmapEnabled === 'boolean') {
+      flag = st.demandHeatmapEnabled;
+    } else if (st && typeof st.demand_heatmap_enabled === 'boolean') {
+      flag = st.demand_heatmap_enabled;
+    }
+
+    if (typeof flag === 'boolean') {
+      m6State.demandHeatmapEnabled = flag;
+      m6State.demandFeatureChecked = true;
+      syncDemandHeatmapMenuVisibility();
+      return;
+    }
+
+    syncDemandHeatmapMenuVisibility();
+    if (m6State.demandFeatureChecked) return;
+    m6State.demandFeatureChecked = true;
+    try {
+      const sess = await apiReq('GET', '/api/v1/auth/session');
+      if (sess && typeof sess.demand_heatmap_enabled === 'boolean') {
+        m6State.demandHeatmapEnabled = sess.demand_heatmap_enabled;
+        syncDemandHeatmapMenuVisibility();
+      }
+    } catch (_e) {
+      // Keep default visible if session endpoint check fails
     }
   }
 
@@ -2695,6 +2807,20 @@
   // ------------------------------------------------------------------------
   // 5. Contextual Search Entry Points (0-Results Radar + Non-Zero Strip)
   // ------------------------------------------------------------------------
+  function normalizeAlertMatchDirection(rawDir) {
+    const norm = String(rawDir || '').trim().toUpperCase();
+    if (norm === 'ROUND_TRIP') return 'BOTH_DIRECTIONS';
+    if (
+      norm === 'BOTH_DIRECTIONS' ||
+      norm === 'ANY_DIRECTION' ||
+      norm === 'OUTBOUND_ONLY' ||
+      norm === 'INBOUND_ONLY'
+    ) {
+      return norm;
+    }
+    return 'BOTH_DIRECTIONS';
+  }
+
   function buildPrefillFromSuggestion(sug, overrideDests) {
     const b = bridge();
     const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
@@ -2715,7 +2841,7 @@
       max_trip_nights: Number(sug.max_trip_nights || 10),
       required_seats: Math.max(1, Math.min(8, Number(sug.required_seats || pax.seatedCount || 2))),
       preferred_cabins: Array.isArray(sug.preferred_cabins) && sug.preferred_cabins.length ? sug.preferred_cabins : ['ECONOMY'],
-      match_direction: sug.match_direction || 'BOTH_DIRECTIONS',
+      match_direction: normalizeAlertMatchDirection(sug.match_direction),
       allow_split_cabin: sug.allow_split_cabin !== false,
       include_sundor_flights: sug.include_sundor_flights !== false,
       avoid_shabbat_and_yom_kippur: Boolean(sug.avoid_shabbat_and_yom_kippur),
@@ -2726,6 +2852,7 @@
 
   function buildPrefillFromCurrentSearch() {
     const b = bridge();
+    const st = b && b.getState ? b.getState() : {};
     const criteria = b && b.getCurrentSearchCriteria ? b.getCurrentSearchCriteria() : {};
     const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
     const dests = (Array.isArray(criteria.destinationIatas) ? criteria.destinationIatas : [])
@@ -2733,19 +2860,59 @@
       .filter(Boolean)
       .slice(0, 5);
     const today = getTodayIso();
-    const isSpecific = criteria.dateSelectionMode === 'SPECIFIC_DATES' && criteria.departureDate && criteria.returnDate;
+    const isFlexRange =
+      criteria.dateSelectionMode === 'SPECIFIC_DATES' &&
+      (st.dateWindowMode === 'FLEXIBLE_RANGE' || criteria.dateWindowMode === 'FLEXIBLE_RANGE') &&
+      (st.flexWindowStart || criteria.departureDate) &&
+      (st.flexWindowEnd || criteria.returnDate);
+    const isWeekendPreset =
+      criteria.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT' &&
+      (st.smartPreset === 'WEEKEND_GETAWAY' || criteria.holidayCode === 'WEEKEND_GETAWAY');
+    const isSpecific =
+      isFlexRange ||
+      isWeekendPreset ||
+      (criteria.dateSelectionMode === 'SPECIFIC_DATES' && criteria.departureDate && criteria.returnDate);
     const sd = String(criteria.searchDirection || '').trim().toUpperCase();
     const matchDir =
       sd === 'OUTBOUND_ONLY' || sd === 'INBOUND_ONLY' ? sd : 'BOTH_DIRECTIONS';
+    const winStart = isFlexRange
+      ? (st.flexWindowStart || criteria.departureDate)
+      : isWeekendPreset
+        ? addDaysIso(today, 7)
+        : isSpecific
+          ? criteria.departureDate
+          : addDaysIso(today, 21);
+    const winEnd = isFlexRange
+      ? (st.flexWindowEnd || criteria.returnDate)
+      : isWeekendPreset
+        ? addDaysIso(today, 105)
+        : isSpecific
+          ? criteria.returnDate
+          : addDaysIso(today, 35);
+    const minN = isFlexRange
+      ? Math.max(1, Number(st.flexMinNights || criteria.minNights || 6))
+      : isWeekendPreset
+        ? 2
+        : Math.max(1, Number(criteria.minNights || 4));
+    const maxN = isFlexRange
+      ? Math.max(minN, Number(st.flexMaxNights || criteria.maxNights || 8))
+      : isWeekendPreset
+        ? 4
+        : Math.max(minN, Number(criteria.maxNights || 7));
     return {
       destination_iatas: dests,
       date_selection_mode: isSpecific ? 'SPECIFIC_DATES' : 'HOLIDAY_DIRECT_INTENT',
-      holiday_code: criteria.holidayCode && criteria.holidayCode !== 'BEST_YEAR_MAXIMIZER' ? criteria.holidayCode : 'PESACH',
+      holiday_code:
+        criteria.holidayCode &&
+        criteria.holidayCode !== 'BEST_YEAR_MAXIMIZER' &&
+        criteria.holidayCode !== 'WEEKEND_GETAWAY'
+          ? criteria.holidayCode
+          : 'PESACH',
       target_year: criteria.targetYear || 2027,
-      window_start_date: isSpecific ? criteria.departureDate : addDaysIso(today, 21),
-      window_end_date: isSpecific ? criteria.returnDate : addDaysIso(today, 35),
-      min_trip_nights: Math.max(1, Number(criteria.minNights || 4)),
-      max_trip_nights: Math.max(1, Number(criteria.maxNights || 7)),
+      window_start_date: winStart,
+      window_end_date: winEnd,
+      min_trip_nights: minN,
+      max_trip_nights: maxN,
       required_seats: Math.max(1, Math.min(8, Number(pax.seatedCount || 2))),
       preferred_cabins:
         Array.isArray(criteria.preferredCabins) &&
@@ -3352,6 +3519,7 @@
     return Object.assign({}, base, prefill, {
       destination_iatas: dests,
       preferred_cabins: cabins,
+      match_direction: normalizeAlertMatchDirection(prefill.match_direction),
       max_points_per_ticket:
         prefill.max_points_per_ticket != null && prefill.max_points_per_ticket !== ''
           ? String(prefill.max_points_per_ticket)
@@ -5906,6 +6074,928 @@
   }
 
   // ------------------------------------------------------------------------
+  // 7B. Dedicated Demand Heatmap View (`/?view=demand` & `/?view=heatmap`)
+  //     Open to ALL visitors (including guests), zero raw counts, zero PII.
+  // ------------------------------------------------------------------------
+  const DH_TIER_META = {
+    HOT: { slug: 'hot', icon: '🔥', cellGlyph: '🔥', rank: 4, he: 'לוהט', en: 'Hot' },
+    HIGH: { slug: 'high', icon: '🟠', cellGlyph: '●', rank: 3, he: 'גבוה', en: 'High' },
+    MODERATE: { slug: 'moderate', icon: '🟡', cellGlyph: '●', rank: 2, he: 'בינוני', en: 'Moderate' },
+    QUIET: { slug: 'quiet', icon: '🟢', cellGlyph: '●', rank: 1, he: 'רגוע', en: 'Quiet' },
+    INSUFFICIENT_DATA: {
+      slug: 'insufficient',
+      icon: '⚪',
+      cellGlyph: '·',
+      rank: 0,
+      he: 'עדיין אוספים נתונים',
+      en: 'Still collecting data'
+    }
+  };
+
+  const DH_SIGNAL_LABELS = {
+    alerts: { he: 'התראות פעילות', en: 'Active alerts' },
+    favorites: { he: 'שמירות למועדפים', en: 'Saved trips' },
+    booking_clicks: { he: 'מעברים לאל על', en: 'EL AL clicks' },
+    searches: { he: 'חיפושים יזומים', en: 'Active searches' }
+  };
+
+  function getDhTierMeta(tier) {
+    const key = String(tier || 'INSUFFICIENT_DATA').trim().toUpperCase();
+    return DH_TIER_META[key] || DH_TIER_META.INSUFFICIENT_DATA;
+  }
+
+  function endOfMonthIso(ym) {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    if (mo < 1 || mo > 12) return null;
+    const lastDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    return `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`;
+  }
+
+  function resolveHolidayTargetYearForHeatmap(holidayCode, colObj) {
+    if (colObj && colObj.target_year && Number.isFinite(Number(colObj.target_year))) {
+      return Number(colObj.target_year);
+    }
+    const norm = String(holidayCode || '').trim().toUpperCase();
+    const cat = getHolidayCatalog();
+    const hit = cat.find((h) => h && String(h.holiday_code || '').trim().toUpperCase() === norm);
+    if (hit && hit.target_year) return Number(hit.target_year);
+    const labelStr = String((colObj && (colObj.label_en || colObj.label_he)) || '');
+    const ymMatch = /\b(20\d{2})\b/.exec(labelStr);
+    if (ymMatch) return Number(ymMatch[1]);
+    return Number(getTodayIso().slice(0, 4)) || 2027;
+  }
+
+  function normalizeAlertPrefill(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const b = bridge();
+    const pax = b && b.getSeatedPassengersSummary ? b.getSeatedPassengersSummary() : { seatedCount: 2 };
+    const criteria = b && b.getCurrentSearchCriteria ? b.getCurrentSearchCriteria() : {};
+
+    let rawDests = [];
+    if (Array.isArray(src.destination_iatas)) {
+      rawDests = src.destination_iatas;
+    } else if (src.destination_iata) {
+      rawDests = [src.destination_iata];
+    }
+    const dests = [];
+    rawDests.forEach((d) => {
+      const norm = normalizeDestCodeForCatalog(d);
+      if (norm && !dests.includes(norm)) dests.push(norm);
+    });
+
+    const validCabins = ['ECONOMY', 'PREMIUM', 'BUSINESS'];
+    let cabins = [];
+    if (Array.isArray(src.preferred_cabins) && src.preferred_cabins.length) {
+      cabins = src.preferred_cabins
+        .map((c) => String(c || '').trim().toUpperCase())
+        .filter((c) => validCabins.includes(c));
+    } else if (src.cabin_class) {
+      const cc = String(src.cabin_class).trim().toUpperCase();
+      if (validCabins.includes(cc)) cabins = [cc];
+    } else if (
+      Array.isArray(criteria.preferredCabins) &&
+      criteria.preferredCabins.length > 0 &&
+      criteria.preferredCabins.length < 3
+    ) {
+      cabins = criteria.preferredCabins
+        .map((c) => String(c || '').trim().toUpperCase())
+        .filter((c) => validCabins.includes(c));
+    }
+    if (!cabins.length) cabins = ['ECONOMY'];
+
+    const hasWindow = Boolean(src.window_start_date && src.window_end_date);
+    const hasHoliday = Boolean(src.holiday_code && String(src.holiday_code).trim());
+    const mode =
+      src.date_selection_mode === 'SPECIFIC_DATES' || (!src.date_selection_mode && hasWindow && !hasHoliday)
+        ? 'SPECIFIC_DATES'
+        : 'HOLIDAY_DIRECT_INTENT';
+
+    const out = {
+      destination_iatas: dests.slice(0, 5),
+      date_selection_mode: mode,
+      required_seats: Math.max(1, Math.min(8, Number(src.required_seats || pax.seatedCount || 2))),
+      preferred_cabins: cabins,
+      match_direction: normalizeAlertMatchDirection(src.match_direction)
+    };
+
+    if (mode === 'SPECIFIC_DATES') {
+      const today = getTodayIso();
+      let ws = String(src.window_start_date || addDaysIso(today, 21)).slice(0, 10);
+      let we = String(src.window_end_date || addDaysIso(today, 35)).slice(0, 10);
+      if (ws < today) ws = today;
+      if (we < ws) we = ws;
+      out.window_start_date = ws;
+      out.window_end_date = we;
+      out.holiday_code = null;
+      if (src.min_trip_nights != null) out.min_trip_nights = Math.max(1, Number(src.min_trip_nights));
+      if (src.max_trip_nights != null) out.max_trip_nights = Math.max(out.min_trip_nights || 1, Number(src.max_trip_nights));
+    } else {
+      const holCode = String(src.holiday_code || 'PESACH').trim().toUpperCase();
+      out.holiday_code = holCode;
+      out.target_year = resolveHolidayTargetYearForHeatmap(holCode, { target_year: src.target_year });
+      if (src.min_trip_nights != null) out.min_trip_nights = Math.max(1, Number(src.min_trip_nights));
+      if (src.max_trip_nights != null) out.max_trip_nights = Math.max(out.min_trip_nights || 1, Number(src.max_trip_nights));
+    }
+
+    if (src.alert_name) out.alert_name = String(src.alert_name);
+    if (typeof src.allow_split_cabin === 'boolean') out.allow_split_cabin = src.allow_split_cabin;
+    if (typeof src.include_sundor_flights === 'boolean') out.include_sundor_flights = src.include_sundor_flights;
+    if (typeof src.avoid_shabbat_and_yom_kippur === 'boolean') {
+      out.avoid_shabbat_and_yom_kippur = src.avoid_shabbat_and_yom_kippur;
+    }
+    return out;
+  }
+
+  function openAlertPrefill(rawPrefill) {
+    const prefill = normalizeAlertPrefill(rawPrefill);
+    const b = bridge();
+    const st = b && b.getState ? b.getState() : {};
+    const isAuthed = Boolean(st.auth && st.auth.authenticated);
+    if (isAuthed) {
+      openHunterView({ prefill });
+      return;
+    }
+    lastOverlayOpener = document.activeElement || null;
+    const titleResolver = (heNow) => {
+      const names = (prefill.destination_iatas || [])
+        .map((c) => resolveDestDisplay(c, heNow).name)
+        .filter(Boolean);
+      if (names.length) {
+        const joined = names.join(', ');
+        return heNow
+          ? `התחברו עם Gmail כדי להפעיל התראת מושבי בונוס ל${joined}`
+          : `Sign in with Gmail to set a bonus seat alert for ${joined}`;
+      }
+      return heNow
+        ? 'התחברו עם Gmail כדי להפעיל התראת מושבי בונוס'
+        : 'Sign in with Gmail to set a bonus seat alert';
+    };
+    openContextualValueSheet('alert', titleResolver, {
+      type: 'OPEN_HUNTER_PREFILL',
+      payload: { prefill }
+    });
+  }
+
+  function buildDemandHeatmapUrl(mode, onlyAvailable) {
+    const params = new URLSearchParams();
+    params.set('view', 'demand');
+    if (mode === 'holidays') params.set('mode', 'holidays');
+    if (onlyAvailable) params.set('only_available', '1');
+    return `/?${params.toString()}`;
+  }
+
+  function buildDemandHeatmapApiPath(mode, onlyAvailable) {
+    const params = new URLSearchParams();
+    params.set('mode', mode === 'holidays' ? 'holidays' : 'months');
+    params.set('only_available', onlyAvailable ? '1' : '0');
+    if (typeof window !== 'undefined' && window.__FVP_REFERENCE_DATE__) {
+      const refCand = String(window.__FVP_REFERENCE_DATE__).trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(refCand)) {
+        params.set('as_of', refCand);
+      }
+    }
+    return `/api/v1/demand/heatmap?${params.toString()}`;
+  }
+
+  async function fetchDemandHeatmapData() {
+    const dh = m6State.demandHeatmap;
+    const mySeq = ++dh.fetchSeq;
+    dh.loading = true;
+    dh.error = null;
+    renderDemandHeatmapView();
+
+    try {
+      const res = await apiReq('GET', buildDemandHeatmapApiPath(dh.mode, dh.onlyAvailable));
+      if (mySeq !== dh.fetchSeq || m6State.dedicatedView !== 'demand_heatmap') return;
+      dh.loading = false;
+      dh.data = res || { enabled: true, mode: dh.mode, only_available: dh.onlyAvailable, columns: [], rows: [] };
+      if (res && res.enabled === false) {
+        m6State.demandHeatmapEnabled = false;
+        syncDemandHeatmapMenuVisibility();
+      }
+      const cols = Array.isArray(dh.data.columns) ? dh.data.columns : [];
+      const rows = Array.isArray(dh.data.rows) ? dh.data.rows : [];
+      const colHasMatchingRow = (colKey) =>
+        rows.some((r) => {
+          const cell = r && r.cells && r.cells[colKey];
+          if (!cell) return false;
+          if (dh.onlyAvailable) return Boolean(cell.has_live_seats);
+          return Boolean(cell.has_live_seats) || (cell.heat_tier && cell.heat_tier !== 'INSUFFICIENT_DATA');
+        });
+      const currentColValid = Boolean(
+        dh.mobileSelectedCol &&
+          cols.some((c) => c && c.key === dh.mobileSelectedCol) &&
+          (!dh.onlyAvailable || colHasMatchingRow(dh.mobileSelectedCol))
+      );
+      if (!currentColValid) {
+        const firstActiveCol = cols.find((c) => c && colHasMatchingRow(c.key));
+        dh.mobileSelectedCol = (firstActiveCol && firstActiveCol.key) || (cols[0] && cols[0].key) || null;
+      }
+      if (dh.selectedCell) {
+        const validRow = rows.some((r) => r && r.destination_iata === dh.selectedCell.destIata);
+        const validCol = cols.some((c) => c && c.key === dh.selectedCell.colKey);
+        if (!validRow || !validCol) {
+          dh.selectedCell = null;
+        }
+      }
+      renderDemandHeatmapView();
+    } catch (err) {
+      if (mySeq !== dh.fetchSeq || m6State.dedicatedView !== 'demand_heatmap') return;
+      dh.loading = false;
+      dh.error = (err && err.message) || (isHe() ? 'טעינת מפת הביקושים נכשלה.' : 'Failed to load demand map.');
+      renderDemandHeatmapView();
+    }
+  }
+
+  function renderDhLegendHtml(he) {
+    return `
+      <div class="dh-legend" role="note" aria-label="${he ? 'מקרא דרגות ביקוש וזמינות' : 'Demand tiers and availability legend'}">
+        <div class="dh-legend-group">
+          <span class="dh-legend-chip is-tier-hot"><span aria-hidden="true">🔥</span><span>${he ? 'לוהט' : 'Hot'}</span></span>
+          <span class="dh-legend-chip is-tier-high"><span class="dh-dot" aria-hidden="true">🟠</span><span>${he ? 'גבוה' : 'High'}</span></span>
+          <span class="dh-legend-chip is-tier-moderate"><span class="dh-dot" aria-hidden="true">🟡</span><span>${he ? 'בינוני' : 'Moderate'}</span></span>
+          <span class="dh-legend-chip is-tier-quiet"><span class="dh-dot" aria-hidden="true">🟢</span><span>${he ? 'רגוע' : 'Quiet'}</span></span>
+          <span class="dh-legend-chip is-tier-insufficient"><span class="dh-dot" aria-hidden="true">⚪</span><span>${he ? 'עדיין אוספים נתונים' : 'Still collecting data'}</span></span>
+        </div>
+        <div class="dh-legend-group dh-legend-avail-group">
+          <span class="dh-legend-avail is-open"><strong aria-hidden="true">✓</strong><span>${he ? 'יש מושבים' : 'Seats open'}</span></span>
+          <span class="dh-legend-avail is-none"><strong aria-hidden="true">—</strong><span>${he ? 'אזל כרגע' : 'Sold out now'}</span></span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDhActionPanelHtml(data, selectedCell, he) {
+    if (!selectedCell || !data) return '';
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const cols = Array.isArray(data.columns) ? data.columns : [];
+    const row = rows.find((r) => r && r.destination_iata === selectedCell.destIata);
+    const col = cols.find((c) => c && c.key === selectedCell.colKey);
+    if (!row || !col) return '';
+
+    const cell = (row.cells && row.cells[col.key]) || {
+      heat_tier: 'INSUFFICIENT_DATA',
+      heat_score: 0,
+      has_live_seats: false,
+      available_days_bucket: 'NONE',
+      top_signals: []
+    };
+    const tierMeta = getDhTierMeta(cell.heat_tier);
+    const destDisplay = resolveDestDisplay(row.destination_iata, he);
+    const cityLabel = he ? (row.city_he || destDisplay.name) : (row.city_en || destDisplay.name);
+    const colLabel = he ? (col.label_he || col.key) : (col.label_en || col.key);
+    const bucket = String(cell.available_days_bucket || (cell.has_live_seats ? 'FEW' : 'NONE')).toUpperCase();
+
+    let availText = '';
+    if (cell.has_live_seats && bucket === 'MANY') {
+      availText = he ? '✓ יש מושבי בונוס פנויים (מבחר תאריכים)' : '✓ Bonus seats open (several dates)';
+    } else if (cell.has_live_seats) {
+      availText = he ? '✓ יש מושבי בונוס פנויים (תאריכים בודדים)' : '✓ Bonus seats open (few dates)';
+    } else {
+      availText = he ? '— אזל כרגע בסנכרון האחרון' : '— Sold out in latest sync';
+    }
+
+    const signals = Array.isArray(cell.top_signals) ? cell.top_signals : [];
+    const signalTagsHtml = signals
+      .map((sig) => {
+        const meta = DH_SIGNAL_LABELS[String(sig || '').trim().toLowerCase()];
+        if (!meta) return '';
+        return `<span class="dh-signal-tag">${esc(he ? meta.he : meta.en)}</span>`;
+      })
+      .filter(Boolean)
+      .join('');
+
+    let guidanceCopy = '';
+    if (cell.heat_tier === 'HOT' || cell.heat_tier === 'HIGH') {
+      guidanceCopy = cell.has_live_seats
+        ? (he
+            ? 'חלון מבוקש במיוחד — מושבים כאן נחטפים מהר בין סנכרונים. כדאי לבדוק מיד או להפעיל התראה.'
+            : 'High competition window — seats here go fast between daily syncs. Check right away or set an alert.')
+        : (he
+            ? 'ביקוש גבוה וכרגע אין מושבים פתוחים — הפעילו התראה כדי לקבל עדכון ברגע שייפתח מושב.'
+            : 'High demand with no open seats right now — set an alert to get notified if a seat opens.');
+    } else if (cell.has_live_seats) {
+      guidanceCopy = he
+        ? 'חלון רגוע יחסית עם מושבי בונוס זמינים כרגע — סיכוי טוב יותר למצוא את המושבים פנויים.'
+        : 'Calmer window with open bonus seats right now — better odds of finding seats available.';
+    } else {
+      guidanceCopy = he
+        ? 'אין כרגע מושבי בונוס פתוחים לחלון הזה — אפשר לחפש חלונות סמוכים או להפעיל התראה.'
+        : 'No bonus seats open for this window right now — search nearby options or set an alert.';
+    }
+
+    return `
+      <section class="dh-action-panel is-tier-${tierMeta.slug}" id="dh-cell-action-panel" role="region" aria-label="${esc(cityLabel)} · ${esc(colLabel)}">
+        <div class="dh-action-panel-head">
+          <div class="dh-action-panel-title-wrap">
+            <span class="dh-action-dest-icon" aria-hidden="true">${esc(destDisplay.icon)}</span>
+            <div class="dh-action-title-text">
+              <div class="dh-action-title-line">
+                <strong class="dh-action-city">${esc(cityLabel)}</strong>
+                <span class="dh-iata-badge m6-num" dir="ltr">${esc(row.destination_iata)}</span>
+                <span class="dh-action-sep" aria-hidden="true">·</span>
+                <span class="dh-action-period">${esc(colLabel)}</span>
+              </div>
+              <div class="dh-action-badges">
+                <span class="dh-tier-badge is-tier-${tierMeta.slug}">
+                  <span aria-hidden="true">${tierMeta.icon}</span>
+                  <span>${esc(he ? tierMeta.he : tierMeta.en)}</span>
+                </span>
+                <span class="dh-avail-pill ${cell.has_live_seats ? 'is-open' : 'is-none'}">${esc(availText)}</span>
+                ${signalTagsHtml ? `<span class="dh-signals-inline">${signalTagsHtml}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button type="button" class="dh-action-close-btn" id="dh-btn-close-panel" aria-label="${he ? 'סגירת פאנל פעולה' : 'Close action panel'}">✕</button>
+        </div>
+        <p class="dh-action-guidance">${esc(guidanceCopy)}</p>
+        <div class="dh-action-buttons">
+          <button type="button" class="m6-btn-primary dh-action-btn" id="dh-btn-search-cell" data-dest="${esc(row.destination_iata)}" data-col="${esc(col.key)}">
+            ${he ? '✈️ חפש טיסות לחלון זה' : '✈️ Search flights for this window'}
+          </button>
+          <button type="button" class="m6-btn-secondary dh-action-btn" id="dh-btn-alert-cell" data-dest="${esc(row.destination_iata)}" data-col="${esc(col.key)}">
+            ${he ? '🔔 הפעל התראה לחלון זה' : '🔔 Set an alert for this window'}
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderDhDesktopMatrixHtml(data, selectedCell, onlyAvailable, he) {
+    const cols = Array.isArray(data.columns) ? data.columns : [];
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    if (!rows.length || !cols.length) {
+      return `
+        <section class="m6-empty-card dh-empty-card">
+          <div class="m6-empty-icon" aria-hidden="true">🧭</div>
+          <h2 class="m6-empty-title">${
+            onlyAvailable
+              ? (he ? 'לא נמצאו כרגע יעדים עם מושבי בונוס פנויים' : 'No routes with open bonus seats right now')
+              : (he ? 'אין נתונים להצגה כרגע' : 'No data available right now')
+          }</h2>
+          <p class="m6-empty-body">${
+            onlyAvailable
+              ? (he ? 'כבו את הסינון כדי לצפות בכל היעדים ולהפעיל התראות על חלונות עתידיים.' : 'Turn off the filter to view all destinations and set alerts for upcoming windows.')
+              : (he ? 'חזרו לחיפוש או נסו שוב בעוד רגע.' : 'Return to search or try again shortly.')
+          }</p>
+          <div class="m6-empty-actions">
+            ${
+              onlyAvailable
+                ? `<button type="button" class="m6-btn-primary" id="dh-btn-clear-avail-filter">${he ? 'הצג את כל היעדים' : 'Show all destinations'}</button>`
+                : ''
+            }
+            <button type="button" class="m6-btn-secondary" id="dh-empty-back-search">${he ? '→ חזרה לחיפוש' : '← Back to search'}</button>
+          </div>
+        </section>
+      `;
+    }
+
+    const headCells = cols
+      .map((col) => `<th scope="col" class="dh-col-th">${esc(he ? (col.label_he || col.key) : (col.label_en || col.key))}</th>`)
+      .join('');
+
+    const bodyRows = rows
+      .map((row) => {
+        const destDisplay = resolveDestDisplay(row.destination_iata, he);
+        const cityLabel = he ? (row.city_he || destDisplay.name) : (row.city_en || destDisplay.name);
+        const tds = cols
+          .map((col) => {
+            const cell = (row.cells && row.cells[col.key]) || {
+              heat_tier: 'INSUFFICIENT_DATA',
+              heat_score: 0,
+              has_live_seats: false,
+              available_days_bucket: 'NONE'
+            };
+            const tierMeta = getDhTierMeta(cell.heat_tier);
+            const hasSeats = Boolean(cell.has_live_seats);
+            const isSelected = Boolean(
+              selectedCell &&
+                selectedCell.destIata === row.destination_iata &&
+                selectedCell.colKey === col.key
+            );
+            const isDimmed = onlyAvailable && !hasSeats;
+            const colLabel = he ? (col.label_he || col.key) : (col.label_en || col.key);
+            const tierText = he ? tierMeta.he : tierMeta.en;
+            const availAria = hasSeats
+              ? (he ? 'יש מושבים פנויים' : 'Seats open')
+              : (he ? 'אזל כרגע' : 'Sold out now');
+            const ariaLabel = `${cityLabel} · ${colLabel} · ${tierText} · ${availAria}`;
+
+            return `
+              <td class="dh-matrix-td">
+                <button
+                  type="button"
+                  class="dh-cell-btn is-tier-${tierMeta.slug} ${hasSeats ? 'has-seats' : 'no-seats'} ${isSelected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+                  data-dest="${esc(row.destination_iata)}"
+                  data-col="${esc(col.key)}"
+                  aria-pressed="${isSelected ? 'true' : 'false'}"
+                  aria-label="${esc(ariaLabel)}"
+                  title="${esc(ariaLabel)}"
+                >
+                  <span class="dh-cell-glyph" aria-hidden="true">${tierMeta.cellGlyph}</span>
+                  <span class="dh-cell-avail ${hasSeats ? 'is-open' : 'is-none'}" aria-hidden="true">${hasSeats ? '✓' : '—'}</span>
+                </button>
+              </td>
+            `;
+          })
+          .join('');
+
+        return `
+          <tr class="dh-matrix-row">
+            <th scope="row" class="dh-dest-th">
+              <div class="dh-dest-cell">
+                <span class="dh-dest-icon" aria-hidden="true">${esc(destDisplay.icon)}</span>
+                <span class="dh-dest-name">${esc(cityLabel)}</span>
+                <span class="dh-dest-iata m6-num" dir="ltr">${esc(row.destination_iata)}</span>
+              </div>
+            </th>
+            ${tds}
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="dh-desktop-matrix-wrap">
+        <div class="dh-table-scroll">
+          <table class="demand-heatmap-table" aria-label="${he ? 'מטריצת מפת ביקושים' : 'Demand heatmap matrix'}">
+            <thead>
+              <tr>
+                <th scope="col" class="dh-corner-th">${he ? 'יעד' : 'Destination'}</th>
+                ${headCells}
+              </tr>
+            </thead>
+            <tbody>
+              ${bodyRows}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDhMobileViewHtml(data, selectedCell, mobileSelectedCol, onlyAvailable, he) {
+    const cols = Array.isArray(data.columns) ? data.columns : [];
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    if (!cols.length || !rows.length) {
+      return '';
+    }
+
+    const activeCol = cols.find((c) => c && c.key === mobileSelectedCol) || cols[0];
+    const activeKey = activeCol.key;
+    const hasSufficientData = Boolean(data.has_sufficient_data);
+
+    const pillsHtml = cols
+      .map((col) => {
+        const isActive = col.key === activeKey;
+        const colHasSeats = rows.some((r) => Boolean(r && r.cells && r.cells[col.key] && r.cells[col.key].has_live_seats));
+        const label = he ? (col.label_he || col.key) : (col.label_en || col.key);
+        return `
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${isActive ? 'true' : 'false'}"
+            class="dh-mobile-col-pill ${isActive ? 'is-active' : ''}"
+            data-dh-mobile-col="${esc(col.key)}"
+          >
+            <span>${esc(label)}</span>
+            ${colHasSeats ? '<span class="dh-pill-seat-dot" aria-hidden="true">✓</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
+
+    const mappedRows = rows
+      .map((row) => {
+        const cell = (row.cells && row.cells[activeKey]) || {
+          heat_tier: 'INSUFFICIENT_DATA',
+          heat_score: 0,
+          has_live_seats: false,
+          available_days_bucket: 'NONE',
+          top_signals: []
+        };
+        return { row, cell, tierMeta: getDhTierMeta(cell.heat_tier) };
+      })
+      .filter((item) => (!onlyAvailable ? true : Boolean(item.cell.has_live_seats)));
+
+    mappedRows.sort((a, b) => {
+      if (hasSufficientData) {
+        if (b.tierMeta.rank !== a.tierMeta.rank) return b.tierMeta.rank - a.tierMeta.rank;
+        const scoreDiff = Number(b.cell.heat_score || 0) - Number(a.cell.heat_score || 0);
+        if (scoreDiff !== 0) return scoreDiff;
+      }
+      if (Boolean(b.cell.has_live_seats) !== Boolean(a.cell.has_live_seats)) {
+        return b.cell.has_live_seats ? 1 : -1;
+      }
+      const aName = he ? (a.row.city_he || a.row.destination_iata) : (a.row.city_en || a.row.destination_iata);
+      const bName = he ? (b.row.city_he || b.row.destination_iata) : (b.row.city_en || b.row.destination_iata);
+      return String(aName).localeCompare(String(bName), he ? 'he' : 'en');
+    });
+
+    const cardsHtml = mappedRows.length
+      ? mappedRows
+          .map(({ row, cell, tierMeta }) => {
+            const destDisplay = resolveDestDisplay(row.destination_iata, he);
+            const cityLabel = he ? (row.city_he || destDisplay.name) : (row.city_en || destDisplay.name);
+            const hasSeats = Boolean(cell.has_live_seats);
+            const isSelected = Boolean(
+              selectedCell &&
+                selectedCell.destIata === row.destination_iata &&
+                selectedCell.colKey === activeKey
+            );
+            const availLabel = hasSeats
+              ? (he ? '✓ יש מושבים' : '✓ Seats open')
+              : (he ? '— אזל כרגע' : '— Sold out now');
+
+            return `
+              <button
+                type="button"
+                class="dh-mobile-dest-card dh-cell-btn is-tier-${tierMeta.slug} ${hasSeats ? 'has-seats' : 'no-seats'} ${isSelected ? 'is-selected' : ''}"
+                data-dest="${esc(row.destination_iata)}"
+                data-col="${esc(activeKey)}"
+                aria-pressed="${isSelected ? 'true' : 'false'}"
+              >
+                <div class="dh-mobile-card-start">
+                  <span class="dh-dest-icon" aria-hidden="true">${esc(destDisplay.icon)}</span>
+                  <div class="dh-mobile-card-names">
+                    <span class="dh-mobile-city">${esc(cityLabel)}</span>
+                    <span class="dh-dest-iata m6-num" dir="ltr">${esc(row.destination_iata)}</span>
+                  </div>
+                </div>
+                <div class="dh-mobile-card-end">
+                  <span class="dh-tier-badge is-tier-${tierMeta.slug}">
+                    <span aria-hidden="true">${tierMeta.icon}</span>
+                    <span>${esc(he ? tierMeta.he : tierMeta.en)}</span>
+                  </span>
+                  <span class="dh-mobile-avail ${hasSeats ? 'is-open' : 'is-none'}">${esc(availLabel)}</span>
+                </div>
+              </button>
+            `;
+          })
+          .join('')
+      : `
+        <div class="dh-mobile-empty-col">
+          <p>${
+            he
+              ? 'אין כרגע יעדים עם מושבי בונוס פנויים בתקופה זו.'
+              : 'No destinations with open bonus seats for this period right now.'
+          }</p>
+          ${
+            onlyAvailable
+              ? `<button type="button" class="m6-btn-secondary" id="dh-mobile-clear-avail-filter">${he ? 'הצג את כל היעדים' : 'Show all destinations'}</button>`
+              : ''
+          }
+        </div>
+      `;
+
+    return `
+      <div class="dh-mobile-view">
+        <div class="dh-mobile-col-strip" role="tablist" aria-label="${he ? 'בחירת תקופה' : 'Choose period'}">
+          ${pillsHtml}
+        </div>
+        <div class="dh-mobile-dest-list">
+          ${cardsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDemandHeatmapView() {
+    const viewEl = document.getElementById('m6-dedicated-view');
+    if (!viewEl) return;
+    const he = isHe();
+    const dh = m6State.demandHeatmap;
+
+    document.body.classList.add('m6-dedicated-active');
+    viewEl.removeAttribute('hidden');
+    syncNavActiveStates();
+
+    let contentHtml = '';
+    if (dh.loading && !dh.data) {
+      contentHtml = `
+        <section class="dh-loading-card" role="status" aria-live="polite">
+          <div class="dh-loading-spinner" aria-hidden="true"></div>
+          <p>${he ? 'טוען את מפת הביקושים והזמינות...' : 'Loading demand map and live availability...'}</p>
+        </section>
+      `;
+    } else if (dh.error) {
+      contentHtml = `
+        <section class="m6-empty-card dh-empty-card" role="alert">
+          <div class="m6-empty-icon" aria-hidden="true">⚠️</div>
+          <h2 class="m6-empty-title">${he ? 'לא הצלחנו לטעון את מפת הביקושים' : 'Could not load demand map'}</h2>
+          <p class="m6-empty-body">${esc(dh.error)}</p>
+          <div class="m6-empty-actions">
+            <button type="button" class="m6-btn-primary" id="dh-btn-retry">${he ? 'נסו שוב' : 'Try again'}</button>
+            <button type="button" class="m6-btn-secondary" id="dh-empty-back-search">${he ? '→ חזרה לחיפוש' : '← Back to search'}</button>
+          </div>
+        </section>
+      `;
+    } else if (dh.data && dh.data.enabled === false) {
+      contentHtml = `
+        <section class="m6-empty-card dh-empty-card">
+          <div class="m6-empty-icon" aria-hidden="true">🗺️</div>
+          <h2 class="m6-empty-title">${he ? 'מפת הביקושים אינה פעילה כרגע' : 'Demand map is currently turned off'}</h2>
+          <p class="m6-empty-body">${he ? 'אפשר להמשיך לחפש טיסות בונוס ולהפעיל התראות כרגיל.' : 'You can continue searching bonus flights and setting alerts as usual.'}</p>
+          <div class="m6-empty-actions">
+            <button type="button" class="m6-btn-primary" id="dh-empty-back-search">${he ? '→ חזרה לחיפוש' : '← Back to search'}</button>
+          </div>
+        </section>
+      `;
+    } else if (dh.data) {
+      const coldStartBannerHtml =
+        dh.data.has_sufficient_data === false
+          ? `
+            <div class="dh-cold-start-banner" id="dh-cold-start-banner" role="status">
+              <span class="dh-cold-start-icon" aria-hidden="true">🌱</span>
+              <p class="dh-cold-start-text">${
+                he
+                  ? 'המפה נבנית עכשיו מנתוני הקהילה — ככל שיותר מטיילים מחפשים ומפעילים התראות, כך דרגות הביקוש מתחדדות. בינתיים סימנו את כל היעדים עם מושבי בונוס פנויים כרגע (✓) — לחצו על כל תא כדי לחפש או להפעיל התראה.'
+                  : 'The map is currently being built from community activity — as more travelers search and set alerts, demand tiers fill in. Meanwhile, every route with open bonus seats right now is marked (✓) — click any cell to search or set an alert.'
+              }</p>
+            </div>
+          `
+          : '';
+
+      const actionPanelHtml = renderDhActionPanelHtml(dh.data, dh.selectedCell, he);
+      const desktopMatrixHtml = renderDhDesktopMatrixHtml(dh.data, dh.selectedCell, dh.onlyAvailable, he);
+      const mobileViewHtml = renderDhMobileViewHtml(dh.data, dh.selectedCell, dh.mobileSelectedCol, dh.onlyAvailable, he);
+
+      contentHtml = `
+        ${renderDhLegendHtml(he)}
+        ${coldStartBannerHtml}
+        ${actionPanelHtml}
+        <div class="dh-data-stage ${dh.loading ? 'is-refreshing' : ''}">
+          ${desktopMatrixHtml}
+          ${mobileViewHtml}
+        </div>
+      `;
+    }
+
+    viewEl.innerHTML = `
+      <div class="m6-workspace-shell dh-shell" id="demand-heatmap-view" data-dh-mode="${esc(dh.mode)}">
+        <header class="m6-workspace-topbar dh-topbar">
+          <div class="m6-workspace-topbar-start dh-topbar-start">
+            <button type="button" class="m6-btn-back-search" id="m6-btn-back-to-search">
+              <span class="m6-back-arrow" aria-hidden="true">${he ? '→' : '←'}</span>
+              <span class="m6-back-icon" aria-hidden="true">🔍</span>
+              <span>${he ? 'חזרה לחיפוש' : 'Back to search'}</span>
+            </button>
+            <div class="dh-heading-group">
+              <h1 class="dh-page-title">🔥 ${he ? 'מפת ביקושים' : 'Demand map'}</h1>
+              <p class="dh-page-subtitle">${
+                he
+                  ? 'אילו יעדים ותקופות נחטפים מהר בקהילה — ואיפה יש חלונות רגועים עם מושבי בונוס פנויים כרגע'
+                  : 'See which routes and periods go fast — and where calmer windows have open bonus seats right now'
+              }</p>
+            </div>
+          </div>
+        </header>
+
+        <div class="dh-controls-bar">
+          <div class="dh-mode-tabs" id="dh-mode-tabs" role="tablist" aria-label="${he ? 'תצוגת ציר זמן' : 'Timeline mode'}">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${dh.mode === 'months' ? 'true' : 'false'}"
+              class="dh-mode-tab ${dh.mode === 'months' ? 'is-active' : ''}"
+              data-dh-mode="months"
+            >
+              <span aria-hidden="true">📅</span>
+              <span>${he ? 'לפי חודשים' : 'By month'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${dh.mode === 'holidays' ? 'true' : 'false'}"
+              class="dh-mode-tab ${dh.mode === 'holidays' ? 'is-active' : ''}"
+              data-dh-mode="holidays"
+            >
+              <span aria-hidden="true">🎉</span>
+              <span>${he ? 'לפי חגים' : 'By holiday'}</span>
+            </button>
+          </div>
+          <label class="dh-only-avail-toggle" for="dh-only-available">
+            <input type="checkbox" id="dh-only-available" ${dh.onlyAvailable ? 'checked' : ''} />
+            <span>${he ? 'רק עם מושבים פנויים כרגע' : 'Only with open seats now'}</span>
+          </label>
+        </div>
+
+        ${contentHtml}
+      </div>
+    `;
+
+    bindDemandHeatmapEvents(viewEl);
+
+    const activeMobilePill = viewEl.querySelector('.dh-mobile-col-strip .dh-mobile-col-pill.is-active');
+    if (activeMobilePill && activeMobilePill.offsetParent !== null && typeof activeMobilePill.scrollIntoView === 'function') {
+      const scrollPillIntoView = () => {
+        if (!activeMobilePill.isConnected || activeMobilePill.offsetParent === null) return;
+        try {
+          activeMobilePill.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'instant' });
+        } catch (_e) {
+          try {
+            activeMobilePill.scrollIntoView({ inline: 'center', block: 'nearest' });
+          } catch (_e2) {
+            // ignore
+          }
+        }
+      };
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(scrollPillIntoView);
+      } else {
+        scrollPillIntoView();
+      }
+    }
+  }
+
+  function bindDemandHeatmapEvents(viewEl) {
+    const dh = m6State.demandHeatmap;
+    const b = bridge();
+
+    const backBtn = viewEl.querySelector('#m6-btn-back-to-search');
+    if (backBtn) backBtn.addEventListener('click', () => closeDedicatedWorkspace());
+    const emptyBack = viewEl.querySelector('#dh-empty-back-search');
+    if (emptyBack) emptyBack.addEventListener('click', () => closeDedicatedWorkspace());
+
+    const retryBtn = viewEl.querySelector('#dh-btn-retry');
+    if (retryBtn) retryBtn.addEventListener('click', () => fetchDemandHeatmapData());
+
+    const clearAvailBtns = viewEl.querySelectorAll('#dh-btn-clear-avail-filter, #dh-mobile-clear-avail-filter');
+    clearAvailBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        dh.onlyAvailable = false;
+        dh.selectedCell = null;
+        try {
+          window.history.replaceState(null, '', buildDemandHeatmapUrl(dh.mode, false));
+        } catch (_e) {
+          // ignore
+        }
+        fetchDemandHeatmapData();
+      });
+    });
+
+    viewEl.querySelectorAll('#dh-mode-tabs [data-dh-mode]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        const nextMode = tabBtn.getAttribute('data-dh-mode') === 'holidays' ? 'holidays' : 'months';
+        if (nextMode === dh.mode && dh.data) return;
+        dh.mode = nextMode;
+        dh.selectedCell = null;
+        dh.mobileSelectedCol = null;
+        try {
+          window.history.replaceState(null, '', buildDemandHeatmapUrl(dh.mode, dh.onlyAvailable));
+        } catch (_e) {
+          // ignore
+        }
+        fetchDemandHeatmapData();
+      });
+    });
+
+    const onlyAvailEl = viewEl.querySelector('#dh-only-available');
+    if (onlyAvailEl) {
+      onlyAvailEl.addEventListener('change', () => {
+        dh.onlyAvailable = Boolean(onlyAvailEl.checked);
+        dh.selectedCell = null;
+        try {
+          window.history.replaceState(null, '', buildDemandHeatmapUrl(dh.mode, dh.onlyAvailable));
+        } catch (_e) {
+          // ignore
+        }
+        fetchDemandHeatmapData();
+      });
+    }
+
+    viewEl.querySelectorAll('[data-dh-mobile-col]').forEach((pillBtn) => {
+      pillBtn.addEventListener('click', () => {
+        const nextCol = pillBtn.getAttribute('data-dh-mobile-col');
+        if (!nextCol || nextCol === dh.mobileSelectedCol) return;
+        dh.mobileSelectedCol = nextCol;
+        dh.selectedCell = null;
+        renderDemandHeatmapView();
+      });
+    });
+
+    viewEl.querySelectorAll('.dh-cell-btn[data-dest][data-col]').forEach((cellBtn) => {
+      cellBtn.addEventListener('click', () => {
+        const destIata = String(cellBtn.getAttribute('data-dest') || '').trim().toUpperCase();
+        const colKey = String(cellBtn.getAttribute('data-col') || '').trim();
+        if (!destIata || !colKey) return;
+        dh.selectedCell = { destIata, colKey };
+        renderDemandHeatmapView();
+        const panel = document.getElementById('dh-cell-action-panel');
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      });
+    });
+
+    const closePanelBtn = viewEl.querySelector('#dh-btn-close-panel');
+    if (closePanelBtn) {
+      closePanelBtn.addEventListener('click', () => {
+        dh.selectedCell = null;
+        renderDemandHeatmapView();
+      });
+    }
+
+    const searchCellBtn = viewEl.querySelector('#dh-btn-search-cell');
+    if (searchCellBtn) {
+      searchCellBtn.addEventListener('click', () => {
+        const destIata = String(searchCellBtn.getAttribute('data-dest') || '').trim().toUpperCase();
+        const colKey = String(searchCellBtn.getAttribute('data-col') || '').trim();
+        if (!destIata || !colKey) return;
+        if (dh.mode === 'holidays') {
+          if (b && typeof b.runHolidaySearch === 'function') {
+            b.runHolidaySearch(destIata, colKey);
+          } else if (b && typeof b.applySearchFromHuntOrMatch === 'function') {
+            b.applySearchFromHuntOrMatch({
+              destination_iatas: [normalizeDestCodeForCatalog(destIata) || destIata],
+              date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+              holiday_code: colKey
+            });
+          } else {
+            closeDedicatedWorkspace();
+          }
+        } else {
+          if (b && typeof b.runFlexibleMonthSearch === 'function') {
+            b.runFlexibleMonthSearch(destIata, colKey);
+          } else if (b && typeof b.applySearchFromHuntOrMatch === 'function') {
+            const today = getTodayIso();
+            const monthStart = `${colKey}-01`;
+            const winStart = monthStart < today ? today : monthStart;
+            const winEnd = endOfMonthIso(colKey) || addDaysIso(winStart, 28);
+            b.applySearchFromHuntOrMatch({
+              destination_iatas: [normalizeDestCodeForCatalog(destIata) || destIata],
+              date_selection_mode: 'SPECIFIC_DATES',
+              departure_date: winStart,
+              return_date: winEnd > winStart ? winEnd : addDaysIso(winStart, 1),
+              min_trip_nights: 6,
+              max_trip_nights: 8
+            });
+          } else {
+            closeDedicatedWorkspace();
+          }
+        }
+      });
+    }
+
+    const alertCellBtn = viewEl.querySelector('#dh-btn-alert-cell');
+    if (alertCellBtn) {
+      alertCellBtn.addEventListener('click', () => {
+        const destIata = String(alertCellBtn.getAttribute('data-dest') || '').trim().toUpperCase();
+        const colKey = String(alertCellBtn.getAttribute('data-col') || '').trim();
+        if (!destIata || !colKey) return;
+        if (dh.mode === 'holidays') {
+          const cols = (dh.data && Array.isArray(dh.data.columns)) ? dh.data.columns : [];
+          const colObj = cols.find((c) => c && c.key === colKey);
+          openAlertPrefill({
+            destination_iatas: [destIata],
+            date_selection_mode: 'HOLIDAY_DIRECT_INTENT',
+            holiday_code: colKey,
+            target_year: resolveHolidayTargetYearForHeatmap(colKey, colObj)
+          });
+        } else {
+          const today = getTodayIso();
+          const monthStart = `${colKey}-01`;
+          const rawEnd = endOfMonthIso(colKey) || addDaysIso(today, 35);
+          const winStart = monthStart < today ? today : monthStart;
+          const winEnd = rawEnd < winStart ? winStart : rawEnd;
+          openAlertPrefill({
+            destination_iatas: [destIata],
+            date_selection_mode: 'SPECIFIC_DATES',
+            window_start_date: winStart,
+            window_end_date: winEnd,
+            min_trip_nights: 4,
+            max_trip_nights: 10
+          });
+        }
+      });
+    }
+  }
+
+  function openDemandHeatmapView(opts) {
+    closeOverlay();
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const dh = m6State.demandHeatmap;
+    const nextMode =
+      options.mode === 'holidays'
+        ? 'holidays'
+        : options.mode === 'months'
+          ? 'months'
+          : dh.mode || 'months';
+    const nextOnlyAvail =
+      typeof options.onlyAvailable === 'boolean'
+        ? options.onlyAvailable
+        : Boolean(dh.onlyAvailable);
+    dh.mode = nextMode;
+    dh.onlyAvailable = nextOnlyAvail;
+    dh.selectedCell = null;
+    dh.mobileSelectedCol = null;
+    navigateToUrl(buildDemandHeatmapUrl(nextMode, nextOnlyAvail));
+  }
+
+  // ------------------------------------------------------------------------
   // 8. SPA Routing (`pathname + search`, `popstate`, Workspace Entry Points)
   // ------------------------------------------------------------------------
   function hideDedicatedView() {
@@ -5918,6 +7008,7 @@
     m6State.dedicatedView = null;
     m6State.confirmDeleteAlertId = null;
     m6State.huntDestDropdownOpen = false;
+    m6State.demandHeatmap.selectedCell = null;
     syncNavActiveStates();
     const b = bridge();
     if (b && typeof b.syncMobileTabUi === 'function') {
@@ -5948,6 +7039,17 @@
       if (deepAlertId) m6State.highlightAlertId = deepAlertId;
       renderWorkspaceView();
       refreshAlertsOnly();
+      return true;
+    }
+    if (view === 'demand' || view === 'heatmap') {
+      m6State.dedicatedView = 'demand_heatmap';
+      const modeParam = String(params.get('mode') || '').trim().toLowerCase();
+      m6State.demandHeatmap.mode = modeParam === 'holidays' ? 'holidays' : 'months';
+      const availParam = String(params.get('only_available') || '').trim().toLowerCase();
+      m6State.demandHeatmap.onlyAvailable = availParam === '1' || availParam === 'true';
+      m6State.demandHeatmap.selectedCell = null;
+      renderDemandHeatmapView();
+      fetchDemandHeatmapData();
       return true;
     }
     hideDedicatedView();
@@ -6146,6 +7248,23 @@
         return;
       }
 
+      if (target.closest('#btn-menu-demand-heatmap') || target.closest('#btn-mobile-more-demand-heatmap')) {
+        ev.preventDefault();
+        const b = bridge();
+        if (b && typeof b.closeAllOverlaysForHome === 'function') {
+          b.closeAllOverlaysForHome();
+        } else {
+          if (b && typeof b.setDesktopMenuOpen === 'function') {
+            b.setDesktopMenuOpen(false);
+          }
+          if (b && typeof b.setMobileMoreOpen === 'function') {
+            b.setMobileMoreOpen(false);
+          }
+        }
+        openDemandHeatmapView();
+        return;
+      }
+
       if (target.closest('#btn-mobile-dock-saved')) {
         ev.preventDefault();
         const b = bridge();
@@ -6197,6 +7316,11 @@
           closeOverlay();
           return;
         }
+        if (m6State.dedicatedView === 'demand_heatmap' && m6State.demandHeatmap.selectedCell) {
+          m6State.demandHeatmap.selectedCell = null;
+          renderDemandHeatmapView();
+          return;
+        }
         if (m6State.huntDestDropdownOpen) {
           const viewEl = document.getElementById('m6-dedicated-view');
           if (viewEl && m6State.dedicatedView === 'hunter') {
@@ -6214,7 +7338,8 @@
   }
 
   window.FVP_M6 = {
-    onAuthLoaded() {
+    onAuthLoaded(sessionData) {
+      syncDemandHeatmapFeatureFlag(sessionData);
       refreshAccountShortlistAndAlerts();
       resumePendingOAuthIntentIfAny();
     },
@@ -6234,6 +7359,8 @@
       syncProposalFavoriteButtons();
       if (m6State.dedicatedView === 'favorites' || m6State.dedicatedView === 'hunter') {
         renderWorkspaceView();
+      } else if (m6State.dedicatedView === 'demand_heatmap') {
+        renderDemandHeatmapView();
       } else if (m6State.dedicatedView === 'admin_analytics') {
         renderAdminAnalyticsView();
       }
@@ -6259,6 +7386,8 @@
     onOutboundBookingClick: recordOutboundBookingBeacon,
     openFavoritesView,
     openHunterView,
+    openDemandHeatmapView,
+    openAlertPrefill,
     openOneWayAlertModal,
     closeDedicatedWorkspace,
     closeOverlay,

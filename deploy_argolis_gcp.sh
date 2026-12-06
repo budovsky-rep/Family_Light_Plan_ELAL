@@ -109,7 +109,7 @@ if [[ "$MODE" == "gce-vm" ]]; then
 
   echo "Uploading application code to $VM_NAME..."
   TAR_PATH="/tmp/family_vacation_planner_deploy.tar.gz"
-  tar --exclude='.git' --exclude='__pycache__' --exclude='data/*.db' -czf "$TAR_PATH" .
+  tar --exclude='.git' --exclude='.agents' --exclude='.pytest_cache' --exclude='__pycache__' --exclude='data/*.db' -czf "$TAR_PATH" .
   gcloud compute scp "$TAR_PATH" "$VM_NAME:/tmp/app.tar.gz" --zone "$ZONE" --project "$PROJECT_ID"
 
   gcloud compute ssh "$VM_NAME" --zone "$ZONE" --project "$PROJECT_ID" --command="

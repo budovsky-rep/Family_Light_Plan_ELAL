@@ -44,6 +44,8 @@ from backend.app.auth_service import (
     redact_pii,
     sha256_hex,
 )
+from backend.app.config_manager.settings import resolve_demand_heatmap_config
+from backend.app.demand_heatmap_service import DemandHeatmapService
 from backend.app.feedback_service import (
     FeedbackError,
     FeedbackService,
@@ -77,6 +79,7 @@ from backend.app.providers.elal_rbd_client import (
 from backend.app.schemas.domain import (
     AirlineSelectionMode,
     CURRENCIES,
+    DATE_WINDOW_MODE_VALUES,
     DIRECT_HOLIDAY_CODES,
     DateSelectionMode,
     EDUCATION_STREAMS,
@@ -85,6 +88,7 @@ from backend.app.schemas.domain import (
     FlightSearchQuery,
     HolidayExtensionMode,
     LoyaltyProgramCode,
+    MAX_FLEXIBLE_RANGE_DAYS,
     MAX_ONE_WAY_WINDOW_DAYS,
     MoEFrameworkType,
     OVERLAP_POLICIES,
@@ -95,6 +99,7 @@ from backend.app.schemas.domain import (
     VACATION_TYPE_LABELS_EN,
     VACATION_TYPE_LABELS_HE,
     WEATHER_FILTER_MODES,
+    WEEKEND_GETAWAY_CODE,
 )
 from backend.app.storage_cache.repository import SQLiteRepository
 from backend.app.storage_cache.seed_data import (
@@ -111,6 +116,7 @@ _SCHOOL_YEAR_RE = re.compile(r"^(\d{4})-(\d{4})$")
 _VALID_FRAMEWORKS = {e.value for e in MoEFrameworkType}
 _VALID_PROGRAMS = {e.value for e in LoyaltyProgramCode}
 _VALID_DATE_MODES = {e.value for e in DateSelectionMode}
+_VALID_DATE_WINDOW_MODES = set(DATE_WINDOW_MODE_VALUES)
 _VALID_SEARCH_DIRECTIONS = set(SEARCH_DIRECTION_VALUES)
 _VALID_AIRLINE_MODES = {e.value for e in AirlineSelectionMode}
 _VALID_HOLIDAY_CODES = set(DIRECT_HOLIDAY_CODES) | {
@@ -118,7 +124,11 @@ _VALID_HOLIDAY_CODES = set(DIRECT_HOLIDAY_CODES) | {
     "FULL_TISHREI",
     "ROSH_HASHANAH_KIPPUR_BRIDGE",
     "BEST_YEAR_MAXIMIZER",
+    WEEKEND_GETAWAY_CODE,
 }
+_SYNTHETIC_SMART_PRESET_CODES = frozenset(
+    {"BEST_YEAR_MAXIMIZER", WEEKEND_GETAWAY_CODE}
+)
 _VALID_OVERLAP_POLICIES = set(OVERLAP_POLICIES) | {
     "CAMP_AWARE_ALL_CHILDREN_OFF",
     "WEIGHTED_MIN_ABSENCE",
@@ -500,6 +510,36 @@ def _parse_iso_date_strict(val: Any, field_name: str) -> date:
             f"{field_name} year must be between 1900 and 2100, got {d.year}"
         )
     return d
+
+
+def _compute_month_range_inclusive(
+    start_d: date, end_d: date, *, max_months: int = 7
+) -> list[str]:
+    """Return sorted `YYYY-MM` months from `start_d` through `end_d` inclusive (capped at `max_months`)."""
+    s_d, e_d = (start_d, end_d) if start_d <= end_d else (end_d, start_d)
+    months: list[str] = []
+    y, m = s_d.year, s_d.month
+    end_ym = (e_d.year, e_d.month)
+    while (y, m) <= end_ym and len(months) < max_months:
+        months.append(f"{y:04d}-{m:02d}")
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return months
+
+
+def _parse_optional_bool_query_param(raw: Optional[str], field_name: str) -> bool:
+    if raw is None or not str(raw).strip():
+        return False
+    norm = str(raw).strip().lower()
+    if norm in ("1", "true", "yes"):
+        return True
+    if norm in ("0", "false", "no"):
+        return False
+    raise ValueError(
+        f"Invalid boolean query parameter {field_name}: {raw!r}. Allowed: '0', '1', 'true', 'false'"
+    )
 
 
 def _validate_school_year_strict(school_year: Any) -> str:
@@ -1059,6 +1099,27 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
             "and cannot be combined with HOLIDAY_DIRECT_INTENT"
         )
 
+    if "date_window_mode" in payload and payload["date_window_mode"] is not None:
+        raw_dwm = payload["date_window_mode"]
+        if not isinstance(raw_dwm, str) or raw_dwm.strip().upper() not in _VALID_DATE_WINDOW_MODES:
+            raise ValueError(
+                f"Invalid date_window_mode: {raw_dwm!r}. Allowed: {sorted(_VALID_DATE_WINDOW_MODES)}"
+            )
+        dw_mode = raw_dwm.strip().upper()
+        payload["date_window_mode"] = dw_mode
+    else:
+        dw_mode = "EXACT"
+
+    if dw_mode == "FLEXIBLE_RANGE":
+        if d_mode != "SPECIFIC_DATES":
+            raise ValueError(
+                "date_window_mode='FLEXIBLE_RANGE' requires date_selection_mode='SPECIFIC_DATES'"
+            )
+        if s_dir != "ROUND_TRIP":
+            raise ValueError(
+                "date_window_mode='FLEXIBLE_RANGE' requires search_direction='ROUND_TRIP'"
+            )
+
     if "airline_selection_mode" in payload:
         a_mode = payload["airline_selection_mode"]
         if not isinstance(a_mode, str) or a_mode not in _VALID_AIRLINE_MODES:
@@ -1069,6 +1130,23 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
         if not isinstance(ov_pol, str) or ov_pol not in _VALID_OVERLAP_POLICIES:
             raise ValueError(f"Invalid overlap_policy: {ov_pol!r}")
 
+    direct_h_code: Optional[str] = None
+    if "direct_holiday_code" in payload:
+        _validate_optional_str(
+            payload["direct_holiday_code"], "direct_holiday_code", max_len=64
+        )
+        if payload["direct_holiday_code"]:
+            h_code = payload["direct_holiday_code"].strip().upper()
+            if h_code not in _VALID_HOLIDAY_CODES:
+                raise ValueError(
+                    f"Invalid direct_holiday_code: {payload['direct_holiday_code']!r}"
+                )
+            direct_h_code = h_code
+
+    is_weekend_intent = (
+        d_mode == "HOLIDAY_DIRECT_INTENT" and direct_h_code == WEEKEND_GETAWAY_CODE
+    )
+
     if "flex_days_plus_minus" in payload:
         flex = _parse_strict_int(
             payload["flex_days_plus_minus"],
@@ -1077,6 +1155,9 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
             max_val=7,
         )
         payload["flex_days_plus_minus"] = flex
+    elif is_weekend_intent:
+        flex = 1
+        payload["flex_days_plus_minus"] = 1
     else:
         flex = 2
 
@@ -1119,6 +1200,42 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
             )
         flex = 0
         payload["flex_days_plus_minus"] = 0
+    elif dw_mode == "FLEXIBLE_RANGE":
+        if dep_d is None or ret_d is None:
+            raise ValueError(
+                "date_window_mode='FLEXIBLE_RANGE' requires both specific_departure_date and specific_return_date"
+            )
+        if ret_d <= dep_d:
+            raise ValueError(
+                f"specific_return_date ({ret_d}) must be > specific_departure_date ({dep_d}) for FLEXIBLE_RANGE"
+            )
+        flex_span_days = (ret_d - dep_d).days + 1
+        if flex_span_days > MAX_FLEXIBLE_RANGE_DAYS:
+            raise ValueError(
+                f"FLEXIBLE_RANGE window cannot exceed {MAX_FLEXIBLE_RANGE_DAYS} inclusive days "
+                f"(got {flex_span_days} days from {dep_d} to {ret_d})"
+            )
+        span_nights = (ret_d - dep_d).days
+        has_min = "min_trip_nights" in payload
+        has_max = "max_trip_nights" in payload
+        if not has_min and not has_max:
+            payload["min_trip_nights"] = min(6, span_nights)
+            payload["max_trip_nights"] = min(8, span_nights)
+        elif has_min and not has_max:
+            min_req = _parse_strict_int(payload["min_trip_nights"], "min_trip_nights")
+            payload["min_trip_nights"] = min_req
+            if min_req > span_nights:
+                raise ValueError(
+                    f"FLEXIBLE_RANGE window span ({span_nights} nights) must be >= min_trip_nights ({min_req})"
+                )
+            payload["max_trip_nights"] = min(45, min(span_nights, max(min_req, 10)))
+        elif not has_min and has_max:
+            max_req = _parse_strict_int(payload["max_trip_nights"], "max_trip_nights")
+            payload["max_trip_nights"] = max_req
+            if max_req >= 1:
+                payload["min_trip_nights"] = min(max_req, min(6, span_nights))
+        flex = 0
+        payload["flex_days_plus_minus"] = 0
     elif dep_d is not None and ret_d is not None:
         if d_mode == "SPECIFIC_DATES":
             if ret_d <= dep_d:
@@ -1134,15 +1251,6 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
                 f"specific_return_date ({ret_d}) must be >= specific_departure_date ({dep_d})"
             )
 
-    if "direct_holiday_code" in payload:
-        _validate_optional_str(
-            payload["direct_holiday_code"], "direct_holiday_code", max_len=64
-        )
-        if payload["direct_holiday_code"]:
-            h_code = payload["direct_holiday_code"]
-            if h_code.strip().upper() not in _VALID_HOLIDAY_CODES:
-                raise ValueError(f"Invalid direct_holiday_code: {h_code!r}")
-
     if "direct_target_year" in payload and payload["direct_target_year"] != "":
         t_year = _parse_strict_int(
             payload["direct_target_year"],
@@ -1153,7 +1261,17 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
         payload["direct_target_year"] = t_year
 
     if d_mode == "HOLIDAY_DIRECT_INTENT":
-        if "max_trip_nights" in payload and "min_trip_nights" not in payload:
+        if is_weekend_intent:
+            clamped_flex = max(0, min(2, flex))
+            wk_min, wk_max = {0: (2, 2), 1: (2, 4), 2: (2, 5)}[clamped_flex]
+            if "min_trip_nights" not in payload and "max_trip_nights" not in payload:
+                payload["min_trip_nights"] = wk_min
+                payload["max_trip_nights"] = wk_max
+            elif "max_trip_nights" in payload and "min_trip_nights" not in payload:
+                max_req = _parse_strict_int(payload["max_trip_nights"], "max_trip_nights")
+                if max_req >= 1:
+                    payload["min_trip_nights"] = min(2, max_req)
+        elif "max_trip_nights" in payload and "min_trip_nights" not in payload:
             max_req = _parse_strict_int(payload["max_trip_nights"], "max_trip_nights")
             if max_req >= 1:
                 payload["min_trip_nights"] = min(4, max_req)
@@ -1174,6 +1292,13 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
         raise ValueError(
             f"Invalid trip nights range: min_trip_nights={min_nights}, max_trip_nights={max_nights}"
         )
+
+    if dw_mode == "FLEXIBLE_RANGE" and dep_d is not None and ret_d is not None:
+        span_nights = (ret_d - dep_d).days
+        if span_nights < min_nights:
+            raise ValueError(
+                f"FLEXIBLE_RANGE window span ({span_nights} nights) must be >= min_trip_nights ({min_nights})"
+            )
 
     if "matmid_points_balance" in payload and payload["matmid_points_balance"] != "":
         mpb_val = _parse_strict_int(
@@ -1341,6 +1466,10 @@ class VacationPlannerAPIRouter:
             base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
         )
         self.tuesday_deal_service = TuesdayDealService(self.repository)
+        self.demand_heatmap_service = DemandHeatmapService(
+            self.repository,
+            self.calendar_service,
+        )
 
     def _on_gmail_signin(
         self,
@@ -1519,6 +1648,7 @@ class VacationPlannerAPIRouter:
             "count": len(holidays),
             "holidays": holidays,
             "best_year_option": catalog["best_year_option"],
+            "smart_presets": catalog.get("smart_presets", []),
             "holiday_groups": catalog["holiday_groups"],
             "catalog_count": catalog["catalog_count"],
             "catalog_items": catalog["catalog_items"],
@@ -1596,6 +1726,9 @@ class VacationPlannerAPIRouter:
                 test_mode = self.auth_service.is_test_mode_allowed(request_headers)
                 email_share_cfg = self.share_email_service.is_configured(request_headers)
                 freshness = self.repository.get_public_inventory_freshness()
+                demand_heatmap_enabled = bool(
+                    resolve_demand_heatmap_config()["enabled"]
+                )
                 if session is None:
                     sess_payload: dict[str, Any] = {
                         "authenticated": False,
@@ -1605,6 +1738,7 @@ class VacationPlannerAPIRouter:
                         "test_mode": test_mode,
                         "csrf_token": None,
                         "user": None,
+                        "demand_heatmap_enabled": demand_heatmap_enabled,
                         **freshness,
                     }
                 else:
@@ -1617,6 +1751,7 @@ class VacationPlannerAPIRouter:
                         "test_mode": test_mode,
                         "csrf_token": session["csrf_token"],
                         "user": session["user"],
+                        "demand_heatmap_enabled": demand_heatmap_enabled,
                         **freshness,
                     }
                     if is_admin:
@@ -1718,7 +1853,31 @@ class VacationPlannerAPIRouter:
                 session = self.auth_service.require_admin(request_headers)
                 self.auth_service.verify_csrf(session, request_headers)
                 reset_res = self.analytics_service.reset_events(json_body)
+                self.demand_heatmap_service.invalidate_cache()
                 return 200, private_json_headers, json.dumps(reset_res, ensure_ascii=False)
+
+            # 1c-2. Public Read-Only Demand & Competition Heatmap (Phase 3)
+            if method_u == "GET" and path == "/api/v1/demand/heatmap":
+                hm_mode = str(q_params.get("mode") or "months").strip().lower()
+                if hm_mode not in ("months", "holidays"):
+                    raise ValueError(
+                        f"Invalid heatmap mode: {q_params.get('mode')!r}. Allowed: 'months', 'holidays'"
+                    )
+                only_avail = _parse_optional_bool_query_param(
+                    q_params.get("only_available"), "only_available"
+                )
+                as_of_raw = q_params.get("as_of")
+                as_of_d = (
+                    _parse_iso_date_strict(as_of_raw, "as_of")
+                    if as_of_raw is not None and str(as_of_raw).strip() != ""
+                    else None
+                )
+                hm_payload = self.demand_heatmap_service.get_public_heatmap(
+                    mode=hm_mode,
+                    only_available=only_avail,
+                    as_of_date=as_of_d,
+                )
+                return 200, json_headers, json.dumps(hm_payload, ensure_ascii=False)
 
             # 1d. M6 Saved Favorite Vacations (Always-Live Full-Card Rehydration)
             if method_u == "GET" and path == "/api/v1/favorites":
@@ -1739,6 +1898,7 @@ class VacationPlannerAPIRouter:
                     request_headers=request_headers,
                     remote_addr=remote_addr,
                 )
+                self.demand_heatmap_service.invalidate_cache()
                 return st_code, private_json_headers, json.dumps(item, ensure_ascii=False)
 
             if path.startswith("/api/v1/favorites/") and path.count("/") == 4:
@@ -1749,6 +1909,7 @@ class VacationPlannerAPIRouter:
                     upd = self.shortlist_service.update_favorite(
                         user_id=session["user_id"], fav_id=fav_id, body=json_body
                     )
+                    self.demand_heatmap_service.invalidate_cache()
                     return 200, private_json_headers, json.dumps(upd, ensure_ascii=False)
                 if method_u == "DELETE":
                     session = self.auth_service.require_session(request_headers)
@@ -1756,6 +1917,7 @@ class VacationPlannerAPIRouter:
                     del_res = self.shortlist_service.delete_favorite(
                         user_id=session["user_id"], fav_id=fav_id
                     )
+                    self.demand_heatmap_service.invalidate_cache()
                     return 200, private_json_headers, json.dumps(del_res, ensure_ascii=False)
 
             # 1e. M4 Bonus-Seat Hunter ("צייד הבונוסים") & RFC 8058 Unsubscribe
@@ -1775,6 +1937,7 @@ class VacationPlannerAPIRouter:
                     request_headers=request_headers,
                     remote_addr=remote_addr,
                 )
+                self.demand_heatmap_service.invalidate_cache()
                 return 201, private_json_headers, json.dumps(created, ensure_ascii=False)
 
             if method_u == "POST" and path == "/api/v1/alerts/check":
@@ -1806,6 +1969,7 @@ class VacationPlannerAPIRouter:
                     st_c, html_doc, json_meta = self.alert_service.process_unsubscribe_post(
                         raw_tok, scope=scope_val
                     )
+                    self.demand_heatmap_service.invalidate_cache()
                     accept_hdr = {str(k).lower(): str(v) for k, v in (request_headers or {}).items()}.get("accept", "")
                     if "application/json" in accept_hdr.lower():
                         return st_c, private_json_headers, json.dumps(json_meta, ensure_ascii=False)
@@ -1859,6 +2023,7 @@ class VacationPlannerAPIRouter:
                             body=json_body,
                             request_headers=request_headers,
                         )
+                        self.demand_heatmap_service.invalidate_cache()
                         return 200, private_json_headers, json.dumps(upd_al, ensure_ascii=False)
                     if method_u == "DELETE":
                         session = self.auth_service.require_session(request_headers)
@@ -1866,6 +2031,7 @@ class VacationPlannerAPIRouter:
                         del_al = self.alert_service.delete_alert(
                             user_id=session["user_id"], alert_id=alert_id
                         )
+                        self.demand_heatmap_service.invalidate_cache()
                         return 200, private_json_headers, json.dumps(del_al, ensure_ascii=False)
 
             if method_u == "GET" and path == "/api/v1/admin/bonus-sync-status":
@@ -2397,6 +2563,7 @@ class VacationPlannerAPIRouter:
                             max_date=max(touched_dates) if touched_dates else end_d.isoformat(),
                             request_headers=request_headers,
                         )
+                    self.demand_heatmap_service.invalidate_cache()
                     resp_payload = {
                         "status": "ok",
                         "origin": origin,
@@ -2434,6 +2601,7 @@ class VacationPlannerAPIRouter:
                         max_date=max(slice_dates) if slice_dates else end_d.isoformat(),
                         request_headers=request_headers,
                     )
+                    self.demand_heatmap_service.invalidate_cache()
                     resp_payload = {
                         "status": "ok",
                         "origin": origin,
@@ -2465,6 +2633,7 @@ class VacationPlannerAPIRouter:
                     max_date=end_d.isoformat(),
                     request_headers=request_headers,
                 )
+                self.demand_heatmap_service.invalidate_cache()
                 if isinstance(synced_res, dict):
                     rec_cnt = int(synced_res.get("records_synced", 0))
                     resp_payload = {
@@ -2729,6 +2898,72 @@ class VacationPlannerAPIRouter:
                     search_meta_dict["preferred_cabins"] = list(query.preferred_cabins)
                 if query.search_direction != "ROUND_TRIP":
                     search_meta_dict["search_direction"] = query.search_direction
+
+                flex_window_months: Optional[list[str]] = None
+                if query.date_window_mode == "FLEXIBLE_RANGE":
+                    search_meta_dict["date_window_mode"] = "FLEXIBLE_RANGE"
+                    if (
+                        query.specific_departure_date is not None
+                        and query.specific_return_date is not None
+                    ):
+                        flex_window_months = _compute_month_range_inclusive(
+                            query.specific_departure_date,
+                            query.specific_return_date,
+                            max_months=7,
+                        )
+                        search_meta_dict["flex_window_months"] = flex_window_months
+
+                demand_heatmap_enabled = bool(
+                    resolve_demand_heatmap_config()["enabled"]
+                )
+                proposal_dicts = [p.to_dict() for p in proposals]
+                demand_context: Optional[dict[str, Any]] = None
+                if demand_heatmap_enabled:
+                    q_real_holiday: Optional[str] = None
+                    if (
+                        query.date_selection_mode == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+                        and query.direct_holiday_code
+                        and str(query.direct_holiday_code).strip().upper()
+                        not in _SYNTHETIC_SMART_PRESET_CODES
+                    ):
+                        q_real_holiday = str(query.direct_holiday_code).strip().upper()
+
+                    for prop, p_dict in zip(proposals, proposal_dicts):
+                        it = getattr(prop, "itinerary", None)
+                        if it is None:
+                            continue
+                        dest_iata = str(getattr(it, "destination_iata", "") or "").strip().upper()
+                        if not dest_iata:
+                            continue
+                        raw_dt = getattr(it, "departure_date", None) or getattr(it, "return_date", None)
+                        travel_ym = str(raw_dt)[:7] if raw_dt else None
+                        prop_holiday = q_real_holiday
+                        if prop_holiday is None:
+                            for hc in (getattr(prop, "associated_holiday_codes", None) or []):
+                                hc_u = str(hc or "").strip().upper()
+                                if hc_u and hc_u not in _SYNTHETIC_SMART_PRESET_CODES:
+                                    prop_holiday = hc_u
+                                    break
+                        cell_heat = self.demand_heatmap_service.lookup_cell_heat(
+                            dest_iata,
+                            travel_ym,
+                            prop_holiday,
+                            as_of_date=query.as_of_date,
+                        )
+                        if cell_heat is not None:
+                            p_dict["demand_heat"] = cell_heat
+
+                    demand_context = self.demand_heatmap_service.get_heat_context_for_query(
+                        destination_iatas=list(query.destination_iatas or []),
+                        travel_month=derived_travel_month,
+                        holiday_code=q_real_holiday,
+                        flex_window_months=flex_window_months,
+                        as_of_date=query.as_of_date,
+                    )
+
+                is_holiday_intent = (
+                    query.date_selection_mode == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+                )
                 search_meta: Optional[dict[str, Any]] = search_meta_dict or None
                 self.analytics_service.record_event(
                     event_type="search_executed",
@@ -2740,8 +2975,12 @@ class VacationPlannerAPIRouter:
                     calendar_mode=calendar_mode,
                     date_selection_mode=query.date_selection_mode.value,
                     airline_selection_mode=query.airline_selection_mode.value,
-                    holiday_code=query.direct_holiday_code,
-                    target_year=(resolved_ty or query.direct_target_year),
+                    holiday_code=(query.direct_holiday_code if is_holiday_intent else None),
+                    target_year=(
+                        (resolved_ty or query.direct_target_year)
+                        if is_holiday_intent
+                        else None
+                    ),
                     travel_month=derived_travel_month,
                     destination_iata=query.destination_iatas[0] if query.destination_iatas else "ANYWHERE",
                     destinations_list=list(query.destination_iatas or ["ANYWHERE"]),
@@ -2765,10 +3004,12 @@ class VacationPlannerAPIRouter:
                     "status_message_en": status_msg_en,
                     "weather_fallback_message_he": weather_fallback_he,
                     **freshness,
-                    "proposals": [p.to_dict() for p in proposals],
+                    "proposals": proposal_dicts,
                 }
                 if zero_bonus_suggestion is not None:
                     resp_payload["zero_bonus_alert_suggestion"] = zero_bonus_suggestion
+                if demand_context is not None:
+                    resp_payload["demand_context"] = demand_context
                 return (
                     200,
                     private_json_headers,

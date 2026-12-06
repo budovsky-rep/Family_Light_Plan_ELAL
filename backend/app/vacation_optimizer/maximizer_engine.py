@@ -53,6 +53,70 @@ MEGA_BRIDGE_CONSTITUENT_CODES: dict[str, frozenset[str]] = {
     "ROSH_HASHANAH_KIPPUR_BRIDGE": frozenset({"ROSH_HASHANAH", "YOM_KIPPUR"}),
 }
 
+# Weekend getaway anchor rules around Thursday (3) -> Saturday (5):
+# flex -> (d_shifts, r_shifts, min_nights, max_nights); ZERO Friday returns (r_shift >= 0).
+WEEKEND_FLEX_SPECS: dict[int, tuple[tuple[int, ...], tuple[int, ...], int, int]] = {
+    0: ((0,), (0,), 2, 2),
+    1: ((-1, 0, 1), (0, 1), 2, 4),
+    2: ((-2, -1, 0, 1), (0, 1, 2), 2, 5),
+}
+_RET_WEEKDAY_TO_R_SHIFT: dict[int, int] = {5: 0, 6: 1, 0: 2}  # Sat=0, Sun=1, Mon=2
+
+
+def allowed_dep_weekdays(flex: int) -> frozenset[int]:
+    """Return allowed Python weekday ints (Mon=0..Sun=6) for weekend outbound flights."""
+    clamped = max(0, min(2, int(flex)))
+    d_shifts = WEEKEND_FLEX_SPECS[clamped][0]
+    return frozenset((3 + ds) % 7 for ds in d_shifts)
+
+
+def allowed_ret_weekdays(flex: int) -> frozenset[int]:
+    """Return allowed Python weekday ints (Mon=0..Sun=6) for weekend inbound flights."""
+    clamped = max(0, min(2, int(flex)))
+    r_shifts = WEEKEND_FLEX_SPECS[clamped][1]
+    return frozenset((5 + rs) % 7 for rs in r_shifts)
+
+
+def weekend_nights_bounds(flex: int) -> tuple[int, int]:
+    """Return `(min_nights, max_nights)` for weekend getaway `flex` in `0..2`."""
+    clamped = max(0, min(2, int(flex)))
+    _, _, min_n, max_n = WEEKEND_FLEX_SPECS[clamped]
+    return (min_n, max_n)
+
+
+def compute_weekend_shift_days(
+    dep_d: date, ret_d: date, flex: int = 1
+) -> Optional[int]:
+    """Return `abs(d_shift) + abs(r_shift)` if `(dep_d, ret_d)` is a valid weekend pair for `flex`, else `None`.
+
+    Anchored strictly to Thursday (3) -> Saturday (5) with zero Friday returns and zero midweek leakage.
+    """
+    if ret_d <= dep_d:
+        return None
+    clamped = max(0, min(2, int(flex)))
+    d_shifts, r_shifts, min_n, max_n = WEEKEND_FLEX_SPECS[clamped]
+    nights = (ret_d - dep_d).days
+    if nights < min_n or nights > max_n:
+        return None
+    r_shift = _RET_WEEKDAY_TO_R_SHIFT.get(ret_d.weekday())
+    if r_shift is None or r_shift not in r_shifts:
+        return None
+    thu = ret_d - timedelta(days=2 + r_shift)
+    d_shift = (dep_d - thu).days
+    if d_shift not in d_shifts:
+        return None
+    return abs(d_shift) + abs(r_shift)
+
+
+def weekend_anchor_thursday(
+    dep_d: date, ret_d: date, flex: int = 1
+) -> Optional[date]:
+    """Return the anchor Thursday `date` for a valid weekend `(dep_d, ret_d)` pair, else `None`."""
+    if compute_weekend_shift_days(dep_d, ret_d, flex) is None:
+        return None
+    r_shift = _RET_WEEKDAY_TO_R_SHIFT[ret_d.weekday()]
+    return ret_d - timedelta(days=2 + r_shift)
+
 
 def is_workplace_mode_profile(profile: Optional[FamilyProfile]) -> bool:
     """Return True iff the traveler profile has 0 children (Israeli workplace mode)."""
@@ -571,8 +635,243 @@ class VacationMaximizerEngine:
         )
 
         if mode == DateSelectionMode.SPECIFIC_DATES:
+            if (
+                str(getattr(q, "date_window_mode", "EXACT") or "EXACT")
+                .strip()
+                .upper()
+                == "FLEXIBLE_RANGE"
+            ):
+                return self._generate_mode1_flexible_range(q, profile)
             return self._generate_mode1_specific_dates(q, profile)
+        if (
+            mode == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+            and str(q.direct_holiday_code or "").strip().upper() == "WEEKEND_GETAWAY"
+        ):
+            return self._generate_weekend_getaway_windows(q, profile)
         return self._generate_mode3_holiday_direct(q, profile)
+
+    def _generate_mode1_flexible_range(
+        self, query: FlightSearchQuery, profile: FamilyProfile
+    ) -> list[CandidateVacationWindow]:
+        """Generate offline/representative candidate windows inside `[win_start, win_end]` with full containment."""
+        win_start = query.specific_departure_date
+        win_end = query.specific_return_date
+        if win_start is None or win_end is None or win_end <= win_start:
+            raise ValueError(
+                "FLEXIBLE_RANGE requires valid specific_departure_date < specific_return_date"
+            )
+
+        span_nights = (win_end - win_start).days
+        min_n = int(query.min_trip_nights)
+        max_n = min(int(query.max_trip_nights), span_nights)
+        if max_n < min_n:
+            return []
+
+        max_dep_offset = span_nights - min_n
+        if span_nights <= 45:
+            lengths = list(range(min_n, max_n + 1))
+            dep_step = 1
+        else:
+            if max_n - min_n + 1 <= 4:
+                lengths = list(range(min_n, max_n + 1))
+            else:
+                mid_n = (min_n + max_n) // 2
+                lengths = sorted({min_n, mid_n, max_n})
+            est_pairs = (max_dep_offset + 1) * max(1, len(lengths))
+            dep_step = max(1, est_pairs // 180)
+
+        is_wp = is_workplace_mode_profile(profile)
+        budget = (
+            float(query.max_workdays_off) + 1e-9
+            if (is_wp and query.max_workdays_off is not None)
+            else None
+        )
+
+        candidates: dict[tuple[date, date], CandidateVacationWindow] = {}
+        for off in range(0, max_dep_offset + 1, dep_step):
+            s_d = win_start + timedelta(days=off)
+            if self.calendar_service.is_tlv_airport_closed(s_d):
+                continue
+            for nights in lengths:
+                e_d = s_d + timedelta(days=nights)
+                if e_d > win_end:
+                    break
+                if self.calendar_service.is_tlv_airport_closed(e_d):
+                    continue
+                cand = self.evaluate_window(
+                    profile=profile,
+                    start_date=s_d,
+                    end_date=e_d,
+                    window_set_type="SPECIFIC_USER_WINDOW",
+                    max_trip_nights=max_n,
+                    mode1_shift_days=0,
+                )
+                if cand.has_tlv_airport_closure_on_endpoints or cand.has_bagrut_blackout:
+                    continue
+                if budget is not None and float(cand.workplace_vacation_days_cost or 0.0) > budget:
+                    continue
+                candidates[(s_d, e_d)] = cand
+
+        if is_wp:
+            return sorted(
+                candidates.values(),
+                key=lambda w: (
+                    -float(w.workday_efficiency_score or 0.0),
+                    -float(w.workday_efficiency_ratio or 0.0),
+                    float(w.workplace_vacation_days_cost or 0.0),
+                    w.start_date,
+                    w.end_date,
+                ),
+            )
+        return sorted(
+            candidates.values(),
+            key=lambda w: (
+                -float(w.holiday_alignment_score or 0.0),
+                float(w.school_absence_penalty or 0.0),
+                w.start_date,
+                w.end_date,
+            ),
+        )
+
+    def evaluate_weekend_window(
+        self,
+        *,
+        profile: FamilyProfile,
+        dep_date: date,
+        ret_date: date,
+        flex: int = 1,
+        max_trip_nights: Optional[int] = None,
+    ) -> Optional[CandidateVacationWindow]:
+        """Evaluate a weekend `(dep_date, ret_date)` window with Thu–Sat proximity scoring."""
+        shift_days = compute_weekend_shift_days(dep_date, ret_date, flex)
+        if shift_days is None:
+            return None
+        if self.calendar_service.is_tlv_airport_closed(
+            dep_date
+        ) or self.calendar_service.is_tlv_airport_closed(ret_date):
+            return None
+
+        _, default_max_n = weekend_nights_bounds(flex)
+        cand = self.evaluate_window(
+            profile=profile,
+            start_date=dep_date,
+            end_date=ret_date,
+            window_set_type="AUTO",
+            associated_holidays=["WEEKEND_GETAWAY"],
+            max_trip_nights=int(max_trip_nights or default_max_n),
+        )
+        if cand.has_tlv_airport_closure_on_endpoints or cand.has_bagrut_blackout:
+            return None
+
+        weekend_proximity_score = max(0.0, 100.0 - 18.0 * float(shift_days))
+        if is_workplace_mode_profile(profile):
+            weekend_calendar_score = round(
+                min(
+                    100.0,
+                    max(
+                        0.0,
+                        0.60 * float(cand.workday_efficiency_score or 0.0)
+                        + 0.40 * weekend_proximity_score,
+                    ),
+                ),
+                1,
+            )
+            cand.workday_efficiency_score = weekend_calendar_score
+            cand.holiday_alignment_score = weekend_calendar_score
+        else:
+            moe_has_base = float(cand.holiday_alignment_score or 0.0)
+            weekend_calendar_score = round(
+                min(
+                    100.0,
+                    max(
+                        0.0,
+                        0.55 * weekend_proximity_score + 0.45 * moe_has_base,
+                    ),
+                ),
+                1,
+            )
+            cand.holiday_alignment_score = weekend_calendar_score
+
+        cand.weekend_shift_days = int(shift_days)
+        if "WEEKEND_GETAWAY" not in cand.associated_holiday_codes:
+            cand.associated_holiday_codes = [
+                *cand.associated_holiday_codes,
+                "WEEKEND_GETAWAY",
+            ]
+        return cand
+
+    def _generate_weekend_getaway_windows(
+        self, query: FlightSearchQuery, profile: FamilyProfile
+    ) -> list[CandidateVacationWindow]:
+        """Generate all rolling 12-month weekend getaway windows for both WORKPLACE and MOE profiles.
+
+        Enforces `dep_d >= ref_date`, zero Friday returns, zero midweek leakage, and NO early
+        120-window truncation before live bonus filtering.
+        """
+        ref_date = query.as_of_date or datetime.now(UTC).date()
+        horizon_end = ref_date + timedelta(days=365)
+        raw_flex = (
+            1
+            if query.flex_days_plus_minus is None
+            else int(query.flex_days_plus_minus)
+        )
+        flex = max(0, min(2, raw_flex))
+        d_shifts, r_shifts, min_n, max_n = WEEKEND_FLEX_SPECS[flex]
+
+        is_wp = is_workplace_mode_profile(profile)
+        max_workdays_budget: Optional[float] = (
+            float(query.max_workdays_off) + 1e-9
+            if (is_wp and query.max_workdays_off is not None)
+            else None
+        )
+
+        # Start from the Thursday on or before `ref_date` so Fri departures on `ref_date` are caught
+        days_since_thu = (ref_date.weekday() - 3) % 7
+        thu = ref_date - timedelta(days=days_since_thu)
+
+        candidates: dict[tuple[date, date], CandidateVacationWindow] = {}
+        while thu <= horizon_end + timedelta(days=2):
+            for d_shift in d_shifts:
+                dep_d = thu + timedelta(days=d_shift)
+                if dep_d < ref_date or dep_d > horizon_end:
+                    continue
+                for r_shift in r_shifts:
+                    ret_d = thu + timedelta(days=2 + r_shift)
+                    if ret_d > horizon_end:
+                        continue
+                    nights = (ret_d - dep_d).days
+                    if nights < min_n or nights > max_n:
+                        continue
+                    pair = (dep_d, ret_d)
+                    if pair in candidates:
+                        continue
+                    cand = self.evaluate_weekend_window(
+                        profile=profile,
+                        dep_date=dep_d,
+                        ret_date=ret_d,
+                        flex=flex,
+                        max_trip_nights=max_n,
+                    )
+                    if cand is None:
+                        continue
+                    if (
+                        max_workdays_budget is not None
+                        and float(cand.workplace_vacation_days_cost or 0.0)
+                        > max_workdays_budget
+                    ):
+                        continue
+                    candidates[pair] = cand
+            thu += timedelta(days=7)
+
+        return sorted(
+            candidates.values(),
+            key=lambda w: (
+                -float(w.holiday_alignment_score or 0.0),
+                int(w.weekend_shift_days if w.weekend_shift_days is not None else 99),
+                w.start_date,
+                w.end_date,
+            ),
+        )
 
     def _generate_mode1_specific_dates(
         self, query: FlightSearchQuery, profile: FamilyProfile

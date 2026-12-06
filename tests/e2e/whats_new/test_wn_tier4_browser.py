@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from pathlib import Path
 from typing import Any, Optional
 
 from tests.e2e.m7_upgrade.harness import (
@@ -19,6 +20,21 @@ from tests.e2e.m7_upgrade.harness import (
 from tests.e2e.prod_improvements.helpers import assert_desktop_zone_nav_left_aligned
 
 HEBREW_RE = re.compile(r"[\u0590-\u05ff]")
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load_top_whats_new_entry() -> dict[str, Any]:
+    data = json.loads((REPO_ROOT / "frontend/public/whats_new.json").read_text(encoding="utf-8"))
+    entries = data["entries"]
+    assert entries and entries[0]["id"] == "demand-heatmap", f"Unexpected newest entry: {entries[:2]}"
+    return entries[0]
+
+
+def _expected_en_banner_title(title_en: str) -> str:
+    clean = str(title_en or "").strip()
+    if re.match(r"^[A-Z][a-z]", clean):
+        return clean[0].lower() + clean[1:]
+    return clean
 
 
 class WhatsNewCDPSession(ChromeCDPSession):
@@ -153,7 +169,7 @@ def test_wn_t4_first_visit_seeds_seen_key_and_reload_stays_clean() -> None:
             assert "🛫" not in state["btnText"]
             assert state["dotVis"] is False
             assert state["bannerVis"] is False
-            assert state["seen"] == "feedback-report"
+            assert state["seen"] == "demand-heatmap"
 
             # Reloading in the same visit must stay clean (no dot, no banner)
             browser.normal_reload()
@@ -165,7 +181,7 @@ def test_wn_t4_first_visit_seeds_seen_key_and_reload_stays_clean() -> None:
                   bannerVis: window.__fvpTest.vis('#whats-new-banner'),
                 }))()"""
             )
-            assert after_reload["seen"] == "feedback-report"
+            assert after_reload["seen"] == "demand-heatmap"
             assert after_reload["dotVis"] is False
             assert after_reload["bannerVis"] is False
             _assert_zero_errors(browser)
@@ -191,9 +207,10 @@ def test_wn_t4_returning_visitor_with_older_seen_key_and_dialog_clears_unread() 
                   seenBeforeOpen: localStorage.getItem('fvp_whats_new_seen_v1'),
                 }))()"""
             )
+            top_entry = _load_top_whats_new_entry()
             assert returning["dotVis"] is True
             assert returning["bannerVis"] is True
-            assert "חדש: חיפוש טיסת בונוס בכיוון אחד" in returning["bannerText"]
+            assert f"חדש: {top_entry['title_he']}" in returning["bannerText"]
             assert "הבנתי" in returning["bannerText"]
             assert returning["seenBeforeOpen"] == "award-available-guide"
 
@@ -211,10 +228,10 @@ def test_wn_t4_returning_visitor_with_older_seen_key_and_dialog_clears_unread() 
             )
             assert opened["dialogOpen"] is True
             assert opened["title"] == "מה חדש ב-breezyflights"
-            assert opened["rowCount"] == 5
+            assert opened["rowCount"] == 8
             assert opened["dotVis"] is False
             assert opened["bannerVis"] is False
-            assert opened["seenAfterOpen"] == "feedback-report"
+            assert opened["seenAfterOpen"] == "demand-heatmap"
             _assert_zero_errors(browser)
 
 
@@ -298,7 +315,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             )
             assert after_dismiss["bannerVis"] is False
             assert after_dismiss["dotVis"] is False
-            assert after_dismiss["seen"] == "feedback-report"
+            assert after_dismiss["seen"] == "demand-heatmap"
 
             # Sign out through real UI (#btn-header-account -> #btn-signout)
             browser.wait_until("window.__fvpTest.vis('#btn-header-account')", "account button visible")
@@ -308,7 +325,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             browser.wait_until("window.__fvpTest.vis('#btn-header-auth')", "guest auth button visible")
 
             # Seen key MUST survive scrubBrowserClientState()
-            assert browser.eval("localStorage.getItem('fvp_whats_new_seen_v1')") == "feedback-report"
+            assert browser.eval("localStorage.getItem('fvp_whats_new_seen_v1')") == "demand-heatmap"
 
             # Reloading after sign-out must NOT re-announce old entries even though SW controls page
             browser.normal_reload()
@@ -322,7 +339,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             )
             assert after_signout_reload["bannerVis"] is False
             assert after_signout_reload["dotVis"] is False
-            assert after_signout_reload["seen"] == "feedback-report"
+            assert after_signout_reload["seen"] == "demand-heatmap"
 
             # Also verify signing out when key was absent leaves it absent (never synthesized)
             user_client2, _ = env.make_user_client("wn_signout2@gmail.com", display_name="Test User 2")
@@ -365,6 +382,9 @@ def test_wn_t4_dialog_ctas_no_cta_for_award_guide_and_escape_focus() -> None:
                 })()"""
             )
             assert cta_map == [
+                {"id": "demand-heatmap", "action": None},
+                {"id": "smart-search-weekends", "action": None},
+                {"id": "flexible-range-search", "action": None},
                 {"id": "feedback-report", "action": "OPEN_FEEDBACK"},
                 {"id": "one-way-search", "action": "OPEN_ONE_WAY_SEARCH"},
                 {"id": "cabin-filter", "action": "OPEN_CABIN_FILTER"},
@@ -572,10 +592,14 @@ def test_wn_t4_locale_switch_he_en_zero_hebrew_in_en() -> None:
                   dismissText: (document.querySelector('#btn-whats-new-dismiss')?.textContent || '').trim(),
                 }))()"""
             )
+            top_entry = _load_top_whats_new_entry()
             assert en_before_dialog["lang"] == "en"
             assert en_before_dialog["btnText"] == "What's new"
             assert en_before_dialog["dotAria"] == "New update available"
-            assert "New: search for a one-way bonus flight" in en_before_dialog["bannerText"]
+            assert (
+                f"New: {_expected_en_banner_title(top_entry['title_en'])}"
+                in en_before_dialog["bannerText"]
+            )
             assert en_before_dialog["dismissText"] == "Got it"
             assert not HEBREW_RE.search(en_before_dialog["btnText"])
             assert not HEBREW_RE.search(en_before_dialog["dotAria"])

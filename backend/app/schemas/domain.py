@@ -163,6 +163,8 @@ SEARCH_DIRECTION_VALUES: tuple[str, ...] = (
     "INBOUND_ONLY",
 )
 MAX_ONE_WAY_WINDOW_DAYS: int = 31
+DATE_WINDOW_MODE_VALUES: tuple[str, ...] = ("EXACT", "FLEXIBLE_RANGE")
+MAX_FLEXIBLE_RANGE_DAYS: int = 185
 
 
 class VacationType(str, Enum):
@@ -276,10 +278,16 @@ WORKPLACE_MEGA_BRIDGE_CODES = (
     "ROSH_HASHANAH_KIPPUR_BRIDGE",
 )
 WORKPLACE_BEST_YEAR_CODE = "BEST_YEAR_MAXIMIZER"
+WEEKEND_GETAWAY_CODE = "WEEKEND_GETAWAY"
+SMART_SEARCH_PRESET_CODES: tuple[str, ...] = (
+    WORKPLACE_BEST_YEAR_CODE,
+    WEEKEND_GETAWAY_CODE,
+)
 WORKPLACE_EXTENDED_HOLIDAY_CODES = (
     *WORKPLACE_INDIVIDUAL_HOLIDAY_CODES,
     *WORKPLACE_MEGA_BRIDGE_CODES,
     WORKPLACE_BEST_YEAR_CODE,
+    WEEKEND_GETAWAY_CODE,
 )
 
 
@@ -793,6 +801,7 @@ class FlightSearchQuery(_DomainModelBase):
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     family_profile_id: str = "default-family-profile"
     date_selection_mode: DateSelectionMode | str = DateSelectionMode.HOLIDAY_DIRECT_INTENT
+    date_window_mode: str = "EXACT"
     search_direction: str = "ROUND_TRIP"
     airline_selection_mode: AirlineSelectionMode | str = AirlineSelectionMode.EL_AL_ONLY
     search_elal_bonus_tickets: bool = True
@@ -844,6 +853,30 @@ class FlightSearchQuery(_DomainModelBase):
                     f"Invalid search_direction: {self.search_direction!r}. Allowed: {SEARCH_DIRECTION_VALUES}"
                 )
             self.search_direction = sd_norm
+
+        if self.date_window_mode is None or (
+            isinstance(self.date_window_mode, str) and not self.date_window_mode.strip()
+        ):
+            self.date_window_mode = "EXACT"
+        elif not isinstance(self.date_window_mode, str):
+            raise ValueError(f"Invalid date_window_mode: {self.date_window_mode!r}")
+        else:
+            dw_norm = self.date_window_mode.strip().upper()
+            if dw_norm not in DATE_WINDOW_MODE_VALUES:
+                raise ValueError(
+                    f"Invalid date_window_mode: {self.date_window_mode!r}. Allowed: {DATE_WINDOW_MODE_VALUES}"
+                )
+            self.date_window_mode = dw_norm
+
+        if self.date_window_mode == "FLEXIBLE_RANGE":
+            if self.date_selection_mode != DateSelectionMode.SPECIFIC_DATES:
+                raise ValueError(
+                    "date_window_mode='FLEXIBLE_RANGE' requires date_selection_mode='SPECIFIC_DATES'"
+                )
+            if self.search_direction != "ROUND_TRIP":
+                raise ValueError(
+                    "date_window_mode='FLEXIBLE_RANGE' requires search_direction='ROUND_TRIP'"
+                )
 
         am_str = (
             self.airline_selection_mode.value
@@ -956,6 +989,27 @@ class FlightSearchQuery(_DomainModelBase):
         if self.max_trip_nights < self.min_trip_nights:
             raise ValueError("max_trip_nights must be >= min_trip_nights")
 
+        if self.date_window_mode == "FLEXIBLE_RANGE":
+            if self.specific_departure_date is None or self.specific_return_date is None:
+                raise ValueError(
+                    "date_window_mode='FLEXIBLE_RANGE' requires both specific_departure_date and specific_return_date"
+                )
+            if self.specific_return_date <= self.specific_departure_date:
+                raise ValueError(
+                    "specific_return_date must be strictly after specific_departure_date for FLEXIBLE_RANGE"
+                )
+            span_days = (self.specific_return_date - self.specific_departure_date).days + 1
+            if span_days > MAX_FLEXIBLE_RANGE_DAYS:
+                raise ValueError(
+                    f"FLEXIBLE_RANGE window cannot exceed {MAX_FLEXIBLE_RANGE_DAYS} inclusive days (got {span_days})"
+                )
+            span_nights = (self.specific_return_date - self.specific_departure_date).days
+            if span_nights < self.min_trip_nights:
+                raise ValueError(
+                    f"FLEXIBLE_RANGE window span ({span_nights} nights) must be >= min_trip_nights ({self.min_trip_nights})"
+                )
+            self.flex_days_plus_minus = 0
+
         self.max_bridge_days_shift = int(self.max_bridge_days_shift)
         if self.max_bridge_days_shift < 0 or self.max_bridge_days_shift > 5:
             raise ValueError(
@@ -1054,6 +1108,7 @@ class FlightSearchQuery(_DomainModelBase):
                 if isinstance(self.date_selection_mode, Enum)
                 else str(self.date_selection_mode)
             ),
+            "date_window_mode": self.date_window_mode,
             "search_direction": self.search_direction,
             "airline_selection_mode": (
                 self.airline_selection_mode.value
@@ -1135,6 +1190,7 @@ class FlightSearchQuery(_DomainModelBase):
             date_selection_mode=data.get(
                 "date_selection_mode", DateSelectionMode.HOLIDAY_DIRECT_INTENT
             ),
+            date_window_mode=data.get("date_window_mode", "EXACT"),
             search_direction=data.get("search_direction", "ROUND_TRIP"),
             airline_selection_mode=data.get(
                 "airline_selection_mode", AirlineSelectionMode.EL_AL_ONLY
@@ -2820,6 +2876,7 @@ class CandidateVacationWindow(_DomainModelBase):
     is_zero_workday_trip: Optional[bool] = None
     merged_holidays: list[dict[str, Any]] = field(default_factory=list)
     is_merged_multi_holiday: bool = False
+    weekend_shift_days: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.start_date = _parse_date(self.start_date)
@@ -2913,6 +2970,10 @@ class CandidateVacationWindow(_DomainModelBase):
             )
         )
         self.is_merged_multi_holiday = len(self.merged_holidays) >= 2
+        if self.weekend_shift_days is not None and self.weekend_shift_days != "":
+            self.weekend_shift_days = int(self.weekend_shift_days)
+        else:
+            self.weekend_shift_days = None
 
     @property
     def SAP(self) -> float:
@@ -2952,6 +3013,7 @@ class CandidateVacationWindow(_DomainModelBase):
             "is_zero_workday_trip": self.is_zero_workday_trip,
             "merged_holidays": [dict(m) for m in self.merged_holidays],
             "is_merged_multi_holiday": self.is_merged_multi_holiday,
+            "weekend_shift_days": self.weekend_shift_days,
         }
 
     @classmethod
@@ -3024,6 +3086,12 @@ class CandidateVacationWindow(_DomainModelBase):
             merged_holidays=_parse_json_list(data.get("merged_holidays"), []),
             is_merged_multi_holiday=_parse_bool(
                 data.get("is_merged_multi_holiday", False), False
+            ),
+            weekend_shift_days=(
+                int(data["weekend_shift_days"])
+                if data.get("weekend_shift_days") is not None
+                and data.get("weekend_shift_days") != ""
+                else None
             ),
         )
 

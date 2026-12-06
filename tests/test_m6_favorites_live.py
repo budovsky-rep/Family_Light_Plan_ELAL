@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 import os
 from pathlib import Path
 import sqlite3
@@ -1059,6 +1060,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             seed_repo = SQLiteRepository(db_path=db_path, auto_seed=True)
             try:
                 with seed_repo.connection() as conn:
+                    min_future_date = (date.today() + timedelta(days=7)).isoformat()
                     seeded_out = conn.execute(
                         """
                         SELECT id, flight_number, flight_date, economy_award_seats, source_url
@@ -1066,10 +1068,11 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
                         WHERE direction = 'OUTBOUND' AND origin_iata = 'TLV' AND destination_iata = 'FCO'
                           AND source_url NOT LIKE '%#live%'
                           AND economy_award_seats > 0
-                          AND flight_date >= '2026-12-01'
+                          AND flight_date >= ?
                         ORDER BY flight_date ASC
                         LIMIT 1
-                        """
+                        """,
+                        (min_future_date,),
                     ).fetchone()
                     self.assertIsNotNone(seeded_out, "Expected an offline seeded FCO outbound row")
                     dep = str(seeded_out["flight_date"])

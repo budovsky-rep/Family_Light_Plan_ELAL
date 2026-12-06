@@ -84,6 +84,7 @@
 
   const WORKPLACE_RECOMMENDED_NIGHTS_CLIENT = {
     BEST_YEAR_MAXIMIZER: [3, 15],
+    WEEKEND_GETAWAY: [2, 4],
     FULL_TISHREI: [16, 23],
     YOM_KIPPUR_SUKKOT_BRIDGE: [10, 16],
     YOM_KIPPUR_SUKKOT: [10, 16],
@@ -94,6 +95,65 @@
     YOM_HAATZMAUT: [2, 4],
     SHAVUOT: [2, 4]
   };
+
+  const MAX_FLEXIBLE_RANGE_DAYS = 185;
+  const FLEX_DURATION_PRESETS = {
+    SHORT: [3, 4],
+    WEEK: [6, 8],
+    TWO_WEEKS: [12, 16]
+  };
+  const WEEKEND_FLEX_NIGHTS_MAP = {
+    0: [2, 2],
+    1: [2, 4],
+    2: [2, 5]
+  };
+  const SMART_SEARCH_PRESETS = [
+    {
+      id: 'BEST_YEAR_MAXIMIZER',
+      labelHe: '✨ הכי משתלמת',
+      labelEn: '✨ Best value',
+      minNights: 3,
+      maxNights: 15
+    },
+    {
+      id: 'WEEKEND_GETAWAY',
+      labelHe: '🗓️ סופ״שים',
+      labelEn: '🗓️ Weekends',
+      minNights: 2,
+      maxNights: 4
+    },
+    {
+      id: 'HOLIDAY_PICKER',
+      labelHe: '🎉 חגים וגשרים',
+      labelEn: '🎉 Holidays & bridges',
+      minNights: 4,
+      maxNights: 7
+    }
+  ];
+  const AIRPORT_TO_UI_METRO = {
+    FCO: 'ROM',
+    LHR: 'LON',
+    LTN: 'LON',
+    CDG: 'PAR',
+    JFK: 'NYC',
+    EWR: 'NYC',
+    NRT: 'TYO',
+    KIV: 'RMO'
+  };
+
+  function normalizeDestCodeForUiSelect(rawCode) {
+    const clean = String(rawCode || '').trim().toUpperCase();
+    if (!clean || clean === 'ANYWHERE' || clean === 'ALL') return 'ANYWHERE';
+    const sel = typeof document !== 'undefined' ? document.getElementById('select-destination') : null;
+    if (sel && sel.options) {
+      const hasDirect = Array.from(sel.options).some(
+        (o) => String(o.value || '').trim().toUpperCase() === clean
+      );
+      if (hasDirect) return clean;
+    }
+    if (AIRPORT_TO_UI_METRO[clean]) return AIRPORT_TO_UI_METRO[clean];
+    return clean;
+  }
 
   const SHORT_MONTHS_HE = [
     'ינו׳', 'פבר׳', 'מרץ', 'אפר׳', 'מאי', 'יונ׳',
@@ -1166,6 +1226,19 @@
     locale: 'he',
     dir: 'rtl',
     dateSelectionMode: 'SPECIFIC_DATES',
+    dateWindowMode: 'EXACT',
+    flexWindowStart: null,
+    flexWindowEnd: null,
+    flexWindowGranularity: 'MONTHS',
+    flexDurationPreset: 'WEEK',
+    flexMinNights: 6,
+    flexMaxNights: 8,
+    flexPopoverNoticeHe: '',
+    flexPopoverNoticeEn: '',
+    flexMonthPickAnchor: null,
+    smartPreset: 'BEST_YEAR_MAXIMIZER',
+    weekendFlexDays: 1,
+    lastSearchDemandContext: null,
     searchDirection: 'ROUND_TRIP',
     lastOneWayDirection: 'OUTBOUND_ONLY',
     savedRoundTripDates: null,
@@ -2380,10 +2453,12 @@
       count += 1;
     }
     if (state.dateSelectionMode === 'SPECIFIC_DATES') {
-      const flexEl = document.getElementById('input-flex-days');
-      const flexVal = flexEl ? Number(flexEl.value) : 2;
-      if (Number.isFinite(flexVal) && flexVal !== 2) count += 1;
-    } else if (state.userEditedMinNights || state.userEditedMaxNights) {
+      if (state.dateWindowMode !== 'FLEXIBLE_RANGE') {
+        const flexEl = document.getElementById('input-flex-days');
+        const flexVal = flexEl ? Number(flexEl.value) : 2;
+        if (Number.isFinite(flexVal) && flexVal !== 2) count += 1;
+      }
+    } else if (state.smartPreset !== 'WEEKEND_GETAWAY' && (state.userEditedMinNights || state.userEditedMaxNights)) {
       count += 1;
     }
     return count;
@@ -2590,18 +2665,35 @@
         ? Number(state.maxWorkdaysOffBudget)
         : null;
 
+    const isFlexMode = uiMode === 'SPECIFIC_DATES' && state.dateWindowMode === 'FLEXIBLE_RANGE';
+    const smartPresetVal = uiMode === 'HOLIDAY_DIRECT_INTENT' ? (state.smartPreset || 'BEST_YEAR_MAXIMIZER') : null;
+    const isWeekendPreset = smartPresetVal === 'WEEKEND_GETAWAY';
+    const effectiveHolVal =
+      uiMode !== 'HOLIDAY_DIRECT_INTENT'
+        ? ''
+        : (isWeekendPreset
+            ? 'WEEKEND_GETAWAY'
+            : (smartPresetVal === 'BEST_YEAR_MAXIMIZER' ? 'BEST_YEAR_MAXIMIZER' : holidayVal));
+
     return JSON.stringify({
       uiMode,
       dir: isOw ? (state.searchDirection || 'OUTBOUND_ONLY') : 'ROUND_TRIP',
+      dwMode: uiMode === 'SPECIFIC_DATES' ? (state.dateWindowMode || 'EXACT') : null,
+      flexStart: isFlexMode ? (state.flexWindowStart || '') : '',
+      flexEnd: isFlexMode ? (state.flexWindowEnd || '') : '',
+      flexMinN: isFlexMode ? Number(state.flexMinNights || 6) : null,
+      flexMaxN: isFlexMode ? Number(state.flexMaxNights || 8) : null,
+      smartPreset: smartPresetVal,
+      weekendFlex: isWeekendPreset ? Number(state.weekendFlexDays ?? 1) : null,
       dests: destCodes,
-      dep: uiMode === 'HOLIDAY_DIRECT_INTENT' ? '' : depVal,
-      ret: uiMode === 'HOLIDAY_DIRECT_INTENT' ? '' : retVal,
+      dep: (uiMode === 'HOLIDAY_DIRECT_INTENT' || isFlexMode) ? '' : depVal,
+      ret: (uiMode === 'HOLIDAY_DIRECT_INTENT' || isFlexMode) ? '' : retVal,
       owFlex: isOw ? normalizeOneWayFlexDays(state.oneWayFlexDays) : null,
-      hol: uiMode === 'HOLIDAY_DIRECT_INTENT' ? holidayVal : '',
-      holYr: uiMode === 'HOLIDAY_DIRECT_INTENT' ? holidayYear : null,
-      flex: uiMode === 'SPECIFIC_DATES' ? flexVal : null,
-      minN: uiMode === 'HOLIDAY_DIRECT_INTENT' ? minNights : null,
-      maxN: uiMode === 'HOLIDAY_DIRECT_INTENT' ? maxNights : null,
+      hol: effectiveHolVal,
+      holYr: uiMode === 'HOLIDAY_DIRECT_INTENT' && !isWeekendPreset && effectiveHolVal !== 'BEST_YEAR_MAXIMIZER' ? holidayYear : null,
+      flex: uiMode === 'SPECIFIC_DATES' && !isFlexMode ? flexVal : null,
+      minN: uiMode === 'HOLIDAY_DIRECT_INTENT' && !isWeekendPreset ? minNights : null,
+      maxN: uiMode === 'HOLIDAY_DIRECT_INTENT' && !isWeekendPreset ? maxNights : null,
       brg: uiMode === 'HOLIDAY_DIRECT_INTENT' ? bridgeDays : null,
       cab: cabins,
       vt: vacTypes,
@@ -3368,14 +3460,17 @@
     if (!briefEl) return;
     const isWp = isWorkplaceModeProfile(state.profile);
     const isHolidayMode = state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT';
-    if (!isWp || !isHolidayMode) {
+    if (!isWp || !isHolidayMode || state.smartPreset === 'WEEKEND_GETAWAY') {
       briefEl.hidden = true;
       briefEl.style.display = 'none';
       briefEl.innerHTML = '';
       return;
     }
     const selectEl = document.getElementById('select-direct-holiday');
-    const code = (selectEl && selectEl.value) || 'BEST_YEAR_MAXIMIZER';
+    const code =
+      state.smartPreset === 'BEST_YEAR_MAXIMIZER'
+        ? 'BEST_YEAR_MAXIMIZER'
+        : ((selectEl && selectEl.value) || 'BEST_YEAR_MAXIMIZER');
     const item = findWorkplaceHolidayItem(code);
     if (!item) {
       briefEl.hidden = true;
@@ -3825,6 +3920,350 @@
     return typeof window !== 'undefined' && window.innerWidth >= 768;
   }
 
+  function isFlexibleRangeMode() {
+    return (
+      !isOneWaySearchMode() &&
+      state.dateSelectionMode === 'SPECIFIC_DATES' &&
+      state.dateWindowMode === 'FLEXIBLE_RANGE'
+    );
+  }
+
+  function parseYmStr(ym) {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    if (!Number.isFinite(y) || !Number.isFinite(mo) || mo < 1 || mo > 12) return null;
+    return { year: y, month0: mo - 1 };
+  }
+
+  function getMonthBoundsIso(year, month0, clampToToday) {
+    const first = `${year}-${String(month0 + 1).padStart(2, '0')}-01`;
+    const lastDay = new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate();
+    const last = `${year}-${String(month0 + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    let start = first;
+    if (clampToToday) {
+      const todayIso = drpGetTodayIso();
+      if (drpIsIso(todayIso) && todayIso > first && todayIso <= last) {
+        start = todayIso;
+      }
+    }
+    let end = last;
+    if (start >= end) {
+      end = addDaysIso(start, 1);
+    }
+    return { start, end };
+  }
+
+  function ensureDefaultFlexibleRange() {
+    if (
+      drpIsIso(state.flexWindowStart) &&
+      drpIsIso(state.flexWindowEnd) &&
+      state.flexWindowEnd > state.flexWindowStart
+    ) {
+      return;
+    }
+    const refIso = getAsOfOverrideIso() || getReferenceToday();
+    const dt = drpParseUtc(refIso) || new Date();
+    const y = dt.getUTCFullYear();
+    const m0 = dt.getUTCMonth();
+    const d = dt.getUTCDate();
+    const startM0 = d === 1 ? m0 : (m0 + 1) % 12;
+    const startY = d === 1 ? y : y + (m0 === 11 ? 1 : 0);
+    const endM0 = (startM0 + 1) % 12;
+    const endY = startY + (startM0 === 11 ? 1 : 0);
+    state.flexWindowStart = getMonthBoundsIso(startY, startM0, true).start;
+    state.flexWindowEnd = getMonthBoundsIso(endY, endM0, false).end;
+  }
+
+  function clampFlexNightsToWindow() {
+    ensureDefaultFlexibleRange();
+    const spanNights = Math.max(1, drpDiffDays(state.flexWindowStart, state.flexWindowEnd));
+    let minN = Math.max(1, Math.min(45, Math.round(Number(state.flexMinNights || 6))));
+    let maxN = Math.max(1, Math.min(45, Math.round(Number(state.flexMaxNights || 8))));
+    if (minN > spanNights) minN = spanNights;
+    if (maxN < minN) maxN = minN;
+    state.flexMinNights = minN;
+    state.flexMaxNights = maxN;
+  }
+
+  function formatFlexibleWindowLabel(startIso, endIso, isHe) {
+    if (!drpIsIso(startIso) || !drpIsIso(endIso)) {
+      return isHe ? 'בחרו טווח חודשים או תאריכים' : 'Pick months or date range';
+    }
+    const sDt = drpParseUtc(startIso);
+    const eDt = drpParseUtc(endIso);
+    if (!sDt || !eDt) return `${startIso} – ${endIso}`;
+    const sy = sDt.getUTCFullYear();
+    const sm = sDt.getUTCMonth();
+    const sd = sDt.getUTCDate();
+    const ey = eDt.getUTCFullYear();
+    const em = eDt.getUTCMonth();
+    const ed = eDt.getUTCDate();
+    const todayIso = drpGetTodayIso();
+    const endMonthLastDay = new Date(Date.UTC(ey, em + 1, 0)).getUTCDate();
+    const isStartBoundary = sd === 1 || startIso === todayIso;
+    const isEndBoundary = ed === endMonthLastDay;
+    const monthsShort = isHe ? SHORT_MONTHS_HE : SHORT_MONTHS_EN;
+
+    if (isStartBoundary && isEndBoundary) {
+      if (sy === ey && sm === em) {
+        return drpFormatMonthTitle(sy, sm, isHe);
+      }
+      if (sy === ey) {
+        return `${monthsShort[sm]} – ${monthsShort[em]} ${sy}`;
+      }
+      return `${monthsShort[sm]} ${sy} – ${monthsShort[em]} ${ey}`;
+    }
+    const sTxt = isHe ? `${sd} ${SHORT_MONTHS_HE_WITH_BET[sm]}` : `${sd} ${SHORT_MONTHS_EN[sm]}`;
+    const eTxt = isHe ? `${ed} ${SHORT_MONTHS_HE_WITH_BET[em]}` : `${ed} ${SHORT_MONTHS_EN[em]}`;
+    return sy === ey ? `${sTxt} – ${eTxt} ${sy}` : `${sTxt} ${sy} – ${eTxt} ${ey}`;
+  }
+
+  function formatFlexibleWindowFullSummary(startIso, endIso, isHe) {
+    if (!drpIsIso(startIso) || !drpIsIso(endIso) || endIso <= startIso) {
+      return isHe ? 'בחרו חודש התחלה וחודש סיום' : 'Pick start and end months';
+    }
+    const sDt = drpParseUtc(startIso);
+    const eDt = drpParseUtc(endIso);
+    const spanDays = drpDiffDays(startIso, endIso) + 1;
+    if (!sDt || !eDt) return `${startIso} – ${endIso}`;
+    const sTxt = isHe
+      ? `${sDt.getUTCDate()} ${SHORT_MONTHS_HE_WITH_BET[sDt.getUTCMonth()]}`
+      : `${sDt.getUTCDate()} ${SHORT_MONTHS_EN[sDt.getUTCMonth()]}`;
+    const eTxt = isHe
+      ? `${eDt.getUTCDate()} ${SHORT_MONTHS_HE_WITH_BET[eDt.getUTCMonth()]}`
+      : `${eDt.getUTCDate()} ${SHORT_MONTHS_EN[eDt.getUTCMonth()]}`;
+    const yrPart = sDt.getUTCFullYear() === eDt.getUTCFullYear()
+      ? `${eDt.getUTCFullYear()}`
+      : `${sDt.getUTCFullYear()}–${eDt.getUTCFullYear()}`;
+    const daysTxt = isHe ? `${spanDays} ימים` : `${spanDays} days`;
+    return sDt.getUTCFullYear() === eDt.getUTCFullYear()
+      ? `${sTxt} – ${eTxt} ${yrPart} · ${daysTxt}`
+      : `${sTxt} ${sDt.getUTCFullYear()} – ${eTxt} ${eDt.getUTCFullYear()} · ${daysTxt}`;
+  }
+
+  function syncFlexibleRangeControlsUi() {
+    ensureDefaultFlexibleRange();
+    clampFlexNightsToWindow();
+    const isHe = state.locale === 'he';
+    const uiMode = getUiDateMode();
+    const isSpecRoundTrip = uiMode === 'SPECIFIC_DATES';
+    const isFlex = isSpecRoundTrip && state.dateWindowMode === 'FLEXIBLE_RANGE';
+
+    const dwModeWrap = document.getElementById('controls-date-window-mode');
+    if (dwModeWrap) {
+      dwModeWrap.hidden = !isSpecRoundTrip;
+      dwModeWrap.style.display = isSpecRoundTrip ? 'grid' : 'none';
+    }
+    document.querySelectorAll('#controls-date-window-mode .dw-mode-btn').forEach((btn) => {
+      const m = String(btn.getAttribute('data-dw-mode') || '').toUpperCase();
+      const active = m === (state.dateWindowMode === 'FLEXIBLE_RANGE' ? 'FLEXIBLE_RANGE' : 'EXACT');
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+
+    const cSpec = document.getElementById('controls-specific-dates');
+    if (cSpec) {
+      cSpec.classList.toggle('is-flexible-mode', isFlex);
+    }
+    const cFlex = document.getElementById('controls-flexible-range');
+    if (cFlex) {
+      cFlex.hidden = !isFlex;
+    }
+    const cDateFlex = document.getElementById('controls-date-flex-drawer');
+    if (cDateFlex) {
+      cDateFlex.style.display = isSpecRoundTrip && !isFlex ? 'flex' : 'none';
+    }
+
+    const dispEl = document.getElementById('flex-window-display');
+    const daysPillEl = document.getElementById('flex-window-days-pill');
+    const triggerBtn = document.getElementById('btn-flex-window-trigger');
+    const spanDays =
+      drpIsIso(state.flexWindowStart) && drpIsIso(state.flexWindowEnd) && state.flexWindowEnd >= state.flexWindowStart
+        ? drpDiffDays(state.flexWindowStart, state.flexWindowEnd) + 1
+        : 0;
+    if (dispEl) {
+      dispEl.textContent = formatFlexibleWindowLabel(state.flexWindowStart, state.flexWindowEnd, isHe);
+    }
+    if (daysPillEl) {
+      if (spanDays > 0) {
+        daysPillEl.textContent = isHe ? `${spanDays} ימים` : `${spanDays} days`;
+        daysPillEl.hidden = false;
+      } else {
+        daysPillEl.textContent = '';
+        daysPillEl.hidden = true;
+      }
+    }
+    if (triggerBtn) {
+      triggerBtn.classList.toggle('is-active', Boolean(state.isDateRangePickerOpen && isFlex));
+      triggerBtn.setAttribute('aria-expanded', state.isDateRangePickerOpen && isFlex ? 'true' : 'false');
+      triggerBtn.title = formatFlexibleWindowFullSummary(state.flexWindowStart, state.flexWindowEnd, isHe);
+    }
+
+    document.querySelectorAll('#flex-duration-presets .flex-dur-pill').forEach((btn) => {
+      const k = String(btn.getAttribute('data-flex-dur') || '').toUpperCase();
+      const active = k === String(state.flexDurationPreset || 'WEEK').toUpperCase();
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+
+    const customRow = document.getElementById('flex-custom-nights-row');
+    if (customRow) {
+      customRow.hidden = state.flexDurationPreset !== 'CUSTOM';
+    }
+    const minValEl = document.getElementById('flex-min-nights-val');
+    const maxValEl = document.getElementById('flex-max-nights-val');
+    if (minValEl) minValEl.textContent = String(state.flexMinNights);
+    if (maxValEl) maxValEl.textContent = String(state.flexMaxNights);
+    const spanNights = Math.max(1, drpDiffDays(state.flexWindowStart, state.flexWindowEnd));
+    const btnMinDec = document.getElementById('btn-flex-min-dec');
+    const btnMinInc = document.getElementById('btn-flex-min-inc');
+    const btnMaxDec = document.getElementById('btn-flex-max-dec');
+    const btnMaxInc = document.getElementById('btn-flex-max-inc');
+    if (btnMinDec) btnMinDec.disabled = state.flexMinNights <= 1;
+    if (btnMinInc) btnMinInc.disabled = state.flexMinNights >= Math.min(45, spanNights);
+    if (btnMaxDec) btnMaxDec.disabled = state.flexMaxNights <= state.flexMinNights;
+    if (btnMaxInc) btnMaxInc.disabled = state.flexMaxNights >= 45;
+  }
+
+  function setDateWindowMode(mode, _opts) {
+    const norm = String(mode || '').trim().toUpperCase() === 'FLEXIBLE_RANGE' ? 'FLEXIBLE_RANGE' : 'EXACT';
+    if (state.isDateRangePickerOpen && norm !== state.dateWindowMode) {
+      closeDateRangePicker({ restoreFocus: false });
+    }
+    state.dateWindowMode = norm;
+    if (norm === 'FLEXIBLE_RANGE') {
+      ensureDefaultFlexibleRange();
+      clampFlexNightsToWindow();
+    }
+    syncFlexibleRangeControlsUi();
+    syncSearchFiltersSummary();
+    syncSearchDirtyState();
+  }
+
+  function setFlexDurationPreset(preset) {
+    const key = String(preset || 'WEEK').trim().toUpperCase();
+    if (key !== 'SHORT' && key !== 'WEEK' && key !== 'TWO_WEEKS' && key !== 'CUSTOM') return;
+    state.flexDurationPreset = key;
+    if (FLEX_DURATION_PRESETS[key]) {
+      state.flexMinNights = FLEX_DURATION_PRESETS[key][0];
+      state.flexMaxNights = FLEX_DURATION_PRESETS[key][1];
+    }
+    clampFlexNightsToWindow();
+    syncFlexibleRangeControlsUi();
+    syncSearchDirtyState();
+  }
+
+  function adjustFlexCustomNights(which, delta) {
+    ensureDefaultFlexibleRange();
+    const spanNights = Math.max(1, drpDiffDays(state.flexWindowStart, state.flexWindowEnd));
+    state.flexDurationPreset = 'CUSTOM';
+    if (which === 'min') {
+      const nextMin = Math.max(1, Math.min(Math.min(45, spanNights), Number(state.flexMinNights || 6) + delta));
+      state.flexMinNights = nextMin;
+      if (state.flexMaxNights < nextMin) state.flexMaxNights = nextMin;
+    } else {
+      const nextMax = Math.max(state.flexMinNights, Math.min(45, Number(state.flexMaxNights || 8) + delta));
+      state.flexMaxNights = nextMax;
+    }
+    clampFlexNightsToWindow();
+    syncFlexibleRangeControlsUi();
+    syncSearchDirtyState();
+  }
+
+  function syncSmartSearchUi() {
+    const preset = state.smartPreset || 'BEST_YEAR_MAXIMIZER';
+    const isHolidayTab = !isOneWaySearchMode() && state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT';
+    document.querySelectorAll('#smart-preset-pills .smart-preset-pill').forEach((btn) => {
+      const p = String(btn.getAttribute('data-smart-preset') || '').toUpperCase();
+      const active = p === preset;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    const weekendWrap = document.getElementById('controls-weekend-flex');
+    if (weekendWrap) {
+      weekendWrap.hidden = preset !== 'WEEKEND_GETAWAY';
+    }
+    const wf = Math.max(0, Math.min(2, Number(state.weekendFlexDays ?? 1)));
+    document.querySelectorAll('#weekend-flex-pills .weekend-flex-pill').forEach((btn) => {
+      const v = Number(btn.getAttribute('data-weekend-flex'));
+      const active = v === wf;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    const holidayWrap = document.getElementById('holiday-picker-wrap');
+    if (holidayWrap) {
+      holidayWrap.hidden = preset !== 'HOLIDAY_PICKER';
+    }
+    const cHolidayDur = document.getElementById('controls-holiday-duration');
+    if (cHolidayDur) {
+      cHolidayDur.style.display = isHolidayTab && preset !== 'WEEKEND_GETAWAY' ? 'flex' : 'none';
+    }
+    renderWorkplaceHolidayBrief();
+  }
+
+  function setSmartPreset(preset, opts) {
+    const options = opts || {};
+    const raw = String(preset || 'BEST_YEAR_MAXIMIZER').trim().toUpperCase();
+    const norm =
+      raw === 'WEEKEND_GETAWAY' || raw === 'HOLIDAY_PICKER' || raw === 'BEST_YEAR_MAXIMIZER'
+        ? raw
+        : 'HOLIDAY_PICKER';
+    state.smartPreset = norm;
+    const selectEl = document.getElementById('select-direct-holiday');
+    if (selectEl) {
+      if (norm === 'BEST_YEAR_MAXIMIZER') {
+        const bestOpt = Array.from(selectEl.options || []).find((o) => o.value === 'BEST_YEAR_MAXIMIZER');
+        if (bestOpt) selectEl.value = 'BEST_YEAR_MAXIMIZER';
+      } else if (norm === 'HOLIDAY_PICKER') {
+        const requestedCode = String(options.holidayCode || (raw !== 'HOLIDAY_PICKER' ? raw : '')).trim().toUpperCase();
+        if (requestedCode) {
+          let matchOpt = Array.from(selectEl.options || []).find(
+            (o) => String(o.value || '').trim().toUpperCase() === requestedCode
+          );
+          if (!matchOpt) {
+            const meta = (CANONICAL_ROLLING_HOLIDAYS || []).find(
+              (h) => String(h.code || '').trim().toUpperCase() === requestedCode
+            );
+            const dynOpt = document.createElement('option');
+            dynOpt.value = requestedCode;
+            dynOpt.setAttribute('data-dynamic-holiday', 'true');
+            const labelHe = (meta && meta.nameHe) || requestedCode;
+            const labelEn = (meta && meta.nameEn) || requestedCode;
+            dynOpt.setAttribute('data-he', labelHe);
+            dynOpt.setAttribute('data-en', labelEn);
+            dynOpt.textContent = state.locale === 'he' ? labelHe : labelEn;
+            selectEl.appendChild(dynOpt);
+            matchOpt = dynOpt;
+          }
+          if (matchOpt) {
+            selectEl.value = matchOpt.value;
+            state.userSelectedHoliday = true;
+          }
+        } else if (selectEl.value === 'BEST_YEAR_MAXIMIZER') {
+          const firstReal = Array.from(selectEl.options || []).find(
+            (o) => o.value && o.value !== 'BEST_YEAR_MAXIMIZER' && o.value !== 'WEEKEND_GETAWAY'
+          );
+          if (firstReal) {
+            selectEl.value = firstReal.value;
+          }
+        }
+      }
+    }
+    syncSmartSearchUi();
+    syncSearchFiltersSummary();
+    syncSearchDirtyState();
+  }
+
+  function setWeekendFlexDays(flex, _opts) {
+    const parsed = Number(flex);
+    const clamped = Number.isFinite(parsed) ? Math.max(0, Math.min(2, Math.round(parsed))) : 1;
+    state.weekendFlexDays = clamped;
+    syncSmartSearchUi();
+    syncSearchDirtyState();
+  }
+
   function syncDateRangeTriggers() {
     const isHe = state.locale === 'he';
     const depInput = document.getElementById('input-dep-date');
@@ -3882,6 +4321,12 @@
         nightsPill.textContent = '';
         nightsPill.hidden = true;
       }
+      syncSearchDirtyState();
+      return;
+    }
+
+    if (isFlexibleRangeMode()) {
+      syncFlexibleRangeControlsUi();
       syncSearchDirtyState();
       return;
     }
@@ -4164,6 +4609,9 @@
     const retIso = state.dateRangeDraftRet || '';
     const activeField = state.dateRangeActiveField === 'ret' ? 'ret' : 'dep';
     const isOw = isOneWaySearchMode();
+    if (isFlexibleRangeMode() && state.flexWindowGranularity !== 'EXACT_DATES') {
+      return;
+    }
 
     if (isOw) {
       const flex = normalizeOneWayFlexDays(state.oneWayFlexDays);
@@ -4300,6 +4748,135 @@
     const retIso = state.dateRangeDraftRet || '';
     const activeField = state.dateRangeActiveField === 'ret' ? 'ret' : 'dep';
     const isOw = isOneWaySearchMode();
+    const isFlex = isFlexibleRangeMode();
+
+    if (isFlex) {
+      ensureDefaultFlexibleRange();
+      const gran = state.flexWindowGranularity === 'EXACT_DATES' ? 'EXACT_DATES' : 'MONTHS';
+      const curStart = drpIsIso(state.dateRangeDraftDep) ? state.dateRangeDraftDep : state.flexWindowStart;
+      const curEnd = drpIsIso(state.dateRangeDraftRet) ? state.dateRangeDraftRet : state.flexWindowEnd;
+      const flexNotice = isHe ? state.flexPopoverNoticeHe : state.flexPopoverNoticeEn;
+      const noticeHtml = flexNotice
+        ? `<p class="drp-flex-clamp-note" role="status">${escapeHtml(flexNotice)}</p>`
+        : '';
+      const modeBarHtml = `
+        <div class="drp-flex-mode-bar" role="tablist" aria-label="${isHe ? 'אופן בחירת הטווח' : 'Range picker mode'}">
+          <button type="button" class="drp-flex-mode-btn${gran === 'MONTHS' ? ' active' : ''}" data-drp-flex-gran="MONTHS" role="tab" aria-selected="${gran === 'MONTHS' ? 'true' : 'false'}">${isHe ? 'חודשים' : 'Months'}</button>
+          <button type="button" class="drp-flex-mode-btn${gran === 'EXACT_DATES' ? ' active' : ''}" data-drp-flex-gran="EXACT_DATES" role="tab" aria-selected="${gran === 'EXACT_DATES' ? 'true' : 'false'}">${isHe ? 'תאריכי גבול מדויקים' : 'Exact boundary dates'}</button>
+        </div>
+      `;
+      const flexSummaryText = formatFlexibleWindowFullSummary(curStart, curEnd, isHe);
+      const applyBtnLabel = isHe ? '✓ אישור' : '✓ Apply';
+
+      if (gran === 'MONTHS') {
+        const startYm = drpIsIso(curStart) ? curStart.slice(0, 7) : '';
+        const endYm = drpIsIso(curEnd) ? curEnd.slice(0, 7) : startYm;
+        const monthsShort = isHe ? SHORT_MONTHS_HE : SHORT_MONTHS_EN;
+        const monthCells = [];
+        for (let i = 0; i < 12; i += 1) {
+          const totalM = minYear * 12 + minMonth + i;
+          const my = Math.floor(totalM / 12);
+          const mm = totalM % 12;
+          const ymStr = `${my}-${String(mm + 1).padStart(2, '0')}`;
+          const isStart = Boolean(startYm && ymStr === startYm);
+          const isEnd = Boolean(endYm && ymStr === endYm);
+          const inRange = Boolean(startYm && endYm && ymStr > startYm && ymStr < endYm);
+          const cls = [
+            'drp-month-pill',
+            isStart ? 'is-start' : '',
+            isEnd ? 'is-end' : '',
+            inRange ? 'is-in-range' : ''
+          ]
+            .filter(Boolean)
+            .join(' ');
+          monthCells.push(
+            `<button type="button" class="${cls}" data-drp-month-ym="${ymStr}" aria-pressed="${isStart || isEnd || inRange ? 'true' : 'false'}"><span>${escapeHtml(monthsShort[mm])}</span><span class="drp-month-pill-year" dir="ltr">${my}</span></button>`
+          );
+        }
+        const hintStep = state.flexMonthPickAnchor
+          ? (isHe ? 'בחרו חודש סיום (עד 6 חודשים)' : 'Pick end month (up to 6 months)')
+          : (isHe ? 'בחרו חודש או טווח חודשים (עד 6 חודשים)' : 'Pick a month or month range (up to 6 months)');
+
+        pop.setAttribute('dir', isHe ? 'rtl' : 'ltr');
+        pop.setAttribute('aria-label', isHe ? 'בחירת טווח חודשים גמיש' : 'Select flexible month range');
+        pop.innerHTML = `
+          ${modeBarHtml}
+          <div class="drp-header">
+            <span class="drp-step-pill" id="drp-step-pill">${escapeHtml(hintStep)}</span>
+          </div>
+          <div class="drp-month-range-grid">${monthCells.join('')}</div>
+          ${noticeHtml}
+          <div class="drp-footer">
+            <span class="drp-footer-summary" id="drp-footer-summary">${escapeHtml(flexSummaryText)}</span>
+            <button type="button" class="drp-footer-close" data-drp-close="1">${applyBtnLabel}</button>
+          </div>
+        `;
+        pop.hidden = false;
+        positionDateRangePopover();
+        syncFlexibleRangeControlsUi();
+        return;
+      }
+
+      // EXACT_DATES granularity inside FLEXIBLE_RANGE popover
+      const flexPreviewEnd =
+        activeField === 'ret' &&
+        drpIsIso(curStart) &&
+        drpIsIso(state.dateRangeHoverIso) &&
+        state.dateRangeHoverIso > curStart
+          ? state.dateRangeHoverIso
+          : null;
+      const prevArrowFlex = isHe ? '→' : '←';
+      const nextArrowFlex = isHe ? '←' : '→';
+      const prevDisabledFlex = clampedTotal <= minTotalMonths;
+      const nextDisabledFlex = clampedTotal >= maxTotalMonths;
+      const wideFlex = drpIsDesktopWide();
+      state.dateRangeLastWide = wideFlex;
+      const flexCtx = {
+        isHe,
+        todayIso,
+        depIso: curStart,
+        retIso: curEnd,
+        previewEnd: flexPreviewEnd,
+        activeField,
+        isOneWay: false,
+        owTargetIso: '',
+        owHoverTargetIso: '',
+        owFlexStart: '',
+        owFlexEnd: ''
+      };
+      let flexMonthsHtml = renderDateRangeMonthHtml(state.dateRangeViewYear, state.dateRangeViewMonth, flexCtx);
+      if (wideFlex) {
+        const m2 = (state.dateRangeViewMonth + 1) % 12;
+        const y2 = state.dateRangeViewYear + (state.dateRangeViewMonth === 11 ? 1 : 0);
+        flexMonthsHtml += renderDateRangeMonthHtml(y2, m2, flexCtx);
+      }
+      const flexStepTxt =
+        activeField === 'ret'
+          ? (isHe ? 'בחרו תאריך סיום לחלון (עד 185 יום)' : 'Pick window end date (up to 185 days)')
+          : (isHe ? 'בחרו תאריך התחלה לחלון' : 'Pick window start date');
+      pop.setAttribute('dir', isHe ? 'rtl' : 'ltr');
+      pop.setAttribute('aria-label', isHe ? 'בחירת תאריכי גבול לטווח הגמיש' : 'Select flexible window boundary dates');
+      pop.innerHTML = `
+        ${modeBarHtml}
+        <div class="drp-header">
+          <div class="drp-nav-group">
+            <button type="button" class="drp-nav-btn" data-drp-nav="prev"${prevDisabledFlex ? ' disabled' : ''} aria-label="${isHe ? 'חודש קודם' : 'Previous month'}">${prevArrowFlex}</button>
+            <button type="button" class="drp-nav-btn" data-drp-nav="next"${nextDisabledFlex ? ' disabled' : ''} aria-label="${isHe ? 'חודש הבא' : 'Next month'}">${nextArrowFlex}</button>
+          </div>
+          <span class="drp-step-pill" id="drp-step-pill">${escapeHtml(flexStepTxt)}</span>
+        </div>
+        <div class="drp-months-grid">${flexMonthsHtml}</div>
+        ${noticeHtml}
+        <div class="drp-footer">
+          <span class="drp-footer-summary" id="drp-footer-summary">${escapeHtml(flexSummaryText)}</span>
+          <button type="button" class="drp-footer-close" data-drp-close="1">${applyBtnLabel}</button>
+        </div>
+      `;
+      pop.hidden = false;
+      positionDateRangePopover();
+      syncFlexibleRangeControlsUi();
+      return;
+    }
     const previewEnd =
       !isOw &&
       activeField === 'ret' &&
@@ -4392,6 +4969,23 @@
 
   function openDateRangePicker(field) {
     if (state.isDestPickerOpen) setDestPickerOpen(false);
+    const isFlex = isFlexibleRangeMode();
+    if (isFlex) {
+      ensureDefaultFlexibleRange();
+      state.dateRangeDraftDep = state.flexWindowStart;
+      state.dateRangeDraftRet = state.flexWindowEnd;
+      state.dateRangeActiveField = 'dep';
+      state.dateRangeHoverIso = null;
+      state.flexMonthPickAnchor = null;
+      state.flexPopoverNoticeHe = '';
+      state.flexPopoverNoticeEn = '';
+      state.isDateRangePickerOpen = true;
+      const anchorDt = drpParseUtc(state.flexWindowStart) || drpParseUtc(drpGetTodayIso()) || new Date();
+      state.dateRangeViewYear = anchorDt.getUTCFullYear();
+      state.dateRangeViewMonth = anchorDt.getUTCMonth();
+      renderDateRangePopover();
+      return;
+    }
     const depInput = document.getElementById('input-dep-date');
     const retInput = document.getElementById('input-ret-date');
     const depIso = depInput && drpIsIso(depInput.value) ? depInput.value : '';
@@ -4422,6 +5016,34 @@
   function closeDateRangePicker(opts) {
     if (!state.isDateRangePickerOpen) return;
     const options = opts || {};
+    const isFlex = isFlexibleRangeMode();
+    if (isFlex) {
+      if (drpIsIso(state.dateRangeDraftDep)) {
+        let nextStart = state.dateRangeDraftDep;
+        let nextEnd =
+          drpIsIso(state.dateRangeDraftRet) && state.dateRangeDraftRet > nextStart
+            ? state.dateRangeDraftRet
+            : addDaysIso(nextStart, Math.max(14, Number(state.flexMaxNights || 8)));
+        if (drpDiffDays(nextStart, nextEnd) + 1 > MAX_FLEXIBLE_RANGE_DAYS) {
+          nextEnd = addDaysIso(nextStart, MAX_FLEXIBLE_RANGE_DAYS - 1);
+        }
+        state.flexWindowStart = nextStart;
+        state.flexWindowEnd = nextEnd;
+        clampFlexNightsToWindow();
+      }
+      state.isDateRangePickerOpen = false;
+      state.dateRangeHoverIso = null;
+      state.flexMonthPickAnchor = null;
+      const pop = document.getElementById('date-range-popover');
+      if (pop) pop.hidden = true;
+      syncFlexibleRangeControlsUi();
+      syncSearchDirtyState();
+      if (options.restoreFocus) {
+        const btn = document.getElementById('btn-flex-window-trigger');
+        if (btn && typeof btn.focus === 'function') btn.focus();
+      }
+      return;
+    }
     const depInput = document.getElementById('input-dep-date');
     const retInput = document.getElementById('input-ret-date');
     const isOw = isOneWaySearchMode();
@@ -4469,6 +5091,7 @@
   }
 
   function initDefaultManualDates() {
+    ensureDefaultFlexibleRange();
     if (state.userEditedManualDates) return;
     const refIso = getReferenceToday();
     const depInput = document.getElementById('input-dep-date');
@@ -8515,6 +9138,7 @@
     );
 
     setDateMode('SPECIFIC_DATES');
+    setDateWindowMode('EXACT');
     state.selectedDestinations = [code];
     syncNativeSelectFromDestState();
     renderDestinationMultiSelect();
@@ -9691,12 +10315,42 @@
   function renderAwardHelpStripHtml(proposalId, isHe, isOpen, _idx, _proposalKey) {
     const pid = String(proposalId || '').trim();
     if (!pid) return '';
+    let proposalObj = _proposalKey ? getProposalByKey(_proposalKey) : null;
+    if (!proposalObj) {
+      const pool = (state.visibleRenderableProposals || []).concat(state.proposals || []);
+      proposalObj =
+        pool.find((item) => item && resolveProposalIdentity(item, '') === pid) || null;
+    }
+    const demandTier = String(
+      (proposalObj && proposalObj.demand_heat && proposalObj.demand_heat.tier) || ''
+    )
+      .trim()
+      .toUpperCase();
+    const isHotOrHigh = demandTier === 'HOT' || demandTier === 'HIGH';
+    const freshBanner =
+      typeof document !== 'undefined' ? document.getElementById('inventory-freshness-banner') : null;
+    const rawSyncedAt =
+      (freshBanner && freshBanner.getAttribute('data-inventory-synced-at')) ||
+      state.inventoryLastSyncedAt ||
+      '';
+    const syncTimeText = rawSyncedAt
+      ? String(formatAdminIsraelDateTime(rawSyncedAt, true) || '').trim()
+      : '';
+    const syncParen = syncTimeText ? ` (${syncTimeText})` : '';
+
     const summaryHtml = isHe
       ? '💡 לא רואים <span class="award-help-tag-inline">בונוס זמין</span> (<span class="award-help-tag-inline" dir="ltr">Award available</span>) באתר אל על?'
       : '💡 Not seeing <span class="award-help-tag-inline" dir="ltr">Award available</span> on EL AL\'s site?';
     const introText = isHe
-      ? 'כשהתג לא מופיע, אל על מבקשת יותר נקודות על אותה טיסה. בדרך כלל זו אחת משלוש סיבות:'
-      : 'When the tag is missing, EL AL asks for more points for the same flight. It\'s usually one of three reasons:';
+      ? 'כשהתג לא מופיע, אל על מבקשת יותר נקודות על אותה טיסה. בדרך כלל זו אחת מהסיבות הבאות:'
+      : 'When the tag is missing, EL AL asks for more points for the same flight. It\'s usually one of these reasons:';
+    const hotReasonHtml = isHotOrHigh
+      ? `<li class="award-help-reason-hot">${escapeHtml(
+          isHe
+            ? `🔥 ביקוש שיא בתאריך הזה: יעד ותקופה אלה מבוקשים במיוחד באתר, ולכן ייתכן שהמושב כבר הוזמן מאז הסנכרון האחרון${syncParen}.`
+            : `🔥 High demand for these dates: this route and period are especially popular on the site, so the seat may have been booked since the last sync${syncParen}.`
+        )}</li>`
+      : '';
     const reason1 = isHe
       ? 'אין מספיק נקודות בחשבון עבור כיוון אחד לנוסע. נקודות שנמצאות בכרטיס האשראי ועוד לא הומרו אינן נספרות.'
       : 'The account doesn\'t have enough points for one direction per traveller. Credit-card points that aren\'t converted yet don\'t count.';
@@ -9706,6 +10360,20 @@
     const reason3 = isHe
       ? 'חיפשתם לכמה נוסעים יחד. כשיש רק מושב בונוס אחד או שניים, חפשו קודם לנוסע אחד והוסיפו בהדרגה.'
       : 'You searched for several travellers at once. When only one or two bonus seats exist, search for one traveller first and add the others gradually.';
+    const syncNoteHtml = !isHotOrHigh
+      ? `<p class="award-help-sync-note">${escapeHtml(
+          isHe
+            ? `🕒 מאגר מושבי הבונוס מתעדכן פעם ביום${syncParen}, ולכן מושב עשוי להיתפס במהלך היום.`
+            : `🕒 The bonus seat database syncs once daily${syncParen}, so a seat may be booked during the day.`
+        )}</p>`
+      : '';
+    const alertBtnLabel = isHe
+      ? '🔔 הפעל התראה ליעד ותאריכים אלה'
+      : '🔔 Set an alert for this route and dates';
+    const heatmapBtnLabel = isHe
+      ? '🔥 פתח מפת ביקושים (מצא יעדים רגועים יותר)'
+      : '🔥 Open demand map (find calmer routes)';
+    const propKeyAttr = _proposalKey ? ` data-proposal-key="${escapeHtml(_proposalKey)}"` : '';
     return `
       <details class="award-help-strip" data-award-help-proposal-id="${escapeHtml(pid)}"${isOpen ? ' open' : ''}>
         <summary class="award-help-strip-summary">
@@ -9715,10 +10383,16 @@
         <div class="award-help-strip-body">
           <p class="award-help-strip-intro">${escapeHtml(introText)}</p>
           <ol class="award-help-reasons">
+            ${hotReasonHtml}
             <li>${escapeHtml(reason1)}</li>
             <li>${escapeHtml(reason2)}</li>
             <li>${escapeHtml(reason3)}</li>
           </ol>
+          ${syncNoteHtml}
+          <div class="award-help-actions">
+            <button type="button" class="award-help-alert-btn" data-award-help-action="create-alert"${propKeyAttr} data-award-help-proposal-id="${escapeHtml(pid)}">${escapeHtml(alertBtnLabel)}</button>
+            <button type="button" class="award-help-heatmap-btn" data-award-help-action="open-heatmap">${escapeHtml(heatmapBtnLabel)}</button>
+          </div>
         </div>
       </details>
     `;
@@ -10378,9 +11052,21 @@
       rawCabinCode === 'ECONOMY' || rawCabinCode === 'PREMIUM' || rawCabinCode === 'BUSINESS'
         ? `<span class="card-cabin-chip" data-cabin="${rawCabinCode}">${escapeHtml(formatHandoffCabinLabel(rawCabinCode, isHe))}</span>`
         : '';
+    const rawDemandTier = String((p.demand_heat && p.demand_heat.tier) || '').trim().toUpperCase();
+    const demandTierAttr = rawDemandTier ? ` data-demand-tier="${escapeHtml(rawDemandTier)}"` : '';
+    const demandChipHtml =
+      rawDemandTier === 'HOT'
+        ? (() => {
+            const label = isHe ? '🔥 ביקוש גבוה' : '🔥 High demand';
+            const tip = isHe
+              ? 'יעד ותקופה בביקוש שיא באתר — מושבי הבונוס כאן נחטפים מהר ועשויים להיתפס בין הסנכרונים היומיים'
+              : 'Very popular destination and dates on the site — bonus seats here go fast between daily syncs';
+            return `<span class="card-demand-chip" data-demand-tier="HOT" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${escapeHtml(label)}</span>`;
+          })()
+        : '';
 
     return `
-          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}${propIdAttr}${oneWayArticleAttrs}>
+          <article class="proposal-card tier-${escapeHtml(tierCode)}${accentCls}${extraClass}${layoutClass}" data-strategy="${escapeHtml(strategyCode)}" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}" data-destination-iata="${escapeHtml(destCodeUpper)}" data-return-origin-iata="${escapeHtml(retOrigCodeUpper)}" data-rating-tier="${escapeHtml(rating.tierKey)}" data-proposal-idx="${idx}"${keyAttr}${propIdAttr}${oneWayArticleAttrs}${demandTierAttr}>
             <div class="proposal-pass-grid">
               <div class="proposal-pass-main">
                 <div class="proposal-top-bar">
@@ -10389,6 +11075,7 @@
                     <div class="proposal-title-group">
                       <strong class="proposal-dest-title">${escapeHtml(cityTitle)}</strong>
                       ${cabinChipHtml}
+                      ${demandChipHtml}
                       ${topStyleChipHtml}
                     </div>
                   </div>
@@ -10469,47 +11156,34 @@
 
     const bestYearOpt = optByCode('BEST_YEAR_MAXIMIZER');
     const primaryHolidayOpt = bestYearOpt || holidayOpts[0] || null;
-    const primaryHolidayCode = primaryHolidayOpt ? String(primaryHolidayOpt.value) : 'PESACH';
+    const primaryHolidayCode = bestYearOpt ? 'BEST_YEAR_MAXIMIZER' : (primaryHolidayOpt ? String(primaryHolidayOpt.value) : 'PESACH');
     const primaryHolidayYear =
       primaryHolidayOpt && primaryHolidayOpt.dataset && primaryHolidayOpt.dataset.year
         ? String(primaryHolidayOpt.dataset.year)
         : '';
-    const primaryPresetTitle = bestYearOpt
-      ? (isHe ? '✨ הכי מעט ימי חופש בשנה הקרובה' : '✨ Best Value Vacation This Year')
-      : (isHe
-          ? `✈️ ${cleanOptLabel(primaryHolidayOpt, 'החופשה הקרובה', 'Next Holiday')} — כל היעדים`
-          : `✈️ ${cleanOptLabel(primaryHolidayOpt, 'החופשה הקרובה', 'Next Holiday')} — Anywhere`);
-    const primaryPresetHint = bestYearOpt
-      ? (isHe ? 'מיקסום אוטומטי של חגים וגשרים' : 'Auto-ranked bridges & holidays')
-      : (isHe ? 'מושבי בונוס זמינים בכל היעדים' : 'Live bonus seats across all routes');
+    const primaryPresetTitle = isHe
+      ? '✨ הכי משתלמת בשנה הקרובה'
+      : '✨ Best value vacation this year';
+    const primaryPresetHint = isHe
+      ? 'חגים וגשרים מדורגים אוטומטית עם מושבי בונוס'
+      : 'Auto-ranked bridges & holidays with bonus seats';
 
-    const secondaryOpt =
-      holidayOpts.find((o) => String(o.value).toUpperCase() === 'PESACH' && String(o.value) !== primaryHolidayCode) ||
-      holidayOpts.find((o) => String(o.value).toUpperCase() === 'SUKKOT' && String(o.value) !== primaryHolidayCode) ||
-      holidayOpts.find((o) => String(o.value) !== primaryHolidayCode) ||
-      null;
-    const secondaryCode = secondaryOpt ? String(secondaryOpt.value) : 'SUKKOT';
-    const secondaryYear =
-      secondaryOpt && secondaryOpt.dataset && secondaryOpt.dataset.year
-        ? String(secondaryOpt.dataset.year)
-        : '';
-    const secondaryLabelClean = cleanOptLabel(secondaryOpt, 'סוכות', 'Sukkot');
-    const secondaryPresetTitle = isHe
-      ? `🌴 ${secondaryLabelClean} — כל היעדים`
-      : `🌴 ${secondaryLabelClean} — Anywhere`;
-    const secondaryPresetHint = isHe
-      ? 'הצג טיסות בונוס זמינות לחג'
-      : 'Show open bonus flights for this holiday';
+    const weekendPresetTitle = isHe ? '🗓️ סופ״שים קרובים' : '🗓️ Upcoming weekends';
+    const weekendPresetHint = isHe
+      ? 'גיחות חמישי–שבת (או ±1 יום) עם בונוס זמין'
+      : 'Thu–Sat getaways (or ±1 day) with open bonus seats';
 
     const eyebrow = isHe ? '✈️ ברוכים הבאים ל־breezyflights' : '✈️ Welcome to breezyflights';
     const headline = isHe ? 'לאן טסים בחופשה הבאה?' : 'Where to for your next getaway?';
     const subtitle = isHe
       ? 'בחרו חופשה בטופס או התחילו בלחיצה אחת כדי לראות איפה יש מושבי בונוס זמינים באל על.'
-      : 'Pick a holiday in the search form or start in one click to see live EL AL bonus seat availability.';
+      : 'Pick a vacation in the search form or start in one click to see live EL AL bonus seat availability.';
     const ctaLabel = isHe ? '✈️ מצא לי חופשות' : '✈️ Find My Vacations';
     const quickHeading = isHe ? 'או התחילו מהר בלחיצה אחת:' : 'Or jump right in:';
-    const datesTitle = isHe ? '📅 יש לי כבר תאריכים' : '📅 I already have dates';
-    const datesHint = isHe ? 'חיפוש לפי תאריכי יציאה וחזרה מדויקים' : 'Search exact departure & return dates';
+    const flexDatesTitle = isHe ? '📅 טווח תאריכים גמיש' : '📅 Flexible date range';
+    const flexDatesHint = isHe
+      ? 'בחרו חודשים ומשך טיול ונאתר כל תאריך פנוי'
+      : 'Pick months and trip length to scan every open date';
 
     return `
       <div
@@ -10548,20 +11222,19 @@
               <button
                 type="button"
                 class="presearch-preset-btn"
-                data-presearch-preset="holiday_secondary"
-                data-preset-holiday="${escapeHtml(secondaryCode)}"
-                data-preset-year="${escapeHtml(secondaryYear)}"
+                data-presearch-preset="weekend_getaway"
+                data-preset-holiday="WEEKEND_GETAWAY"
               >
-                <span class="presearch-preset-title">${escapeHtml(secondaryPresetTitle)}</span>
-                <span class="presearch-preset-hint">${escapeHtml(secondaryPresetHint)}</span>
+                <span class="presearch-preset-title">${escapeHtml(weekendPresetTitle)}</span>
+                <span class="presearch-preset-hint">${escapeHtml(weekendPresetHint)}</span>
               </button>
               <button
                 type="button"
                 class="presearch-preset-btn"
-                data-presearch-preset="specific_dates"
+                data-presearch-preset="flexible_range"
               >
-                <span class="presearch-preset-title">${escapeHtml(datesTitle)}</span>
-                <span class="presearch-preset-hint">${escapeHtml(datesHint)}</span>
+                <span class="presearch-preset-title">${escapeHtml(flexDatesTitle)}</span>
+                <span class="presearch-preset-hint">${escapeHtml(flexDatesHint)}</span>
               </button>
             </div>
           </div>
@@ -10721,6 +11394,50 @@
         `
         : '';
 
+      const demandCtx = state.lastSearchDemandContext;
+      const emptyDemandContextHtml =
+        demandCtx && (demandCtx.tier === 'HOT' || demandCtx.tier === 'HIGH')
+          ? (() => {
+              const ctxCity = isHe
+                ? (demandCtx.destination_he || demandCtx.destination_iata || '')
+                : (demandCtx.destination_en || demandCtx.destination_iata || '');
+              const ctxHead = isHe
+                ? `🔥 ${ctxCity ? `${ctxCity} נמצאת` : 'היעד הזה נמצא'} בביקוש שיא בתקופה הזו`
+                : `🔥 ${ctxCity || 'This destination'} is in high demand for this period`;
+              const ctxSub = isHe
+                ? 'מושבי הבונוס לתקופה הזו נחטפים מהר במיוחד באתר. אפשר להפעיל התראה לרגע שיתפנה מושב, או לבדוק חלופות רגועות יותר עם מושבים זמינים כרגע:'
+                : 'Bonus seats for this window go quickly on the site. Set an alert for when a seat opens, or explore calmer alternatives with open seats right now:';
+              const calmAlts = Array.isArray(demandCtx.calm_alternatives)
+                ? demandCtx.calm_alternatives.slice(0, 3)
+                : [];
+              const calmBtnsHtml =
+                calmAlts.length > 0
+                  ? `<div class="empty-calm-alts-row">${calmAlts
+                      .map((alt) => {
+                        const aDest = String(alt.destination_iata || '').trim().toUpperCase();
+                        const aYm = String(alt.travel_month || '').trim();
+                        const aCity = isHe
+                          ? (alt.city_he || aDest)
+                          : (alt.city_en || aDest);
+                        const aMonth = isHe
+                          ? (alt.month_label_he || aYm)
+                          : (alt.month_label_en || aYm);
+                        return `<button type="button" class="empty-calm-alt-btn" data-calm-dest="${escapeHtml(aDest)}" data-calm-month="${escapeHtml(aYm)}">🟢 ${escapeHtml(aCity)} · ${escapeHtml(aMonth)}</button>`;
+                      })
+                      .join('')}</div>`
+                  : '';
+              const openMapLabel = isHe ? '🔥 פתח מפת ביקושים' : '🔥 Open demand map';
+              return `
+                <div class="empty-demand-context" data-demand-tier="${escapeHtml(demandCtx.tier)}">
+                  <strong class="empty-demand-context-head">${escapeHtml(ctxHead)}</strong>
+                  <p class="empty-demand-context-sub">${escapeHtml(ctxSub)}</p>
+                  ${calmBtnsHtml}
+                  <button type="button" class="empty-open-heatmap-btn" data-award-help-action="open-heatmap">${escapeHtml(openMapLabel)}</button>
+                </div>
+              `;
+            })()
+          : '';
+
       container.innerHTML = `
         <div class="awaiting-flights-showcase" role="status" aria-live="polite">
           <div class="awaiting-flights-scrim">
@@ -10731,6 +11448,7 @@
             <h3 class="awaiting-flights-headline">${escapeHtml(headlineText)}</h3>
             <p class="awaiting-flights-sub">${escapeHtml(subText)}</p>
             ${emptyActionsHtml}
+            ${emptyDemandContextHtml}
           </div>
         </div>
       `;
@@ -10799,7 +11517,13 @@
         ? lastQ.flex_days_plus_minus
         : ((document.getElementById('input-flex-days') || {}).value ?? 2);
     const lastFlex = Number(rawLastFlex);
-    const showWidenFlexAction = !isOneWayResults && lastMode === 'SPECIFIC_DATES' && Number.isFinite(lastFlex) && lastFlex < 4;
+    const lastDwMode = String((lastQ && lastQ.date_window_mode) || 'EXACT').trim().toUpperCase();
+    const showWidenFlexAction =
+      !isOneWayResults &&
+      lastMode === 'SPECIFIC_DATES' &&
+      lastDwMode !== 'FLEXIBLE_RANGE' &&
+      Number.isFinite(lastFlex) &&
+      lastFlex < 4;
     const groupActionButtons = [];
     if (showAllCabinsAction) {
       groupActionButtons.push(
@@ -11043,18 +11767,31 @@
     }
     syncOneWayDirectionButtons();
     if (cHoliday) cHoliday.style.display = (normMode === 'HOLIDAY_DIRECT_INTENT' && !isOw) ? 'grid' : 'none';
-    if (cHolidayDur) cHolidayDur.style.display = (normMode === 'HOLIDAY_DIRECT_INTENT' && !isOw) ? 'flex' : 'none';
+    if (cHolidayDur) {
+      cHolidayDur.style.display =
+        normMode === 'HOLIDAY_DIRECT_INTENT' && !isOw && state.smartPreset !== 'WEEKEND_GETAWAY'
+          ? 'flex'
+          : 'none';
+    }
     if (cSpec) {
       cSpec.style.display = normMode === 'SPECIFIC_DATES' ? 'grid' : 'none';
       cSpec.classList.toggle('is-oneway-mode', isOw);
+      cSpec.classList.toggle('is-flexible-mode', !isOw && normMode === 'SPECIFIC_DATES' && state.dateWindowMode === 'FLEXIBLE_RANGE');
     }
     if (cOwDate) cOwDate.hidden = !isOw;
-    if (cDateFlex) cDateFlex.style.display = (normMode === 'SPECIFIC_DATES' && !isOw) ? 'flex' : 'none';
+    if (cDateFlex) {
+      cDateFlex.style.display =
+        normMode === 'SPECIFIC_DATES' && !isOw && state.dateWindowMode !== 'FLEXIBLE_RANGE'
+          ? 'flex'
+          : 'none';
+    }
     if (cVacType) {
       cVacType.hidden = isOw;
       cVacType.style.display = isOw ? 'none' : '';
     }
 
+    syncFlexibleRangeControlsUi();
+    syncSmartSearchUi();
     syncDateRangeTriggers();
     syncOneWayFlexButtons();
     syncWorkplaceHolidayControlsVisibility();
@@ -11229,10 +11966,15 @@
         : 'Search Vacations & Bonus Seats';
     }
 
+    syncFlexibleRangeControlsUi();
+    syncSmartSearchUi();
     syncDateFlexPresetsUi();
     syncDurationPresetsUi();
     syncSearchFiltersSummary();
     renderDestinationMultiSelect();
+    if (state.isDateRangePickerOpen) {
+      renderDateRangePopover();
+    }
     setCalendarVisibility(state.isCalendarVisible, { focusContent: false, restoreFocus: false });
     renderProfileControls();
     renderCalendarTable();
@@ -11661,6 +12403,7 @@
           isAdmin: Boolean(sess.is_admin),
           oauthConfigured: Boolean(sess.oauth_configured),
           emailShareConfigured: Boolean(sess.email_share_configured),
+          demandHeatmapEnabled: sess.demand_heatmap_enabled !== false,
           testMode: Boolean(sess.test_mode),
           csrfToken: sess.csrf_token || null,
           user: sess.user
@@ -11735,6 +12478,7 @@
           authenticated: false,
           isAdmin: false,
           oauthConfigured: Boolean(sess && sess.oauth_configured),
+          demandHeatmapEnabled: !sess || sess.demand_heatmap_enabled !== false,
           testMode: Boolean(sess && sess.test_mode),
           csrfToken: null,
           user: null
@@ -11805,10 +12549,47 @@
     const weatherModeVal = state.weatherFilterMode || 'SOFT_PRIORITIZE';
     state.weatherFilterMode = weatherModeVal;
     const isOwSearch = isOneWaySearchMode();
+    const isFlexRangeSearch =
+      !isOwSearch &&
+      state.dateSelectionMode === 'SPECIFIC_DATES' &&
+      state.dateWindowMode === 'FLEXIBLE_RANGE';
+    const isWeekendSearch =
+      !isOwSearch &&
+      state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT' &&
+      state.smartPreset === 'WEEKEND_GETAWAY';
+    const isBestYearSearch =
+      !isOwSearch &&
+      state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT' &&
+      (state.smartPreset === 'BEST_YEAR_MAXIMIZER' ||
+        (!isWeekendSearch && holidayVal === 'BEST_YEAR_MAXIMIZER'));
+    const effectiveHolidayCode = isWeekendSearch
+      ? 'WEEKEND_GETAWAY'
+      : (isBestYearSearch ? 'BEST_YEAR_MAXIMIZER' : holidayVal);
+
+    if (isFlexRangeSearch) {
+      ensureDefaultFlexibleRange();
+      clampFlexNightsToWindow();
+    }
 
     let effectiveMinNights = minNightsInputVal;
     let effectiveMaxNights = maxNightsInputVal;
-    if (!isOwSearch && state.dateSelectionMode === 'SPECIFIC_DATES') {
+    let effectiveDepVal = depVal;
+    let effectiveRetVal = retVal;
+    let effectiveFlexVal = flexVal;
+
+    if (isFlexRangeSearch) {
+      effectiveDepVal = state.flexWindowStart;
+      effectiveRetVal = state.flexWindowEnd;
+      effectiveMinNights = Number(state.flexMinNights || 6);
+      effectiveMaxNights = Number(state.flexMaxNights || 8);
+      effectiveFlexVal = 0;
+    } else if (isWeekendSearch) {
+      const wf = Math.max(0, Math.min(2, Number(state.weekendFlexDays ?? 1)));
+      const [wMin, wMax] = WEEKEND_FLEX_NIGHTS_MAP[wf] || [2, 4];
+      effectiveFlexVal = wf;
+      effectiveMinNights = wMin;
+      effectiveMaxNights = wMax;
+    } else if (!isOwSearch && state.dateSelectionMode === 'SPECIFIC_DATES') {
       const baseNights = diffDaysIso(depVal, retVal);
       const clampedFlex = Math.max(0, Math.min(7, Number.isFinite(flexVal) ? flexVal : 0));
       if (baseNights >= 1) {
@@ -11852,6 +12633,8 @@
         }
       : {
           date_selection_mode: state.dateSelectionMode,
+          date_window_mode: isFlexRangeSearch ? 'FLEXIBLE_RANGE' : 'EXACT',
+          search_direction: 'ROUND_TRIP',
           airline_selection_mode: 'EL_AL_ONLY',
           enabled_loyalty_programs: ['ELAL_MATMID'],
           matmid_points_balance: matmidBalanceVal,
@@ -11861,10 +12644,10 @@
             children: inlineChildren
           },
           destination_iatas: destCodes,
-          direct_holiday_code: holidayVal,
-          specific_departure_date: depVal,
-          specific_return_date: retVal,
-          flex_days_plus_minus: flexVal,
+          direct_holiday_code: effectiveHolidayCode,
+          specific_departure_date: effectiveDepVal,
+          specific_return_date: effectiveRetVal,
+          flex_days_plus_minus: effectiveFlexVal,
           min_trip_nights: effectiveMinNights,
           max_trip_nights: effectiveMaxNights,
           max_bridge_days_shift: bridgeDays,
@@ -11877,7 +12660,10 @@
     }
     if (
       !isOwSearch &&
-      holidayVal !== 'BEST_YEAR_MAXIMIZER' &&
+      !isWeekendSearch &&
+      !isBestYearSearch &&
+      effectiveHolidayCode !== 'BEST_YEAR_MAXIMIZER' &&
+      effectiveHolidayCode !== 'WEEKEND_GETAWAY' &&
       yearVal !== undefined &&
       Number.isFinite(yearVal)
     ) {
@@ -11889,13 +12675,14 @@
         payload.max_workdays_off = state.maxWorkdaysOffBudget;
       }
     }
-    if (!isOwSearch && holidayVal === 'BEST_YEAR_MAXIMIZER') {
+    if (!isOwSearch && (isBestYearSearch || isWeekendSearch)) {
       payload.as_of_date = getAsOfOverrideIso() || refIso;
     }
 
     state.validationErrorHe = null;
     state.validationErrorEn = null;
     state.workdaysBudgetExceeded = false;
+    state.lastSearchDemandContext = null;
 
     try {
       const searchHeaders = isAutoLoad ? { 'X-Search-Trigger': 'autoload' } : undefined;
@@ -11917,6 +12704,7 @@
           : state.proposals.length
       );
       state.zeroBonusAlertSuggestion = res.zero_bonus_alert_suggestion || null;
+      state.lastSearchDemandContext = res.demand_context || null;
       state.showAllProposals = false;
       state.workdaysBudgetExceeded = Boolean(res.workdays_budget_exceeded);
       state.statusMessageHe = res.status_message_he || null;
@@ -11930,6 +12718,7 @@
       state.proposals = [];
       state.totalProposalsBeforeCap = 0;
       state.lastSearchProfile = null;
+      state.lastSearchDemandContext = null;
       state.showAllProposals = false;
       state.validationErrorHe = `נא לוודא שטווח התאריכים ומספר הלילות בטופס החיפוש תקינים ולנסות שוב.${detailSuffixHe}`;
       state.validationErrorEn = `Verify that the return date is on or after the departure date and the nights range is valid, then try again.${detailSuffixEn}`;
@@ -11959,6 +12748,68 @@
         persistOneWayUiState();
       });
     });
+
+    document.querySelectorAll('#controls-date-window-mode .dw-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dwMode = String(btn.getAttribute('data-dw-mode') || '').trim().toUpperCase();
+        if (dwMode !== 'EXACT' && dwMode !== 'FLEXIBLE_RANGE') return;
+        setDateWindowMode(dwMode);
+      });
+    });
+
+    const flexWindowTriggerBtn = document.getElementById('btn-flex-window-trigger');
+    if (flexWindowTriggerBtn) {
+      flexWindowTriggerBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        if (state.isDateRangePickerOpen) {
+          closeDateRangePicker({ restoreFocus: false });
+        } else {
+          openDateRangePicker('flex');
+        }
+      });
+    }
+
+    const flexDurationPresetsEl = document.getElementById('flex-duration-presets');
+    if (flexDurationPresetsEl) {
+      flexDurationPresetsEl.addEventListener('click', (ev) => {
+        const pill = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.flex-dur-pill[data-flex-dur]')
+          : null;
+        if (!pill) return;
+        setFlexDurationPreset(pill.getAttribute('data-flex-dur'));
+      });
+    }
+
+    const btnFlexMinDec = document.getElementById('btn-flex-min-dec');
+    const btnFlexMinInc = document.getElementById('btn-flex-min-inc');
+    const btnFlexMaxDec = document.getElementById('btn-flex-max-dec');
+    const btnFlexMaxInc = document.getElementById('btn-flex-max-inc');
+    if (btnFlexMinDec) btnFlexMinDec.addEventListener('click', () => adjustFlexCustomNights('min', -1));
+    if (btnFlexMinInc) btnFlexMinInc.addEventListener('click', () => adjustFlexCustomNights('min', 1));
+    if (btnFlexMaxDec) btnFlexMaxDec.addEventListener('click', () => adjustFlexCustomNights('max', -1));
+    if (btnFlexMaxInc) btnFlexMaxInc.addEventListener('click', () => adjustFlexCustomNights('max', 1));
+
+    const smartPresetPillsEl = document.getElementById('smart-preset-pills');
+    if (smartPresetPillsEl) {
+      smartPresetPillsEl.addEventListener('click', (ev) => {
+        const pill = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.smart-preset-pill[data-smart-preset]')
+          : null;
+        if (!pill) return;
+        setSmartPreset(pill.getAttribute('data-smart-preset'));
+      });
+    }
+
+    const weekendFlexPillsEl = document.getElementById('weekend-flex-pills');
+    if (weekendFlexPillsEl) {
+      weekendFlexPillsEl.addEventListener('click', (ev) => {
+        const pill = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.weekend-flex-pill[data-weekend-flex]')
+          : null;
+        if (!pill) return;
+        setWeekendFlexDays(pill.getAttribute('data-weekend-flex'));
+      });
+    }
 
     const btnDestToggle = document.getElementById('btn-dest-picker-toggle');
     if (btnDestToggle) {
@@ -12007,6 +12858,14 @@
     const selectHolidayEl = document.getElementById('select-direct-holiday');
     if (selectHolidayEl) {
       selectHolidayEl.addEventListener('change', () => {
+        const chosenCode = String(selectHolidayEl.value || '').trim().toUpperCase();
+        if (chosenCode === 'BEST_YEAR_MAXIMIZER') {
+          state.smartPreset = 'BEST_YEAR_MAXIMIZER';
+        } else if (chosenCode === 'WEEKEND_GETAWAY') {
+          state.smartPreset = 'WEEKEND_GETAWAY';
+        } else {
+          state.smartPreset = 'HOLIDAY_PICKER';
+        }
         state.userSelectedHoliday = true;
         state.userEditedMinNights = false;
         state.userEditedMaxNights = false;
@@ -12032,7 +12891,7 @@
           },
           { forceBoth: true }
         );
-        renderWorkplaceHolidayBrief();
+        syncSmartSearchUi();
         syncSearchDirtyState();
       });
     }
@@ -12385,10 +13244,94 @@
           closeDateRangePicker({ restoreFocus: true, focusField: state.dateRangeActiveField });
           return;
         }
+        const granBtn = ev.target.closest('[data-drp-flex-gran]');
+        if (granBtn && isFlexibleRangeMode()) {
+          const nextGran = String(granBtn.getAttribute('data-drp-flex-gran') || '').toUpperCase();
+          state.flexWindowGranularity = nextGran === 'EXACT_DATES' ? 'EXACT_DATES' : 'MONTHS';
+          state.dateRangeActiveField = 'dep';
+          state.dateRangeHoverIso = null;
+          renderDateRangePopover();
+          return;
+        }
+        const monthPill = ev.target.closest('[data-drp-month-ym]');
+        if (monthPill && isFlexibleRangeMode()) {
+          const ym = String(monthPill.getAttribute('data-drp-month-ym') || '').trim();
+          const parsed = parseYmStr(ym);
+          if (!parsed) return;
+          if (!state.flexMonthPickAnchor || ym < state.flexMonthPickAnchor) {
+            const bounds = getMonthBoundsIso(parsed.year, parsed.month0, true);
+            state.flexMonthPickAnchor = ym;
+            state.dateRangeDraftDep = bounds.start;
+            state.dateRangeDraftRet = bounds.end;
+            state.flexWindowStart = bounds.start;
+            state.flexWindowEnd = bounds.end;
+            state.flexPopoverNoticeHe = '';
+            state.flexPopoverNoticeEn = '';
+          } else {
+            const anchorParsed = parseYmStr(state.flexMonthPickAnchor);
+            const startBounds = anchorParsed
+              ? getMonthBoundsIso(anchorParsed.year, anchorParsed.month0, true)
+              : getMonthBoundsIso(parsed.year, parsed.month0, true);
+            const endBounds = getMonthBoundsIso(parsed.year, parsed.month0, false);
+            let finalEnd = endBounds.end;
+            if (drpDiffDays(startBounds.start, finalEnd) + 1 > MAX_FLEXIBLE_RANGE_DAYS) {
+              finalEnd = addDaysIso(startBounds.start, MAX_FLEXIBLE_RANGE_DAYS - 1);
+              state.flexPopoverNoticeHe =
+                'הטווח המרבי לחיפוש גמיש הוא 185 ימים (כ־6 חודשים) — הטווח כווץ אוטומטית.';
+              state.flexPopoverNoticeEn =
+                'Maximum flexible range is 185 days (~6 months) — range was automatically capped.';
+            } else {
+              state.flexPopoverNoticeHe = '';
+              state.flexPopoverNoticeEn = '';
+            }
+            state.dateRangeDraftDep = startBounds.start;
+            state.dateRangeDraftRet = finalEnd;
+            state.flexWindowStart = startBounds.start;
+            state.flexWindowEnd = finalEnd;
+            state.flexMonthPickAnchor = null;
+          }
+          clampFlexNightsToWindow();
+          renderDateRangePopover();
+          syncSearchDirtyState();
+          return;
+        }
         const dayBtn = ev.target.closest('button[data-drp-iso]');
         if (!dayBtn || dayBtn.disabled) return;
         const iso = dayBtn.getAttribute('data-drp-iso');
         if (!drpIsIso(iso)) return;
+
+        if (isFlexibleRangeMode()) {
+          if (state.dateRangeActiveField === 'dep' || !state.dateRangeDraftDep || iso < state.dateRangeDraftDep) {
+            state.dateRangeDraftDep = iso;
+            state.dateRangeDraftRet = null;
+            state.dateRangeActiveField = 'ret';
+            state.dateRangeHoverIso = null;
+            state.flexPopoverNoticeHe = '';
+            state.flexPopoverNoticeEn = '';
+            renderDateRangePopover();
+            return;
+          }
+          if (iso === state.dateRangeDraftDep) return;
+          let endIso = iso;
+          if (drpDiffDays(state.dateRangeDraftDep, endIso) + 1 > MAX_FLEXIBLE_RANGE_DAYS) {
+            endIso = addDaysIso(state.dateRangeDraftDep, MAX_FLEXIBLE_RANGE_DAYS - 1);
+            state.flexPopoverNoticeHe =
+              'הטווח המרבי לחיפוש גמיש הוא 185 ימים (כ־6 חודשים) — הטווח כווץ אוטומטית.';
+            state.flexPopoverNoticeEn =
+              'Maximum flexible range is 185 days (~6 months) — range was automatically capped.';
+          } else {
+            state.flexPopoverNoticeHe = '';
+            state.flexPopoverNoticeEn = '';
+          }
+          state.dateRangeDraftRet = endIso;
+          state.flexWindowStart = state.dateRangeDraftDep;
+          state.flexWindowEnd = endIso;
+          state.dateRangeActiveField = 'dep';
+          clampFlexNightsToWindow();
+          renderDateRangePopover();
+          syncSearchDirtyState();
+          return;
+        }
 
         if (isOneWaySearchMode()) {
           const applied = applyOneWayTargetAndFlex(iso, state.oneWayFlexDays, {
@@ -13637,6 +14580,10 @@
 
         if (matchedCode && selectEl) {
           setDateMode('HOLIDAY_DIRECT_INTENT');
+          state.smartPreset =
+            matchedCode === 'BEST_YEAR_MAXIMIZER'
+              ? 'BEST_YEAR_MAXIMIZER'
+              : (matchedCode === 'WEEKEND_GETAWAY' ? 'WEEKEND_GETAWAY' : 'HOLIDAY_PICKER');
           selectEl.value = matchedCode;
           state.userSelectedHoliday = true;
           state.userEditedMinNights = false;
@@ -13660,7 +14607,7 @@
             },
             { forceBoth: true }
           );
-          renderWorkplaceHolidayBrief();
+          syncSmartSearchUi();
         } else if (startIso) {
           const refToday = getAsOfOverrideIso() || getReferenceToday();
           const resolvedWindow = (() => {
@@ -13790,8 +14737,22 @@
       const presearchPresetBtn = target.closest('[data-presearch-preset]');
       if (presearchPresetBtn) {
         const presetKind = String(presearchPresetBtn.getAttribute('data-presearch-preset') || '');
+        if (presetKind === 'flexible_range') {
+          setDateMode('SPECIFIC_DATES');
+          setDateWindowMode('FLEXIBLE_RANGE');
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            setMobileActiveTab('search');
+          }
+          const flexTrigger = document.getElementById('btn-flex-window-trigger');
+          if (flexTrigger && typeof flexTrigger.focus === 'function') {
+            flexTrigger.focus();
+          }
+          openDateRangePicker('flex');
+          return;
+        }
         if (presetKind === 'specific_dates') {
           setDateMode('SPECIFIC_DATES');
+          setDateWindowMode('EXACT');
           if (typeof window !== 'undefined' && window.innerWidth < 1024) {
             setMobileActiveTab('search');
           }
@@ -13802,22 +14763,40 @@
           openDateRangePicker('dep');
           return;
         }
+        if (presetKind === 'weekend_getaway') {
+          setDateMode('HOLIDAY_DIRECT_INTENT');
+          setSmartPreset('WEEKEND_GETAWAY');
+          state.selectedDestinations = [];
+          syncNativeSelectFromDestState();
+          renderDestinationMultiSelect();
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            setMobileActiveTab('results');
+          }
+          applyCabinFilterForProgrammaticSearch(null);
+          runVacationSearch();
+          return;
+        }
         const presetHoliday = String(presearchPresetBtn.getAttribute('data-preset-holiday') || '').trim();
         const presetYear = String(presearchPresetBtn.getAttribute('data-preset-year') || '').trim();
         setDateMode('HOLIDAY_DIRECT_INTENT');
         state.selectedDestinations = [];
         syncNativeSelectFromDestState();
         renderDestinationMultiSelect();
-        const holSel = document.getElementById('select-direct-holiday');
-        if (holSel && presetHoliday) {
-          const matchIdx = Array.from(holSel.options || []).findIndex(
-            (o) =>
-              String(o.value) === presetHoliday &&
-              (!presetYear || !o.dataset || !o.dataset.year || String(o.dataset.year) === presetYear)
-          );
-          if (matchIdx >= 0) {
-            holSel.selectedIndex = matchIdx;
-            state.userSelectedHoliday = true;
+        if (presetHoliday === 'BEST_YEAR_MAXIMIZER') {
+          setSmartPreset('BEST_YEAR_MAXIMIZER');
+        } else {
+          setSmartPreset('HOLIDAY_PICKER', { holidayCode: presetHoliday });
+          const holSel = document.getElementById('select-direct-holiday');
+          if (holSel && presetHoliday) {
+            const matchIdx = Array.from(holSel.options || []).findIndex(
+              (o) =>
+                String(o.value) === presetHoliday &&
+                (!presetYear || !o.dataset || !o.dataset.year || String(o.dataset.year) === presetYear)
+            );
+            if (matchIdx >= 0) {
+              holSel.selectedIndex = matchIdx;
+              state.userSelectedHoliday = true;
+            }
           }
         }
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -13825,6 +14804,60 @@
         }
         applyCabinFilterForProgrammaticSearch(null);
         runVacationSearch();
+        return;
+      }
+      const awardHelpActionBtn = target.closest('[data-award-help-action]');
+      if (awardHelpActionBtn) {
+        const helpAction = String(awardHelpActionBtn.getAttribute('data-award-help-action') || '');
+        if (helpAction === 'open-heatmap') {
+          if (window.FVP_M6 && typeof window.FVP_M6.openDemandHeatmapView === 'function') {
+            window.FVP_M6.openDemandHeatmapView({ onlyAvailable: true });
+          }
+          return;
+        }
+        if (helpAction === 'create-alert') {
+          const pKey = String(awardHelpActionBtn.getAttribute('data-proposal-key') || '').trim();
+          const pId = String(awardHelpActionBtn.getAttribute('data-award-help-proposal-id') || '').trim();
+          let propObj = pKey ? getProposalByKey(pKey) : null;
+          if (!propObj && pId) {
+            const pool = (state.visibleRenderableProposals || []).concat(state.proposals || []);
+            propObj = pool.find((item) => item && resolveProposalIdentity(item, '') === pId) || null;
+          }
+          const it = (propObj && propObj.itinerary) || {};
+          const rawDest = String(it.destination_iata || '').trim().toUpperCase();
+          const uiDest = rawDest ? normalizeDestCodeForUiSelect(rawDest) : '';
+          const depIso = it.departure_date ? String(it.departure_date).slice(0, 10) : '';
+          const retIso = it.return_date ? String(it.return_date).slice(0, 10) : '';
+          const owInfo = propObj ? resolveOneWayState(propObj, it, resolveBonusDirectionInfo(it)) : null;
+          const paxSummary = buildHouseholdPassengerSummary(state.lastSearchProfile || state.profile, it, state.locale === 'he');
+          const tripN = Number(it.trip_nights || 0) || (depIso && retIso && retIso > depIso ? diffDaysIso(depIso, retIso) : 4);
+          const prefill = {
+            destination_iatas: uiDest && uiDest !== 'ANYWHERE' ? [uiDest] : getSelectedDestinationCodes().filter((c) => c !== 'ANYWHERE'),
+            date_selection_mode: 'SPECIFIC_DATES',
+            window_start_date: depIso || retIso || state.flexWindowStart || getReferenceToday(),
+            window_end_date: retIso || depIso || state.flexWindowEnd || addDaysIso(getReferenceToday(), 30),
+            min_trip_nights: Math.max(1, tripN - 1),
+            max_trip_nights: Math.min(45, Math.max(1, tripN + 1)),
+            holiday_code: null,
+            required_seats: Math.max(1, Number(paxSummary && paxSummary.seatedCount ? paxSummary.seatedCount : 2)),
+            preferred_cabins: normalizeSelectedCabins(state.selectedCabins),
+            match_direction: owInfo && owInfo.isOneWay ? owInfo.oneWayDir : 'BOTH_DIRECTIONS'
+          };
+          if (window.FVP_M6 && typeof window.FVP_M6.openAlertPrefill === 'function') {
+            window.FVP_M6.openAlertPrefill(prefill);
+          } else if (window.FVP_M6 && typeof window.FVP_M6.openHunterView === 'function') {
+            window.FVP_M6.openHunterView({ prefill });
+          }
+          return;
+        }
+      }
+      const calmAltBtn = target.closest('.empty-calm-alt-btn[data-calm-dest][data-calm-month]');
+      if (calmAltBtn) {
+        const calmDest = String(calmAltBtn.getAttribute('data-calm-dest') || '').trim();
+        const calmMonth = String(calmAltBtn.getAttribute('data-calm-month') || '').trim();
+        if (window.FVP_BRIDGE && typeof window.FVP_BRIDGE.runFlexibleMonthSearch === 'function') {
+          window.FVP_BRIDGE.runFlexibleMonthSearch(calmDest, calmMonth);
+        }
         return;
       }
       const clearBudgetEmptyBtn = target.closest('#btn-empty-clear-budget');
@@ -13850,6 +14883,7 @@
           if (getUiDateMode() !== 'SPECIFIC_DATES') {
             setDateMode('SPECIFIC_DATES');
           }
+          setDateWindowMode('EXACT');
           const flexEl = document.getElementById('input-flex-days');
           if (flexEl) flexEl.value = '4';
           syncDateFlexPresetsUi();
@@ -14125,6 +15159,63 @@
       apiSend,
       getUiDateMode,
       setDateMode,
+      setDateWindowMode,
+      setSmartPreset,
+      setWeekendFlexDays,
+      normalizeDestCodeForUiSelect,
+      runFlexibleMonthSearch: (destIata, ym) => {
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
+        }
+        if (window.FVP_BRIDGE && typeof window.FVP_BRIDGE.closeAllOverlaysForHome === 'function') {
+          window.FVP_BRIDGE.closeAllOverlaysForHome();
+        }
+        const uiCode = normalizeDestCodeForUiSelect(destIata);
+        state.selectedDestinations = uiCode && uiCode !== 'ANYWHERE' ? [uiCode] : [];
+        syncNativeSelectFromDestState();
+        renderDestinationMultiSelect();
+        const parsed = parseYmStr(ym);
+        setDateMode('SPECIFIC_DATES');
+        if (parsed) {
+          const bounds = getMonthBoundsIso(parsed.year, parsed.month0, true);
+          state.flexWindowStart = bounds.start;
+          state.flexWindowEnd = bounds.end;
+        } else {
+          ensureDefaultFlexibleRange();
+        }
+        state.flexWindowGranularity = 'MONTHS';
+        clampFlexNightsToWindow();
+        setDateWindowMode('FLEXIBLE_RANGE');
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
+        return runVacationSearch({ trigger: 'user' });
+      },
+      runHolidaySearch: (destIata, holidayCode) => {
+        if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
+          window.FVP_M6.closeDedicatedWorkspace();
+        }
+        if (window.FVP_BRIDGE && typeof window.FVP_BRIDGE.closeAllOverlaysForHome === 'function') {
+          window.FVP_BRIDGE.closeAllOverlaysForHome();
+        }
+        const uiCode = normalizeDestCodeForUiSelect(destIata);
+        state.selectedDestinations = uiCode && uiCode !== 'ANYWHERE' ? [uiCode] : [];
+        syncNativeSelectFromDestState();
+        renderDestinationMultiSelect();
+        setDateMode('HOLIDAY_DIRECT_INTENT');
+        const normCode = String(holidayCode || '').trim().toUpperCase();
+        if (normCode === 'WEEKEND_GETAWAY') {
+          setSmartPreset('WEEKEND_GETAWAY');
+        } else if (normCode === 'BEST_YEAR_MAXIMIZER' || !normCode) {
+          setSmartPreset('BEST_YEAR_MAXIMIZER');
+        } else {
+          setSmartPreset('HOLIDAY_PICKER', { holidayCode: normCode });
+        }
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setMobileActiveTab('results');
+        }
+        return runVacationSearch({ trigger: 'user' });
+      },
       setAuthPopoverOpen,
       setDesktopMenuOpen,
       setMobileMoreOpen,
@@ -14232,10 +15323,20 @@
         const holOpt = holSel && holSel.selectedOptions && holSel.selectedOptions[0];
         return {
           dateSelectionMode: state.dateSelectionMode,
+          dateWindowMode: state.dateWindowMode,
+          flexWindowStart: state.flexWindowStart,
+          flexWindowEnd: state.flexWindowEnd,
+          flexMinNights: state.flexMinNights,
+          flexMaxNights: state.flexMaxNights,
+          smartPreset: state.smartPreset,
+          weekendFlexDays: state.weekendFlexDays,
           uiDateMode: getUiDateMode(),
           searchDirection: state.searchDirection,
           destinationIatas: getSelectedDestinationCodes(),
-          holidayCode: (holSel && holSel.value) || null,
+          holidayCode:
+            state.smartPreset === 'WEEKEND_GETAWAY'
+              ? 'WEEKEND_GETAWAY'
+              : ((holSel && holSel.value) || null),
           targetYear: Number((holOpt && holOpt.dataset && holOpt.dataset.year) || 0) || null,
           departureDate: (document.getElementById('input-dep-date') || {}).value || null,
           returnDate: (document.getElementById('input-ret-date') || {}).value || null,
@@ -14316,8 +15417,14 @@
         }
         if (p.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && p.holiday_code) {
           setDateMode('HOLIDAY_DIRECT_INTENT');
-          const sel = document.getElementById('select-direct-holiday');
-          if (sel) sel.value = p.holiday_code;
+          const normHol = String(p.holiday_code).trim().toUpperCase();
+          if (normHol === 'WEEKEND_GETAWAY') {
+            setSmartPreset('WEEKEND_GETAWAY');
+          } else if (normHol === 'BEST_YEAR_MAXIMIZER') {
+            setSmartPreset('BEST_YEAR_MAXIMIZER');
+          } else {
+            setSmartPreset('HOLIDAY_PICKER', { holidayCode: normHol });
+          }
           if (p.min_trip_nights) {
             const minEl = document.getElementById('input-min-nights');
             if (minEl) minEl.value = String(p.min_trip_nights);
@@ -14326,8 +15433,29 @@
             const maxEl = document.getElementById('input-max-nights');
             if (maxEl) maxEl.value = String(p.max_trip_nights);
           }
+        } else if (
+          String(p.date_window_mode || '').trim().toUpperCase() === 'FLEXIBLE_RANGE' &&
+          (p.window_start_date || p.departure_date) &&
+          (p.window_end_date || p.return_date)
+        ) {
+          setDateMode('SPECIFIC_DATES');
+          state.flexWindowStart = String(p.window_start_date || p.departure_date).slice(0, 10);
+          state.flexWindowEnd = String(p.window_end_date || p.return_date).slice(0, 10);
+          if (p.min_trip_nights) state.flexMinNights = Number(p.min_trip_nights);
+          if (p.max_trip_nights) state.flexMaxNights = Number(p.max_trip_nights);
+          state.flexDurationPreset = 'CUSTOM';
+          Object.keys(FLEX_DURATION_PRESETS).forEach((k) => {
+            if (
+              FLEX_DURATION_PRESETS[k][0] === state.flexMinNights &&
+              FLEX_DURATION_PRESETS[k][1] === state.flexMaxNights
+            ) {
+              state.flexDurationPreset = k;
+            }
+          });
+          setDateWindowMode('FLEXIBLE_RANGE');
         } else if (p.departure_date && p.return_date) {
           setDateMode('SPECIFIC_DATES');
+          setDateWindowMode('EXACT');
           const depEl = document.getElementById('input-dep-date');
           const retEl = document.getElementById('input-ret-date');
           const flexEl = document.getElementById('input-flex-days');

@@ -36,7 +36,7 @@ from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlencode
 
 from backend.app.calendar_engine.moe_calendar_service import (
@@ -80,7 +80,12 @@ from backend.app.storage_cache.seed_data import (
 )
 from backend.app.vacation_optimizer.maximizer_engine import (
     VacationMaximizerEngine,
+    allowed_dep_weekdays,
+    allowed_ret_weekdays,
+    compute_weekend_shift_days,
     resolve_holiday_direct_intent_school_year,
+    weekend_anchor_thursday,
+    weekend_nights_bounds,
 )
 
 # Ensure ChildTripImpact exposes `.camp_days_overlapped` as a property alias for `.nitzanim_days_overlapped`
@@ -1973,6 +1978,7 @@ class BonusVacationPlannerService:
         climate_data_available: bool = True,
         calendar_mode: str = "MOE",
         is_one_way: bool = False,
+        is_weekend_mode: bool = False,
     ) -> dict[str, Any]:
         """Build single-source-of-truth `ctos_breakdown` and `total_score`.
 
@@ -2073,13 +2079,18 @@ class BonusVacationPlannerService:
             }
 
         is_wp = str(calendar_mode or "MOE").strip().upper() == "WORKPLACE"
-        cal_label_he = (
-            "יעילות ימי חופש מהעבודה" if is_wp else "התאמת חופשות בי״ס"
-        )
-        cal_label_en = (
-            "Workday Leverage" if is_wp else "School Holiday Alignment"
-        )
-        cal_short_he = "ימי חופש" if is_wp else "חופשות בי״ס"
+        if is_weekend_mode and not is_one_way:
+            cal_label_he = "התאמה לסופ״ש ויעילות"
+            cal_label_en = "Weekend fit & efficiency"
+            cal_short_he = "התאמה לסופ״ש"
+        else:
+            cal_label_he = (
+                "יעילות ימי חופש מהעבודה" if is_wp else "התאמת חופשות בי״ס"
+            )
+            cal_label_en = (
+                "Workday Leverage" if is_wp else "School Holiday Alignment"
+            )
+            cal_short_he = "ימי חופש" if is_wp else "חופשות בי״ס"
 
         if not has_climate:
             w_cal = float(self._weights.get("ctos_calendar_weight", 0.55))
@@ -2196,6 +2207,7 @@ class BonusVacationPlannerService:
         min_weather_threshold: float = 0.0,
         climate_data_available: bool = True,
         is_one_way: bool = False,
+        is_weekend_mode: bool = False,
     ) -> float:
         """Compute Combined Trip Optimization Score (`CTOS`) via `_build_ctos_breakdown`."""
         return float(
@@ -2207,6 +2219,7 @@ class BonusVacationPlannerService:
                 min_weather_threshold=min_weather_threshold,
                 climate_data_available=climate_data_available,
                 is_one_way=is_one_way,
+                is_weekend_mode=is_weekend_mode,
             )["total_score"]
         )
 
@@ -2451,6 +2464,152 @@ class BonusVacationPlannerService:
 
         return out_rows, in_rows
 
+    def _discover_live_award_pairs(
+        self,
+        *,
+        destinations: list[str],
+        window_start: date,
+        window_end: date,
+        min_nights: int,
+        max_nights: int,
+        preferred_cabins: list[str],
+        include_sundor: bool = True,
+        pair_filter: Optional[Callable[[date, date], bool]] = None,
+        allow_open_jaw: bool = True,
+    ) -> dict[str, Any]:
+        """Shared Award-First primitive: single SQLite fetch + exact `bisect_left` pairing (zero `step=2`)."""
+        cached_awards = self.repository.get_cached_elal_bonus(
+            destinations=destinations,
+            start_date=window_start,
+            end_date=window_end,
+            include_expired=False,
+        )
+        pref_cabins = [
+            str(c).strip().upper()
+            for c in (
+                preferred_cabins
+                if preferred_cabins is not None
+                else ["ECONOMY", "PREMIUM", "BUSINESS"]
+            )
+            if str(c).strip()
+        ] or ["ECONOMY", "PREMIUM", "BUSINESS"]
+
+        dest_set = {str(d).strip().upper() for d in destinations if str(d).strip()}
+        out_sets_by_dest: dict[str, set[date]] = {}
+        in_sets_by_dest: dict[str, set[date]] = {}
+        out_dates: set[date] = set()
+        in_dates: set[date] = set()
+
+        for row in cached_awards:
+            if row.flight_date < window_start or row.flight_date > window_end:
+                continue
+            if self.calendar_service.is_tlv_airport_closed(row.flight_date):
+                continue
+            if is_shabbat_blocked_for_elal(
+                row.flight_date,
+                row.departure_time_local,
+                row.arrival_time_local,
+            ):
+                continue
+            dest_code = (
+                str(row.destination_iata or "").strip().upper()
+                if row.direction == "OUTBOUND"
+                else str(row.origin_iata or "").strip().upper()
+            )
+            if dest_code not in dest_set:
+                continue
+            if not include_sundor:
+                row_carrier = str(row.operating_carrier or "").strip().upper()
+                cat_carrier = str(
+                    DESTINATION_CATALOG.get(dest_code, {}).get("operating_carrier") or ""
+                ).strip().upper()
+                if row_carrier == "2U" or cat_carrier == "2U":
+                    continue
+            pref_seats_raw, _ = _direction_bonus_seats(row, pref_cabins)
+            if int(pref_seats_raw or 0) <= 0:
+                continue
+            if row.direction == "OUTBOUND":
+                out_dates.add(row.flight_date)
+                out_sets_by_dest.setdefault(dest_code, set()).add(row.flight_date)
+            elif row.direction == "INBOUND":
+                in_dates.add(row.flight_date)
+                in_sets_by_dest.setdefault(dest_code, set()).add(row.flight_date)
+
+        out_dates_by_dest: dict[str, list[date]] = {
+            d: sorted(ds) for d, ds in out_sets_by_dest.items()
+        }
+        in_dates_by_dest: dict[str, list[date]] = {
+            d: sorted(ds) for d, ds in in_sets_by_dest.items()
+        }
+
+        min_n = max(1, int(min_nights))
+        max_n = max(min_n, int(max_nights))
+        rt_pairs: set[tuple[date, date]] = set()
+        rt_pairs_by_dest: dict[str, list[tuple[date, date]]] = {}
+
+        for d in destinations:
+            d_u = str(d).strip().upper()
+            outs = out_dates_by_dest.get(d_u)
+            ins = in_dates_by_dest.get(d_u)
+            if not outs or not ins:
+                continue
+            dest_pairs: list[tuple[date, date]] = []
+            for dep_d in outs:
+                lo_ret = dep_d + timedelta(days=min_n)
+                hi_ret = min(window_end, dep_d + timedelta(days=max_n))
+                if lo_ret > hi_ret:
+                    continue
+                idx = bisect_left(ins, lo_ret)
+                while idx < len(ins) and ins[idx] <= hi_ret:
+                    ret_d = ins[idx]
+                    idx += 1
+                    if pair_filter is None or pair_filter(dep_d, ret_d):
+                        pair = (dep_d, ret_d)
+                        dest_pairs.append(pair)
+                        rt_pairs.add(pair)
+            if dest_pairs:
+                rt_pairs_by_dest[d_u] = dest_pairs
+
+        open_jaw_pairs: set[tuple[date, date]] = set()
+        if allow_open_jaw and len(destinations) >= 2:
+            norm_dests = [str(d).strip().upper() for d in destinations if str(d).strip()]
+            oj_dest_pairs = [
+                (d_out, d_in)
+                for d_out in norm_dests
+                for d_in in norm_dests
+                if d_out in out_dates_by_dest
+                and d_in in in_dates_by_dest
+                and _are_open_jaw_compatible(d_out, d_in)
+            ]
+            for d_out, d_in in oj_dest_pairs:
+                outs = out_dates_by_dest[d_out]
+                ins = in_dates_by_dest[d_in]
+                for dep_d in outs:
+                    lo_ret = dep_d + timedelta(days=min_n)
+                    hi_ret = min(window_end, dep_d + timedelta(days=max_n))
+                    if lo_ret > hi_ret:
+                        continue
+                    idx = bisect_left(ins, lo_ret)
+                    while idx < len(ins) and ins[idx] <= hi_ret:
+                        ret_d = ins[idx]
+                        idx += 1
+                        nights_oj = (ret_d - dep_d).days
+                        if not _are_open_jaw_compatible(
+                            d_out, d_in, trip_nights=nights_oj
+                        ):
+                            continue
+                        if pair_filter is None or pair_filter(dep_d, ret_d):
+                            open_jaw_pairs.add((dep_d, ret_d))
+
+        return {
+            "rt_pairs": rt_pairs,
+            "rt_pairs_by_dest": rt_pairs_by_dest,
+            "open_jaw_pairs": open_jaw_pairs,
+            "out_dates": out_dates,
+            "in_dates": in_dates,
+            "cached_awards": cached_awards,
+        }
+
     def _select_candidate_windows(
         self,
         query: FlightSearchQuery,
@@ -2458,17 +2617,349 @@ class BonusVacationPlannerService:
         expanded_destinations: list[str],
     ) -> list[CandidateVacationWindow]:
         """Select top candidate vacation windows while ensuring canonical benchmark dates are included."""
-        all_windows = self.maximizer.generate_candidate_windows(query, profile)
-        self._last_all_candidate_windows: list[CandidateVacationWindow] = list(all_windows)
-        if not all_windows:
-            return []
-
         mode = (
             query.date_selection_mode
             if isinstance(query.date_selection_mode, DateSelectionMode)
             else DateSelectionMode(str(query.date_selection_mode))
         )
+        dw_mode = str(getattr(query, "date_window_mode", "EXACT") or "EXACT").strip().upper()
+        direct_code_u = str(query.direct_holiday_code or "").strip().upper()
+        is_flexible_range = (
+            mode == DateSelectionMode.SPECIFIC_DATES and dw_mode == "FLEXIBLE_RANGE"
+        )
+        is_weekend_mode = (
+            mode == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+            and direct_code_u == "WEEKEND_GETAWAY"
+        )
+        is_workplace_mode = len(profile.children) == 0
         live_only = self._has_live_only_inventory()
+        airline_mode_sel = (
+            query.airline_selection_mode.value
+            if isinstance(query.airline_selection_mode, Enum)
+            else str(query.airline_selection_mode or "EL_AL_ONLY").strip().upper()
+        )
+        use_award_first = (
+            airline_mode_sel == "EL_AL_ONLY"
+            and bool(query.search_elal_bonus_tickets)
+        )
+
+        if is_flexible_range:
+            win_start = query.specific_departure_date
+            win_end = query.specific_return_date
+            if win_start is None or win_end is None or win_end <= win_start:
+                self._last_all_candidate_windows = []
+                return []
+
+            def _round_robin_months(
+                windows_in: list[CandidateVacationWindow], cap: int
+            ) -> list[CandidateVacationWindow]:
+                if not windows_in:
+                    return []
+                by_ym: dict[tuple[int, int], list[CandidateVacationWindow]] = {}
+                for w_item in windows_in:
+                    ym_key = (w_item.start_date.year, w_item.start_date.month)
+                    by_ym.setdefault(ym_key, []).append(w_item)
+
+                # Within each month, interleave distinct departure dates first so a single
+                # week does not crowd out other weeks in the same month.
+                month_buckets: list[list[CandidateVacationWindow]] = []
+                for ym_key in sorted(by_ym.keys()):
+                    by_dep: dict[date, list[CandidateVacationWindow]] = {}
+                    for w_item in by_ym[ym_key]:
+                        by_dep.setdefault(w_item.start_date, []).append(w_item)
+                    dep_lists = list(by_dep.values())
+                    interleaved_m: list[CandidateVacationWindow] = []
+                    max_dep_len = max((len(lst) for lst in dep_lists), default=0)
+                    for d_idx in range(max_dep_len):
+                        for lst in dep_lists:
+                            if d_idx < len(lst):
+                                interleaved_m.append(lst[d_idx])
+                    month_buckets.append(interleaved_m)
+
+                picked: list[CandidateVacationWindow] = []
+                picked_pairs: set[tuple[date, date]] = set()
+                max_m_len = max((len(b) for b in month_buckets), default=0)
+                for m_idx in range(max_m_len):
+                    if len(picked) >= cap:
+                        break
+                    for b in month_buckets:
+                        if len(picked) >= cap:
+                            break
+                        if m_idx < len(b):
+                            w_cand = b[m_idx]
+                            p_key = (w_cand.start_date, w_cand.end_date)
+                            if p_key not in picked_pairs:
+                                picked_pairs.add(p_key)
+                                picked.append(w_cand)
+                return picked
+
+            spec_cap = 36
+            if use_award_first:
+                disc = self._discover_live_award_pairs(
+                    destinations=expanded_destinations,
+                    window_start=win_start,
+                    window_end=win_end,
+                    min_nights=int(query.min_trip_nights),
+                    max_nights=int(query.max_trip_nights),
+                    preferred_cabins=query.preferred_cabins,
+                    include_sundor=query.include_sundor_flights,
+                    pair_filter=None,
+                    allow_open_jaw=True,
+                )
+                discovered_pairs = sorted(disc["rt_pairs"] | disc["open_jaw_pairs"])
+                if discovered_pairs:
+                    evaluated_all: list[CandidateVacationWindow] = []
+                    for dep_d, ret_d in discovered_pairs:
+                        cand = self.maximizer.evaluate_window(
+                            profile=profile,
+                            start_date=dep_d,
+                            end_date=ret_d,
+                            window_set_type="SPECIFIC_USER_WINDOW",
+                            max_trip_nights=int(query.max_trip_nights),
+                            mode1_shift_days=0,
+                        )
+                        if (
+                            cand.has_bagrut_blackout
+                            or cand.has_tlv_airport_closure_on_endpoints
+                        ):
+                            continue
+                        evaluated_all.append(cand)
+
+                    if is_workplace_mode and query.max_workdays_off is not None:
+                        budget_lim = float(query.max_workdays_off) + 1e-9
+                        evaluated_ok = [
+                            w
+                            for w in evaluated_all
+                            if float(w.workplace_vacation_days_cost or 0.0) <= budget_lim
+                        ]
+                        if evaluated_all and not evaluated_ok:
+                            self.last_workdays_budget_exceeded = True
+                            self._last_all_candidate_windows = []
+                            return []
+                    else:
+                        evaluated_ok = evaluated_all
+
+                    if is_workplace_mode:
+                        evaluated_ok.sort(
+                            key=lambda w: (
+                                0 if (w.start_date, w.end_date) in disc["rt_pairs"] else 1,
+                                -float(w.workday_efficiency_score or 0.0),
+                                -float(w.workday_efficiency_ratio or 0.0),
+                                float(w.workplace_vacation_days_cost or 0.0),
+                                w.start_date,
+                                w.end_date,
+                            )
+                        )
+                    else:
+                        evaluated_ok.sort(
+                            key=lambda w: (
+                                0 if (w.start_date, w.end_date) in disc["rt_pairs"] else 1,
+                                -float(w.holiday_alignment_score or 0.0),
+                                float(w.school_absence_penalty or 0.0),
+                                w.start_date,
+                                w.end_date,
+                            )
+                        )
+                    self._last_all_candidate_windows = list(evaluated_ok)
+                    return _round_robin_months(evaluated_ok, spec_cap)
+
+                all_flex_windows = self.maximizer.generate_candidate_windows(query, profile)
+                self._last_all_candidate_windows = list(all_flex_windows)
+                if live_only:
+                    if disc["out_dates"] or disc["in_dates"]:
+                        if all_flex_windows:
+                            return all_flex_windows[:2]
+                        anchor_flex = CandidateVacationWindow(
+                            start_date=win_start,
+                            end_date=win_end,
+                            trip_nights=max(1, (win_end - win_start).days),
+                            window_set_type="SPECIFIC_USER_WINDOW",
+                            calendar_mode="WORKPLACE" if is_workplace_mode else "MOE",
+                        )
+                        self._last_all_candidate_windows = [anchor_flex]
+                        return [anchor_flex]
+                    return all_flex_windows[:2] if all_flex_windows else []
+                return _round_robin_months(all_flex_windows, spec_cap)
+
+            all_flex_windows = self.maximizer.generate_candidate_windows(query, profile)
+            self._last_all_candidate_windows = list(all_flex_windows)
+            return _round_robin_months(all_flex_windows, spec_cap)
+
+        if is_weekend_mode:
+            all_windows = self.maximizer.generate_candidate_windows(query, profile)
+            self._last_all_candidate_windows = list(all_windows)
+            ref_date_wk = query.as_of_date or datetime.now(UTC).date()
+            horizon_end_wk = ref_date_wk + timedelta(days=365)
+            weekend_flex = max(
+                0,
+                min(
+                    2,
+                    int(
+                        1
+                        if query.flex_days_plus_minus is None
+                        else query.flex_days_plus_minus
+                    ),
+                ),
+            )
+            w_min_n, w_max_n = weekend_nights_bounds(weekend_flex)
+
+            def _round_robin_weekend_weeks(
+                windows_in: list[CandidateVacationWindow], cap: int
+            ) -> list[CandidateVacationWindow]:
+                if not windows_in:
+                    return []
+                by_week: dict[tuple[int, int], list[CandidateVacationWindow]] = {}
+                for w_item in windows_in:
+                    thu_anchor = (
+                        weekend_anchor_thursday(
+                            w_item.start_date, w_item.end_date, weekend_flex
+                        )
+                        or w_item.start_date
+                    )
+                    iso_y, iso_w, _ = thu_anchor.isocalendar()
+                    by_week.setdefault((iso_y, iso_w), []).append(w_item)
+                week_lists = list(by_week.values())
+                picked: list[CandidateVacationWindow] = []
+                picked_pairs: set[tuple[date, date]] = set()
+                max_w_len = max((len(lst) for lst in week_lists), default=0)
+                for depth in range(max_w_len):
+                    if len(picked) >= cap:
+                        break
+                    for lst in week_lists:
+                        if len(picked) >= cap:
+                            break
+                        if depth < len(lst):
+                            w_cand = lst[depth]
+                            p_key = (w_cand.start_date, w_cand.end_date)
+                            if p_key not in picked_pairs:
+                                picked_pairs.add(p_key)
+                                picked.append(w_cand)
+                return picked
+
+            if use_award_first and live_only:
+                windows_by_pair: dict[tuple[date, date], CandidateVacationWindow] = {
+                    (w.start_date, w.end_date): w for w in all_windows
+                }
+                disc_wk = self._discover_live_award_pairs(
+                    destinations=expanded_destinations,
+                    window_start=ref_date_wk,
+                    window_end=horizon_end_wk,
+                    min_nights=w_min_n,
+                    max_nights=w_max_n,
+                    preferred_cabins=query.preferred_cabins,
+                    include_sundor=query.include_sundor_flights,
+                    pair_filter=lambda d, r: (
+                        d >= ref_date_wk
+                        and r <= horizon_end_wk
+                        and compute_weekend_shift_days(d, r, weekend_flex) is not None
+                    ),
+                    allow_open_jaw=True,
+                )
+                budget_wk = (
+                    float(query.max_workdays_off) + 1e-9
+                    if (is_workplace_mode and query.max_workdays_off is not None)
+                    else None
+                )
+                rt_weekend_windows: list[CandidateVacationWindow] = []
+                rejected_by_budget = False
+                for dep_d, ret_d in sorted(
+                    disc_wk["rt_pairs"] | disc_wk["open_jaw_pairs"]
+                ):
+                    w_eval = windows_by_pair.get((dep_d, ret_d))
+                    if w_eval is None:
+                        w_eval = self.maximizer.evaluate_weekend_window(
+                            profile=profile,
+                            dep_date=dep_d,
+                            ret_date=ret_d,
+                            flex=weekend_flex,
+                            max_trip_nights=w_max_n,
+                        )
+                        if w_eval is None:
+                            continue
+                        if (
+                            budget_wk is not None
+                            and float(w_eval.workplace_vacation_days_cost or 0.0)
+                            > budget_wk
+                        ):
+                            rejected_by_budget = True
+                            continue
+                    rt_weekend_windows.append(w_eval)
+
+                rt_weekend_windows.sort(
+                    key=lambda w: (
+                        0 if (w.start_date, w.end_date) in disc_wk["rt_pairs"] else 1,
+                        -float(w.holiday_alignment_score or 0.0),
+                        int(
+                            w.weekend_shift_days
+                            if w.weekend_shift_days is not None
+                            else 99
+                        ),
+                        w.start_date,
+                        w.end_date,
+                    )
+                )
+                live_cap_wk = 24
+                selected_wk = _round_robin_weekend_weeks(
+                    rt_weekend_windows, live_cap_wk
+                )
+                seen_wk_pairs = {(w.start_date, w.end_date) for w in selected_wk}
+
+                if len(selected_wk) < live_cap_wk and all_windows:
+                    dep_wds = allowed_dep_weekdays(weekend_flex)
+                    ret_wds = allowed_ret_weekdays(weekend_flex)
+                    covered_ow_out_wk: set[date] = {
+                        w.start_date
+                        for w in selected_wk
+                        if w.start_date in disc_wk["out_dates"]
+                    }
+                    covered_ow_in_wk: set[date] = {
+                        w.end_date
+                        for w in selected_wk
+                        if w.end_date in disc_wk["in_dates"]
+                    }
+                    for w in all_windows:
+                        if len(selected_wk) >= live_cap_wk:
+                            break
+                        pair = (w.start_date, w.end_date)
+                        if pair in seen_wk_pairs:
+                            continue
+                        new_out = (
+                            w.start_date in disc_wk["out_dates"]
+                            and w.start_date.weekday() in dep_wds
+                            and w.start_date not in covered_ow_out_wk
+                            and not self.calendar_service.is_tlv_airport_closed(
+                                w.start_date
+                            )
+                        )
+                        new_in = (
+                            w.end_date in disc_wk["in_dates"]
+                            and w.end_date.weekday() in ret_wds
+                            and w.end_date not in covered_ow_in_wk
+                            and not self.calendar_service.is_tlv_airport_closed(
+                                w.end_date
+                            )
+                        )
+                        if new_out or new_in:
+                            seen_wk_pairs.add(pair)
+                            selected_wk.append(w)
+                            if w.start_date in disc_wk["out_dates"]:
+                                covered_ow_out_wk.add(w.start_date)
+                            if w.end_date in disc_wk["in_dates"]:
+                                covered_ow_in_wk.add(w.end_date)
+
+                if selected_wk:
+                    return selected_wk
+                if rejected_by_budget and not all_windows:
+                    self.last_workdays_budget_exceeded = True
+                    return []
+                return all_windows[:2] if all_windows else []
+
+            return _round_robin_weekend_weeks(all_windows, 16)
+
+        all_windows = self.maximizer.generate_candidate_windows(query, profile)
+        self._last_all_candidate_windows: list[CandidateVacationWindow] = list(all_windows)
+        if not all_windows:
+            return []
 
         if mode == DateSelectionMode.SPECIFIC_DATES:
             min_d = min(w.start_date for w in all_windows)
@@ -2836,8 +3327,44 @@ class BonusVacationPlannerService:
                 matmid_override = max(0, int(q_dict["matmid_points_balance"]))
 
             raw_dmode = str(q_dict.get("date_selection_mode") or "")
+            raw_dw_mode = str(q_dict.get("date_window_mode") or "EXACT").strip().upper()
             raw_sdir = str(q_dict.get("search_direction") or "ROUND_TRIP").strip().upper()
+            raw_direct_code = str(q_dict.get("direct_holiday_code") or "").strip().upper()
             if (
+                raw_dmode == "SPECIFIC_DATES"
+                and raw_sdir not in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+                and raw_dw_mode == "FLEXIBLE_RANGE"
+                and q_dict.get("specific_departure_date")
+                and q_dict.get("specific_return_date")
+            ):
+                try:
+                    dep_raw = q_dict["specific_departure_date"]
+                    ret_raw = q_dict["specific_return_date"]
+                    dep_dt = (
+                        dep_raw
+                        if isinstance(dep_raw, date)
+                        else date.fromisoformat(str(dep_raw).strip()[:10])
+                    )
+                    ret_dt = (
+                        ret_raw
+                        if isinstance(ret_raw, date)
+                        else date.fromisoformat(str(ret_raw).strip()[:10])
+                    )
+                    if ret_dt > dep_dt:
+                        span_n = (ret_dt - dep_dt).days
+                        if min_nights_omitted and max_nights_omitted:
+                            q_dict["min_trip_nights"] = min(6, span_n)
+                            q_dict["max_trip_nights"] = min(8, span_n)
+                        elif max_nights_omitted and not min_nights_omitted:
+                            min_req = int(q_dict["min_trip_nights"])
+                            q_dict["max_trip_nights"] = min(span_n, max(min_req, 10))
+                        elif min_nights_omitted and not max_nights_omitted:
+                            max_req = int(q_dict["max_trip_nights"])
+                            q_dict["min_trip_nights"] = min(max_req, min(6, span_n))
+                except Exception:
+                    pass
+                q_dict["flex_days_plus_minus"] = 0
+            elif (
                 raw_dmode == "SPECIFIC_DATES"
                 and raw_sdir not in ("OUTBOUND_ONLY", "INBOUND_ONLY")
                 and "min_trip_nights" not in q_dict
@@ -2863,6 +3390,29 @@ class BonusVacationPlannerService:
                         flex_n = max(0, min(7, int(q_dict.get("flex_days_plus_minus", 0))))
                         q_dict["min_trip_nights"] = max(1, base_n - 2 * flex_n)
                         q_dict["max_trip_nights"] = min(45, max(1, base_n + 2 * flex_n))
+                except Exception:
+                    pass
+            elif (
+                raw_dmode == "HOLIDAY_DIRECT_INTENT"
+                and raw_direct_code == "WEEKEND_GETAWAY"
+            ):
+                if (
+                    "flex_days_plus_minus" not in q_dict
+                    or q_dict.get("flex_days_plus_minus") is None
+                ):
+                    q_dict["flex_days_plus_minus"] = 1
+                try:
+                    wk_flex_in = max(0, min(2, int(q_dict["flex_days_plus_minus"])))
+                    wk_min_n, wk_max_n = weekend_nights_bounds(wk_flex_in)
+                    if min_nights_omitted and max_nights_omitted:
+                        q_dict["min_trip_nights"] = wk_min_n
+                        q_dict["max_trip_nights"] = wk_max_n
+                    elif min_nights_omitted:
+                        max_req = int(q_dict["max_trip_nights"])
+                        q_dict["min_trip_nights"] = min(wk_min_n, max_req)
+                    elif max_nights_omitted:
+                        min_req = int(q_dict["min_trip_nights"])
+                        q_dict["max_trip_nights"] = max(min_req, wk_max_n)
                 except Exception:
                     pass
             elif (
@@ -3221,6 +3771,28 @@ class BonusVacationPlannerService:
             if isinstance(query.date_selection_mode, DateSelectionMode)
             else DateSelectionMode(str(query.date_selection_mode))
         )
+        is_flexible_range = (
+            date_mode_cur == DateSelectionMode.SPECIFIC_DATES
+            and str(getattr(query, "date_window_mode", "EXACT") or "EXACT")
+            .strip()
+            .upper()
+            == "FLEXIBLE_RANGE"
+        )
+        is_weekend_mode = (
+            date_mode_cur == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+            and str(query.direct_holiday_code or "").strip().upper() == "WEEKEND_GETAWAY"
+        )
+        weekend_flex_cur = max(
+            0,
+            min(
+                2,
+                int(
+                    1
+                    if query.flex_days_plus_minus is None
+                    else query.flex_days_plus_minus
+                ),
+            ),
+        )
         # For multi-holiday or full-school-year HOLIDAY_DIRECT_INTENT queries (direct_holiday_code=None),
         # maximizer_engine truncates all_generated_windows to top 45 when > 2 holidays exist, which can
         # crowd out shorter holidays (e.g., HANUKKAH). Collect the exact scoped holiday cluster spans
@@ -3336,7 +3908,16 @@ class BonusVacationPlannerService:
             if extra_scoped_holiday_spans:
                 min_w_start = min(min_w_start, min(s for s, _ in extra_scoped_holiday_spans))
                 max_w_end = max(max_w_end, max(e for _, e in extra_scoped_holiday_spans))
-            if date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
+            if is_flexible_range:
+                if query.specific_departure_date is not None:
+                    min_w_start = query.specific_departure_date
+                if query.specific_return_date is not None:
+                    max_w_end = query.specific_return_date
+            elif is_weekend_mode:
+                ref_d_wk_pf = query.as_of_date or datetime.now(UTC).date()
+                min_w_start = ref_d_wk_pf
+                max_w_end = ref_d_wk_pf + timedelta(days=365)
+            elif date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
                 flex_pf = max(0, int(query.flex_days_plus_minus or 0))
                 if query.specific_departure_date is not None:
                     min_w_start = min(
@@ -3569,10 +4150,19 @@ class BonusVacationPlannerService:
                         )
                         if itin_dict is not None:
                             itin = FlightItinerary.from_dict(itin_dict)
-                            if itin.trip_nights is not None and not (
-                                query.min_trip_nights <= itin.trip_nights <= query.max_trip_nights
-                            ):
-                                continue
+                            if itin.trip_nights is not None:
+                                if is_weekend_mode:
+                                    w_min_l1, w_max_l1 = weekend_nights_bounds(
+                                        weekend_flex_cur
+                                    )
+                                    if not (w_min_l1 <= itin.trip_nights <= w_max_l1):
+                                        continue
+                                elif not (
+                                    query.min_trip_nights
+                                    <= itin.trip_nights
+                                    <= query.max_trip_nights
+                                ):
+                                    continue
                             raw_proposals.append(
                                 self._make_proposal_from_itinerary(
                                     query=query,
@@ -3775,7 +4365,12 @@ class BonusVacationPlannerService:
                         wp_cost_cache[pair_key] = cost_val
                     return cost_val > budget_lim_sw
 
-                if (
+                if is_flexible_range:
+                    scan_min_n = min_n_sw
+                    scan_max_n = max_n_sw
+                elif is_weekend_mode:
+                    scan_min_n, scan_max_n = weekend_nights_bounds(weekend_flex_cur)
+                elif (
                     date_mode_cur == DateSelectionMode.SPECIFIC_DATES
                     and dep_base_sw is not None
                     and ret_base_sw is not None
@@ -3791,6 +4386,23 @@ class BonusVacationPlannerService:
                     if d_in_d <= d_out_d:
                         return False
                     nights_p = (d_in_d - d_out_d).days
+                    if is_flexible_range:
+                        if dep_base_sw is None or ret_base_sw is None:
+                            return False
+                        return (
+                            dep_base_sw <= d_out_d < d_in_d <= ret_base_sw
+                            and scan_min_n <= nights_p <= scan_max_n
+                        )
+                    if is_weekend_mode:
+                        ref_d_wk_ob = query.as_of_date or datetime.now(UTC).date()
+                        return (
+                            d_out_d >= ref_d_wk_ob
+                            and d_in_d <= ref_d_wk_ob + timedelta(days=365)
+                            and compute_weekend_shift_days(
+                                d_out_d, d_in_d, weekend_flex_cur
+                            )
+                            is not None
+                        )
                     if date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
                         if dep_base_sw is None or ret_base_sw is None:
                             return False
@@ -3968,6 +4580,26 @@ class BonusVacationPlannerService:
                         or not (dep_base_sw <= r_date <= ret_base_sw)
                     ):
                         continue
+                elif is_flexible_range:
+                    if (
+                        dep_base_sw is None
+                        or ret_base_sw is None
+                        or not (dep_base_sw <= r_date <= ret_base_sw)
+                    ):
+                        continue
+                elif is_weekend_mode:
+                    ref_d_wk_sw = query.as_of_date or datetime.now(UTC).date()
+                    horizon_end_wk_sw = ref_d_wk_sw + timedelta(days=365)
+                    if not (ref_d_wk_sw <= r_date <= horizon_end_wk_sw):
+                        continue
+                    if r_dir == "OUTBOUND":
+                        if r_date.weekday() not in allowed_dep_weekdays(weekend_flex_cur):
+                            continue
+                    elif r_dir == "INBOUND":
+                        if r_date.weekday() not in allowed_ret_weekdays(weekend_flex_cur):
+                            continue
+                    else:
+                        continue
                 elif date_mode_cur == DateSelectionMode.SPECIFIC_DATES:
                     if r_dir == "OUTBOUND":
                         if dep_base_sw is None or abs((r_date - dep_base_sw).days) > flex_sw:
@@ -4104,6 +4736,8 @@ class BonusVacationPlannerService:
                 or suppressed_over_budget_rt
             ) and not raw_proposals:
                 self.last_workdays_budget_exceeded = True
+            elif raw_proposals:
+                self.last_workdays_budget_exceeded = False
 
         if not raw_proposals:
             if persist_results:
@@ -4174,6 +4808,20 @@ class BonusVacationPlannerService:
                     *tie_breakers,
                 )
             wss_val = float(p.weather_suitability_score if p.weather_suitability_score is not None else 0.0)
+            wk_shift_tie = 0
+            if is_weekend_mode:
+                wk_shift_tie = 99
+                if (
+                    itin is not None
+                    and not itin.is_one_way
+                    and itin.departure_date is not None
+                    and itin.return_date is not None
+                ):
+                    sd_val = compute_weekend_shift_days(
+                        itin.departure_date, itin.return_date, weekend_flex_cur
+                    )
+                    if sd_val is not None:
+                        wk_shift_tie = int(sd_val)
             if is_workplace_mode:
                 if airline_mode == "EL_AL_ONLY" and query.search_elal_bonus_tickets:
                     pts = itin.min_points_per_bonus_ticket if itin is not None else None
@@ -4212,6 +4860,7 @@ class BonusVacationPlannerService:
                         -(wss_val if p.climate_data_available else -1.0),
                         -eff_score,
                         -p.flight_bonus_value_score,
+                        wk_shift_tie,
                         -ratio_val,
                         wp_cost_val,
                         price_tie,
@@ -4221,6 +4870,7 @@ class BonusVacationPlannerService:
                     -p.combined_trip_optimization_score,
                     -eff_score,
                     -p.flight_bonus_value_score,
+                    wk_shift_tie,
                     -ratio_val,
                     wp_cost_val,
                     price_tie,
@@ -4238,12 +4888,14 @@ class BonusVacationPlannerService:
                     -(wss_val if p.climate_data_available else -1.0),
                     -p.flight_bonus_value_score,
                     -p.holiday_alignment_score,
+                    wk_shift_tie,
                     *tie_breakers,
                 )
             return (
                 -p.combined_trip_optimization_score,
                 -p.flight_bonus_value_score,
                 -p.holiday_alignment_score,
+                wk_shift_tie,
                 *tie_breakers,
             )
 
@@ -4526,8 +5178,11 @@ class BonusVacationPlannerService:
         seen_strategies: set[str] = set()
         seen_destinations: set[str] = set()
         seen_holiday_sigs: set[tuple[str, ...]] = set()
+        seen_dest_months: set[tuple[str, str]] = set()
+        seen_weekend_weeks: set[tuple[int, int]] = set()
         is_best_year_div = (
-            str(query.direct_holiday_code or "").strip().upper()
+            date_mode_cur == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+            and str(query.direct_holiday_code or "").strip().upper()
             == "BEST_YEAR_MAXIMIZER"
         )
 
@@ -4569,10 +5224,46 @@ class BonusVacationPlannerService:
                 else ()
             )
             is_new_holiday_sig = bool(is_best_year_div and h_sig and h_sig not in seen_holiday_sigs)
+            dest_ym_sig: Optional[tuple[str, str]] = None
+            if is_flexible_range:
+                ref_d_p = p.itinerary.departure_date or p.itinerary.return_date
+                if ref_d_p is not None:
+                    dest_ym_sig = (p.itinerary.destination_iata, ref_d_p.isoformat()[:7])
+            is_new_dest_month = bool(
+                is_flexible_range
+                and dest_ym_sig is not None
+                and dest_ym_sig not in seen_dest_months
+            )
+            wk_anchor_sig: Optional[tuple[int, int]] = None
+            if is_weekend_mode:
+                if (
+                    p.itinerary.departure_date is not None
+                    and p.itinerary.return_date is not None
+                ):
+                    thu_p = (
+                        weekend_anchor_thursday(
+                            p.itinerary.departure_date,
+                            p.itinerary.return_date,
+                            weekend_flex_cur,
+                        )
+                        or p.itinerary.departure_date
+                    )
+                else:
+                    thu_p = p.itinerary.departure_date or p.itinerary.return_date
+                if thu_p is not None:
+                    iso_y_p, iso_w_p, _ = thu_p.isocalendar()
+                    wk_anchor_sig = (iso_y_p, iso_w_p)
+            is_new_weekend_week = bool(
+                is_weekend_mode
+                and wk_anchor_sig is not None
+                and wk_anchor_sig not in seen_weekend_weeks
+            )
             if (
                 is_open_jaw_p
                 or is_canonical_window
                 or is_new_holiday_sig
+                or is_new_dest_month
+                or is_new_weekend_week
                 or st not in seen_strategies
                 or p.itinerary.destination_iata not in seen_destinations
             ):
@@ -4582,6 +5273,10 @@ class BonusVacationPlannerService:
                 seen_destinations.add(p.itinerary.destination_iata)
                 if h_sig:
                     seen_holiday_sigs.add(h_sig)
+                if dest_ym_sig is not None:
+                    seen_dest_months.add(dest_ym_sig)
+                if wk_anchor_sig is not None:
+                    seen_weekend_weeks.add(wk_anchor_sig)
 
         # Pass 2: Fill up to 36 proposals sorted by _proposal_sort_key descending
         for p in raw_proposals:
@@ -4770,6 +5465,11 @@ class BonusVacationPlannerService:
             min_weather_threshold=effective_tau,
             climate_data_available=climate_data_available,
             calendar_mode=getattr(window, "calendar_mode", "MOE"),
+            is_weekend_mode=(
+                query.date_selection_mode == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+                and str(query.direct_holiday_code or "").strip().upper()
+                == "WEEKEND_GETAWAY"
+            ),
         )
         ctos = float(ctos_breakdown["total_score"])
         explanation = self._build_explanation_he(

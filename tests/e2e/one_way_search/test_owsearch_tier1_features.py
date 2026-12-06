@@ -51,11 +51,13 @@ def test_t1_ow_html_three_equal_tabs_leaf_spans_direction_and_wide_date_field() 
             assert (sp.get("data-he") or "").strip()
             assert (sp.get("data-en") or "").strip()
 
-    # Exact v3 labels
+    # Exact labels (Stage 2 upgraded #tab-mode-holiday to Smart Search)
     assert tabs[0].find(class_="mode-tab-label-full").get("data-he") == "📅 חופשה בתאריכים"
     assert tabs[0].find(class_="mode-tab-label-short").get("data-he") == "📅 תאריכים"
-    assert tabs[1].find(class_="mode-tab-label-full").get("data-he") == "✨ חופשה לפי חג"
-    assert tabs[1].find(class_="mode-tab-label-short").get("data-he") == "✨ חג"
+    assert tabs[1].find(class_="mode-tab-label-full").get("data-he") == "✨ חיפוש חכם"
+    assert tabs[1].find(class_="mode-tab-label-full").get("data-en") == "✨ Smart search"
+    assert tabs[1].find(class_="mode-tab-label-short").get("data-he") == "✨ חיפוש חכם"
+    assert tabs[1].find(class_="mode-tab-label-short").get("data-en") == "✨ Smart"
     assert tabs[2].find(class_="mode-tab-label-full").get("data-he") == "🛫 כיוון אחד"
     assert tabs[2].find(class_="mode-tab-label-short").get("data-he") == "🛫 כיוון אחד"
 

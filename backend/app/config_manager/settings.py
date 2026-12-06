@@ -77,6 +77,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "SCHOOL_REGULAR": 1.00,
         "EXAM_BLACKOUT": 999999.0,
     },
+    "demand_heatmap": {
+        "enabled": True,
+        "window_days": 30,
+        "min_unique_actors": 3,
+        "cache_ttl_sec": 600,
+    },
 }
 
 
@@ -131,6 +137,14 @@ def get_settings(config_path: Optional[str | Path] = None) -> dict[str, Any]:
         "INVENTORY_STALE_THRESHOLD_HOURS": os.environ.get(
             "INVENTORY_STALE_THRESHOLD_HOURS", ""
         ),
+        "DEMAND_HEATMAP_ENABLED": os.environ.get("DEMAND_HEATMAP_ENABLED", ""),
+        "DEMAND_HEATMAP_WINDOW_DAYS": os.environ.get("DEMAND_HEATMAP_WINDOW_DAYS", ""),
+        "DEMAND_HEATMAP_MIN_UNIQUE_ACTORS": os.environ.get(
+            "DEMAND_HEATMAP_MIN_UNIQUE_ACTORS", ""
+        ),
+        "DEMAND_HEATMAP_CACHE_TTL_SEC": os.environ.get(
+            "DEMAND_HEATMAP_CACHE_TTL_SEC", ""
+        ),
     }
     return settings
 
@@ -158,6 +172,121 @@ def resolve_inventory_stale_threshold_hours(
     except (TypeError, ValueError):
         pass
     return 36.0
+
+
+def _parse_bool_flag(raw: Any) -> Optional[bool]:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned in ("1", "true", "yes", "on"):
+            return True
+        if cleaned in ("0", "false", "no", "off"):
+            return False
+    return None
+
+
+def _parse_bounded_int(raw: Any, min_val: int, max_val: int) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        try:
+            val = int(cleaned)
+        except ValueError:
+            return None
+    else:
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            return None
+    if min_val <= val <= max_val:
+        return val
+    return None
+
+
+def resolve_demand_heatmap_enabled(
+    settings: Optional[dict[str, Any]] = None,
+) -> bool:
+    """Resolve demand heatmap enabled flag (`env > settings.yaml > True`)."""
+    raw_env = os.environ.get("DEMAND_HEATMAP_ENABLED")
+    if raw_env is not None and str(raw_env).strip() != "":
+        parsed_env = _parse_bool_flag(raw_env)
+        if parsed_env is not None:
+            return parsed_env
+    cfg = settings if isinstance(settings, dict) else get_settings()
+    raw_cfg = (cfg.get("demand_heatmap") or {}).get("enabled")
+    parsed_cfg = _parse_bool_flag(raw_cfg)
+    if parsed_cfg is not None:
+        return parsed_cfg
+    return True
+
+
+def resolve_demand_heatmap_window_days(
+    settings: Optional[dict[str, Any]] = None,
+) -> int:
+    """Resolve rolling aggregation window in days (`env > settings.yaml > 30`, range `1..365`)."""
+    raw_env = os.environ.get("DEMAND_HEATMAP_WINDOW_DAYS")
+    parsed_env = _parse_bounded_int(raw_env, 1, 365)
+    if parsed_env is not None:
+        return parsed_env
+    cfg = settings if isinstance(settings, dict) else get_settings()
+    raw_cfg = (cfg.get("demand_heatmap") or {}).get("window_days")
+    parsed_cfg = _parse_bounded_int(raw_cfg, 1, 365)
+    if parsed_cfg is not None:
+        return parsed_cfg
+    return 30
+
+
+def resolve_demand_heatmap_min_unique_actors(
+    settings: Optional[dict[str, Any]] = None,
+) -> int:
+    """Resolve k-anonymity floor `k_min` (`env > settings.yaml > 3`, range `1..100`)."""
+    raw_env = os.environ.get("DEMAND_HEATMAP_MIN_UNIQUE_ACTORS")
+    parsed_env = _parse_bounded_int(raw_env, 1, 100)
+    if parsed_env is not None:
+        return parsed_env
+    cfg = settings if isinstance(settings, dict) else get_settings()
+    raw_cfg = (cfg.get("demand_heatmap") or {}).get("min_unique_actors")
+    parsed_cfg = _parse_bounded_int(raw_cfg, 1, 100)
+    if parsed_cfg is not None:
+        return parsed_cfg
+    return 3
+
+
+def resolve_demand_heatmap_cache_ttl_sec(
+    settings: Optional[dict[str, Any]] = None,
+) -> int:
+    """Resolve in-memory cache TTL in seconds (`env > settings.yaml > 600`, range `0..86400`)."""
+    raw_env = os.environ.get("DEMAND_HEATMAP_CACHE_TTL_SEC")
+    parsed_env = _parse_bounded_int(raw_env, 0, 86400)
+    if parsed_env is not None:
+        return parsed_env
+    cfg = settings if isinstance(settings, dict) else get_settings()
+    raw_cfg = (cfg.get("demand_heatmap") or {}).get("cache_ttl_sec")
+    parsed_cfg = _parse_bounded_int(raw_cfg, 0, 86400)
+    if parsed_cfg is not None:
+        return parsed_cfg
+    return 600
+
+
+def resolve_demand_heatmap_config(
+    settings: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Resolve full demand heatmap configuration (`env > settings.yaml > defaults`)."""
+    cfg = settings if isinstance(settings, dict) else get_settings()
+    return {
+        "enabled": resolve_demand_heatmap_enabled(cfg),
+        "window_days": resolve_demand_heatmap_window_days(cfg),
+        "min_unique_actors": resolve_demand_heatmap_min_unique_actors(cfg),
+        "cache_ttl_sec": resolve_demand_heatmap_cache_ttl_sec(cfg),
+    }
 
 
 @dataclass
@@ -197,6 +326,14 @@ class AppSettings:
     @property
     def inventory_stale_threshold_hours(self) -> float:
         return resolve_inventory_stale_threshold_hours(self.raw)
+
+    @property
+    def demand_heatmap_config(self) -> dict[str, Any]:
+        return resolve_demand_heatmap_config(self.raw)
+
+    @property
+    def demand_heatmap_enabled(self) -> bool:
+        return resolve_demand_heatmap_enabled(self.raw)
 
     @property
     def optimization_weights(self) -> dict[str, float]:

@@ -84,6 +84,10 @@
             <span data-he="התראות על מושבי בונוס" data-en="Bonus Seat Alerts">התראות על מושבי בונוס</span>
             <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-menu-alerts-badge" hidden>0</span>
           </button>
+          <button type="button" class="desktop-menu-item" id="btn-menu-demand-heatmap" role="menuitem">
+            <span aria-hidden="true">🔥</span>
+            <span data-he="מפת ביקושים" data-en="Demand map">מפת ביקושים</span>
+          </button>
           <button type="button" class="desktop-menu-item btn-locale-toggle" id="btn-toggle-locale" role="menuitem" aria-label="החלף שפה וכיוון טקסט" data-aria-he="החלף שפה וכיוון טקסט" data-aria-en="Toggle language and text direction">
             <span aria-hidden="true">🌐</span>
             <span id="locale-toggle-label" data-he="English (EN)" data-en="עברית (עב)">English (EN)</span>
@@ -358,8 +362,8 @@
               <span class="mode-tab-label-short" data-he="📅 תאריכים" data-en="📅 Dates">📅 תאריכים</span>
             </button>
             <button type="button" class="mode-tab-btn" data-mode="HOLIDAY_DIRECT_INTENT" id="tab-mode-holiday" role="tab" aria-selected="false">
-              <span class="mode-tab-label-full" data-he="✨ חופשה לפי חג" data-en="✨ Vacation by Holiday">✨ חופשה לפי חג</span>
-              <span class="mode-tab-label-short" data-he="✨ חג" data-en="✨ Holiday">✨ חג</span>
+              <span class="mode-tab-label-full" data-he="✨ חיפוש חכם" data-en="✨ Smart search">✨ חיפוש חכם</span>
+              <span class="mode-tab-label-short" data-he="✨ חיפוש חכם" data-en="✨ Smart">✨ חיפוש חכם</span>
             </button>
             <button type="button" class="mode-tab-btn" data-mode="ONE_WAY_SEARCH" id="tab-mode-oneway" role="tab" aria-selected="false">
               <span class="mode-tab-label-full" data-he="🛫 כיוון אחד" data-en="🛫 One Way">🛫 כיוון אחד</span>
@@ -370,6 +374,11 @@
           <div id="controls-one-way-direction" class="oneway-direction-controls" role="group" aria-label="כיוון הטיסה" data-aria-he="כיוון הטיסה" data-aria-en="Flight direction" hidden style="display: none;">
             <button type="button" class="ow-dir-btn active" id="btn-ow-dir-outbound" data-ow-direction="OUTBOUND_ONLY" aria-pressed="true" data-he="🛫 יציאה מישראל (הלוך)" data-en="🛫 Leaving Israel (outbound)">🛫 יציאה מישראל (הלוך)</button>
             <button type="button" class="ow-dir-btn" id="btn-ow-dir-inbound" data-ow-direction="INBOUND_ONLY" aria-pressed="false" data-he="🛬 חזרה לישראל (חזור)" data-en="🛬 Returning to Israel (return)">🛬 חזרה לישראל (חזור)</button>
+          </div>
+
+          <div id="controls-date-window-mode" class="date-window-mode-controls" role="radiogroup" aria-label="סוג טווח התאריכים" data-aria-he="סוג טווח התאריכים" data-aria-en="Date range mode">
+            <button type="button" class="dw-mode-btn active" id="btn-dw-mode-exact" data-dw-mode="EXACT" role="radio" aria-checked="true" data-he="תאריכים מדויקים" data-en="Exact dates">תאריכים מדויקים</button>
+            <button type="button" class="dw-mode-btn" id="btn-dw-mode-flexible" data-dw-mode="FLEXIBLE_RANGE" role="radio" aria-checked="false" data-he="טווח גמיש" data-en="Flexible range">טווח גמיש</button>
           </div>
 
           <!-- Mode-Specific Controls (2 spacious columns: Departure & Return) -->
@@ -415,27 +424,76 @@
                 </div>
               </div>
             </div>
+            <div class="form-field flexible-range-controls" id="controls-flexible-range" hidden>
+              <button type="button" id="btn-flex-window-trigger" class="date-trigger-btn date-trigger-btn-wide" aria-haspopup="dialog" aria-expanded="false" aria-controls="date-range-popover">
+                <span class="date-trigger-icon" aria-hidden="true">🗓️</span>
+                <span class="date-trigger-value" id="flex-window-display"></span>
+                <span id="flex-window-days-pill" class="dates-nights-pill" hidden></span>
+              </button>
+              <div class="flex-duration-row">
+                <span class="flex-duration-label" data-he="משך:" data-en="Length:">משך:</span>
+                <div class="flex-duration-pills" id="flex-duration-presets" role="radiogroup" aria-label="משך החופשה" data-aria-he="משך החופשה" data-aria-en="Trip length">
+                  <button type="button" class="flex-dur-pill" data-flex-dur="SHORT" role="radio" aria-checked="false" data-he="קצרה (3–4)" data-en="Short (3–4)">קצרה (3–4)</button>
+                  <button type="button" class="flex-dur-pill active" data-flex-dur="WEEK" role="radio" aria-checked="true" data-he="שבוע (6–8)" data-en="Week (6–8)">שבוע (6–8)</button>
+                  <button type="button" class="flex-dur-pill" data-flex-dur="TWO_WEEKS" role="radio" aria-checked="false" data-he="שבועיים (12–16)" data-en="2 weeks (12–16)">שבועיים (12–16)</button>
+                  <button type="button" class="flex-dur-pill" data-flex-dur="CUSTOM" role="radio" aria-checked="false" data-he="מותאם" data-en="Custom">מותאם</button>
+                </div>
+              </div>
+              <div class="flex-custom-nights-row" id="flex-custom-nights-row" hidden>
+                <div class="flex-nights-stepper-group">
+                  <span class="flex-nights-stepper-label" data-he="מינימום לילות:" data-en="Min nights:">מינימום לילות:</span>
+                  <div class="flex-nights-stepper">
+                    <button type="button" class="flex-nights-step-btn" id="btn-flex-min-dec" aria-label="הפחת מינימום לילות" data-aria-he="הפחת מינימום לילות" data-aria-en="Decrease minimum nights">−</button>
+                    <span class="flex-nights-val" id="flex-min-nights-val" dir="ltr">6</span>
+                    <button type="button" class="flex-nights-step-btn" id="btn-flex-min-inc" aria-label="הוסף מינימום לילות" data-aria-he="הוסף מינימום לילות" data-aria-en="Increase minimum nights">+</button>
+                  </div>
+                </div>
+                <div class="flex-nights-stepper-group">
+                  <span class="flex-nights-stepper-label" data-he="מקסימום לילות:" data-en="Max nights:">מקסימום לילות:</span>
+                  <div class="flex-nights-stepper">
+                    <button type="button" class="flex-nights-step-btn" id="btn-flex-max-dec" aria-label="הפחת מקסימום לילות" data-aria-he="הפחת מקסימום לילות" data-aria-en="Decrease maximum nights">−</button>
+                    <span class="flex-nights-val" id="flex-max-nights-val" dir="ltr">8</span>
+                    <button type="button" class="flex-nights-step-btn" id="btn-flex-max-inc" aria-label="הוסף מקסימום לילות" data-aria-he="הוסף מקסימום לילות" data-aria-en="Increase maximum nights">+</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="controls-holiday-direct" class="form-grid" style="display: none;">
             <div class="form-field">
-              <div class="holiday-label-row">
-                <label id="label-direct-holiday" for="select-direct-holiday" data-he="בחרו חג או תנו לנו למצוא את המשתלמת ביותר:" data-en="Pick a holiday or let us find the best value:">בחרו חג או תנו לנו למצוא את המשתלמת ביותר:</label>
+              <div id="smart-preset-pills" class="smart-preset-pills" role="radiogroup" aria-label="אפשרויות חיפוש חכם" data-aria-he="אפשרויות חיפוש חכם" data-aria-en="Smart search options">
+                <button type="button" class="smart-preset-pill active" id="btn-smart-best-year" data-smart-preset="BEST_YEAR_MAXIMIZER" role="radio" aria-checked="true" data-he="✨ הכי משתלמת" data-en="✨ Best value">✨ הכי משתלמת</button>
+                <button type="button" class="smart-preset-pill" id="btn-smart-weekends" data-smart-preset="WEEKEND_GETAWAY" role="radio" aria-checked="false" data-he="🗓️ סופ״שים" data-en="🗓️ Weekends">🗓️ סופ״שים</button>
+                <button type="button" class="smart-preset-pill" id="btn-smart-holidays" data-smart-preset="HOLIDAY_PICKER" role="radio" aria-checked="false" data-he="🎉 חגים וגשרים" data-en="🎉 Holidays &amp; bridges">🎉 חגים וגשרים</button>
               </div>
-              <select id="select-direct-holiday">
-                <option value="BEST_YEAR_MAXIMIZER" selected data-he="✨ החופשה הכי משתלמת בשנה הקרובה" data-en="✨ Best Value Vacation This Year">✨ החופשה הכי משתלמת בשנה הקרובה</option>
-                <option value="HANUKKAH" data-year="2026" data-days="7" data-he="חופשת חנוכה 2026 (7 ימים)" data-en="Hanukkah Break 2026 (7 days)">חופשת חנוכה 2026 (7 ימים)</option>
-                <option value="PURIM" data-year="2027" data-days="2" data-he="חופשת פורים 2027 (2 ימים)" data-en="Purim Break 2027 (2 days)">חופשת פורים 2027 (2 ימים)</option>
-                <option value="PESACH" data-year="2027" data-days="16" data-he="חופשת פסח 2027 (16 ימים)" data-en="Passover Break 2027 (16 days)">חופשת פסח 2027 (16 ימים)</option>
-                <option value="YOM_HAATZMAUT" data-year="2027" data-days="1" data-he="יום העצמאות 2027 (1 יום)" data-en="Independence Day 2027 (1 day)">יום העצמאות 2027 (1 יום)</option>
-                <option value="SHAVUOT" data-year="2027" data-days="2" data-he="חופשת שבועות 2027 (2 ימים)" data-en="Shavuot Break 2027 (2 days)">חופשת שבועות 2027 (2 ימים)</option>
-                <option value="SUMMER_JUNE_20_30" data-year="2027" data-days="10" data-he="החופש הגדול — 20–30 ביוני 2027 (10 ימים)" data-en="Summer Break — June 20–30 2027 (10 days)">החופש הגדול — 20–30 ביוני 2027 (10 ימים)</option>
-                <option value="SUMMER_JULY" data-year="2027" data-days="31" data-he="החופש הגדול — יולי 2027 (31 ימים)" data-en="Summer Break — July 2027 (31 days)">החופש הגדול — יולי 2027 (31 ימים)</option>
-                <option value="SUMMER_AUGUST" data-year="2027" data-days="31" data-he="החופש הגדול — אוגוסט 2027 (31 ימים)" data-en="Summer Break — August 2027 (31 days)">החופש הגדול — אוגוסט 2027 (31 ימים)</option>
-                <option value="ROSH_HASHANAH" data-year="2027" data-days="3" data-he="ראש השנה 2027 (3 ימים)" data-en="Rosh Hashanah 2027 (3 days)">ראש השנה 2027 (3 ימים)</option>
-                <option value="YOM_KIPPUR_SUKKOT_BRIDGE" data-year="2027" data-days="14" data-he="גשר יום כיפור–סוכות 2027 (14 ימים)" data-en="Yom Kippur–Sukkot Bridge 2027 (14 days)">גשר יום כיפור–סוכות 2027 (14 ימים)</option>
-                <option value="SUKKOT" data-year="2027" data-days="9" data-he="חופשת סוכות 2027 (9 ימים)" data-en="Sukkot Break 2027 (9 days)">חופשת סוכות 2027 (9 ימים)</option>
-              </select>
+              <div id="controls-weekend-flex" class="weekend-flex-row" hidden>
+                <div id="weekend-flex-pills" class="weekend-flex-pills" role="radiogroup" aria-label="גמישות בסופ״ש" data-aria-he="גמישות בסופ״ש" data-aria-en="Weekend flexibility">
+                  <button type="button" class="weekend-flex-pill" data-weekend-flex="0" role="radio" aria-checked="false" data-he="ה׳–ש׳ מדויק" data-en="Exact Thu–Sat">ה׳–ש׳ מדויק</button>
+                  <button type="button" class="weekend-flex-pill active" data-weekend-flex="1" role="radio" aria-checked="true" data-he="±1 יום (ד׳–א׳)" data-en="±1 day (Wed–Sun)">±1 יום (ד׳–א׳)</button>
+                  <button type="button" class="weekend-flex-pill" data-weekend-flex="2" role="radio" aria-checked="false" data-he="±2 ימים (ג׳–ב׳)" data-en="±2 days (Tue–Mon)">±2 ימים (ג׳–ב׳)</button>
+                </div>
+                <p id="weekend-flex-helper-line" class="weekend-flex-helper-line" data-he="כולל חזרות במוצ״ש · סורק סופ״שים עם מושבי בונוס זמינים" data-en="Includes Saturday night returns · scans weekends with open bonus seats">כולל חזרות במוצ״ש · סורק סופ״שים עם מושבי בונוס זמינים</p>
+              </div>
+              <div id="holiday-picker-wrap" class="holiday-picker-wrap" hidden>
+                <div class="holiday-label-row">
+                  <label id="label-direct-holiday" for="select-direct-holiday" data-he="בחרו חג או תנו לנו למצוא את המשתלמת ביותר:" data-en="Pick a holiday or let us find the best value:">בחרו חג או תנו לנו למצוא את המשתלמת ביותר:</label>
+                </div>
+                <select id="select-direct-holiday">
+                  <option value="BEST_YEAR_MAXIMIZER" selected data-he="✨ החופשה הכי משתלמת בשנה הקרובה" data-en="✨ Best Value Vacation This Year">✨ החופשה הכי משתלמת בשנה הקרובה</option>
+                  <option value="HANUKKAH" data-year="2026" data-days="7" data-he="חופשת חנוכה 2026 (7 ימים)" data-en="Hanukkah Break 2026 (7 days)">חופשת חנוכה 2026 (7 ימים)</option>
+                  <option value="PURIM" data-year="2027" data-days="2" data-he="חופשת פורים 2027 (2 ימים)" data-en="Purim Break 2027 (2 days)">חופשת פורים 2027 (2 ימים)</option>
+                  <option value="PESACH" data-year="2027" data-days="16" data-he="חופשת פסח 2027 (16 ימים)" data-en="Passover Break 2027 (16 days)">חופשת פסח 2027 (16 ימים)</option>
+                  <option value="YOM_HAATZMAUT" data-year="2027" data-days="1" data-he="יום העצמאות 2027 (1 יום)" data-en="Independence Day 2027 (1 day)">יום העצמאות 2027 (1 יום)</option>
+                  <option value="SHAVUOT" data-year="2027" data-days="2" data-he="חופשת שבועות 2027 (2 ימים)" data-en="Shavuot Break 2027 (2 days)">חופשת שבועות 2027 (2 ימים)</option>
+                  <option value="SUMMER_JUNE_20_30" data-year="2027" data-days="10" data-he="החופש הגדול — 20–30 ביוני 2027 (10 ימים)" data-en="Summer Break — June 20–30 2027 (10 days)">החופש הגדול — 20–30 ביוני 2027 (10 ימים)</option>
+                  <option value="SUMMER_JULY" data-year="2027" data-days="31" data-he="החופש הגדול — יולי 2027 (31 ימים)" data-en="Summer Break — July 2027 (31 days)">החופש הגדול — יולי 2027 (31 ימים)</option>
+                  <option value="SUMMER_AUGUST" data-year="2027" data-days="31" data-he="החופש הגדול — אוגוסט 2027 (31 ימים)" data-en="Summer Break — August 2027 (31 days)">החופש הגדול — אוגוסט 2027 (31 ימים)</option>
+                  <option value="ROSH_HASHANAH" data-year="2027" data-days="3" data-he="ראש השנה 2027 (3 ימים)" data-en="Rosh Hashanah 2027 (3 days)">ראש השנה 2027 (3 ימים)</option>
+                  <option value="YOM_KIPPUR_SUKKOT_BRIDGE" data-year="2027" data-days="14" data-he="גשר יום כיפור–סוכות 2027 (14 ימים)" data-en="Yom Kippur–Sukkot Bridge 2027 (14 days)">גשר יום כיפור–סוכות 2027 (14 ימים)</option>
+                  <option value="SUKKOT" data-year="2027" data-days="9" data-he="חופשת סוכות 2027 (9 ימים)" data-en="Sukkot Break 2027 (9 days)">חופשת סוכות 2027 (9 ימים)</option>
+                </select>
+              </div>
               <div id="workplace-holiday-brief" class="workplace-holiday-brief" hidden style="display: none;" aria-live="polite"></div>
             </div>
           </div>
@@ -940,6 +998,10 @@
         <span class="mobile-more-icon" aria-hidden="true">🔔</span>
         <span class="mobile-more-label" data-he="התראות על מושבי בונוס" data-en="Bonus Seat Alerts">התראות על מושבי בונוס</span>
         <span class="m6-nav-badge m6-nav-badge-hunter" id="m6-mobile-more-alerts-badge" hidden>0</span>
+      </button>
+      <button type="button" class="mobile-more-item" id="btn-mobile-more-demand-heatmap">
+        <span class="mobile-more-icon" aria-hidden="true">🔥</span>
+        <span class="mobile-more-label" data-he="מפת ביקושים" data-en="Demand map">מפת ביקושים</span>
       </button>
       <button type="button" class="mobile-more-item" id="btn-mobile-more-locale">
         <span class="mobile-more-icon" aria-hidden="true">🌐</span>

@@ -154,6 +154,7 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 "elal_bonus_availability",
                 "elal_tuesday_deals",
                 "family_profiles",
+                "feedback_submissions",
                 "flight_itineraries",
                 "flight_search_queries",
                 "moe_vacation_windows",
