@@ -504,7 +504,7 @@ CREATE TABLE IF NOT EXISTS elal_tuesday_deals (
 );
 CREATE INDEX IF NOT EXISTS idx_elal_tuesday_deals_scanned ON elal_tuesday_deals(scanned_at DESC);
 
--- 18. FeedbackSubmission: Audit trail of visitor/user feedback & bug reports emailed to breezyflights.planner@gmail.com
+-- 18. FeedbackSubmission: Audit trail of visitor/user feedback & bug reports emailed to support@breezyflights.com
 CREATE TABLE IF NOT EXISTS feedback_submissions (
     id TEXT PRIMARY KEY,
     ref_code TEXT NOT NULL UNIQUE,

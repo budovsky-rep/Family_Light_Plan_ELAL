@@ -1,7 +1,7 @@
 """Unit, API, Security & SMTP-Transport Tests for Feedback & Bug Report Feature.
 
 Covers:
-- Guest submissions (with and without optional reply_email) to breezyflights.planner@gmail.com
+- Guest submissions (with and without optional reply_email) to support@breezyflights.com
 - Authenticated submissions (auto-filled verified Gmail + strict CSRF verification)
 - Server-locked recipient enforcement (zero open-relay risk even if client supplies `to`/`recipients`)
 - Optional PNG / JPEG / WebP screenshot magic-byte validation & MIME attachment delivery
@@ -340,7 +340,7 @@ def test_smtp_failure_returns_honest_error_and_fallback_urls(
     assert r_unconf.status_code == 503
     d_unconf = r_unconf.json()
     assert d_unconf["error_code"] == "email_not_configured"
-    assert "breezyflights.planner%40gmail.com" in d_unconf["fallback_gmail_compose_url"]
+    assert "support%40breezyflights.com" in d_unconf["fallback_gmail_compose_url"]
     assert d_unconf["fallback_mailto_url"].startswith(f"mailto:{DEFAULT_FEEDBACK_RECIPIENT}?")
     saved_a = client.router.repository.get_feedback_submission_by_ref(d_unconf["ref_code"])
     assert saved_a is not None and saved_a["delivery_status"] == "NOT_CONFIGURED"
@@ -357,7 +357,7 @@ def test_smtp_failure_returns_honest_error_and_fallback_urls(
     assert r_fail.status_code == 502
     d_fail = r_fail.json()
     assert d_fail["error_code"] == "smtp_delivery_failed"
-    assert "breezyflights.planner%40gmail.com" in d_fail["fallback_gmail_compose_url"]
+    assert "support%40breezyflights.com" in d_fail["fallback_gmail_compose_url"]
     saved_b = client.router.repository.get_feedback_submission_by_ref(d_fail["ref_code"])
     assert saved_b is not None and saved_b["delivery_status"] == "FAILED_SMTP"
 

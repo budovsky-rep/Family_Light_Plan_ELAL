@@ -9,7 +9,7 @@ Verifies:
 - Collapsible diagnostic context preview
 - Real screenshot attachment (PNG via File/DataTransfer), preview thumbnail, removal & submission
 - End-to-end POST /api/v1/feedback verifying success stamp, #BF-XXXX ref code, and test outbox email
-  addressed to breezyflights.planner@gmail.com with MIME image attachment
+  addressed to support@breezyflights.com with MIME image attachment
 """
 
 from __future__ import annotations
@@ -156,7 +156,7 @@ def test_feedback_desktop_flow_bilingual_draft_attachment_and_submit(
             assert srv_router is not None
             outbox = srv_router.share_email_service.get_test_outbox()
             assert len(outbox) == 1
-            assert outbox[0]["recipients"] == ["breezyflights.planner@gmail.com"]
+            assert outbox[0]["recipients"] == ["support@breezyflights.com"]
             assert outbox[0]["reply_to"] == "tester@example.com"
             assert outbox[0]["headers"]["X-Breezyflights-Feedback-Id"] == ref_text.lstrip("#")
             assert len(outbox[0].get("attachments") or []) == 1
@@ -238,8 +238,8 @@ def test_feedback_mobile_bottom_sheet_and_smtp_fallback(
 
             gmail_href = browser.eval("document.getElementById('feedback-fallback-gmail').href")
             mailto_href = browser.eval("document.getElementById('feedback-fallback-mailto').href")
-            assert "breezyflights.planner%40gmail.com" in gmail_href
-            assert mailto_href.startswith("mailto:breezyflights.planner@gmail.com?")
+            assert "support%40breezyflights.com" in gmail_href
+            assert mailto_href.startswith("mailto:support@breezyflights.com?")
             # Message must NEVER be lost on failure
             kept_msg = browser.eval("document.getElementById('feedback-message-input').value")
             assert kept_msg == "דיווח בדיקה ממובייל כשה-SMTP לא זמין"

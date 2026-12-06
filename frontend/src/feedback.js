@@ -9,7 +9,7 @@
   const MAX_RAW_UPLOAD_BYTES = 12 * 1024 * 1024;
   const MAX_ENCODED_DATA_URL_CHARS = 1_900_000;
   const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-  const DEFAULT_RECIPIENT = 'breezyflights.planner@gmail.com';
+  const DEFAULT_RECIPIENT = 'support@breezyflights.com';
 
   const COPY = {
     he: {
@@ -50,7 +50,7 @@
       successBadge: 'הפנייה נשלחה לצוות',
       successTitle: 'תודה! קיבלנו את הפנייה שלך',
       successBody:
-        'ההודעה נשלחה אל breezyflights.planner@gmail.com. אם השארת אימייל לחזרה, נחזור אליך בהקדם.',
+        'ההודעה נשלחה אל support@breezyflights.com. אם השארת אימייל לחזרה, נחזור אליך בהקדם.',
       refLabel: 'מספר פנייה',
       newNoteBtn: 'שליחת פנייה נוספת',
       errShortMsg: 'כדאי לכתוב לפחות 5 תווים כדי שנבין איך לעזור.',
@@ -104,7 +104,7 @@
       successBadge: 'Dispatched to crew',
       successTitle: 'Thanks — your feedback was sent',
       successBody:
-        'Your note was delivered to breezyflights.planner@gmail.com. If you included an email, we will reply soon.',
+        'Your note was delivered to support@breezyflights.com. If you included an email, we will reply soon.',
       refLabel: 'Reference',
       newNoteBtn: 'Send another note',
       errShortMsg: 'Please write at least 5 characters so we know how to help.',

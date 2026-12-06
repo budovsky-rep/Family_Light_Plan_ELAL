@@ -2,7 +2,7 @@
 
 Routes visitor and signed-in user feedback/bug reports directly to a server-locked
 destination address (`FEEDBACK_RECIPIENT_EMAIL`, defaulting to
-`breezyflights.planner@gmail.com`) using the shared pure-stdlib
+`support@breezyflights.com`) using the shared pure-stdlib
 `ShareEmailService.send_raw_email` transport.
 
 Security & Privacy guarantees:
@@ -46,7 +46,7 @@ from backend.app.share_email_service import (
 from backend.app.storage_cache.repository import SQLiteRepository
 
 
-DEFAULT_FEEDBACK_RECIPIENT = "breezyflights.planner@gmail.com"
+DEFAULT_FEEDBACK_RECIPIENT = "support@breezyflights.com"
 _VALID_CATEGORIES = frozenset({"bug", "idea", "general"})
 _REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _DATA_URL_RE = re.compile(
