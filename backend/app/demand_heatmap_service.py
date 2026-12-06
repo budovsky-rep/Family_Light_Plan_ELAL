@@ -71,8 +71,9 @@ _WEIGHT_CLICKS: float = 2.0
 _WEIGHT_SEARCHES: float = 1.0
 
 _SCORE_CALIBRATION_FLOOR: float = 20.0
-_P80_MIN_QUALIFYING_CELLS: int = 5
-_P80_MIN_COMPETITION_RAW: float = 12.0
+_HEAT_TIER_HOT_MIN_SCORE: int = 75
+_HEAT_TIER_HIGH_MIN_SCORE: int = 45
+_HEAT_TIER_MODERATE_MIN_SCORE: int = 20
 _MAX_CACHE_ENTRIES: int = 16
 _MAX_ALERT_MONTH_EXPANSION: int = 7
 
@@ -452,12 +453,6 @@ def _score_and_classify_cells(
     max_raw = max(qualifying_raw.values()) if qualifying_raw else 0.0
     denom = max(max_raw, _SCORE_CALIBRATION_FLOOR)
 
-    p80_threshold: Optional[float] = None
-    if len(qualifying_raw) >= _P80_MIN_QUALIFYING_CELLS:
-        sorted_raws = sorted(qualifying_raw.values())
-        idx_80 = min(len(sorted_raws) - 1, int(math.floor(0.80 * len(sorted_raws))))
-        p80_threshold = sorted_raws[idx_80]
-
     public_cells: dict[tuple[str, str], dict[str, Any]] = {}
     for key in all_keys:
         avail_days = int(avail_days_map.get(key, 0))
@@ -467,16 +462,11 @@ def _score_and_classify_cells(
             continue
 
         heat_score = max(1, min(100, int(round(100.0 * comp_raw / denom))))
-        is_hot_by_p80 = (
-            p80_threshold is not None
-            and comp_raw >= p80_threshold
-            and comp_raw >= _P80_MIN_COMPETITION_RAW
-        )
-        if heat_score >= 75 or is_hot_by_p80:
+        if heat_score >= _HEAT_TIER_HOT_MIN_SCORE:
             heat_tier = "HOT"
-        elif heat_score >= 50:
+        elif heat_score >= _HEAT_TIER_HIGH_MIN_SCORE:
             heat_tier = "HIGH"
-        elif heat_score >= 25:
+        elif heat_score >= _HEAT_TIER_MODERATE_MIN_SCORE:
             heat_tier = "MODERATE"
         else:
             heat_tier = "QUIET"

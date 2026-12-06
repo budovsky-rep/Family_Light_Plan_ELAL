@@ -908,3 +908,46 @@ def test_demand_heatmap_window_cutoff_admin_favorites_and_ttl_cache_expiry() -> 
             assert prg_fresh["cells"][TARGET_MONTH]["heat_score"] > 0
     finally:
         repo.close()
+
+
+def test_tier_calibration_monotonic_without_p80_cliff() -> None:
+    """Verify Option B monotonic thresholds (HOT>=75, HIGH>=45, MODERATE>=20, QUIET<20) with no P80 cliff."""
+    from backend.app.demand_heatmap_service import (
+        _RawCellSignals,
+        _score_and_classify_cells,
+    )
+
+    def _sig(n_alerts: int, n_searches: int = 0) -> _RawCellSignals:
+        s = _RawCellSignals()
+        for i in range(n_alerts):
+            s.alerts_actors.add(f"u:a{i}")
+        for j in range(n_searches):
+            s.searches_actors.add(f"v:s{j}")
+        return s
+
+    # Power-law skewed demand: 1 peak cell (raw=100), 1 HIGH (raw=50), 1 MOD (raw=25),
+    # 1 QUIET at raw=15 (still inside top 20% of 20 cells!), plus 16 low-demand cells (raw=3).
+    raw_signals: dict[tuple[str, str], _RawCellSignals] = {
+        ("BKK", "PESACH"): _sig(20),  # weighted=100 -> score=100 -> HOT
+        ("NRT", "PESACH"): _sig(10),  # weighted=50  -> score=50  -> HIGH
+        ("FCO", "PESACH"): _sig(5),   # weighted=25  -> score=25  -> MODERATE
+        ("HKT", "PESACH"): _sig(3),   # weighted=15  -> score=15  -> QUIET (must NOT jump to HOT!)
+    }
+    avail: dict[tuple[str, str], int] = {
+        ("BKK", "PESACH"): 20,
+        ("NRT", "PESACH"): 20,
+        ("FCO", "PESACH"): 20,
+        ("HKT", "PESACH"): 20,
+    }
+    for idx in range(16):
+        k = (f"D{idx:02d}", "PESACH")
+        raw_signals[k] = _sig(0, n_searches=3)  # weighted=3 -> score=3 -> QUIET
+        avail[k] = 20
+
+    cells = _score_and_classify_cells(raw_signals, avail, min_unique_actors=3)
+    assert cells[("BKK", "PESACH")]["heat_tier"] == "HOT"
+    assert cells[("NRT", "PESACH")]["heat_tier"] == "HIGH"
+    assert cells[("FCO", "PESACH")]["heat_tier"] == "MODERATE"
+    assert cells[("HKT", "PESACH")]["heat_tier"] == "QUIET"
+    assert cells[("HKT", "PESACH")]["heat_score"] == 15
+
