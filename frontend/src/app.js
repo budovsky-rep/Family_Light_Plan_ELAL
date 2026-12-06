@@ -1346,11 +1346,294 @@
     userEditedMinNights: false,
     userEditedManualDates: false,
     calendarData: null,
-    proposals: []
+    proposals: [],
+    isSearching: false,
+    searchLoadingVisible: false,
+    searchLoadingMode: 'skeleton',
+    searchLoadingKind: 'SPECIFIC_DATES',
+    searchLoadingStage: 'initial',
+    searchLoadingCancelVisible: false,
+    inFlightSearchSnapshot: null
   };
 
   let latestSearchSeq = 0;
   let latestHolidayFetchSeq = 0;
+  let activeSearchAbortController = null;
+  let activeSearchCancelContext = null;
+  const searchLoadingTimers = {
+    reveal: null,
+    cancel: null,
+    slow: null,
+    extended: null
+  };
+  const SEARCH_LOADING_REVEAL_DELAY_MS = 150;
+  const SEARCH_LOADING_CANCEL_DELAY_MS = 2500;
+  const SEARCH_LOADING_SLOW_DELAY_MS = 3000;
+  const SEARCH_LOADING_EXTENDED_DELAY_MS = 8000;
+
+  function clearSearchLoadingTimers() {
+    Object.keys(searchLoadingTimers).forEach((k) => {
+      if (searchLoadingTimers[k] !== null) {
+        clearTimeout(searchLoadingTimers[k]);
+        searchLoadingTimers[k] = null;
+      }
+    });
+  }
+
+  function getSearchLoadingCopy(kind, stage, isHe) {
+    const k = String(kind || 'SPECIFIC_DATES').toUpperCase();
+    let title = isHe
+      ? 'מחפש חופשות ומושבי בונוס...'
+      : 'Searching vacations and bonus seats...';
+    let sub = isHe
+      ? 'בודק זמינות מושבי בונוס ליעדים ולתאריכים שנבחרו'
+      : 'Checking bonus seat availability for your destinations and dates';
+
+    if (k === 'BEST_YEAR_MAXIMIZER') {
+      title = isHe
+        ? 'מחפש את החופשה הכי משתלמת בשנה הקרובה...'
+        : 'Finding the best-value vacation this year...';
+      sub = isHe
+        ? 'סורק את כל החגים, הגשרים ומושבי הבונוס הזמינים'
+        : 'Scanning upcoming holidays, bridges, and open bonus seats';
+    } else if (k === 'WEEKEND_GETAWAY') {
+      title = isHe
+        ? 'מחפש סופ״שים עם מושבי בונוס...'
+        : 'Scanning upcoming weekends for bonus seats...';
+      sub = isHe
+        ? 'בודק חלונות סופ״ש פנויים ביעדים שנבחרו'
+        : 'Checking open weekend windows across selected destinations';
+    } else if (k === 'FLEXIBLE_RANGE') {
+      title = isHe
+        ? 'סורק את כל התאריכים בטווח שבחרת...'
+        : 'Scanning every date in your flexible window...';
+      sub = isHe
+        ? 'משווה שילובי יציאה וחזרה עם מושבי בונוס זמינים'
+        : 'Comparing departure and return combinations with open bonus seats';
+    } else if (k === 'ONE_WAY_SEARCH') {
+      title = isHe
+        ? 'מחפש טיסות בונוס בכיוון אחד...'
+        : 'Searching one-way bonus flights...';
+      sub = isHe
+        ? 'בודק מושבים פנויים בחלון התאריכים שנבחר'
+        : 'Checking open seats in the selected date window';
+    } else if (k === 'HOLIDAY_PICKER') {
+      title = isHe
+        ? 'מחפש חופשות ומושבי בונוס לחג שנבחר...'
+        : 'Searching vacations and bonus seats for this holiday...';
+      sub = isHe
+        ? 'מדרג תאריכים וגשרים עם מינימום ימי חופש'
+        : 'Ranking dates and bridges with minimum workdays off';
+    }
+
+    if (stage === 'extended') {
+      sub = isHe
+        ? 'לוקח קצת יותר זמן מהרגיל — עדיין עובד על התוצאות...'
+        : 'Taking a little longer than usual — still working on your results...';
+    } else if (stage === 'slow') {
+      sub = isHe
+        ? 'החיפוש סורק הרבה יעדים ותאריכים — עוד כמה רגעים...'
+        : 'Scanning many destinations and dates — just a few more moments...';
+    }
+
+    return {
+      title,
+      sub,
+      cancelLabel: isHe ? 'ביטול' : 'Cancel'
+    };
+  }
+
+  function buildSearchSkeletonsHtml() {
+    const card = `
+      <div class="proposal-skeleton-card" aria-hidden="true">
+        <div class="proposal-skeleton-main">
+          <div class="skeleton-row skeleton-row-head">
+            <span class="skeleton-bar skeleton-bar-title"></span>
+            <span class="skeleton-bar skeleton-bar-pill"></span>
+          </div>
+          <div class="skeleton-row">
+            <span class="skeleton-bar skeleton-bar-route"></span>
+          </div>
+          <div class="skeleton-row skeleton-row-chips">
+            <span class="skeleton-bar skeleton-bar-chip"></span>
+            <span class="skeleton-bar skeleton-bar-chip skeleton-bar-chip-sm"></span>
+            <span class="skeleton-bar skeleton-bar-chip"></span>
+          </div>
+        </div>
+        <div class="proposal-skeleton-stub">
+          <span class="skeleton-bar skeleton-bar-score"></span>
+          <span class="skeleton-bar skeleton-bar-meta"></span>
+          <span class="skeleton-bar skeleton-bar-cta"></span>
+        </div>
+      </div>
+    `;
+    return card + card;
+  }
+
+  function renderSearchLoadingUi() {
+    const isHe = state.locale === 'he';
+    const zoneResults = document.getElementById('zone-results');
+    const statusEl = document.getElementById('search-loading-status');
+    const container = document.getElementById('proposals-container');
+    const mobileResultsBtn = document.getElementById('btn-mobile-dock-results');
+
+    const active = Boolean(state.isSearching);
+    const visible = Boolean(active && state.searchLoadingVisible);
+
+    if (zoneResults) {
+      zoneResults.classList.toggle('is-searching', active);
+      if (active) {
+        zoneResults.setAttribute('aria-busy', 'true');
+      } else {
+        zoneResults.removeAttribute('aria-busy');
+      }
+    }
+
+    if (mobileResultsBtn) {
+      mobileResultsBtn.classList.toggle('is-searching', active);
+    }
+
+    if (statusEl) {
+      if (visible) {
+        const copy = getSearchLoadingCopy(state.searchLoadingKind, state.searchLoadingStage, isHe);
+        const cancelHiddenAttr = state.searchLoadingCancelVisible ? '' : ' hidden';
+        statusEl.hidden = false;
+        statusEl.setAttribute('data-loading-stage', state.searchLoadingStage || 'initial');
+        statusEl.setAttribute('data-loading-kind', state.searchLoadingKind || 'SPECIFIC_DATES');
+        statusEl.innerHTML = `
+          <div class="search-loading-track" aria-hidden="true">
+            <span class="search-loading-track-bar"></span>
+          </div>
+          <div class="search-loading-body">
+            <span class="search-loading-spinner" aria-hidden="true"></span>
+            <div class="search-loading-copy">
+              <strong class="search-loading-title">${escapeHtml(copy.title)}</strong>
+              <p class="search-loading-sub">${escapeHtml(copy.sub)}</p>
+            </div>
+            <button
+              type="button"
+              class="btn-secondary btn-compact-action search-loading-cancel-btn"
+              id="btn-cancel-active-search"${cancelHiddenAttr}
+            >${escapeHtml(copy.cancelLabel)}</button>
+          </div>
+        `;
+      } else {
+        statusEl.hidden = true;
+        statusEl.removeAttribute('data-loading-stage');
+        statusEl.removeAttribute('data-loading-kind');
+        statusEl.innerHTML = '';
+      }
+    }
+
+    if (container) {
+      const isRefreshDim = visible && state.searchLoadingMode === 'refresh';
+      container.classList.toggle('is-search-refreshing', isRefreshDim);
+      if (isRefreshDim) {
+        container.setAttribute('aria-hidden', 'true');
+      } else {
+        container.removeAttribute('aria-hidden');
+      }
+      if (visible && state.searchLoadingMode === 'skeleton') {
+        if (!container.querySelector('.proposal-skeleton-card')) {
+          container.innerHTML = buildSearchSkeletonsHtml();
+        }
+      }
+    }
+  }
+
+  function beginSearchLoading(seq, opts) {
+    const options = opts || {};
+    clearSearchLoadingTimers();
+    state.isSearching = true;
+    state.searchLoadingKind = options.kind || 'SPECIFIC_DATES';
+    state.searchLoadingMode = options.hadPreviousResults ? 'refresh' : 'skeleton';
+    state.searchLoadingStage = 'initial';
+    state.searchLoadingCancelVisible = false;
+    state.searchLoadingVisible = !options.hadPreviousResults;
+
+    renderSearchLoadingUi();
+    syncSearchCtaUi();
+
+    if (options.hadPreviousResults) {
+      searchLoadingTimers.reveal = setTimeout(() => {
+        if (seq !== latestSearchSeq || !state.isSearching) return;
+        state.searchLoadingVisible = true;
+        renderSearchLoadingUi();
+      }, SEARCH_LOADING_REVEAL_DELAY_MS);
+    }
+
+    searchLoadingTimers.cancel = setTimeout(() => {
+      if (seq !== latestSearchSeq || !state.isSearching) return;
+      state.searchLoadingCancelVisible = true;
+      if (state.searchLoadingVisible) {
+        renderSearchLoadingUi();
+      }
+    }, SEARCH_LOADING_CANCEL_DELAY_MS);
+
+    searchLoadingTimers.slow = setTimeout(() => {
+      if (seq !== latestSearchSeq || !state.isSearching) return;
+      state.searchLoadingStage = 'slow';
+      if (state.searchLoadingVisible) {
+        renderSearchLoadingUi();
+      }
+    }, SEARCH_LOADING_SLOW_DELAY_MS);
+
+    searchLoadingTimers.extended = setTimeout(() => {
+      if (seq !== latestSearchSeq || !state.isSearching) return;
+      state.searchLoadingStage = 'extended';
+      if (state.searchLoadingVisible) {
+        renderSearchLoadingUi();
+      }
+    }, SEARCH_LOADING_EXTENDED_DELAY_MS);
+  }
+
+  function finishSearchLoading(seq) {
+    if (seq !== undefined && seq !== latestSearchSeq) return;
+    clearSearchLoadingTimers();
+    state.isSearching = false;
+    state.searchLoadingVisible = false;
+    state.searchLoadingStage = 'initial';
+    state.searchLoadingCancelVisible = false;
+    state.inFlightSearchSnapshot = null;
+    activeSearchAbortController = null;
+    activeSearchCancelContext = null;
+    renderSearchLoadingUi();
+    syncSearchCtaUi();
+  }
+
+  function cancelActiveSearch() {
+    if (!state.isSearching) return;
+    const prevCtx = activeSearchCancelContext;
+    const controller = activeSearchAbortController;
+    latestSearchSeq += 1;
+    clearSearchLoadingTimers();
+    activeSearchAbortController = null;
+    activeSearchCancelContext = null;
+    state.isSearching = false;
+    state.searchLoadingVisible = false;
+    state.searchLoadingStage = 'initial';
+    state.searchLoadingCancelVisible = false;
+    state.inFlightSearchSnapshot = null;
+
+    if (prevCtx) {
+      state.hasExecutedSearch = prevCtx.hasExecutedSearch;
+      state.lastExecutedSearchSnapshot = prevCtx.lastExecutedSearchSnapshot;
+      state.validationErrorHe = prevCtx.validationErrorHe;
+      state.validationErrorEn = prevCtx.validationErrorEn;
+    }
+
+    if (controller && typeof controller.abort === 'function') {
+      try {
+        controller.abort();
+      } catch (_ignoreAbortErr) {
+        // Ignore abort errors on already-settled controllers
+      }
+    }
+
+    renderSearchLoadingUi();
+    renderProposals();
+    syncSearchDirtyState();
+  }
 
   function syncVacationTypePills() {
     const activeSet = new Set(state.selectedVacationTypes || []);
@@ -2708,6 +2991,9 @@
     if (!btn) return;
     const isHe = state.locale === 'he';
     if (state.isSearchDirty) {
+      btn.classList.remove('is-searching');
+      btn.setAttribute('data-searching', 'false');
+      btn.removeAttribute('aria-busy');
       btn.classList.add('is-search-dirty');
       btn.setAttribute('data-search-dirty', 'true');
       btn.textContent = isHe ? 'עדכן תוצאות' : 'Update Results';
@@ -2717,9 +3003,20 @@
           ? 'עדכן תוצאות — קיימים שינויים שטרם הוחלו'
           : 'Update Results — unsaved filter changes'
       );
+    } else if (state.isSearching) {
+      btn.classList.remove('is-search-dirty');
+      btn.setAttribute('data-search-dirty', 'false');
+      btn.classList.add('is-searching');
+      btn.setAttribute('data-searching', 'true');
+      btn.setAttribute('aria-busy', 'true');
+      btn.textContent = isHe ? 'מחפש...' : 'Searching...';
+      btn.removeAttribute('aria-label');
     } else {
       btn.classList.remove('is-search-dirty');
       btn.setAttribute('data-search-dirty', 'false');
+      btn.classList.remove('is-searching');
+      btn.setAttribute('data-searching', 'false');
+      btn.removeAttribute('aria-busy');
       btn.textContent = isOneWaySearchMode()
         ? (isHe ? '✈️ מצא טיסות בונוס' : '✈️ Find Bonus Flights')
         : (isHe ? '✈️ מצא לי חופשות' : '✈️ Find My Vacations');
@@ -3297,7 +3594,7 @@
     return resp.json();
   }
 
-  async function apiSend(method, path, bodyObj, extraHeaders) {
+  async function apiSend(method, path, bodyObj, extraHeaders, requestOpts) {
     const hdrs = { 'Content-Type': 'application/json' };
     if (state.auth && state.auth.csrfToken) {
       hdrs['X-CSRF-Token'] = state.auth.csrfToken;
@@ -3316,13 +3613,17 @@
         }
       });
     }
-    const resp = await fetch(path, {
+    const fetchInit = {
       method,
       credentials: 'same-origin',
       cache: 'no-store',
       headers: hdrs,
       body: JSON.stringify(bodyObj || {})
-    });
+    };
+    if (requestOpts && requestOpts.signal) {
+      fetchInit.signal = requestOpts.signal;
+    }
+    const resp = await fetch(path, fetchInit);
     if (!resp.ok) {
       const errText = await resp.text();
       const err = new Error(`${method} ${path} failed (${resp.status}): ${errText}`);
@@ -11255,6 +11556,11 @@
     updateZoneResultsTitle();
     clearProposalRegistryPrefix('search:');
 
+    if (state.isSearching && state.searchLoadingVisible && state.searchLoadingMode === 'skeleton') {
+      container.innerHTML = buildSearchSkeletonsHtml();
+      return;
+    }
+
     if (state.validationErrorHe || state.validationErrorEn) {
       const valMsg = isHe
         ? (state.validationErrorHe || 'נא לבדוק את ערכי הקלט בטופס ולנסות שוב.')
@@ -11981,6 +12287,7 @@
     renderWorkplaceCalendarTable();
     renderInventoryFreshnessBanner();
     renderProposals();
+    renderSearchLoadingUi();
     if (state.isBookingHandoffOpen && state.bookingHandoffProposal) {
       renderBookingHandoffModalContent();
     }
@@ -12515,6 +12822,39 @@
     if (state.isDateRangePickerOpen) {
       closeDateRangePicker({ restoreFocus: false });
     }
+    syncProfileStateFromDom();
+    const criteriaSnapshot = buildSearchCriteriaSnapshot();
+    if (state.isSearching && state.inFlightSearchSnapshot === criteriaSnapshot) {
+      return false;
+    }
+
+    const hadPreviousResults = Boolean(
+      state.hasExecutedSearch &&
+        !state.validationErrorHe &&
+        !state.validationErrorEn &&
+        getRenderableBonusProposals(state.proposals).length > 0
+    );
+    const prevCancelContext =
+      state.isSearching && activeSearchCancelContext
+        ? activeSearchCancelContext
+        : {
+            hasExecutedSearch: Boolean(state.hasExecutedSearch),
+            lastExecutedSearchSnapshot: state.lastExecutedSearchSnapshot,
+            validationErrorHe: state.validationErrorHe,
+            validationErrorEn: state.validationErrorEn
+          };
+
+    if (activeSearchAbortController && typeof activeSearchAbortController.abort === 'function') {
+      try {
+        activeSearchAbortController.abort();
+      } catch (_ignoreAbortErr) {
+        // Ignore abort errors on already-settled controllers
+      }
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeSearchAbortController = controller;
+    activeSearchCancelContext = prevCancelContext;
+
     state.hasExecutedSearch = true;
     state.lastOutboundBookingProposalId = null;
     state.awardHelpStripOpen = false;
@@ -12522,8 +12862,8 @@
       clearTuesdayPrefillNotice();
     }
     const mySearchSeq = ++latestSearchSeq;
-    syncProfileStateFromDom();
-    state.lastExecutedSearchSnapshot = buildSearchCriteriaSnapshot();
+    state.inFlightSearchSnapshot = criteriaSnapshot;
+    state.lastExecutedSearchSnapshot = criteriaSnapshot;
     syncSearchDirtyState();
     const destCodes = getSelectedDestinationCodes();
     const selectHolidayEl = document.getElementById('select-direct-holiday');
@@ -12684,10 +13024,33 @@
     state.workdaysBudgetExceeded = false;
     state.lastSearchDemandContext = null;
 
+    const searchLoadingKind = isOwSearch
+      ? 'ONE_WAY_SEARCH'
+      : isBestYearSearch
+        ? 'BEST_YEAR_MAXIMIZER'
+        : isWeekendSearch
+          ? 'WEEKEND_GETAWAY'
+          : isFlexRangeSearch
+            ? 'FLEXIBLE_RANGE'
+            : state.dateSelectionMode === 'HOLIDAY_DIRECT_INTENT'
+              ? 'HOLIDAY_PICKER'
+              : 'SPECIFIC_DATES';
+    beginSearchLoading(mySearchSeq, {
+      kind: searchLoadingKind,
+      hadPreviousResults
+    });
+
+    let searchSucceeded = false;
     try {
       const searchHeaders = isAutoLoad ? { 'X-Search-Trigger': 'autoload' } : undefined;
-      const res = await apiSend('POST', '/api/v1/vacations/search', payload, searchHeaders);
-      if (mySearchSeq !== latestSearchSeq) return;
+      const res = await apiSend(
+        'POST',
+        '/api/v1/vacations/search',
+        payload,
+        searchHeaders,
+        controller ? { signal: controller.signal } : undefined
+      );
+      if (mySearchSeq !== latestSearchSeq) return false;
       applyPublicInventoryFreshness(res);
       state.lastSearchQuery = res.query || payload || null;
       state.lastSearchCalendarMode =
@@ -12710,8 +13073,13 @@
       state.statusMessageHe = res.status_message_he || null;
       state.statusMessageEn = res.status_message_en || null;
       state.weatherFallbackMessageHe = res.weather_fallback_message_he || null;
+      searchSucceeded = true;
     } catch (err) {
-      if (mySearchSeq !== latestSearchSeq) return;
+      if (mySearchSeq !== latestSearchSeq) return false;
+      if (err && err.name === 'AbortError') {
+        finishSearchLoading(mySearchSeq);
+        return false;
+      }
       const detail = extractApiErrorDetail(err);
       const detailSuffixEn = detail && !/[\u0590-\u05FF]/.test(detail) ? ` (${detail})` : '';
       const detailSuffixHe = detail && /[\u0590-\u05FF]/.test(detail) ? ` (${detail})` : '';
@@ -12723,12 +13091,14 @@
       state.validationErrorHe = `נא לוודא שטווח התאריכים ומספר הלילות בטופס החיפוש תקינים ולנסות שוב.${detailSuffixHe}`;
       state.validationErrorEn = `Verify that the return date is on or after the departure date and the nights range is valid, then try again.${detailSuffixEn}`;
     }
+    finishSearchLoading(mySearchSeq);
     renderProposals();
     syncSearchFiltersSummary();
     syncSearchDirtyState();
     if (window.FVP_M6 && typeof window.FVP_M6.onProposalsRendered === 'function') {
       window.FVP_M6.onProposalsRendered();
     }
+    return searchSucceeded;
   }
 
   function bindEvents() {
@@ -13047,14 +13417,14 @@
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
           setMobileActiveTab('results');
         }
-        if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
+        const ok = await runVacationSearch();
+        if (ok && window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
           const isHe = state.locale === 'he';
           window.FVP_M6.showToast(
             isHe ? '✓ הסינון הוחל והתוצאות עודכנו' : '✓ Filters applied and results updated',
             false
           );
         }
-        await runVacationSearch();
       });
     }
 
@@ -14676,14 +15046,15 @@
           setMobileActiveTab('results');
         }
         applyCabinFilterForProgrammaticSearch(null);
-        runVacationSearch();
-        if (window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
-          const isHe = state.locale === 'he';
-          window.FVP_M6.showToast(
-            isHe ? '✈️ מציג טיסות לחג שנבחר' : '✈️ Showing flights for selected holiday',
-            false
-          );
-        }
+        runVacationSearch().then((ok) => {
+          if (ok && window.FVP_M6 && typeof window.FVP_M6.showToast === 'function') {
+            const isHe = state.locale === 'he';
+            window.FVP_M6.showToast(
+              isHe ? '✈️ מציג טיסות לחג שנבחר' : '✈️ Showing flights for selected holiday',
+              false
+            );
+          }
+        });
         return;
       }
       const destOptBtn = target.closest('[data-dest-option]');
@@ -14720,6 +15091,11 @@
       }
       if (state.isAuthPopoverOpen && !target.closest('#header-auth-wrap')) {
         setAuthPopoverOpen(false, { restoreFocus: false });
+      }
+      const cancelActiveSearchBtn = target.closest('#btn-cancel-active-search');
+      if (cancelActiveSearchBtn) {
+        cancelActiveSearch();
+        return;
       }
       const focusMatmidBtn = target.closest('[data-focus-matmid]');
       if (focusMatmidBtn) {
