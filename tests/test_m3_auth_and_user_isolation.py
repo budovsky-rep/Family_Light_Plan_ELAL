@@ -2369,7 +2369,8 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 regular_client.router.repository.close()
                 admin_client.router.repository.close()
 
-            # 4. Also verify default built-in admin SHA-256 matches yoni.budovsky@gmail.com without env var
+            # 4. Also verify default built-in admin SHA-256s match yoni.budovsky@gmail.com
+            #    and breezyflights.planner@gmail.com without env var
             with _EnvContext(
                 {
                     "VACATION_PLANNER_AUTH_TEST_MODE": "1",
@@ -2377,14 +2378,17 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 }
             ):
                 os.environ.pop("VACATION_PLANNER_ADMIN_EMAILS", None)
-                def_admin = VacationPlannerTestClient(db_path=str(db_path))
-                admin_addr = ".".join(["yoni", "budovsky"]) + "@gmail.com"
-                def_admin.post("/api/v1/auth/test-login", json={"email": admin_addr})
-                def_sess = def_admin.get("/api/v1/auth/session").json()
-                self.assertTrue(def_sess["is_admin"])
-                self.assertIn("admin_bonus_sync", def_sess)
-                self.assertEqual(len(def_sess["admin_bonus_sync"]["periods"]), 12)
-                def_admin.router.repository.close()
+                for admin_addr in (
+                    ".".join(["yoni", "budovsky"]) + "@gmail.com",
+                    "breezyflights.planner@gmail.com",
+                ):
+                    def_admin = VacationPlannerTestClient(db_path=str(db_path))
+                    def_admin.post("/api/v1/auth/test-login", json={"email": admin_addr})
+                    def_sess = def_admin.get("/api/v1/auth/session").json()
+                    self.assertTrue(def_sess["is_admin"], f"Expected default admin for {admin_addr}")
+                    self.assertIn("admin_bonus_sync", def_sess)
+                    self.assertEqual(len(def_sess["admin_bonus_sync"]["periods"]), 12)
+                    def_admin.router.repository.close()
 
     def test_run15_period_diagnostics_transitions_sync_guide_and_extension_contracts(
         self,

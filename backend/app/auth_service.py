@@ -52,6 +52,7 @@ DEFAULT_ADMIN_EMAIL_SHA256S = frozenset(
     {
         "294f4ec2e06c5d2c2bfaeeb45d76c333fc210e0ea6486a317d37a066229b3c16",
         "7a9de977db05157772ab74f3e8d359639e8d868ad4b32c7e3e5ca27570cb0d5f",
+        "edfd4ab9f044f7e7ddf74d9947ae3af570fc368c04bfa9aa932816fa69926802",
     }
 )
 
