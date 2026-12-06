@@ -158,6 +158,18 @@ $DOMAIN {
 	}
 }
 CADDY
+      if [[ '$DOMAIN' != www.* ]]; then
+        sudo tee -a /etc/caddy/Caddyfile >/dev/null <<'CADDY_WWW'
+
+www.$DOMAIN {
+	header {
+		Strict-Transport-Security \"max-age=31536000; includeSubDomains\"
+		-Server
+	}
+	redir https://${DOMAIN}{uri} permanent
+}
+CADDY_WWW
+      fi
     elif ! sudo grep -q 'reverse_proxy' /etc/caddy/Caddyfile 2>/dev/null; then
       printf ':80 {\n\theader {\n\t\t-Server\n\t}\n\treverse_proxy 127.0.0.1:8080\n}\n' | sudo tee /etc/caddy/Caddyfile >/dev/null
     fi
