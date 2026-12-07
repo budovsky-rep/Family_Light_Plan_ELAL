@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.5.0
+// @version      2.5.1
 // @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date) & Tuesday 50% Weekly Points deals from iPhone Safari and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
+// @match        https://www.elal.com/heb/frequentflyer/point_party*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
@@ -1041,7 +1042,7 @@
   // =========================================================================
   const ELAL_TUESDAY_DEAL_URL =
     "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points";
-  const TUESDAY_URL_RE = /elal\.com\/heb\/frequentflyer\/deals\/weeklypoints/i;
+  const TUESDAY_URL_RE = /elal\.com\/heb\/frequentflyer\/(?:deals\/weeklypoints|point_party)/i;
   const TUESDAY_PILL_ID = "fvp-ios-tuesday-pill";
   const TUESDAY_CANONICAL_CABINS = ["ECONOMY", "PREMIUM", "BUSINESS"];
   const TUESDAY_CABIN_LABELS_HE = {
@@ -1067,6 +1068,7 @@
   let tuesdayLastAutoSyncedFingerprint = "";
   let tuesdaySyncInFlight = false;
   let tuesdayWidgetCollapsed = false;
+  let tuesdayWidgetClosedByUser = false;
 
   function isIsraelTuesdayNow(nowDate) {
     try {
@@ -1537,7 +1539,10 @@
     }
     const closeBtn = document.getElementById("fvp-ios-tuesday-close");
     if (closeBtn) {
-      closeBtn.addEventListener("click", () => box.remove());
+      closeBtn.addEventListener("click", () => {
+        tuesdayWidgetClosedByUser = true;
+        box.remove();
+      });
     }
     const syncBtn = document.getElementById("fvp-ios-tuesday-sync-btn");
     if (syncBtn) {
@@ -1555,11 +1560,13 @@
       scanAndSyncTuesdayDeal({ auto: true, silentIfEmpty: true });
     }, 900);
 
-    if (typeof MutationObserver !== "undefined" && document.body) {
+    if (typeof MutationObserver !== "undefined" && document.documentElement) {
       let debounceTimer = null;
       const obs = new MutationObserver(() => {
+        if (!tuesdayWidgetClosedByUser && !document.getElementById(TUESDAY_PILL_ID)) {
+          mountTuesdayDealWidget();
+        }
         if (tuesdayLastAutoSyncedFingerprint) {
-          obs.disconnect();
           return;
         }
         clearTimeout(debounceTimer);
@@ -1567,7 +1574,7 @@
           scanAndSyncTuesdayDeal({ auto: true, silentIfEmpty: true });
         }, 700);
       });
-      obs.observe(document.body, { childList: true, subtree: true });
+      obs.observe(document.documentElement, { childList: true, subtree: true });
     }
   }
 

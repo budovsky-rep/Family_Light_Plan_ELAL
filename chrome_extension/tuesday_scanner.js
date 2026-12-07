@@ -1,6 +1,7 @@
 /**
  * El Al Tuesday 50% Points Deal Scanner (`chrome_extension/tuesday_scanner.js`)
- * Runs on `https://www.elal.com/heb/frequentflyer/deals/weeklypoints*`.
+ * Runs on `https://www.elal.com/heb/frequentflyer/deals/weeklypoints*` and
+ * `https://www.elal.com/heb/frequentflyer/point_party*`.
  * Scans the live rendered DOM in the user's real Chrome browser (passing WAAP naturally),
  * previews parsed multi-cabin (Economy, Premium, Business) departure periods & cities
  * with strict per-cabin isolation, auto-syncs once on valid deal detection,
@@ -247,8 +248,10 @@
     return raw.trim();
   }
 
+  const TUESDAY_URL_RE = /elal\.com\/heb\/frequentflyer\/(?:deals\/weeklypoints|point_party)/i;
   let lastAutoSyncedFingerprint = "";
   let syncInFlight = false;
+  let userClosedWidget = false;
 
   function loadServerUrl(callback) {
     try {
@@ -442,7 +445,10 @@
 
     const closeBtn = document.getElementById("fvp-tuesday-close");
     if (closeBtn) {
-      closeBtn.addEventListener("click", () => pill.remove());
+      closeBtn.addEventListener("click", () => {
+        userClosedWidget = true;
+        pill.remove();
+      });
     }
 
     const syncBtn = document.getElementById("fvp-tuesday-sync-btn");
@@ -457,6 +463,7 @@
 
   if (typeof window !== "undefined") {
     window.__FVP_TUESDAY_SCANNER__ = {
+      TUESDAY_URL_RE,
       extractPreviewFromText,
       readRenderedPageText,
       scanAndSync,
@@ -464,22 +471,24 @@
     };
   }
 
-  // Only auto-mount & auto-scan when actually running on El Al's weeklypoints URL
+  // Only auto-mount & auto-scan when actually running on El Al's Tuesday deal / point_party URL
   if (
     typeof window !== "undefined" &&
     window.location &&
-    /elal\.com\/heb\/frequentflyer\/deals\/weeklypoints/i.test(String(window.location.href || ""))
+    TUESDAY_URL_RE.test(String(window.location.href || ""))
   ) {
     mountWidget();
     setTimeout(() => {
       scanAndSync({ auto: true, silentIfEmpty: true });
     }, 900);
 
-    if (typeof MutationObserver !== "undefined" && document.body) {
+    if (typeof MutationObserver !== "undefined" && document.documentElement) {
       let debounceTimer = null;
       const obs = new MutationObserver(() => {
+        if (!userClosedWidget && !document.getElementById(PILL_ID)) {
+          mountWidget();
+        }
         if (lastAutoSyncedFingerprint) {
-          obs.disconnect();
           return;
         }
         clearTimeout(debounceTimer);
@@ -487,7 +496,7 @@
           scanAndSync({ auto: true, silentIfEmpty: true });
         }, 700);
       });
-      obs.observe(document.body, { childList: true, subtree: true });
+      obs.observe(document.documentElement, { childList: true, subtree: true });
     }
   }
 })();

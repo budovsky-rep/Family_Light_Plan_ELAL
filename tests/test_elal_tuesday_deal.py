@@ -1054,6 +1054,7 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
     )
     assert any(
         "https://www.elal.com/heb/frequentflyer/deals/weeklypoints*" in m
+        and "https://www.elal.com/heb/frequentflyer/point_party*" in m
         and "tuesday_scanner.js" in js
         and run_at == "document_idle"
         for m, js, run_at in matches_all
@@ -1191,7 +1192,8 @@ def test_chrome_and_ios_scanners_v8_compile_multi_cabin_and_parity() -> None:
     chrome_src = (REPO_ROOT / "chrome_extension/tuesday_scanner.js").read_text(encoding="utf-8")
     ios_src = (REPO_ROOT / "ios_safari_userscript/elal_bonus_sync.user.js").read_text(encoding="utf-8")
 
-    # Static check: iOS userscript forwards new multi-cabin count fields
+    # Static check: iOS userscript forwards new multi-cabin count fields & matches point_party
+    assert "https://www.elal.com/heb/frequentflyer/point_party*" in ios_src
     for field in (
         "premium_destinations_count",
         "business_destinations_count",
@@ -1341,6 +1343,26 @@ def test_chrome_and_ios_scanners_v8_compile_multi_cabin_and_parity() -> None:
         assert digit_adj["uniqueEconomyCitiesCount"] == 1
         assert digit_adj["uniqueTotalCitiesCount"] == 1
         assert digit_adj["availableCabins"] == ["ECONOMY"]
+
+        # Verify both scanners match weeklypoints AND point_party URLs
+        url_check = cdp.eval(
+            """
+            (() => {
+              const chRe = window.__FVP_TUESDAY_SCANNER__.TUESDAY_URL_RE;
+              const urls = [
+                'https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points',
+                'https://www.elal.com/heb/frequentflyer/point_party',
+                'https://www.elal.com/heb/frequentflyer/point_party?utm_source=test'
+              ];
+              return urls.map((u) => chRe.test(u));
+            })()
+            """
+        )
+        assert url_check == [True, True, True]
+        assert "tuesdayWidgetClosedByUser" in ios_src
+        assert "document.documentElement" in ios_src
+        assert "userClosedWidget" in chrome_src
+        assert "document.documentElement" in chrome_src
 
 
 def test_stale_date_paste_shows_date_mismatch_notice_in_browser() -> None:
