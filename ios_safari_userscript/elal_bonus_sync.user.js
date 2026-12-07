@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.4.1
+// @version      2.5.0
 // @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date) & Tuesday 50% Weekly Points deals from iPhone Safari and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
