@@ -1290,6 +1290,7 @@
     tuesdayDealFeedbackHe: '',
     tuesdayDealFeedbackEn: '',
     tuesdayDealPasteDraft: '',
+    tuesdayDealCabinFilter: 'ALL',
     tuesdayPrefillNoticeHe: '',
     tuesdayPrefillNoticeEn: '',
     visibleRenderableProposals: [],
@@ -8753,40 +8754,115 @@
     return codes;
   }
 
-  function computeTuesdayQuickFillDates(periodStart, periodEnd, israelTodayIso, defaultNights) {
-    const nights = Number.isFinite(Number(defaultNights)) && Number(defaultNights) >= 1
-      ? Math.min(14, Math.floor(Number(defaultNights)))
-      : 5;
-    const startIso = String(periodStart || '').slice(0, 10);
-    const endIso = String(periodEnd || '').slice(0, 10);
+  function getTuesdayPeriodDestinationsByCabin(period) {
+    const p = period && typeof period === 'object' ? period : {};
+    return {
+      ECONOMY: Array.isArray(p.economy_destinations) ? p.economy_destinations : [],
+      PREMIUM: Array.isArray(p.premium_destinations) ? p.premium_destinations : [],
+      BUSINESS: Array.isArray(p.business_destinations) ? p.business_destinations : []
+    };
+  }
+
+  function getTuesdayDestinationKey(dest) {
+    if (!dest || typeof dest !== 'object') return '';
+    return String(dest.search_code || dest.city_he || dest.city_en || '').trim().toUpperCase();
+  }
+
+  function getTuesdayDealAvailableCabins(deal) {
+    const periods = deal && Array.isArray(deal.periods) ? deal.periods : [];
+    const present = new Set();
+    periods.forEach((period) => {
+      const byCabin = getTuesdayPeriodDestinationsByCabin(period);
+      CANONICAL_CABINS.forEach((cab) => {
+        if (byCabin[cab].length > 0) present.add(cab);
+      });
+    });
+    return CANONICAL_CABINS.filter((cab) => present.has(cab));
+  }
+
+  function getTuesdayUniqueCityCounts(deal) {
+    const periods = deal && Array.isArray(deal.periods) ? deal.periods : [];
+    const sets = {
+      ALL: new Set(),
+      ECONOMY: new Set(),
+      PREMIUM: new Set(),
+      BUSINESS: new Set()
+    };
+    periods.forEach((period) => {
+      const byCabin = getTuesdayPeriodDestinationsByCabin(period);
+      CANONICAL_CABINS.forEach((cab) => {
+        byCabin[cab].forEach((d) => {
+          const key = getTuesdayDestinationKey(d);
+          if (!key) return;
+          sets[cab].add(key);
+          sets.ALL.add(key);
+        });
+      });
+    });
+    return {
+      ALL: sets.ALL.size,
+      ECONOMY: sets.ECONOMY.size,
+      PREMIUM: sets.PREMIUM.size,
+      BUSINESS: sets.BUSINESS.size
+    };
+  }
+
+  function formatTuesdayCabinLabel(cabin, isHe, withPrefix) {
+    const norm = String(cabin || 'ECONOMY').trim().toUpperCase();
+    if (isHe) {
+      if (norm === 'PREMIUM') return withPrefix ? 'מחלקת פרימיום' : 'פרימיום';
+      if (norm === 'BUSINESS') return withPrefix ? 'מחלקת עסקים' : 'עסקים';
+      return withPrefix ? 'מחלקת תיירים' : 'תיירים';
+    }
+    if (norm === 'PREMIUM') return withPrefix ? 'Premium Class' : 'Premium';
+    if (norm === 'BUSINESS') return withPrefix ? 'Business Class' : 'Business';
+    return withPrefix ? 'Economy Class' : 'Economy';
+  }
+
+  function formatTuesdayCabinSummary(cabins, isHe) {
+    const list = Array.isArray(cabins)
+      ? CANONICAL_CABINS.filter((c) => cabins.includes(c))
+      : [];
+    if (list.length === 0) return formatTuesdayCabinLabel('ECONOMY', isHe, true);
+    if (list.length === 1) return formatTuesdayCabinLabel(list[0], isHe, true);
+    const shortLabels = list.map((c) => formatTuesdayCabinLabel(c, isHe, false));
+    if (list.length === 2) {
+      return isHe
+        ? `${shortLabels[0]} ו${shortLabels[1]}`
+        : `${shortLabels[0]} & ${shortLabels[1]}`;
+    }
+    return isHe
+      ? `${shortLabels[0]}, ${shortLabels[1]} ו${shortLabels[2]}`
+      : `${shortLabels[0]}, ${shortLabels[1]} & ${shortLabels[2]}`;
+  }
+
+  function computeTuesdayFlexibleRange(periodStart, periodEnd, israelTodayIso) {
+    const rawStart = String(periodStart || '').slice(0, 10);
+    const rawEnd = String(periodEnd || '').slice(0, 10);
     const todayIso = String(israelTodayIso || '').slice(0, 10);
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso)) {
-      const base = /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? addDaysIso(todayIso, 7) : getReferenceToday();
-      return { depIso: base, retIso: addDaysIso(base, nights) };
-    }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(endIso) || endIso <= startIso) {
-      return { depIso: startIso, retIso: addDaysIso(startIso, nights) };
+    let startIso = rawStart;
+    let endIso = rawEnd;
+
+    if (!drpIsIso(startIso)) {
+      startIso = drpIsIso(todayIso) ? addDaysIso(todayIso, 7) : getReferenceToday();
+      endIso = addDaysIso(startIso, 14);
+    } else if (!drpIsIso(endIso) || endIso <= startIso) {
+      endIso = addDaysIso(startIso, 5);
     }
 
-    let depIso = startIso;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(todayIso) && todayIso > startIso && todayIso <= endIso) {
-      depIso = todayIso;
+    if (drpIsIso(todayIso) && todayIso > startIso && todayIso <= endIso) {
+      startIso = todayIso;
+      if (endIso <= startIso) {
+        endIso = addDaysIso(startIso, 1);
+      }
     }
 
-    const spanDays = Math.round((isoToUtcMs(endIso) - isoToUtcMs(depIso)) / 86400000);
-    let retIso;
-    if (spanDays >= 1 && spanDays <= 7) {
-      retIso = endIso;
-    } else if (spanDays > 7) {
-      retIso = addDaysIso(depIso, Math.min(nights, spanDays));
-    } else {
-      retIso = addDaysIso(depIso, nights);
+    if (drpDiffDays(startIso, endIso) + 1 > MAX_FLEXIBLE_RANGE_DAYS) {
+      endIso = addDaysIso(startIso, MAX_FLEXIBLE_RANGE_DAYS - 1);
     }
-    if (retIso <= depIso) {
-      retIso = addDaysIso(depIso, nights);
-    }
-    return { depIso, retIso };
+
+    return { startIso, endIso };
   }
 
   function renderTuesdayDealStrip() {
@@ -8839,23 +8915,21 @@
     if (stampValEl) stampValEl.textContent = `${discountPct}%`;
     if (stampDayEl) stampDayEl.textContent = isHe ? 'שלישי' : 'TUE';
 
-    const uniq = new Set();
-    deal.periods.forEach((p) => {
-      (p.economy_destinations || []).forEach((d) => {
-        uniq.add((d && (d.search_code || d.city_he)) || '');
-      });
-    });
-    uniq.delete('');
+    const counts = getTuesdayUniqueCityCounts(deal);
+    const availableCabins = getTuesdayDealAvailableCabins(deal);
+    const cabinSummary = formatTuesdayCabinSummary(availableCabins, isHe);
 
     if (headlineEl) {
+      const destCountHe = counts.ALL === 1 ? 'יעד 1' : `${counts.ALL} יעדים`;
+      const destCountEn = counts.ALL === 1 ? '1 destination' : `${counts.ALL} destinations`;
       headlineEl.textContent = isHe
-        ? `היום יום שלישי! ${discountPct}% הנחה בנקודות על ${uniq.size} יעדים`
-        : `It's Tuesday! ${discountPct}% off points on ${uniq.size} destinations`;
+        ? `היום יום שלישי! ${discountPct}% הנחה בנקודות על ${destCountHe}`
+        : `It's Tuesday! ${discountPct}% off points on ${destCountEn}`;
     }
     if (subcopyEl) {
       subcopyEl.textContent = isHe
-        ? 'מחלקת תיירים · לחיצה על יעד מציגה מיד את טיסות המבצע הפנויות'
-        : 'Economy class · Click any destination to search deal flights immediately';
+        ? `${cabinSummary} · לחיצה על יעד מציגה מיד את טיסות המבצע הפנויות`
+        : `${cabinSummary} · Click any destination to search deal flights immediately`;
     }
     if (cueEl) {
       cueEl.textContent = isHe ? 'ליעדי המבצע ◂' : 'View Deal ▸';
@@ -8874,8 +8948,8 @@
       ? 'הדבקת תוכן עמוד המבצע שהועתק מהדפדפן (Ctrl+A ואז Ctrl+C בעמוד אל על):'
       : 'Paste copied EL AL deal page text from your browser (Ctrl+A then Ctrl+C):';
     const placeholderTxt = isHe
-      ? 'הדביקו כאן את טקסט העמוד מאתר אל על (תקופות ההמראה ויעדי תיירים)...'
-      : 'Paste the EL AL weekly points page text here (departure periods and Economy cities)...';
+      ? 'הדביקו כאן את טקסט העמוד מאתר אל על (תקופות ההמראה ויעדי המחלקות)...'
+      : 'Paste the EL AL weekly points page text here (departure periods and deal destinations)...';
     const submitTxt = state.tuesdayDealSyncing
       ? (isHe ? 'מפענח ושומר...' : 'Parsing & saving...')
       : (isHe ? 'פענח וטען מבצע' : 'Parse & Load Deal');
@@ -8916,11 +8990,29 @@
     const dealUrl = (info && info.deal_url) || DEFAULT_TUESDAY_DEAL_URL;
     const discountPct = Number((deal && deal.discount_pct) || 50);
     const todayFmt = formatIsoToDdMmYyyy((deal && deal.deal_date) || (info && info.israel_date));
+    const availableCabins = deal ? getTuesdayDealAvailableCabins(deal) : [];
+    const counts = deal
+      ? getTuesdayUniqueCityCounts(deal)
+      : { ALL: 0, ECONOMY: 0, PREMIUM: 0, BUSINESS: 0 };
+
+    if (
+      state.tuesdayDealCabinFilter !== 'ALL' &&
+      !availableCabins.includes(state.tuesdayDealCabinFilter)
+    ) {
+      state.tuesdayDealCabinFilter = 'ALL';
+    }
+
+    const cabinSummary =
+      availableCabins.length > 0 ? formatTuesdayCabinSummary(availableCabins, isHe) : '';
 
     if (eyebrowEl) {
-      eyebrowEl.textContent = isHe
-        ? `${discountPct}% הנחה בנקודות · מחלקת תיירים`
-        : `${discountPct}% Off Points · Economy Class`;
+      eyebrowEl.textContent = cabinSummary
+        ? (isHe
+            ? `${discountPct}% הנחה בנקודות · ${cabinSummary}`
+            : `${discountPct}% Off Points · ${cabinSummary}`)
+        : (isHe
+            ? `${discountPct}% הנחה בנקודות · להיום בלבד`
+            : `${discountPct}% Off Points · Today Only`);
     }
     if (titleEl) {
       titleEl.textContent = isHe
@@ -8947,63 +9039,147 @@
     if (deal && Array.isArray(deal.periods) && deal.periods.length > 0) {
       const validCodes = getAvailableSearchSelectCodes();
       const hintTxt = isHe
-        ? 'לחצו על כל יעד כדי לראות מיד את טיסות הבונוס הזמינות בתאריכי המבצע'
-        : 'Click any destination below to immediately search available bonus flights for the deal dates';
+        ? 'לחצו על כל יעד כדי לראות מיד את טיסות הבונוס במחלקת המבצע'
+        : 'Click any destination below to immediately search available bonus flights in the deal cabin';
+
+      let cabinRailHtml = '';
+      if (availableCabins.length > 1) {
+        const railAria = isHe
+          ? 'סינון יעדי המבצע לפי מחלקה'
+          : 'Filter deal destinations by cabin';
+        const railTabs = [
+          {
+            key: 'ALL',
+            label: isHe ? 'הכל' : 'All',
+            count: counts.ALL
+          },
+          ...availableCabins.map((cab) => ({
+            key: cab,
+            label: formatTuesdayCabinLabel(cab, isHe, false),
+            count: counts[cab] || 0
+          }))
+        ];
+        const railBtnsHtml = railTabs
+          .map((tab) => {
+            const isActive = state.tuesdayDealCabinFilter === tab.key;
+            return `
+              <button
+                type="button"
+                role="tab"
+                class="tuesday-cabin-tab${isActive ? ' is-active' : ''}"
+                data-tuesday-cabin-filter="${escapeHtml(tab.key)}"
+                aria-selected="${isActive ? 'true' : 'false'}"
+              >
+                <span class="tuesday-cabin-tab-label">${escapeHtml(tab.label)}</span>
+                <span class="tuesday-cabin-tab-count" dir="ltr">${tab.count}</span>
+              </button>
+            `;
+          })
+          .join('');
+        cabinRailHtml = `<div class="tuesday-cabin-rail" role="tablist" aria-label="${escapeHtml(railAria)}">${railBtnsHtml}</div>`;
+      }
+
+      const candidateCabins =
+        state.tuesdayDealCabinFilter === 'ALL'
+          ? CANONICAL_CABINS
+          : [state.tuesdayDealCabinFilter];
+
+      const renderDestChipHtml = (d, cabin, pStart, pEnd, pLabel) => {
+        const code = d && d.search_code ? String(d.search_code).trim().toUpperCase() : '';
+        const isMatched = Boolean(d && d.matched && code && validCodes.has(code));
+        const cityDisplay = isHe
+          ? String((d && (d.city_he || d.city_en)) || code || '')
+          : String((d && (d.city_en || d.city_he)) || code || '');
+        const icon = (code && DESTINATION_ICONS[code]) || '✈️';
+        const cabinFullLabel = formatTuesdayCabinLabel(cabin, isHe, true);
+
+        if (isMatched) {
+          const ariaLbl = isHe
+            ? `חיפוש טיסות מבצע אל ${cityDisplay} (${cabinFullLabel}) בתקופה ${pLabel}`
+            : `Search deal flights to ${cityDisplay} (${cabinFullLabel}) during ${pLabel}`;
+          return `
+            <button
+              type="button"
+              class="tuesday-dest-chip"
+              data-tuesday-iata="${escapeHtml(code)}"
+              data-tuesday-cabin="${escapeHtml(cabin)}"
+              data-tuesday-start="${escapeHtml(pStart)}"
+              data-tuesday-end="${escapeHtml(pEnd)}"
+              data-tuesday-label="${escapeHtml(cityDisplay)}"
+              aria-label="${escapeHtml(ariaLbl)}"
+            >
+              <span aria-hidden="true">${icon}</span>
+              <span>${escapeHtml(cityDisplay)}</span>
+            </button>
+          `;
+        }
+        const unmatchedTitle = isHe
+          ? 'יעד זה אינו מוגדר עדיין בקטלוג החיפוש'
+          : 'Destination not yet in search catalog';
+        return `
+          <span
+            class="tuesday-dest-chip is-unmatched"
+            data-tuesday-cabin="${escapeHtml(cabin)}"
+            title="${escapeHtml(unmatchedTitle)}"
+          >
+            <span aria-hidden="true">📍</span>
+            <span>${escapeHtml(cityDisplay)}</span>
+          </span>
+        `;
+      };
 
       const periodsHtml = deal.periods
         .map((period) => {
+          const byCabin = getTuesdayPeriodDestinationsByCabin(period);
+          const visibleCabins = candidateCabins.filter((cab) => byCabin[cab].length > 0);
+          if (visibleCabins.length === 0) return '';
+
           const pStart = String(period.start_date || '').slice(0, 10);
           const pEnd = String(period.end_date || '').slice(0, 10);
           const pLabel =
             formatTuesdayPeriodRange(pStart, pEnd, isHe) ||
             period.label ||
             `${formatIsoToDdMmYy(pStart)}-${formatIsoToDdMmYy(pEnd)}`;
-          const dests = Array.isArray(period.economy_destinations)
-            ? period.economy_destinations
-            : [];
+
+          const periodUniqueSet = new Set();
+          visibleCabins.forEach((cab) => {
+            byCabin[cab].forEach((d) => {
+              const k = getTuesdayDestinationKey(d);
+              if (k) periodUniqueSet.add(k);
+            });
+          });
+          const periodCount = periodUniqueSet.size;
           const countTxt = isHe
-            ? `${dests.length} יעדים`
-            : `${dests.length} destinations`;
+            ? (periodCount === 1 ? '1 יעד' : `${periodCount} יעדים`)
+            : (periodCount === 1 ? '1 destination' : `${periodCount} destinations`);
 
-          const chipsHtml = dests
-            .map((d) => {
-              const code = d && d.search_code ? String(d.search_code).trim().toUpperCase() : '';
-              const isMatched = Boolean(d && d.matched && code && validCodes.has(code));
-              const cityDisplay = isHe
-                ? String((d && (d.city_he || d.city_en)) || code || '')
-                : String((d && (d.city_en || d.city_he)) || code || '');
-              const icon = (code && DESTINATION_ICONS[code]) || '✈️';
-
-              if (isMatched) {
-                const ariaLbl = isHe
-                  ? `חיפוש טיסות מבצע אל ${cityDisplay} בתקופה ${pLabel}`
-                  : `Search deal flights to ${cityDisplay} during ${pLabel}`;
+          let destinationsSectionHtml = '';
+          if (availableCabins.length > 1 && visibleCabins.length > 1) {
+            destinationsSectionHtml = visibleCabins
+              .map((cab) => {
+                const dests = byCabin[cab];
+                const laneTitle = formatTuesdayCabinLabel(cab, isHe, false);
+                const chipsHtml = dests
+                  .map((d) => renderDestChipHtml(d, cab, pStart, pEnd, pLabel))
+                  .join('');
                 return `
-                  <button
-                    type="button"
-                    class="tuesday-dest-chip"
-                    data-tuesday-iata="${escapeHtml(code)}"
-                    data-tuesday-start="${escapeHtml(pStart)}"
-                    data-tuesday-end="${escapeHtml(pEnd)}"
-                    data-tuesday-label="${escapeHtml(cityDisplay)}"
-                    aria-label="${escapeHtml(ariaLbl)}"
-                  >
-                    <span aria-hidden="true">${icon}</span>
-                    <span>${escapeHtml(cityDisplay)}</span>
-                  </button>
+                  <div class="tuesday-cabin-lane" data-cabin="${escapeHtml(cab)}">
+                    <div class="tuesday-cabin-lane-header">
+                      <span class="tuesday-cabin-lane-title">${escapeHtml(laneTitle)}</span>
+                      <span class="tuesday-cabin-lane-count" dir="ltr">(${dests.length})</span>
+                    </div>
+                    <div class="tuesday-dest-grid">${chipsHtml}</div>
+                  </div>
                 `;
-              }
-              const unmatchedTitle = isHe
-                ? 'יעד זה אינו מוגדר עדיין בקטלוג החיפוש'
-                : 'Destination not yet in search catalog';
-              return `
-                <span class="tuesday-dest-chip is-unmatched" title="${escapeHtml(unmatchedTitle)}">
-                  <span aria-hidden="true">📍</span>
-                  <span>${escapeHtml(cityDisplay)}</span>
-                </span>
-              `;
-            })
-            .join('');
+              })
+              .join('');
+          } else {
+            const singleCab = visibleCabins[0];
+            const chipsHtml = byCabin[singleCab]
+              .map((d) => renderDestChipHtml(d, singleCab, pStart, pEnd, pLabel))
+              .join('');
+            destinationsSectionHtml = `<div class="tuesday-dest-grid">${chipsHtml}</div>`;
+          }
 
           return `
             <article class="tuesday-period-card" data-period-start="${escapeHtml(pStart)}" data-period-end="${escapeHtml(pEnd)}">
@@ -9014,7 +9190,7 @@
                 </div>
                 <span class="tuesday-period-count">${escapeHtml(countTxt)}</span>
               </div>
-              <div class="tuesday-dest-grid">${chipsHtml}</div>
+              ${destinationsSectionHtml}
             </article>
           `;
         })
@@ -9037,6 +9213,7 @@
         : '';
 
       bodyEl.innerHTML = `
+        ${cabinRailHtml}
         <p class="tuesday-quickfill-hint">${escapeHtml(hintTxt)}</p>
         <div class="tuesday-periods-list">${periodsHtml}</div>
         <div class="tuesday-deal-footer-bar">
@@ -9124,6 +9301,7 @@
         : 0;
 
     state.isTuesdayDealOpen = true;
+    state.tuesdayDealCabinFilter = 'ALL';
     state.tuesdayDealFeedbackType = null;
     state.tuesdayDealFeedbackHe = '';
     state.tuesdayDealFeedbackEn = '';
@@ -9310,9 +9488,21 @@
         state.tuesdayDealFeedbackHe = `שימו לב: הטקסט שהודבק שייך לתאריך ${savedFmt} ולא להיום (${todayFmt}). הנתונים נשמרו לתאריך ${savedFmt}; יש להדביק את עמוד המבצע העדכני של היום.`;
         state.tuesdayDealFeedbackEn = `Note: Pasted deal is for ${savedFmt}, not today (${todayFmt}). Saved under ${savedFmt}; paste today's updated EL AL deal page.`;
       } else {
+        const totalCount =
+          typeof syncResp.total_destinations_count === 'number'
+            ? syncResp.total_destinations_count
+            : (syncResp.economy_destinations_count || 0);
+        const syncedCabins =
+          Array.isArray(syncResp.available_cabins) && syncResp.available_cabins.length > 0
+            ? syncResp.available_cabins
+            : (syncResp.deal ? getTuesdayDealAvailableCabins(syncResp.deal) : []);
+        const cabinsSuffixHe =
+          syncedCabins.length > 0 ? ` (${formatTuesdayCabinSummary(syncedCabins, true)})` : '';
+        const cabinsSuffixEn =
+          syncedCabins.length > 0 ? ` (${formatTuesdayCabinSummary(syncedCabins, false)})` : '';
         state.tuesdayDealFeedbackType = 'ok';
-        state.tuesdayDealFeedbackHe = `✓ נטענו ${syncResp.periods_count || 0} תקופות המראה ו-${syncResp.economy_destinations_count || 0} יעדי תיירים.`;
-        state.tuesdayDealFeedbackEn = `✓ Loaded ${syncResp.periods_count || 0} departure periods and ${syncResp.economy_destinations_count || 0} Economy destinations.`;
+        state.tuesdayDealFeedbackHe = `✓ נטענו ${syncResp.periods_count || 0} תקופות המראה ו-${totalCount} יעדים${cabinsSuffixHe}.`;
+        state.tuesdayDealFeedbackEn = `✓ Loaded ${syncResp.periods_count || 0} departure periods and ${totalCount} destinations${cabinsSuffixEn}.`;
       }
       await loadTuesdayDealStatus();
       return syncResp;
@@ -9322,10 +9512,10 @@
       state.tuesdayDealFeedbackType = 'error';
       state.tuesdayDealFeedbackHe = isWaf
         ? 'נראה שהודבק עמוד חסימה של אל על — יש להעתיק את העמוד לאחר טעינה מלאה בדפדפן.'
-        : 'לא זוהו תקופות המראה ויעדי תיירים בטקסט שהודבק. ודאו שהועתק תוכן עמוד המבצע המלא.';
+        : 'לא זוהו תקופות המראה ויעדי מבצע בטקסט שהודבק. ודאו שהועתק תוכן עמוד המבצע המלא.';
       state.tuesdayDealFeedbackEn = isWaf
         ? 'Blocked page detected — copy the EL AL page after it loads completely in your browser.'
-        : 'No Economy departure periods found in the pasted text. Copy the full deal page content.';
+        : 'No deal departure periods found in the pasted text. Copy the full deal page content.';
       return null;
     } finally {
       state.tuesdayDealSyncing = false;
@@ -9367,13 +9557,17 @@
     }
   }
 
-  function showTuesdayPrefillConfirmation(label, code, depIso, retIso) {
+  function showTuesdayPrefillConfirmation(label, code, depIso, retIso, cabin) {
     const isHe = state.locale === 'he';
+    const info = getEffectiveTuesdayStatus();
+    const discountPct = Number((info && info.deal && info.deal.discount_pct) || 50);
     const cityNames = resolveBilingualDestinationCity(code, label);
+    const cabinHe = formatTuesdayCabinLabel(cabin, true, true);
+    const cabinEn = formatTuesdayCabinLabel(cabin, false, true);
     const rangeHe = formatTuesdayPeriodRange(depIso, retIso, true) || `${formatIsoToDdMmYyyy(depIso)}–${formatIsoToDdMmYyyy(retIso)}`;
     const rangeEn = formatTuesdayPeriodRange(depIso, retIso, false) || `${formatIsoToDdMmYyyy(depIso)}–${formatIsoToDdMmYyyy(retIso)}`;
-    const msgHe = `🏷️ מציג טיסות מבצע יום שלישי ל${cityNames.he} · ${rangeHe} (50% הנחה בנקודות)`;
-    const msgEn = `🏷️ Showing Tuesday Deal flights to ${cityNames.en} · ${rangeEn} (50% off points)`;
+    const msgHe = `🏷️ מציג טיסות מבצע יום שלישי ל${cityNames.he} (${cabinHe}) · ${rangeHe} (${discountPct}% הנחה בנקודות)`;
+    const msgEn = `🏷️ Showing Tuesday Deal flights to ${cityNames.en} (${cabinEn}) · ${rangeEn} (${discountPct}% off points)`;
     const msg = isHe ? msgHe : msgEn;
 
     state.tuesdayPrefillNoticeHe = msgHe;
@@ -9414,8 +9608,8 @@
   }
 
   /**
-   * R3 Quick-Search: fills destination + dates in `#zone-search`, switches mobile to results,
-   * displays confirmation banner & toast, and immediately executes `runVacationSearch()`.
+   * R3 Quick-Search: fills destination + flexible period range + cabin filter in `#zone-search`,
+   * switches mobile to results, displays confirmation banner & toast, and executes `runVacationSearch()`.
    */
   function applyTuesdayDealToSearchForm(params) {
     const p = params || {};
@@ -9425,39 +9619,46 @@
       return { applied: false, reason: 'UNMATCHED_DESTINATION' };
     }
 
+    const rawCabin = String(p.cabin || 'ECONOMY').trim().toUpperCase();
+    const cabin = CANONICAL_CABINS.includes(rawCabin) ? rawCabin : 'ECONOMY';
+
     closeTuesdayDealModal({ restoreFocus: false });
     if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {
       window.FVP_M6.closeDedicatedWorkspace();
     }
 
     const info = getEffectiveTuesdayStatus();
-    const { depIso, retIso } = computeTuesdayQuickFillDates(
+    const { startIso, endIso } = computeTuesdayFlexibleRange(
       p.periodStart || p.start_date,
       p.periodEnd || p.end_date,
-      info && info.israel_date,
-      p.defaultNights || 5
+      info && info.israel_date
     );
 
     setDateMode('SPECIFIC_DATES');
-    setDateWindowMode('EXACT');
     state.selectedDestinations = [code];
     syncNativeSelectFromDestState();
     renderDestinationMultiSelect();
 
+    state.flexWindowStart = startIso;
+    state.flexWindowEnd = endIso;
+    state.flexWindowGranularity = 'EXACT_DATES';
+    clampFlexNightsToWindow();
+    setDateWindowMode('FLEXIBLE_RANGE');
+    state.userEditedManualDates = true;
+
     const depEl = document.getElementById('input-dep-date');
     const retEl = document.getElementById('input-ret-date');
-    if (depEl) depEl.value = depIso;
-    if (retEl) retEl.value = retIso;
-    state.userEditedManualDates = true;
+    if (depEl) depEl.value = startIso;
+    if (retEl) retEl.value = endIso;
     syncDateRangeTriggers();
-    applyCabinFilterForProgrammaticSearch(null);
+    applyCabinFilterForProgrammaticSearch([cabin]);
 
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setMobileActiveTab('results');
     }
 
     const label = String(p.destinationLabel || code).trim();
-    showTuesdayPrefillConfirmation(label, code, depIso, retIso);
+    showTuesdayPrefillConfirmation(label, code, startIso, endIso, cabin);
 
     runVacationSearch({ preserveTuesdayNotice: true });
 
@@ -9471,8 +9672,10 @@
     return {
       applied: true,
       destinationIata: code,
-      departureDate: depIso,
-      returnDate: retIso
+      cabin,
+      dateWindowMode: 'FLEXIBLE_RANGE',
+      departureDate: startIso,
+      returnDate: endIso
     };
   }
 
@@ -14471,14 +14674,25 @@
         const t = ev.target;
         if (!t || typeof t.closest !== 'function') return;
 
+        const cabinTabBtn = t.closest('.tuesday-cabin-tab[data-tuesday-cabin-filter]');
+        if (cabinTabBtn) {
+          const nextFilter = String(cabinTabBtn.getAttribute('data-tuesday-cabin-filter') || 'ALL')
+            .trim()
+            .toUpperCase();
+          state.tuesdayDealCabinFilter =
+            nextFilter === 'ALL' || CANONICAL_CABINS.includes(nextFilter) ? nextFilter : 'ALL';
+          renderTuesdayDealModalContent();
+          return;
+        }
+
         const chipBtn = t.closest('.tuesday-dest-chip[data-tuesday-iata]');
         if (chipBtn) {
           applyTuesdayDealToSearchForm({
             destinationIata: chipBtn.getAttribute('data-tuesday-iata'),
             destinationLabel: chipBtn.getAttribute('data-tuesday-label'),
+            cabin: chipBtn.getAttribute('data-tuesday-cabin') || 'ECONOMY',
             periodStart: chipBtn.getAttribute('data-tuesday-start'),
-            periodEnd: chipBtn.getAttribute('data-tuesday-end'),
-            defaultNights: 5
+            periodEnd: chipBtn.getAttribute('data-tuesday-end')
           });
           return;
         }

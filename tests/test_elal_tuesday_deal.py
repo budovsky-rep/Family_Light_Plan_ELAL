@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import sqlite3
 import tempfile
 import threading
 import urllib.request
@@ -149,18 +150,47 @@ def test_parse_24_11_2026_reference_economy_only_and_zero_business_bleed(
     # Business city in period 3 (פריז=PAR) MUST NOT leak
     assert "PAR" not in p3_codes
 
-    # All 11 unique cities are matched with accurate metro expansion
-    all_dests = {
+    # All 11 unique Economy cities are matched with accurate metro expansion
+    all_econ_dests = {
         d["search_code"]: d
         for p in parsed["periods"]
         for d in p["economy_destinations"]
     }
-    assert len(all_dests) == 11
-    assert all(d["matched"] is True for d in all_dests.values())
-    assert all_dests["LON"]["airport_iatas"] == ["LHR", "LTN"]
-    assert all_dests["PAR"]["airport_iatas"] == ["CDG"]
-    assert all_dests["TIA"]["city_he"] == "טירנה"
-    assert all_dests["SZG"]["city_he"] == "זלצבורג"
+    assert len(all_econ_dests) == 11
+    assert all(d["matched"] is True for d in all_econ_dests.values())
+    assert all_econ_dests["LON"]["airport_iatas"] == ["LHR", "LTN"]
+    assert all_econ_dests["PAR"]["airport_iatas"] == ["CDG"]
+    assert all_econ_dests["TIA"]["city_he"] == "טירנה"
+    assert all_econ_dests["SZG"]["city_he"] == "זלצבורג"
+
+    # Strict multi-cabin isolation: Premium empty across all periods; Business accurately parsed
+    assert p1["premium_destinations"] == []
+    assert p2["premium_destinations"] == []
+    assert p3["premium_destinations"] == []
+
+    assert p1["business_destinations"] == []
+    p2_biz_codes = [d["search_code"] for d in p2["business_destinations"]]
+    assert p2_biz_codes == ["OTP", "VIE", "MAD"]
+    p3_biz_codes = [d["search_code"] for d in p3["business_destinations"]]
+    assert p3_biz_codes == ["SOF", "OTP", "PAR"]
+    # Economy-only cities from period 3 MUST NOT leak into business_destinations
+    for econ_only in ("WAW", "TIA", "SZG", "LIS", "MAD"):
+        assert econ_only not in p3_biz_codes
+
+    all_biz_dests = {
+        d["search_code"]: d
+        for p in parsed["periods"]
+        for d in p["business_destinations"]
+    }
+    assert len(all_biz_dests) == 5
+    assert set(all_biz_dests.keys()) == {"OTP", "VIE", "MAD", "SOF", "PAR"}
+    assert all(d["matched"] is True for d in all_biz_dests.values())
+    assert all_biz_dests["VIE"]["city_he"] == "וינה"
+    assert all_biz_dests["VIE"]["city_en"] == "Vienna"
+
+    all_union_codes = set(all_econ_dests.keys()) | set(all_biz_dests.keys())
+    assert len(all_union_codes) == 12
+    assert parsed["available_cabins"] == ["ECONOMY", "BUSINESS"]
 
 
 def test_parser_inline_business_premium_english_and_unmatched_city() -> None:
@@ -174,17 +204,299 @@ def test_parser_inline_business_premium_english_and_unmatched_city() -> None:
     parsed = parse_tuesday_deal_content(raw_text=inline_text, ingestion_method="browser_paste")
     assert parsed["deal_date"] == "2026-12-01"
     assert len(parsed["periods"]) == 2
+    assert parsed["available_cabins"] == ["ECONOMY", "PREMIUM", "BUSINESS"]
 
-    p1_dests = parsed["periods"][0]["economy_destinations"]
+    p1 = parsed["periods"][0]
+    p1_dests = p1["economy_destinations"]
     assert [d["search_code"] for d in p1_dests] == ["ATH", "ROM", None]
     assert p1_dests[2]["city_he"] == "רייקיאוויק"
     assert p1_dests[2]["matched"] is False
     assert p1_dests[2]["airport_iatas"] == []
+    assert [d["search_code"] for d in p1["business_destinations"]] == ["LON", "VIE"]
+    assert [d["search_code"] for d in p1["premium_destinations"]] == ["TYO"]
 
-    p2_dests = parsed["periods"][1]["economy_destinations"]
+    p2 = parsed["periods"][1]
+    p2_dests = p2["economy_destinations"]
     assert [d["search_code"] for d in p2_dests] == ["WAW", "PAR"]
     assert "VIE" not in [d["search_code"] for d in p2_dests]
     assert "MAD" not in [d["search_code"] for d in p2_dests]
+    assert p2["premium_destinations"] == []
+    assert [d["search_code"] for d in p2["business_destinations"]] == ["VIE", "MAD"]
+
+
+FIXTURE_ALL_THREE_CABINS_TEXT = """
+תקף לרכישה היום: 08.12.2026
+
+10.01.27-25.01.27
+מחלקת תיירים: ורשה, אתונה, פריז
+תיירים פרימיום: פריז, טוקיו, ניו יורק
+מחלקת עסקים: וינה, ניו יורק
+
+01.02.27-20.02.27
+Economy Class: London, Rome
+Premium Economy Class: Bangkok, Tokyo
+Business Class: Madrid, Vienna
+
+*בכפוף לתנאי המבצע. ט.ל.ח.
+"""
+
+FIXTURE_ALL_THREE_CABINS_HTML = """<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <script>window.__noise = "עסקים: אמסטרדם; פרימיום: מדריד";</script>
+</head>
+<body>
+  <main>
+    <p>תקף לרכישה היום: 08.12.2026</p>
+    <section>
+      <h3>10.01.27-25.01.27</h3>
+      <p><strong>מחלקת תיירים:</strong> ורשה, אתונה, פריז</p>
+      <p><strong>תיירים פרימיום:</strong> פריז, טוקיו, ניו יורק</p>
+      <p><strong>מחלקת עסקים:</strong> וינה, ניו יורק</p>
+    </section>
+    <section>
+      <h3>01.02.27-20.02.27</h3>
+      <p><strong>Economy Class:</strong> London, Rome</p>
+      <p><strong>Premium Economy Class:</strong> Bangkok, Tokyo</p>
+      <p><strong>Business Class:</strong> Madrid, Vienna</p>
+    </section>
+    <footer>*בכפוף לתנאי המבצע. ט.ל.ח.</footer>
+  </main>
+</body>
+</html>
+"""
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"raw_text": FIXTURE_ALL_THREE_CABINS_TEXT},
+        {"raw_text": " ".join(FIXTURE_ALL_THREE_CABINS_TEXT.split())},
+        {"raw_html": FIXTURE_ALL_THREE_CABINS_HTML},
+    ],
+)
+def test_parser_all_three_cabins_multiline_singleline_html_and_premium_variants(
+    kwargs: dict[str, Any],
+) -> None:
+    parsed = parse_tuesday_deal_content(**kwargs, ingestion_method="browser_extension")
+    assert parsed["deal_date"] == "2026-12-08"
+    assert parsed["available_cabins"] == ["ECONOMY", "PREMIUM", "BUSINESS"]
+    assert len(parsed["periods"]) == 2
+
+    p1, p2 = parsed["periods"]
+    # Period 1: "תיירים פרימיום:" must be classified strictly as PREMIUM, never ECONOMY
+    assert [d["search_code"] for d in p1["economy_destinations"]] == ["WAW", "ATH", "PAR"]
+    assert [d["search_code"] for d in p1["premium_destinations"]] == ["PAR", "TYO", "NYC"]
+    assert [d["search_code"] for d in p1["business_destinations"]] == ["VIE", "NYC"]
+    # Period 2: "Premium Economy Class:" must be classified strictly as PREMIUM, never ECONOMY
+    assert [d["search_code"] for d in p2["economy_destinations"]] == ["LON", "ROM"]
+    assert [d["search_code"] for d in p2["premium_destinations"]] == ["BKK", "TYO"]
+    assert [d["search_code"] for d in p2["business_destinations"]] == ["MAD", "VIE"]
+
+    # Also verify bare "Premium Economy:" variant
+    bare_pe = parse_tuesday_deal_content(
+        raw_text="תקף לרכישה היום: 08.12.2026\n10.01.27-20.01.27\nPremium Economy: Tokyo, Paris\nEconomy: Warsaw",
+        ingestion_method="browser_paste",
+    )
+    assert bare_pe["available_cabins"] == ["ECONOMY", "PREMIUM"]
+    assert [d["search_code"] for d in bare_pe["periods"][0]["premium_destinations"]] == ["TYO", "PAR"]
+    assert [d["search_code"] for d in bare_pe["periods"][0]["economy_destinations"]] == ["WAW"]
+    assert bare_pe["periods"][0]["business_destinations"] == []
+
+
+def test_parser_non_economy_only_deals_and_waf_guard() -> None:
+    # 1. Business-only page with footer Reference # / Access Denied note must parse & NOT trigger WAF_BLOCKED
+    biz_only_text = (
+        "תקף לרכישה היום: 15.12.2026\n"
+        "05.01.27-20.01.27\n"
+        "עסקים: וינה, מדריד, פריז\n"
+        "*בכפוף לתנאי המבצע. Reference #4422 (Access Denied troubleshooting note)."
+    )
+    r_biz = parse_tuesday_deal_content(raw_text=biz_only_text, ingestion_method="browser_extension")
+    assert r_biz["deal_date"] == "2026-12-15"
+    assert r_biz["available_cabins"] == ["BUSINESS"]
+    assert len(r_biz["periods"]) == 1
+    assert r_biz["periods"][0]["economy_destinations"] == []
+    assert r_biz["periods"][0]["premium_destinations"] == []
+    assert [d["search_code"] for d in r_biz["periods"][0]["business_destinations"]] == [
+        "VIE",
+        "MAD",
+        "PAR",
+    ]
+
+    # 2. Premium-only page (no Economy, no Business) with footer Reference # note
+    prem_only_text = (
+        "תקף לרכישה היום: 15.12.2026\n"
+        "10.02.27-25.02.27\n"
+        "תיירים פרימיום: טוקיו, ניו יורק\n"
+        "*בכפוף לתנאי המבצע. Reference #5533"
+    )
+    r_prem = parse_tuesday_deal_content(raw_text=prem_only_text, ingestion_method="browser_paste")
+    assert r_prem["available_cabins"] == ["PREMIUM"]
+    assert len(r_prem["periods"]) == 1
+    assert r_prem["periods"][0]["economy_destinations"] == []
+    assert r_prem["periods"][0]["business_destinations"] == []
+    assert [d["search_code"] for d in r_prem["periods"][0]["premium_destinations"]] == ["TYO", "NYC"]
+
+
+def test_parser_html_business_and_premium_only_with_waf_footer_regression() -> None:
+    """Bug 1 regression: valid HTML Business-only (tag before colon) and Premium-only (&nbsp; entities) with Reference # footer MUST NOT trigger WAF_BLOCKED."""
+    biz_html = (
+        "<html><body><main>"
+        "<p>תקף לרכישה היום: 15.12.2026</p>"
+        "<p>05.01.27-20.01.27</p>"
+        "<p><strong>עסקים</strong>: וינה, מדריד</p>"
+        "<footer>Reference #18.9999</footer>"
+        "</main></body></html>"
+    )
+    r_biz = parse_tuesday_deal_content(raw_html=biz_html, ingestion_method="browser_extension")
+    assert r_biz["deal_date"] == "2026-12-15"
+    assert r_biz["available_cabins"] == ["BUSINESS"]
+    assert len(r_biz["periods"]) == 1
+    assert r_biz["periods"][0]["economy_destinations"] == []
+    assert r_biz["periods"][0]["premium_destinations"] == []
+    assert [d["search_code"] for d in r_biz["periods"][0]["business_destinations"] if d["matched"]] == [
+        "VIE",
+        "MAD",
+    ]
+
+    prem_html = (
+        "<html><body><main>"
+        "<p>תקף לרכישה היום: 15.12.2026</p>"
+        "<p>10.02.27-25.02.27</p>"
+        "<p>מחלקת&nbsp;פרימיום&nbsp;: לונדון, ניו יורק</p>"
+        "<footer>Reference #18.9999</footer>"
+        "</main></body></html>"
+    )
+    r_prem = parse_tuesday_deal_content(raw_html=prem_html, ingestion_method="browser_extension")
+    assert r_prem["deal_date"] == "2026-12-15"
+    assert r_prem["available_cabins"] == ["PREMIUM"]
+    assert len(r_prem["periods"]) == 1
+    assert r_prem["periods"][0]["economy_destinations"] == []
+    assert r_prem["periods"][0]["business_destinations"] == []
+    assert [d["search_code"] for d in r_prem["periods"][0]["premium_destinations"] if d["matched"]] == [
+        "LON",
+        "NYC",
+    ]
+
+
+def test_parser_hard_stop_on_first_class_and_url_resets_active_cabin() -> None:
+    # 1. Hard stop on "ראשונה:" prevents leakage into previous cabin & ignores continuation lines
+    first_stop_multiline = (
+        "תקף לרכישה היום: 22.12.2026\n"
+        "10.01.27-20.01.27\n"
+        "תיירים: ורשה\n"
+        "עסקים: וינה\n"
+        "ראשונה: לונדון, פריז\n"
+        "רומא, אתונה\n"
+    )
+    r1 = parse_tuesday_deal_content(raw_text=first_stop_multiline, ingestion_method="browser_paste")
+    assert r1["available_cabins"] == ["ECONOMY", "BUSINESS"]
+    p1 = r1["periods"][0]
+    assert [d["search_code"] for d in p1["economy_destinations"]] == ["WAW"]
+    assert p1["premium_destinations"] == []
+    assert [d["search_code"] for d in p1["business_destinations"]] == ["VIE"]
+
+    # 2. Inline English "First Class:" drops First cities while preserving later supported cabin markers
+    first_stop_inline = (
+        "תקף לרכישה היום: 22.12.2026\n"
+        "10.01.27-20.01.27\n"
+        "Economy: Warsaw First Class: London, Paris Business: Vienna First: Rome"
+    )
+    r2 = parse_tuesday_deal_content(raw_text=first_stop_inline, ingestion_method="browser_paste")
+    p2 = r2["periods"][0]
+    assert [d["search_code"] for d in p2["economy_destinations"]] == ["WAW"]
+    assert [d["search_code"] for d in p2["business_destinations"]] == ["VIE"]
+    assert p2["premium_destinations"] == []
+
+    # 3. Page with ONLY First class raises NO_DEAL_FOUND (422)
+    for only_first in (
+        "תקף לרכישה היום: 22.12.2026\n10.01.27-20.01.27\nראשונה: לונדון, פריז",
+        "תקף לרכישה היום: 22.12.2026\n10.01.27-20.01.27\nFirst: London, Paris",
+    ):
+        with pytest.raises(TuesdayDealError) as exc_info:
+            parse_tuesday_deal_content(raw_text=only_first, ingestion_method="browser_paste")
+        assert exc_info.value.error_code == "NO_DEAL_FOUND"
+        assert exc_info.value.status_code == 422
+
+    # 4. URL on or following a cabin marker resets active_cabin so subsequent lines do NOT bleed
+    url_on_marker = (
+        "תקף לרכישה היום: 22.12.2026\n"
+        "10.01.27-20.01.27\n"
+        "תיירים: ורשה\n"
+        "עסקים: https://www.elal.com/promo\n"
+        "מדריד, רומא\n"
+    )
+    r_url1 = parse_tuesday_deal_content(raw_text=url_on_marker, ingestion_method="browser_paste")
+    assert [d["search_code"] for d in r_url1["periods"][0]["economy_destinations"]] == ["WAW"]
+    assert r_url1["periods"][0]["business_destinations"] == []
+
+    url_continuation = (
+        "תקף לרכישה היום: 22.12.2026\n"
+        "10.01.27-20.01.27\n"
+        "עסקים: וינה\n"
+        "https://www.elal.com/promo\n"
+        "מדריד\n"
+    )
+    r_url2 = parse_tuesday_deal_content(raw_text=url_continuation, ingestion_method="browser_paste")
+    assert [d["search_code"] for d in r_url2["periods"][0]["business_destinations"]] == ["VIE"]
+
+
+def test_parser_structured_periods_multi_cabin_and_duplicate_merge() -> None:
+    # Duplicate date range across two structured blocks merges each cabin independently
+    parsed = parse_tuesday_deal_content(
+        deal_date="2026-12-01",
+        periods=[
+            {
+                "start_date": "2027-01-01",
+                "end_date": "2027-01-31",
+                "economy_destinations": ["ורשה", "פריז"],
+                "business_destinations": ["וינה"],
+            },
+            {
+                "start_date": "2027-01-01",
+                "end_date": "2027-01-31",
+                "economy_destinations": ["פריז", "לונדון"],
+                "premium_destinations": ["טוקיו"],
+                "business_destinations": ["וינה", "מדריד"],
+            },
+            {
+                "start_date": "2027-02-01",
+                "end_date": "2027-02-15",
+                "business_destinations": ["סופיה"],
+            },
+        ],
+    )
+    assert parsed["available_cabins"] == ["ECONOMY", "PREMIUM", "BUSINESS"]
+    assert len(parsed["periods"]) == 2
+    p1, p2 = parsed["periods"]
+    assert [d["search_code"] for d in p1["economy_destinations"]] == ["WAW", "PAR", "LON"]
+    assert [d["search_code"] for d in p1["premium_destinations"]] == ["TYO"]
+    assert [d["search_code"] for d in p1["business_destinations"]] == ["VIE", "MAD"]
+    assert p2["economy_destinations"] == []
+    assert p2["premium_destinations"] == []
+    assert [d["search_code"] for d in p2["business_destinations"]] == ["SOF"]
+
+    # Non-list cabin field or missing all 3 cabin fields rejected with INVALID_PAYLOAD
+    with pytest.raises(TuesdayDealError) as exc_bad_type:
+        parse_tuesday_deal_content(
+            deal_date="2026-12-01",
+            periods=[
+                {
+                    "start_date": "2027-01-01",
+                    "end_date": "2027-01-10",
+                    "business_destinations": "וינה",
+                }
+            ],
+        )
+    assert exc_bad_type.value.error_code == "INVALID_PAYLOAD"
+
+    with pytest.raises(TuesdayDealError) as exc_missing_all:
+        parse_tuesday_deal_content(
+            deal_date="2026-12-01",
+            periods=[{"start_date": "2027-01-01", "end_date": "2027-01-10"}],
+        )
+    assert exc_missing_all.value.error_code == "INVALID_PAYLOAD"
 
 
 @pytest.mark.parametrize("waf_payload", [WAF_247_HTML, WAF_492_HTML])
@@ -436,7 +748,7 @@ def test_tuesday_deal_repository_and_rest_api_end_to_end() -> None:
         assert health["tables_count"] == 18
         assert "elal_tuesday_deals" in client.router.repository.list_tables()
 
-        # Unloaded Tuesday returns is_tuesday=True, has_deal_for_today=False, deal=None
+        # Unloaded Tuesday returns is_tuesday=True, has_deal_for_today=False, deal=None, zeroed cabin counts
         r_empty = client.get("/api/v1/elal-tuesday-deal?as_of=2026-11-24")
         assert r_empty.status_code == 200
         assert "no-store" in r_empty.headers.get("Cache-Control", "").lower()
@@ -444,6 +756,11 @@ def test_tuesday_deal_repository_and_rest_api_end_to_end() -> None:
         assert d_empty["is_tuesday"] is True
         assert d_empty["has_deal_for_today"] is False
         assert d_empty["deal"] is None
+        assert d_empty["economy_destinations_count"] == 0
+        assert d_empty["premium_destinations_count"] == 0
+        assert d_empty["business_destinations_count"] == 0
+        assert d_empty["total_destinations_count"] == 0
+        assert d_empty["available_cabins"] == []
 
         # Sync 24.11.2026 deal
         r_sync = client.post(
@@ -458,15 +775,26 @@ def test_tuesday_deal_repository_and_rest_api_end_to_end() -> None:
         assert d_sync["status"] == "ok"
         assert d_sync["periods_count"] == 3
         assert d_sync["economy_destinations_count"] == 11
+        assert d_sync["premium_destinations_count"] == 0
+        assert d_sync["business_destinations_count"] == 5
+        assert d_sync["total_destinations_count"] == 12
+        assert d_sync["available_cabins"] == ["ECONOMY", "BUSINESS"]
+        assert d_sync["deal"]["available_cabins"] == ["ECONOMY", "BUSINESS"]
 
-        # Monday 22:30Z = Tuesday 00:30 IST -> returns today's loaded deal
+        # Monday 22:30Z = Tuesday 00:30 IST -> returns today's loaded deal + multi-cabin counts
         r_tue = client.get("/api/v1/elal-tuesday-deal?as_of=2026-11-23T22:30:00Z")
         assert r_tue.status_code == 200
         d_tue = r_tue.json()
         assert d_tue["is_tuesday"] is True
         assert d_tue["has_deal_for_today"] is True
         assert d_tue["deal"]["deal_date"] == "2026-11-24"
+        assert d_tue["deal"]["available_cabins"] == ["ECONOMY", "BUSINESS"]
         assert len(d_tue["deal"]["periods"]) == 3
+        assert d_tue["economy_destinations_count"] == 11
+        assert d_tue["premium_destinations_count"] == 0
+        assert d_tue["business_destinations_count"] == 5
+        assert d_tue["total_destinations_count"] == 12
+        assert d_tue["available_cabins"] == ["ECONOMY", "BUSINESS"]
 
         # Tuesday 22:30Z = Wednesday 00:30 IST -> non-Tuesday, deal is None, latest_deal_date preserved
         r_wed = client.get("/api/v1/elal-tuesday-deal?as_of=2026-11-24T22:30:00Z")
@@ -475,6 +803,11 @@ def test_tuesday_deal_repository_and_rest_api_end_to_end() -> None:
         assert d_wed["is_tuesday"] is False
         assert d_wed["has_deal_for_today"] is False
         assert d_wed["deal"] is None
+        assert d_wed["economy_destinations_count"] == 0
+        assert d_wed["premium_destinations_count"] == 0
+        assert d_wed["business_destinations_count"] == 0
+        assert d_wed["total_destinations_count"] == 0
+        assert d_wed["available_cabins"] == []
         assert d_wed["latest_deal_date"] == "2026-11-24"
         assert d_wed["next_tuesday_date"] == "2026-12-01"
 
@@ -524,9 +857,184 @@ def test_tuesday_deal_http_cors_and_no_store_headers() -> None:
                 body = json.loads(resp_post.read().decode("utf-8"))
                 assert body["periods_count"] == 3
                 assert body["economy_destinations_count"] == 11
+                assert body["premium_destinations_count"] == 0
+                assert body["business_destinations_count"] == 5
+                assert body["total_destinations_count"] == 12
+                assert body["available_cabins"] == ["ECONOMY", "BUSINESS"]
         finally:
             server.shutdown()
             server.server_close()
+
+
+def test_legacy_sqlite_row_backwards_compatibility() -> None:
+    """Legacy SQLite row whose periods_json omits premium_destinations/business_destinations normalizes defensively."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = pathlib.Path(tmpdir) / "legacy_tuesday.db"
+        client = VacationPlannerTestClient(db_path=db_path)
+
+        legacy_periods = [
+            {
+                "start_date": "2026-12-20",
+                "end_date": "2026-12-31",
+                "label": "20.12.26-31.12.26",
+                "economy_destinations": [
+                    {
+                        "city_he": "ורשה",
+                        "city_en": "Warsaw",
+                        "search_code": "WAW",
+                        "airport_iatas": ["WAW"],
+                        "matched": True,
+                    },
+                    {
+                        "city_he": "לונדון",
+                        "city_en": "London",
+                        "search_code": "LON",
+                        "airport_iatas": ["LHR", "LTN"],
+                        "matched": True,
+                    },
+                ],
+            }
+        ]
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute(
+                """
+                INSERT INTO elal_tuesday_deals (
+                    deal_date, discount_pct, headline_he, subtitle_he,
+                    periods_json, source_url, ingestion_method
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "2026-11-17",
+                    50,
+                    "מחזיקי FLY CARD מקבלים יותר!",
+                    "תקף לרכישה היום: 17.11.2026",
+                    json.dumps(legacy_periods, ensure_ascii=False),
+                    DEFAULT_TUESDAY_DEAL_URL,
+                    "browser_extension",
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # 1. Direct repository read normalizes missing keys & computes available_cabins
+        repo_deal = client.router.repository.get_elal_tuesday_deal("2026-11-17")
+        assert repo_deal is not None
+        assert repo_deal["available_cabins"] == ["ECONOMY"]
+        assert len(repo_deal["periods"]) == 1
+        p0 = repo_deal["periods"][0]
+        assert [d["search_code"] for d in p0["economy_destinations"]] == ["WAW", "LON"]
+        assert p0["premium_destinations"] == []
+        assert p0["business_destinations"] == []
+
+        # 2. REST API GET on that Tuesday (2026-11-17) returns clean Economy-only metrics
+        resp = client.get("/api/v1/elal-tuesday-deal?as_of=2026-11-17")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["has_deal_for_today"] is True
+        assert body["available_cabins"] == ["ECONOMY"]
+        assert body["economy_destinations_count"] == 2
+        assert body["premium_destinations_count"] == 0
+        assert body["business_destinations_count"] == 0
+        assert body["total_destinations_count"] == 2
+        assert body["deal"]["available_cabins"] == ["ECONOMY"]
+        assert body["deal"]["periods"][0]["premium_destinations"] == []
+        assert body["deal"]["periods"][0]["business_destinations"] == []
+
+
+def test_unmatched_city_case_insensitive_dedup_and_corrupted_sqlite_cabin_entries_regression() -> None:
+    """Bug 2 regression: unmatched city dedup is case-insensitive across cabins, and corrupted non-dict/empty cabin list items in SQLite normalize cleanly."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = pathlib.Path(tmpdir) / "bug2_regression.db"
+        client = VacationPlannerTestClient(db_path=db_path)
+
+        # 1. Case-insensitive deduplication of unmatched city across ECONOMY & BUSINESS
+        unmatched_text = (
+            "תקף לרכישה היום: 24.11.2026\n"
+            "20.12.26-31.12.26\n"
+            "תיירים: AtlantisCity\n"
+            "עסקים: atlantiscity\n"
+        )
+        r_sync = client.post(
+            "/api/v1/elal-tuesday-deal/sync",
+            json={"raw_text": unmatched_text, "ingestion_method": "browser_paste"},
+        )
+        assert r_sync.status_code == 200
+        d_sync = r_sync.json()
+        assert d_sync["economy_destinations_count"] == 1
+        assert d_sync["premium_destinations_count"] == 0
+        assert d_sync["business_destinations_count"] == 1
+        assert d_sync["total_destinations_count"] == 1
+        assert d_sync["available_cabins"] == ["ECONOMY", "BUSINESS"]
+
+        r_get = client.get("/api/v1/elal-tuesday-deal?as_of=2026-11-24")
+        assert r_get.status_code == 200
+        d_get = r_get.json()
+        assert d_get["economy_destinations_count"] == 1
+        assert d_get["business_destinations_count"] == 1
+        assert d_get["total_destinations_count"] == 1
+        assert d_get["available_cabins"] == ["ECONOMY", "BUSINESS"]
+
+        # 2. Legacy/corrupted SQLite row with premium_destinations: [None, {}, "bad"]
+        corrupted_periods = [
+            {
+                "start_date": "2026-12-20",
+                "end_date": "2026-12-31",
+                "label": "20.12.26-31.12.26",
+                "economy_destinations": [
+                    {
+                        "city_he": "ורשה",
+                        "city_en": "Warsaw",
+                        "search_code": "WAW",
+                        "airport_iatas": ["WAW"],
+                        "matched": True,
+                    }
+                ],
+                "premium_destinations": [None, {}, "bad"],
+            }
+        ]
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute(
+                """
+                INSERT INTO elal_tuesday_deals (
+                    deal_date, discount_pct, headline_he, subtitle_he,
+                    periods_json, source_url, ingestion_method
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "2026-11-10",
+                    50,
+                    "מחזיקי FLY CARD מקבלים יותר!",
+                    "תקף לרכישה היום: 10.11.2026",
+                    json.dumps(corrupted_periods, ensure_ascii=False),
+                    DEFAULT_TUESDAY_DEAL_URL,
+                    "browser_extension",
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        repo_deal = client.router.repository.get_elal_tuesday_deal("2026-11-10")
+        assert repo_deal is not None
+        assert repo_deal["available_cabins"] == ["ECONOMY"]
+        p0 = repo_deal["periods"][0]
+        assert [d["search_code"] for d in p0["economy_destinations"]] == ["WAW"]
+        assert p0["premium_destinations"] == []
+        assert p0["business_destinations"] == []
+
+        r_corrupt = client.get("/api/v1/elal-tuesday-deal?as_of=2026-11-10")
+        assert r_corrupt.status_code == 200
+        b_corrupt = r_corrupt.json()
+        assert b_corrupt["available_cabins"] == ["ECONOMY"]
+        assert b_corrupt["economy_destinations_count"] == 1
+        assert b_corrupt["premium_destinations_count"] == 0
+        assert b_corrupt["business_destinations_count"] == 0
+        assert b_corrupt["total_destinations_count"] == 1
+        assert b_corrupt["deal"]["available_cabins"] == ["ECONOMY"]
+        assert b_corrupt["deal"]["periods"][0]["premium_destinations"] == []
 
 
 # ===========================================================================
@@ -557,6 +1065,13 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
     assert "SYNC_ELAL_ROWS" in bg_src
     assert "SYNC_TUESDAY_DEAL" in bg_src
     assert "/api/v1/elal-tuesday-deal/sync" in bg_src
+    for field in (
+        "premium_destinations_count",
+        "business_destinations_count",
+        "total_destinations_count",
+        "available_cabins",
+    ):
+        assert field in bg_src, f"background.js missing multi-cabin response field {field!r}"
 
     with ChromeCDPSession(width=1024, height=700) as cdp:
         # 1. Verify strict V8 syntax compilation for all 3 extension scripts
@@ -571,7 +1086,7 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
             )
             assert "exceptionDetails" not in res, f"V8 compile error in {fname}: {res}"
 
-        # 2. Execute tuesday_scanner.js on a mock DOM and verify Economy-only preview & SYNC_TUESDAY_DEAL dispatch
+        # 2. Execute tuesday_scanner.js on a mock DOM and verify multi-cabin preview & SYNC_TUESDAY_DEAL dispatch
         cdp.eval(
             f"""
             (() => {{
@@ -587,7 +1102,15 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
                   lastError: null,
                   sendMessage: (msg, cb) => {{
                     window.__sentMessages.push(msg);
-                    cb({{ ok: true, periods_count: 3, economy_destinations_count: 11 }});
+                    cb({{
+                      ok: true,
+                      periods_count: 3,
+                      economy_destinations_count: 11,
+                      premium_destinations_count: 0,
+                      business_destinations_count: 5,
+                      total_destinations_count: 12,
+                      available_cabins: ['ECONOMY', 'BUSINESS']
+                    }});
                   }}
                 }}
               }};
@@ -607,22 +1130,36 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
                 preview,
                 syncRes,
                 sentMessages: window.__sentMessages,
-                pillMounted: Boolean(document.getElementById('fvp-tuesday-scanner-pill'))
+                pillMounted: Boolean(document.getElementById('fvp-tuesday-scanner-pill')),
+                statusText: (document.getElementById('fvp-tuesday-status')?.textContent || '').trim(),
+                previewText: (document.getElementById('fvp-tuesday-preview')?.textContent || '').trim(),
               };
             })()
             """
         )
         assert result["pillMounted"] is True
-        assert result["preview"]["periodsCount"] == 3
-        assert result["preview"]["uniqueEconomyCitiesCount"] == 11
-        # Verify Business-only city ("וינה") is NOT in any period's Economy preview
-        all_preview_cities = [
-            c
-            for p in result["preview"]["periods"]
-            for c in p["economyCities"]
-        ]
-        assert "וינה" not in all_preview_cities
+        preview = result["preview"]
+        assert preview["periodsCount"] == 3
+        assert preview["uniqueEconomyCitiesCount"] == 11
+        assert preview["uniquePremiumCitiesCount"] == 0
+        assert preview["uniqueBusinessCitiesCount"] == 5
+        assert preview["uniqueTotalCitiesCount"] == 12
+        assert preview["availableCabins"] == ["ECONOMY", "BUSINESS"]
+
+        # Verify strict cabin isolation in preview periods (zero bleed; overlapping cities kept in both)
+        p1, p2, p3 = preview["periods"]
+        assert p1["economyCities"] == ["ורשה", "טירנה", "לונדון"]
+        assert p1["premiumCities"] == []
+        assert p1["businessCities"] == []
+        assert "וינה" not in p2["economyCities"]
+        assert p2["businessCities"] == ["בוקרשט", "וינה", "מדריד"]
+        assert "סופיה" in p3["economyCities"] and "סופיה" in p3["businessCities"]
+        assert "בוקרשט" in p3["economyCities"] and "בוקרשט" in p3["businessCities"]
+        assert "פריז" not in p3["economyCities"] and "פריז" in p3["businessCities"]
+
+        assert "12" in result["previewText"]
         assert result["syncRes"]["ok"] is True
+        assert "12" in result["statusText"]
         assert len(result["sentMessages"]) == 1
         assert result["sentMessages"][0]["action"] == "SYNC_TUESDAY_DEAL"
         assert "20.12.26-31.12.26" in result["sentMessages"][0]["rawText"]
@@ -647,6 +1184,163 @@ def test_chrome_extension_manifest_v8_compile_and_mock_dom_scan() -> None:
         assert bleed_check["invalidAfterValid"]["periods"][0]["economyCities"] == ["ורשה", "לונדון"]
         assert bleed_check["reversedAfterValid"]["periodsCount"] == 1
         assert bleed_check["reversedAfterValid"]["periods"][0]["economyCities"] == ["ורשה", "לונדון"]
+
+
+def test_chrome_and_ios_scanners_v8_compile_multi_cabin_and_parity() -> None:
+    """Both Chrome extension & iOS Safari userscript compile cleanly in V8 and produce identical multi-cabin parses."""
+    chrome_src = (REPO_ROOT / "chrome_extension/tuesday_scanner.js").read_text(encoding="utf-8")
+    ios_src = (REPO_ROOT / "ios_safari_userscript/elal_bonus_sync.user.js").read_text(encoding="utf-8")
+
+    # Static check: iOS userscript forwards new multi-cabin count fields
+    for field in (
+        "premium_destinations_count",
+        "business_destinations_count",
+        "total_destinations_count",
+        "available_cabins",
+    ):
+        assert field in ios_src, f"iOS userscript missing multi-cabin response field {field!r}"
+
+    cases: dict[str, str] = {
+        "ref_multiline": FIXTURE_24_11_2026_TEXT,
+        "ref_singleline": " ".join(FIXTURE_24_11_2026_TEXT.split()),
+        "three_cabins_variants": FIXTURE_ALL_THREE_CABINS_TEXT,
+        "three_cabins_singleline": " ".join(FIXTURE_ALL_THREE_CABINS_TEXT.split()),
+        "business_only": "תקף לרכישה היום: 15.12.2026\n05.01.27-20.01.27\nעסקים: וינה, מדריד",
+        "first_stop_and_url": (
+            "10.01.27-20.01.27\n"
+            "תיירים: ורשה\n"
+            "עסקים: וינה\n"
+            "ראשונה: לונדון, פריז\n"
+            "רומא\n"
+            "01.02.27-10.02.27\n"
+            "Economy: Athens First Class: London Business: Madrid\n"
+            "https://www.elal.com/promo\n"
+            "סופיה"
+        ),
+        "first_only": "10.01.27-20.01.27\nראשונה: לונדון, פריז",
+        "invalid_date_boundary": (
+            "20.12.26-31.12.26\nתיירים: ורשה\nעסקים: וינה\n"
+            "01.02.27-29.02.27\nעסקים: מדריד"
+        ),
+        "inline_disclaimer": (
+            "10.01.27-20.01.27\n"
+            "עסקים: וינה, מדריד להזמנת כרטיס לחצו כאן"
+        ),
+        "digit_adjacent_non_date": (
+            "101.01.27-31.01.270\n"
+            "עסקים: פריז\n"
+            "20.12.26-31.12.26\n"
+            "תיירים: ורשה"
+        ),
+    }
+
+    with ChromeCDPSession(width=1024, height=700) as cdp:
+        # 1. Strict V8 compile check for BOTH scripts
+        for fname, src in (
+            ("tuesday_scanner.js", chrome_src),
+            ("elal_bonus_sync.user.js", ios_src),
+        ):
+            res = cdp.call(
+                "Runtime.compileScript",
+                {"expression": src, "sourceURL": f"userscript://{fname}", "persistScript": False},
+            )
+            assert "exceptionDetails" not in res, f"V8 compile error in {fname}: {res}"
+
+        # 2. Load both scripts on clean DOM and evaluate identical inputs
+        cdp.eval(chrome_src)
+        cdp.eval(ios_src)
+        parity_results = cdp.eval(
+            f"""
+            (() => {{
+              const ch = window.__FVP_TUESDAY_SCANNER__;
+              const ios = window.__FVP_IOS_TUESDAY_SCANNER__;
+              if (!ch || !ch.extractPreviewFromText) throw new Error('Missing Chrome scanner hook');
+              if (!ios || !ios.extractTuesdayPreviewFromText) throw new Error('Missing iOS scanner hook');
+              const cases = {json.dumps(cases)};
+              const out = {{}};
+              for (const [k, txt] of Object.entries(cases)) {{
+                out[k] = {{
+                  chrome: ch.extractPreviewFromText(txt),
+                  ios: ios.extractTuesdayPreviewFromText(txt),
+                }};
+              }}
+              return out;
+            }})()
+            """
+        )
+
+        # Every case must match identically between Chrome extension and iOS Safari userscript
+        for name, pair in parity_results.items():
+            assert pair["chrome"] == pair["ios"], (
+                f"Parser parity mismatch between Chrome and iOS on {name!r}:\n"
+                f"chrome={pair['chrome']}\nios={pair['ios']}"
+            )
+
+        # Spot-check detailed expectations on key cases
+        for ref_key in ("ref_multiline", "ref_singleline"):
+            ref = parity_results[ref_key]["chrome"]
+            assert ref["periodsCount"] == 3
+            assert ref["uniqueEconomyCitiesCount"] == 11
+            assert ref["uniquePremiumCitiesCount"] == 0
+            assert ref["uniqueBusinessCitiesCount"] == 5
+            assert ref["uniqueTotalCitiesCount"] == 12
+            assert ref["availableCabins"] == ["ECONOMY", "BUSINESS"]
+
+        for three_key in ("three_cabins_variants", "three_cabins_singleline"):
+            three = parity_results[three_key]["chrome"]
+            assert three["periodsCount"] == 2
+            assert three["availableCabins"] == ["ECONOMY", "PREMIUM", "BUSINESS"]
+            assert three["periods"][0]["economyCities"] == ["ורשה", "אתונה", "פריז"]
+            assert three["periods"][0]["premiumCities"] == ["פריז", "טוקיו", "ניו יורק"]
+            assert three["periods"][0]["businessCities"] == ["וינה", "ניו יורק"]
+            assert three["periods"][1]["economyCities"] == ["London", "Rome"]
+            assert three["periods"][1]["premiumCities"] == ["Bangkok", "Tokyo"]
+            assert three["periods"][1]["businessCities"] == ["Madrid", "Vienna"]
+            assert three["uniqueEconomyCitiesCount"] == 5
+            assert three["uniquePremiumCitiesCount"] == 5
+            assert three["uniqueBusinessCitiesCount"] == 4
+
+        biz_only = parity_results["business_only"]["chrome"]
+        assert biz_only["periodsCount"] == 1
+        assert biz_only["uniqueEconomyCitiesCount"] == 0
+        assert biz_only["uniqueBusinessCitiesCount"] == 2
+        assert biz_only["uniqueTotalCitiesCount"] == 2
+        assert biz_only["availableCabins"] == ["BUSINESS"]
+
+        fsu = parity_results["first_stop_and_url"]["chrome"]
+        assert fsu["periodsCount"] == 2
+        assert fsu["periods"][0]["economyCities"] == ["ורשה"]
+        assert fsu["periods"][0]["businessCities"] == ["וינה"]
+        assert fsu["periods"][0]["premiumCities"] == []
+        assert fsu["periods"][1]["economyCities"] == ["Athens"]
+        assert fsu["periods"][1]["businessCities"] == ["Madrid"]
+        assert fsu["periods"][1]["premiumCities"] == []
+
+        first_only = parity_results["first_only"]["chrome"]
+        assert first_only["periodsCount"] == 0
+        assert first_only["uniqueTotalCitiesCount"] == 0
+        assert first_only["availableCabins"] == []
+
+        inv_bd = parity_results["invalid_date_boundary"]["chrome"]
+        assert inv_bd["periodsCount"] == 1
+        assert inv_bd["periods"][0]["economyCities"] == ["ורשה"]
+        assert inv_bd["periods"][0]["businessCities"] == ["וינה"]
+
+        inline_disc = parity_results["inline_disclaimer"]["chrome"]
+        assert inline_disc["periodsCount"] == 1
+        assert inline_disc["periods"][0]["businessCities"] == ["וינה", "מדריד"]
+        assert inline_disc["uniqueBusinessCitiesCount"] == 2
+        assert inline_disc["uniqueTotalCitiesCount"] == 2
+        assert inline_disc["availableCabins"] == ["BUSINESS"]
+
+        digit_adj = parity_results["digit_adjacent_non_date"]["chrome"]
+        assert digit_adj["periodsCount"] == 1
+        assert digit_adj["periods"][0]["label"] == "20.12.26-31.12.26"
+        assert digit_adj["periods"][0]["economyCities"] == ["ורשה"]
+        assert digit_adj["periods"][0]["businessCities"] == []
+        assert digit_adj["uniqueEconomyCitiesCount"] == 1
+        assert digit_adj["uniqueTotalCitiesCount"] == 1
+        assert digit_adj["availableCabins"] == ["ECONOMY"]
 
 
 def test_stale_date_paste_shows_date_mismatch_notice_in_browser() -> None:

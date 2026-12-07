@@ -60,7 +60,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           deal: parsed && parsed.deal ? parsed.deal : null,
           periods_count: parsed && parsed.periods_count ? parsed.periods_count : 0,
           economy_destinations_count:
-            parsed && parsed.economy_destinations_count ? parsed.economy_destinations_count : 0
+            parsed && parsed.economy_destinations_count ? parsed.economy_destinations_count : 0,
+          premium_destinations_count:
+            parsed && parsed.premium_destinations_count ? parsed.premium_destinations_count : 0,
+          business_destinations_count:
+            parsed && parsed.business_destinations_count ? parsed.business_destinations_count : 0,
+          total_destinations_count:
+            parsed && parsed.total_destinations_count ? parsed.total_destinations_count : 0,
+          available_cabins:
+            parsed && Array.isArray(parsed.available_cabins) ? parsed.available_cabins : []
         });
       })
       .catch((err) => {

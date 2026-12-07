@@ -483,6 +483,20 @@ def test_t4_deviation_29_business_alert_and_tuesday_deal_reset() -> None:
             ).status_code
             == 200
         )
+        # Seed WAW Economy round-trip in 2026-12-20..2026-12-31 (6 nights) so Step B renders live Economy results & .results-filter-chip
+        assert (
+            env.sync_roundtrip(
+                "WAW",
+                "2026-12-21",
+                "2026-12-27",
+                out_econ="2+",
+                in_econ="2+",
+                out_biz=0,
+                in_biz=0,
+                client=guest,
+            ).status_code
+            == 200
+        )
         # Seed Tuesday deal (includes Rome / FCO in FIXTURE_24_11_2026_TEXT)
         tue_resp = guest.post(
             "/api/v1/elal-tuesday-deal/sync",
@@ -587,7 +601,8 @@ def test_t4_deviation_29_business_alert_and_tuesday_deal_reset() -> None:
             )
             assert "מחלקה: עסקים" in after_alert["filterChipText"]
 
-            # Step B: With Business filter still active, click a Tuesday deal city -> resets cabin filter to all cabins!
+            # Step B: With Business filter still active, click first Tuesday deal city (WAW, ECONOMY)
+            # -> replaces Business filter with Economy + FLEXIBLE_RANGE over deal period!
             browser.wait_until(
                 "document.getElementById('tuesday-deal-strip')?.getAttribute('data-tuesday-state') === 'active'",
                 "Tuesday deal strip active",
@@ -602,8 +617,10 @@ def test_t4_deviation_29_business_alert_and_tuesday_deal_reset() -> None:
             prev_n2 = browser.eval("(window.__cabinSpyPayloads || []).length")
             browser.real_click("#tuesday-deal-modal .tuesday-dest-chip[data-tuesday-iata]", after_ms=450)
             browser.wait_until(
-                f"(window.__cabinSpyPayloads || []).length > {prev_n2}",
-                "Tuesday deal city click executed search",
+                f"(window.__cabinSpyPayloads || []).length > {prev_n2} "
+                "&& Boolean(document.querySelector('.results-filter-chip')) "
+                "&& (document.querySelector('.results-filter-chip')?.textContent || '').includes('תיירים')",
+                "Tuesday deal Economy city click executed FLEXIBLE_RANGE search with Economy filter chip",
                 timeout_ms=12000,
             )
             after_tuesday = browser.eval(
@@ -611,13 +628,19 @@ def test_t4_deviation_29_business_alert_and_tuesday_deal_reset() -> None:
                 (() => ({
                   lastPayload: (window.__cabinSpyPayloads || []).slice(-1)[0] || null,
                   hasFilterChip: Boolean(document.querySelector('.results-filter-chip')),
+                  filterChipText: (document.querySelector('.results-filter-chip')?.textContent || '').trim(),
                   summaryText: (document.getElementById('search-filters-summary-text')?.textContent || '').trim(),
                 }))()
                 """
             )
-            assert "preferred_cabins" not in after_tuesday["lastPayload"], (
-                f"Deviation 29 failed: Tuesday deal did not reset cabin filter: {after_tuesday}"
+            assert after_tuesday["lastPayload"]["preferred_cabins"] == ["ECONOMY"], (
+                f"Tuesday deal Economy chip did not replace Business filter with ECONOMY: {after_tuesday}"
             )
-            assert after_tuesday["hasFilterChip"] is False
-            assert "(אופציונלי)" in after_tuesday["summaryText"]
+            assert after_tuesday["lastPayload"]["date_window_mode"] == "FLEXIBLE_RANGE", (
+                f"Tuesday deal chip did not trigger FLEXIBLE_RANGE: {after_tuesday}"
+            )
+            assert after_tuesday["hasFilterChip"] is True
+            assert "מחלקה: תיירים" in after_tuesday["filterChipText"]
+            assert "תיירים" in after_tuesday["summaryText"]
+            assert "עסקים" not in after_tuesday["summaryText"]
             cdp_settle_and_assert_clean(browser)

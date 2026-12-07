@@ -32,13 +32,14 @@ def _assert_clean_layout(browser: ChromeCDPSession, label: str) -> None:
         """
         (() => ({
           innerWidth: window.innerWidth,
+          clientWidth: document.documentElement.clientWidth,
           scrollWidth: document.documentElement.scrollWidth,
           bodyScrollWidth: document.body ? document.body.scrollWidth : 0
         }))()
         """
     )
-    assert metrics["scrollWidth"] <= metrics["innerWidth"] + 1, (
-        f"Horizontal overflow on {label}: scrollWidth={metrics['scrollWidth']} > innerWidth={metrics['innerWidth']}"
+    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
+        f"Horizontal overflow on {label}: scrollWidth={metrics['scrollWidth']} > clientWidth={metrics['clientWidth']}"
     )
 
 
@@ -55,7 +56,7 @@ def _maybe_save_screenshot(browser: ChromeCDPSession, name: str) -> None:
 
 
 def test_tuesday_loaded_popup_and_economy_only() -> None:
-    """On Tuesday (including Mon 22:30Z = Tue 00:30 IST), active strip opens popup with 3 periods & Economy-only cities."""
+    """On Tuesday (Mon 22:30Z = Tue 00:30 IST), multi-cabin strip & modal render Cabin Rail, Cabin Lanes, Business filtering, and ALL reset."""
     with M7TestEnv() as env:
         guest = env.make_guest_client()
         sync_resp = guest.post(
@@ -87,6 +88,8 @@ def test_tuesday_loaded_popup_and_economy_only() -> None:
             assert strip_info["disabled"] is False
             assert "יום שלישי" in strip_info["text"]
             assert "50%" in strip_info["text"]
+            assert "12" in strip_info["text"]
+            assert "תיירים ועסקים" in strip_info["text"]
             assert "למילוי מהיר" not in strip_info["text"]
 
             browser.real_click("#btn-tuesday-deal", after_ms=300)
@@ -99,19 +102,39 @@ def test_tuesday_loaded_popup_and_economy_only() -> None:
             modal_summary = browser.eval(
                 """
                 (() => {
-                  const cards = Array.from(document.querySelectorAll('.tuesday-period-card')).map((c) => ({
-                    start: c.getAttribute('data-period-start'),
-                    end: c.getAttribute('data-period-end'),
-                    rangeText: (c.querySelector('.tuesday-period-range') || {}).textContent || '',
-                    codes: Array.from(c.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]'))
-                      .map((b) => b.getAttribute('data-tuesday-iata')),
-                    chipTexts: Array.from(c.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]'))
-                      .map((b) => b.textContent.trim())
-                  }));
+                  const rail = document.querySelector('#tuesday-deal-modal .tuesday-cabin-rail');
+                  const tabs = rail ? Array.from(rail.querySelectorAll('.tuesday-cabin-tab')).map((t) => ({
+                    filter: t.getAttribute('data-tuesday-cabin-filter'),
+                    role: t.getAttribute('role'),
+                    selected: t.getAttribute('aria-selected'),
+                    text: t.textContent.trim(),
+                    count: (t.querySelector('.tuesday-cabin-tab-count')?.textContent || '').trim()
+                  })) : [];
+                  const cards = Array.from(document.querySelectorAll('.tuesday-period-card')).map((c) => {
+                    const chips = Array.from(c.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]'));
+                    return {
+                      start: c.getAttribute('data-period-start'),
+                      end: c.getAttribute('data-period-end'),
+                      rangeText: (c.querySelector('.tuesday-period-range')?.textContent || '').trim(),
+                      countText: (c.querySelector('.tuesday-period-count')?.textContent || '').trim(),
+                      laneHeaders: Array.from(c.querySelectorAll('.tuesday-cabin-lane-header')).map((h) => h.textContent.trim()),
+                      econCodes: chips.filter((b) => b.getAttribute('data-tuesday-cabin') === 'ECONOMY').map((b) => b.getAttribute('data-tuesday-iata')),
+                      premCodes: chips.filter((b) => b.getAttribute('data-tuesday-cabin') === 'PREMIUM').map((b) => b.getAttribute('data-tuesday-iata')),
+                      bizCodes: chips.filter((b) => b.getAttribute('data-tuesday-cabin') === 'BUSINESS').map((b) => b.getAttribute('data-tuesday-iata')),
+                      chips: chips.map((b) => ({
+                        iata: b.getAttribute('data-tuesday-iata'),
+                        cabin: b.getAttribute('data-tuesday-cabin'),
+                        text: b.textContent.trim(),
+                        ariaLabel: b.getAttribute('aria-label') || ''
+                      }))
+                    };
+                  });
                   const modal = document.getElementById('tuesday-deal-modal');
                   return {
                     role: modal ? modal.getAttribute('role') : null,
                     ariaModal: modal ? modal.getAttribute('aria-modal') : null,
+                    railRole: rail ? rail.getAttribute('role') : null,
+                    tabs,
                     text: modal ? modal.textContent : '',
                     destCodeCount: document.querySelectorAll('#tuesday-deal-modal .tuesday-dest-code').length,
                     destActionCount: document.querySelectorAll('#tuesday-deal-modal .tuesday-dest-action').length,
@@ -124,36 +147,216 @@ def test_tuesday_loaded_popup_and_economy_only() -> None:
             )
             assert modal_summary["role"] == "dialog"
             assert modal_summary["ariaModal"] == "true"
+            assert modal_summary["railRole"] == "tablist"
+            assert [(t["filter"], t["count"], t["selected"]) for t in modal_summary["tabs"]] == [
+                ("ALL", "12", "true"),
+                ("ECONOMY", "11", "false"),
+                ("BUSINESS", "5", "false"),
+            ]
+            assert "הכל" in modal_summary["tabs"][0]["text"]
+            assert "תיירים" in modal_summary["tabs"][1]["text"]
+            assert "עסקים" in modal_summary["tabs"][2]["text"]
+
             assert len(modal_summary["cards"]) == 3
-            assert modal_summary["cards"][0]["codes"] == ["WAW", "TIA", "LON"]
-            assert modal_summary["cards"][1]["codes"] == ["SOF", "WAW", "TIA", "SZG", "FRA", "PAR", "AMS"]
-            assert modal_summary["cards"][2]["codes"] == ["OTP", "SOF", "WAW", "TIA", "SZG", "LIS", "MAD"]
-            # R3 UX invariants: clean Hebrew dates, no IATA/↵ on chips, single "מחלקת תיירים", no admin tools for guest
+            c1, c2, c3 = modal_summary["cards"]
+            assert c1["econCodes"] == ["WAW", "TIA", "LON"]
+            assert c1["bizCodes"] == []
+            assert c1["premCodes"] == []
+            assert c1["laneHeaders"] == []
+            assert "3" in c1["countText"]
+
+            assert c2["econCodes"] == ["SOF", "WAW", "TIA", "SZG", "FRA", "PAR", "AMS"]
+            assert c2["bizCodes"] == ["OTP", "VIE", "MAD"]
+            assert len(c2["laneHeaders"]) == 2
+            assert "10" in c2["countText"]
+
+            assert c3["econCodes"] == ["OTP", "SOF", "WAW", "TIA", "SZG", "LIS", "MAD"]
+            assert c3["bizCodes"] == ["SOF", "OTP", "PAR"]
+            assert len(c3["laneHeaders"]) == 2
+            # 7 unique Economy cities + PAR (Business) = 8 unique cities in Feb
+            assert "8" in c3["countText"]
+
+            # Clean UX invariants: Hebrew dates, no IATA/↵ or repeated cabin names on chips, no admin tools for guest
             assert modal_summary["destCodeCount"] == 0
             assert modal_summary["destActionCount"] == 0
             assert modal_summary["hasPasteDetails"] is False
             assert modal_summary["hasRefreshBtn"] is False
-            assert modal_summary["text"].count("מחלקת תיירים") <= 1
-            assert modal_summary["cards"][0]["rangeText"] == "20 בדצמבר – 31 בדצמבר 2026"
-            assert modal_summary["cards"][1]["rangeText"] == "1 בינואר – 31 בינואר 2027"
-            assert modal_summary["cards"][2]["rangeText"] == "1 בפברואר – 28 בפברואר 2027"
+            assert c1["rangeText"] == "20 בדצמבר – 31 בדצמבר 2026"
+            assert c2["rangeText"] == "1 בינואר – 31 בינואר 2027"
+            assert c3["rangeText"] == "1 בפברואר – 28 בפברואר 2027"
             assert "20.12.26-31.12.26" not in modal_summary["text"]
             for card in modal_summary["cards"]:
-                for txt in card["chipTexts"]:
-                    assert "↵" not in txt
-                    for iata in ("WAW", "LON", "PAR", "AMS", "MAD"):
-                        assert iata not in txt
-            # Business-only city ("וינה" / "VIE") must NEVER appear in the popup
-            assert "וינה" not in modal_summary["text"]
-            assert "VIE" not in modal_summary["text"]
+                for ch in card["chips"]:
+                    assert "↵" not in ch["text"]
+                    assert "תיירים" not in ch["text"]
+                    assert "עסקים" not in ch["text"]
+                    for iata in ("WAW", "LON", "PAR", "AMS", "MAD", "VIE", "OTP"):
+                        assert iata not in ch["text"]
+                    if ch["cabin"] == "BUSINESS":
+                        assert "עסקים" in ch["ariaLabel"]
+                    else:
+                        assert "תיירים" in ch["ariaLabel"]
 
-            # Escape closes modal cleanly
+            # Filter to BUSINESS -> Dec period hidden, only Jan (OTP/VIE/MAD) and Feb (SOF/OTP/PAR) shown
+            browser.real_click(".tuesday-cabin-tab[data-tuesday-cabin-filter='BUSINESS']", after_ms=250)
+            browser.wait_until(
+                "document.querySelectorAll('.tuesday-period-card').length === 2",
+                "Business filter hides empty Dec period",
+                timeout_ms=8000,
+            )
+            biz_view = browser.eval(
+                """
+                (() => ({
+                  bizSelected: document.querySelector(".tuesday-cabin-tab[data-tuesday-cabin-filter='BUSINESS']")?.getAttribute('aria-selected'),
+                  allSelected: document.querySelector(".tuesday-cabin-tab[data-tuesday-cabin-filter='ALL']")?.getAttribute('aria-selected'),
+                  cards: Array.from(document.querySelectorAll('.tuesday-period-card')).map((c) => ({
+                    start: c.getAttribute('data-period-start'),
+                    countText: (c.querySelector('.tuesday-period-count')?.textContent || '').trim(),
+                    laneHeaderCount: c.querySelectorAll('.tuesday-cabin-lane-header').length,
+                    codes: Array.from(c.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]')).map((b) => ({
+                      iata: b.getAttribute('data-tuesday-iata'),
+                      cabin: b.getAttribute('data-tuesday-cabin'),
+                      text: (b.querySelector('span:not([aria-hidden])')?.textContent || b.textContent).trim()
+                    }))
+                  }))
+                }))()
+                """
+            )
+            assert biz_view["bizSelected"] == "true"
+            assert biz_view["allSelected"] == "false"
+            assert [c["start"] for c in biz_view["cards"]] == ["2027-01-01", "2027-02-01"]
+            assert [x["iata"] for x in biz_view["cards"][0]["codes"]] == ["OTP", "VIE", "MAD"]
+            assert [x["text"] for x in biz_view["cards"][0]["codes"]] == ["בוקרשט", "וינה", "מדריד"]
+            assert all(x["cabin"] == "BUSINESS" for x in biz_view["cards"][0]["codes"])
+            assert "3" in biz_view["cards"][0]["countText"]
+            assert biz_view["cards"][0]["laneHeaderCount"] == 0
+
+            assert [x["iata"] for x in biz_view["cards"][1]["codes"]] == ["SOF", "OTP", "PAR"]
+            assert [x["text"] for x in biz_view["cards"][1]["codes"]] == ["סופיה", "בוקרשט", "פריז"]
+            assert all(x["cabin"] == "BUSINESS" for x in biz_view["cards"][1]["codes"])
+            assert "3" in biz_view["cards"][1]["countText"]
+            assert biz_view["cards"][1]["laneHeaderCount"] == 0
+
+            # Escape closes modal; re-opening ALWAYS resets cabin filter back to ALL
             browser.real_key("Escape", after_ms=250)
             browser.wait_until(
                 "!window.__fvpTest.vis('#tuesday-deal-modal')",
                 "Tuesday deal modal closed on Escape",
                 timeout_ms=6000,
             )
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal') && document.querySelectorAll('.tuesday-period-card').length === 3",
+                "Re-opening modal resets cabin filter to ALL with 3 period cards",
+                timeout_ms=8000,
+            )
+            assert (
+                browser.eval(
+                    "document.querySelector(\".tuesday-cabin-tab[data-tuesday-cabin-filter='ALL']\")?.getAttribute('aria-selected')"
+                )
+                == "true"
+            )
+            assert browser.js_errors() == []
+
+
+def test_tuesday_economy_only_hides_rail_and_stale_filter_reset() -> None:
+    """Economy-only deal hides Cabin Selector Rail & Cabin Lanes, and live refresh while filtered defensively resets stale cabin filter."""
+    econ_only_text = (
+        "תקף לרכישה היום: 24.11.2026\n"
+        "20.12.26-31.12.26\n"
+        "תיירים: ורשה, טירנה, לונדון\n"
+    )
+    with M7TestEnv() as env:
+        guest = env.make_guest_client()
+        assert (
+            guest.post(
+                "/api/v1/elal-tuesday-deal/sync",
+                json={"raw_text": econ_only_text, "ingestion_method": "browser_extension"},
+            ).status_code
+            == 200
+        )
+        base_url, _ = env.start_live_server()
+
+        with ChromeCDPSession(width=1440, height=900) as browser:
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+
+            strip_txt = browser.eval("(document.getElementById('btn-tuesday-deal')?.textContent || '').trim()")
+            assert "3" in strip_txt
+            assert "מחלקת תיירים" in strip_txt
+
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal') && document.querySelectorAll('.tuesday-period-card').length === 1",
+                "Economy-only modal open",
+                timeout_ms=8000,
+            )
+            econ_only_dom = browser.eval(
+                """
+                (() => ({
+                  hasRail: Boolean(document.querySelector('#tuesday-deal-modal .tuesday-cabin-rail')),
+                  laneHeaderCount: document.querySelectorAll('#tuesday-deal-modal .tuesday-cabin-lane-header').length,
+                  codes: Array.from(document.querySelectorAll('#tuesday-deal-modal .tuesday-dest-chip[data-tuesday-iata]')).map((b) => ({
+                    iata: b.getAttribute('data-tuesday-iata'),
+                    cabin: b.getAttribute('data-tuesday-cabin')
+                  }))
+                }))()
+                """
+            )
+            assert econ_only_dom["hasRail"] is False
+            assert econ_only_dom["laneHeaderCount"] == 0
+            assert econ_only_dom["codes"] == [
+                {"iata": "WAW", "cabin": "ECONOMY"},
+                {"iata": "TIA", "cabin": "ECONOMY"},
+                {"iata": "LON", "cabin": "ECONOMY"},
+            ]
+
+            # Now sync multi-cabin deal, filter to BUSINESS while open, then refresh back to Economy-only
+            assert (
+                guest.post(
+                    "/api/v1/elal-tuesday-deal/sync",
+                    json={"raw_text": FIXTURE_24_11_2026_TEXT, "ingestion_method": "browser_extension"},
+                ).status_code
+                == 200
+            )
+            browser.eval("window.__fvpRefreshTuesdayDeal()")
+            browser.wait_until(
+                "Boolean(document.querySelector('#tuesday-deal-modal .tuesday-cabin-rail'))",
+                "Cabin rail appeared after multi-cabin refresh",
+                timeout_ms=8000,
+            )
+            browser.real_click(".tuesday-cabin-tab[data-tuesday-cabin-filter='BUSINESS']", after_ms=250)
+            browser.wait_until(
+                "document.querySelectorAll('.tuesday-period-card').length === 2",
+                "Filtered to BUSINESS (2 cards)",
+                timeout_ms=8000,
+            )
+
+            # Re-sync Economy-only deal while modal is STILL open & filtered on BUSINESS
+            assert (
+                guest.post(
+                    "/api/v1/elal-tuesday-deal/sync",
+                    json={"raw_text": econ_only_text, "ingestion_method": "browser_extension"},
+                ).status_code
+                == 200
+            )
+            browser.eval("window.__fvpRefreshTuesdayDeal()")
+            browser.wait_until(
+                "!document.querySelector('#tuesday-deal-modal .tuesday-cabin-rail') && document.querySelectorAll('.tuesday-period-card').length === 1",
+                "Defensive reset restored Economy-only period card & hid rail",
+                timeout_ms=8000,
+            )
+            recovered = browser.eval(
+                """
+                (() => ({
+                  cabinFilter: window.FVP_BRIDGE.getState().tuesdayDealCabinFilter,
+                  codes: Array.from(document.querySelectorAll('#tuesday-deal-modal .tuesday-dest-chip[data-tuesday-iata]'))
+                    .map((b) => b.getAttribute('data-tuesday-iata'))
+                }))()
+                """
+            )
+            assert recovered["cabinFilter"] == "ALL"
+            assert recovered["codes"] == ["WAW", "TIA", "LON"]
             assert browser.js_errors() == []
 
 
@@ -203,10 +406,16 @@ def test_tuesday_unloaded_hidden_until_synced() -> None:
                 "3 period cards rendered after sync",
                 timeout_ms=10000,
             )
-            codes_count = browser.eval(
-                "document.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]').length"
+            chip_counts = browser.eval(
+                """
+                (() => ({
+                  total: document.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata]').length,
+                  economy: document.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata][data-tuesday-cabin="ECONOMY"]').length,
+                  business: document.querySelectorAll('.tuesday-dest-chip[data-tuesday-iata][data-tuesday-cabin="BUSINESS"]').length
+                }))()
+                """
             )
-            assert codes_count == 17  # 3 + 7 + 7 chips across 3 periods
+            assert chip_counts == {"total": 23, "economy": 17, "business": 6}
             assert browser.js_errors() == []
 
 
@@ -324,7 +533,7 @@ def test_admin_tuesday_deal_feature_toggle_controls_banner() -> None:
 
 
 def test_tuesday_r3_quick_click_populates_form_and_auto_searches() -> None:
-    """Clicking any destination chip fills destination + dates, shows confirmation & toast, and immediately auto-searches."""
+    """Clicking any destination chip activates FLEXIBLE_RANGE over deal period (clamped to israel_date), sets cabin filter, auto-searches, and shows cabin+period notice & toast."""
     with M7TestEnv() as env:
         guest = env.make_guest_client()
         assert (
@@ -335,6 +544,27 @@ def test_tuesday_r3_quick_click_populates_form_and_auto_searches() -> None:
             == 200
         )
         base_url, _ = env.start_live_server()
+
+        def _install_search_spy(browser: ChromeCDPSession) -> None:
+            browser.eval(
+                """
+                (() => {
+                  window.__searchPayloads = [];
+                  const origFetch = window.fetch.bind(window);
+                  window.fetch = function(input, init) {
+                    const url = typeof input === 'string' ? input : (input && input.url) || '';
+                    if (url.includes('/api/v1/vacations/search') && init && typeof init.body === 'string') {
+                      try {
+                        window.__searchPayloads.push(JSON.parse(init.body));
+                      } catch (_e) {
+                        window.__searchPayloads.push({});
+                      }
+                    }
+                    return origFetch(input, init);
+                  };
+                })()
+                """
+            )
 
         with ChromeCDPSession(width=1440, height=900) as browser:
             browser.navigate(f"{base_url}/?as_of=2026-11-24")
@@ -345,111 +575,233 @@ def test_tuesday_r3_quick_click_populates_form_and_auto_searches() -> None:
                 timeout_ms=15000,
             )
             browser.pump(500)
+            _install_search_spy(browser)
 
-            # Instrument window.fetch to count ANY subsequent /api/v1/vacations/search calls
-            browser.eval(
-                """
-                (() => {
-                  window.__searchCallCount = 0;
-                  const origFetch = window.fetch.bind(window);
-                  window.fetch = function(input, init) {
-                    const url = typeof input === 'string' ? input : (input && input.url) || '';
-                    if (url.includes('/api/v1/vacations/search')) {
-                      window.__searchCallCount += 1;
-                    }
-                    return origFetch(input, init);
-                  };
-                })()
-                """
-            )
-
-            # 1. Click Warsaw (WAW) in period 20.12.26-31.12.26 -> fills AND immediately runs search
+            # 1. Click Vienna (VIE, BUSINESS) in 01.01.27-31.01.27 -> FLEXIBLE_RANGE + preferred_cabins=["BUSINESS"]
             browser.real_click("#btn-tuesday-deal", after_ms=300)
             browser.wait_until(
                 "window.__fvpTest.vis('#tuesday-deal-modal')",
-                "Tuesday modal open for WAW quick-search",
+                "Tuesday modal open for VIE Business quick-search",
                 timeout_ms=8000,
             )
             browser.real_click(
-                ".tuesday-period-card[data-period-start='2026-12-20'] .tuesday-dest-chip[data-tuesday-iata='WAW']",
+                ".tuesday-period-card[data-period-start='2027-01-01'] "
+                ".tuesday-dest-chip[data-tuesday-iata='VIE'][data-tuesday-cabin='BUSINESS']",
                 after_ms=500,
             )
             browser.wait_until(
-                "!window.__fvpTest.vis('#tuesday-deal-modal') && window.__searchCallCount >= 1",
-                "Tuesday modal closed and search auto-triggered for WAW",
+                "!window.__fvpTest.vis('#tuesday-deal-modal') && window.__searchPayloads.length >= 1",
+                "Tuesday modal closed and Business FLEXIBLE_RANGE search auto-triggered for VIE",
                 timeout_ms=10000,
             )
             browser.pump(300)
 
-            form_state = browser.eval(
+            form_vie = browser.eval(
                 """
                 (() => {
+                  const st = window.FVP_BRIDGE.getState();
                   const sel = document.getElementById('select-destination');
                   const selectedCodes = sel ? Array.from(sel.selectedOptions).map((o) => o.value) : [];
                   const toastRoot = document.getElementById('m6-toast-root');
+                  const toastTexts = toastRoot
+                    ? Array.from(toastRoot.querySelectorAll('.m6-toast')).map((t) => t.textContent.trim())
+                    : [];
                   const notice = document.getElementById('tuesday-prefilled-notice');
                   return {
-                    mode: window.FVP_BRIDGE.getState().dateSelectionMode,
+                    mode: st.dateSelectionMode,
+                    dateWindowMode: st.dateWindowMode,
+                    flexWindowStart: st.flexWindowStart,
+                    flexWindowEnd: st.flexWindowEnd,
+                    selectedCabins: Array.isArray(st.selectedCabins) ? st.selectedCabins.slice() : st.selectedCabins,
                     selectedCodes,
                     depDate: document.getElementById('input-dep-date').value,
                     retDate: document.getElementById('input-ret-date').value,
-                    userEditedManualDates: window.FVP_BRIDGE.getState().userEditedManualDates,
+                    userEditedManualDates: st.userEditedManualDates,
                     noticeVisible: window.__fvpTest.vis('#tuesday-prefilled-notice'),
                     noticeText: notice ? notice.textContent.trim() : '',
-                    toastCount: toastRoot ? toastRoot.querySelectorAll('.m6-toast').length : 0,
-                    searchCalls: window.__searchCallCount
+                    toastTexts,
+                    lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                    searchCount: window.__searchPayloads.length
                   };
                 })()
                 """
             )
-            assert form_state["mode"] == "SPECIFIC_DATES"
-            assert form_state["selectedCodes"] == ["WAW"]
-            assert form_state["depDate"] == "2026-12-20"
-            assert form_state["retDate"] == "2026-12-25"
-            assert form_state["retDate"] > form_state["depDate"]
-            assert form_state["userEditedManualDates"] is True
-            assert form_state["noticeVisible"] is True
-            assert "WAW" not in form_state["noticeText"]
-            assert form_state["toastCount"] >= 1
-            assert form_state["searchCalls"] >= 1, "R3 MUST immediately auto-trigger /api/v1/vacations/search!"
+            assert form_vie["mode"] == "SPECIFIC_DATES"
+            assert form_vie["dateWindowMode"] == "FLEXIBLE_RANGE"
+            assert form_vie["flexWindowStart"] == "2027-01-01"
+            assert form_vie["flexWindowEnd"] == "2027-01-31"
+            assert form_vie["depDate"] == "2027-01-01"
+            assert form_vie["retDate"] == "2027-01-31"
+            assert form_vie["selectedCodes"] == ["VIE"]
+            assert form_vie["selectedCabins"] == ["BUSINESS"]
+            assert form_vie["userEditedManualDates"] is True
+            assert form_vie["noticeVisible"] is True
+            assert "וינה" in form_vie["noticeText"]
+            assert "מחלקת עסקים" in form_vie["noticeText"]
+            assert "1 בינואר – 31 בינואר 2027" in form_vie["noticeText"]
+            assert "VIE" not in form_vie["noticeText"]
+            assert form_vie["toastTexts"], "Expected toast on Tuesday quick-click"
+            assert any("וינה" in t and "מחלקת עסקים" in t for t in form_vie["toastTexts"])
+            assert form_vie["lastPayload"]["date_window_mode"] == "FLEXIBLE_RANGE"
+            assert form_vie["lastPayload"]["specific_departure_date"] == "2027-01-01"
+            assert form_vie["lastPayload"]["specific_return_date"] == "2027-01-31"
+            assert form_vie["lastPayload"]["preferred_cabins"] == ["BUSINESS"]
 
-            # 2. Verify Metro code quick-search: Paris (PAR) in 01.01.27-31.01.27
-            prev_calls = form_state["searchCalls"]
+            # 2. Click Warsaw (WAW, ECONOMY) in 20.12.26-31.12.26 -> switches to ECONOMY + FLEXIBLE_RANGE
+            prev_calls = form_vie["searchCount"]
             browser.real_click("#btn-tuesday-deal", after_ms=300)
             browser.real_click(
-                ".tuesday-period-card[data-period-start='2027-01-01'] .tuesday-dest-chip[data-tuesday-iata='PAR']",
+                ".tuesday-period-card[data-period-start='2026-12-20'] "
+                ".tuesday-dest-chip[data-tuesday-iata='WAW'][data-tuesday-cabin='ECONOMY']",
                 after_ms=500,
             )
             browser.wait_until(
-                f"window.__searchCallCount > {prev_calls}",
-                "Search auto-triggered for PAR",
+                f"window.__searchPayloads.length > {prev_calls}",
+                "Economy FLEXIBLE_RANGE search auto-triggered for WAW",
+                timeout_ms=10000,
+            )
+            form_waw = browser.eval(
+                """
+                (() => {
+                  const st = window.FVP_BRIDGE.getState();
+                  const sel = document.getElementById('select-destination');
+                  const notice = document.getElementById('tuesday-prefilled-notice');
+                  return {
+                    dateWindowMode: st.dateWindowMode,
+                    flexWindowStart: st.flexWindowStart,
+                    flexWindowEnd: st.flexWindowEnd,
+                    selectedCabins: Array.isArray(st.selectedCabins) ? st.selectedCabins.slice() : st.selectedCabins,
+                    selectedCodes: sel ? Array.from(sel.selectedOptions).map((o) => o.value) : [],
+                    noticeText: notice ? notice.textContent.trim() : '',
+                    lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                    searchCount: window.__searchPayloads.length
+                  };
+                })()
+                """
+            )
+            assert form_waw["dateWindowMode"] == "FLEXIBLE_RANGE"
+            assert form_waw["flexWindowStart"] == "2026-12-20"
+            assert form_waw["flexWindowEnd"] == "2026-12-31"
+            assert form_waw["selectedCodes"] == ["WAW"]
+            assert form_waw["selectedCabins"] == ["ECONOMY"]
+            assert "ורשה" in form_waw["noticeText"]
+            assert "מחלקת תיירים" in form_waw["noticeText"]
+            assert "WAW" not in form_waw["noticeText"]
+            assert form_waw["lastPayload"]["date_window_mode"] == "FLEXIBLE_RANGE"
+            assert form_waw["lastPayload"]["specific_departure_date"] == "2026-12-20"
+            assert form_waw["lastPayload"]["specific_return_date"] == "2026-12-31"
+            assert form_waw["lastPayload"]["preferred_cabins"] == ["ECONOMY"]
+
+            # 3. Verify Metro code quick-search: Paris (PAR, BUSINESS) in 01.02.27-28.02.27
+            prev_calls2 = form_waw["searchCount"]
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.real_click(
+                ".tuesday-period-card[data-period-start='2027-02-01'] "
+                ".tuesday-dest-chip[data-tuesday-iata='PAR'][data-tuesday-cabin='BUSINESS']",
+                after_ms=500,
+            )
+            browser.wait_until(
+                f"window.__searchPayloads.length > {prev_calls2}",
+                "Business FLEXIBLE_RANGE search auto-triggered for PAR",
                 timeout_ms=10000,
             )
             form_par = browser.eval(
                 """
                 (() => {
+                  const st = window.FVP_BRIDGE.getState();
                   const sel = document.getElementById('select-destination');
                   return {
                     selectedCodes: sel ? Array.from(sel.selectedOptions).map((o) => o.value) : [],
-                    depDate: document.getElementById('input-dep-date').value,
-                    retDate: document.getElementById('input-ret-date').value,
-                    searchCalls: window.__searchCallCount
+                    selectedCabins: Array.isArray(st.selectedCabins) ? st.selectedCabins.slice() : st.selectedCabins,
+                    flexWindowStart: st.flexWindowStart,
+                    flexWindowEnd: st.flexWindowEnd,
+                    lastPayload: window.__searchPayloads.slice(-1)[0] || null
                   };
                 })()
                 """
             )
             assert form_par["selectedCodes"] == ["PAR"]
-            assert form_par["depDate"] == "2027-01-01"
-            assert form_par["retDate"] == "2027-01-06"
-            assert form_par["searchCalls"] > prev_calls
+            assert form_par["selectedCabins"] == ["BUSINESS"]
+            assert form_par["flexWindowStart"] == "2027-02-01"
+            assert form_par["flexWindowEnd"] == "2027-02-28"
+            assert form_par["lastPayload"]["preferred_cabins"] == ["BUSINESS"]
+            assert form_par["lastPayload"]["date_window_mode"] == "FLEXIBLE_RANGE"
+
+            # 4. Mid-period clamping: on Tuesday 2027-01-12, clicking Jan period (01.01.27-31.01.27) clamps start to 2027-01-12
+            assert (
+                guest.post(
+                    "/api/v1/elal-tuesday-deal/sync",
+                    json={
+                        "deal_date": "2027-01-12",
+                        "raw_text": FIXTURE_24_11_2026_TEXT,
+                        "ingestion_method": "browser_extension",
+                    },
+                ).status_code
+                == 200
+            )
+            browser.navigate(f"{base_url}/?as_of=2027-01-12")
+            _wait_tuesday_strip_ready(browser, "active")
+            browser.pump(350)
+            _install_search_spy(browser)
+            browser.real_click("#btn-tuesday-deal", after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#tuesday-deal-modal')",
+                "Tuesday modal open on 2027-01-12",
+                timeout_ms=8000,
+            )
+            browser.real_click(
+                ".tuesday-period-card[data-period-start='2027-01-01'] "
+                ".tuesday-dest-chip[data-tuesday-iata='VIE'][data-tuesday-cabin='BUSINESS']",
+                after_ms=500,
+            )
+            browser.wait_until(
+                "!window.__fvpTest.vis('#tuesday-deal-modal') && window.__searchPayloads.length >= 1",
+                "Clamped FLEXIBLE_RANGE search auto-triggered on 2027-01-12",
+                timeout_ms=10000,
+            )
+            clamped = browser.eval(
+                """
+                (() => {
+                  const st = window.FVP_BRIDGE.getState();
+                  return {
+                    dateWindowMode: st.dateWindowMode,
+                    flexWindowStart: st.flexWindowStart,
+                    flexWindowEnd: st.flexWindowEnd,
+                    lastPayload: window.__searchPayloads.slice(-1)[0] || null
+                  };
+                })()
+                """
+            )
+            assert clamped["dateWindowMode"] == "FLEXIBLE_RANGE"
+            assert clamped["flexWindowStart"] == "2027-01-12"
+            assert clamped["flexWindowEnd"] == "2027-01-31"
+            assert clamped["lastPayload"]["date_window_mode"] == "FLEXIBLE_RANGE"
+            assert clamped["lastPayload"]["specific_departure_date"] == "2027-01-12"
+            assert clamped["lastPayload"]["specific_return_date"] == "2027-01-31"
+            assert clamped["lastPayload"]["preferred_cabins"] == ["BUSINESS"]
 
             assert browser.js_errors() == []
 
 
 def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
-    """Visual & geometric check across Desktop (1440x900) and Mobile (390x844 & 360x800) in Hebrew RTL & English LTR."""
+    """Visual & geometric check across Desktop (1440x900) and Mobile (390x844 & 360x800) in HE RTL & EN LTR across all 4 states."""
     with M7TestEnv() as env:
         guest = env.make_guest_client()
+        env.clear_all_bonus_rows()
+        # Seed live VIE Business round-trip inside 2027-01-01..2027-01-31 (7 nights, Sun->Sun)
+        assert (
+            env.sync_roundtrip(
+                "VIE",
+                "2027-01-10",
+                "2027-01-17",
+                out_econ=0,
+                in_econ=0,
+                out_biz=2,
+                in_biz=2,
+                client=guest,
+            ).status_code
+            == 200
+        )
         assert (
             guest.post(
                 "/api/v1/elal-tuesday-deal/sync",
@@ -459,24 +811,79 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
         )
         base_url, _ = env.start_live_server()
 
-        # 1. Desktop 1440x900 — Hebrew RTL & English LTR (active strip + modal + waiting strip)
-        with ChromeCDPSession(width=1440, height=900) as browser:
-            browser.navigate(f"{base_url}/?as_of=2026-11-24")
-            _wait_tuesday_strip_ready(browser, "active")
-            _assert_clean_layout(browser, "desktop-he-strip")
-            _maybe_save_screenshot(browser, "desktop_he_rtl_strip")
+        def _capture_four_states(
+            browser: ChromeCDPSession,
+            prefix: str,
+            expected_dir: str,
+            *,
+            check_mobile_strip_height: bool = False,
+        ) -> None:
+            assert browser.eval("document.documentElement.getAttribute('dir')") == expected_dir
+            if check_mobile_strip_height:
+                mobile_strip_h = browser.eval(
+                    "document.getElementById('btn-tuesday-deal').getBoundingClientRect().height"
+                )
+                assert mobile_strip_h >= 48, f"Expected mobile Tuesday strip >= 48px, got {mobile_strip_h}"
 
+            # State 1: Active banner with unique destination count (12)
+            _assert_clean_layout(browser, f"{prefix}-strip")
+            _maybe_save_screenshot(browser, f"{prefix}_strip")
+
+            # State 2: Modal in ALL mode with Cabin Selector Rail + Cabin Lanes
             browser.real_click("#btn-tuesday-deal", after_ms=350)
             browser.wait_until(
-                "window.__fvpTest.vis('#tuesday-deal-modal')",
-                "desktop HE modal open",
+                "window.__fvpTest.vis('#tuesday-deal-modal') && document.querySelectorAll('.tuesday-period-card').length === 3",
+                f"{prefix} modal ALL open",
                 timeout_ms=8000,
             )
-            _assert_clean_layout(browser, "desktop-he-modal")
-            _maybe_save_screenshot(browser, "desktop_he_rtl_modal")
+            _assert_clean_layout(browser, f"{prefix}-modal")
+            _maybe_save_screenshot(browser, f"{prefix}_modal")
 
-            # Close, toggle to English LTR via unified desktop menu, capture strip & modal
-            browser.real_click("#btn-close-tuesday-deal", after_ms=250)
+            # State 3: Modal filtered to BUSINESS (Dec hidden, 2 cards visible)
+            browser.real_click(".tuesday-cabin-tab[data-tuesday-cabin-filter='BUSINESS']", after_ms=300)
+            browser.wait_until(
+                "document.querySelectorAll('.tuesday-period-card').length === 2",
+                f"{prefix} modal BUSINESS filtered",
+                timeout_ms=8000,
+            )
+            _assert_clean_layout(browser, f"{prefix}-modal-business")
+            _maybe_save_screenshot(browser, f"{prefix}_modal_business")
+
+            # State 4: Click VIE (BUSINESS) -> live Business results + .results-filter-chip + confirmation banner
+            browser.real_click(
+                ".tuesday-period-card[data-period-start='2027-01-01'] "
+                ".tuesday-dest-chip[data-tuesday-iata='VIE'][data-tuesday-cabin='BUSINESS']",
+                after_ms=500,
+            )
+            browser.wait_until(
+                "!window.__fvpTest.vis('#tuesday-deal-modal') "
+                "&& document.querySelectorAll('#proposals-container .proposal-card').length >= 1 "
+                "&& Boolean(document.querySelector('.results-filter-chip')) "
+                "&& window.__fvpTest.vis('#tuesday-prefilled-notice')",
+                f"{prefix} live Business search results rendered",
+                timeout_ms=15000,
+            )
+            browser.pump(300)
+            res_info = browser.eval(
+                """
+                (() => ({
+                  chipText: (document.querySelector('.results-filter-chip')?.textContent || '').trim(),
+                  noticeText: (document.getElementById('tuesday-prefilled-notice')?.textContent || '').trim(),
+                  dateWindowMode: window.FVP_BRIDGE.getState().dateWindowMode
+                }))()
+                """
+            )
+            assert res_info["dateWindowMode"] == "FLEXIBLE_RANGE"
+            if expected_dir == "rtl":
+                assert "עסקים" in res_info["chipText"]
+                assert "מחלקת עסקים" in res_info["noticeText"]
+            else:
+                assert "Business" in res_info["chipText"]
+                assert "Business Class" in res_info["noticeText"]
+            _assert_clean_layout(browser, f"{prefix}-results-business")
+            _maybe_save_screenshot(browser, f"{prefix}_results_business")
+
+        def _switch_locale_desktop(browser: ChromeCDPSession) -> None:
             browser.real_click("#btn-desktop-menu", after_ms=250)
             browser.wait_until(
                 "window.__fvpTest.vis('#btn-toggle-locale')",
@@ -484,52 +891,14 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
                 timeout_ms=6000,
             )
             browser.real_click("#btn-toggle-locale", after_ms=300)
-            assert browser.eval("document.documentElement.getAttribute('dir')") == "ltr"
-            _assert_clean_layout(browser, "desktop-en-strip")
-            _maybe_save_screenshot(browser, "desktop_en_ltr_strip")
-
-            browser.real_click("#btn-tuesday-deal", after_ms=350)
             browser.wait_until(
-                "window.__fvpTest.vis('#tuesday-deal-modal')",
-                "desktop EN modal open",
-                timeout_ms=8000,
+                "document.documentElement.getAttribute('dir') === 'ltr'",
+                "desktop switched to EN LTR",
+                timeout_ms=6000,
             )
-            _assert_clean_layout(browser, "desktop-en-modal")
-            _maybe_save_screenshot(browser, "desktop_en_ltr_modal")
+            browser.pump(200)
 
-            # Non-Tuesday waiting state Desktop HE RTL
-            browser.navigate(f"{base_url}/?as_of=2026-11-30")
-            _wait_tuesday_strip_ready(browser, "waiting")
-            _assert_clean_layout(browser, "desktop-he-waiting")
-            _maybe_save_screenshot(browser, "desktop_he_rtl_waiting")
-
-            assert browser.js_errors() == []
-
-        # 2. Mobile 390x844 Hebrew RTL
-        with ChromeCDPSession(width=390, height=844) as browser:
-            browser.navigate(f"{base_url}/?as_of=2026-11-24")
-            _wait_tuesday_strip_ready(browser, "active")
-            mobile_strip_h = browser.eval(
-                "document.getElementById('btn-tuesday-deal').getBoundingClientRect().height"
-            )
-            assert mobile_strip_h >= 48, f"Expected mobile Tuesday strip >= 48px, got {mobile_strip_h}"
-            _assert_clean_layout(browser, "mobile-390-he-strip")
-            _maybe_save_screenshot(browser, "mobile_390_he_rtl_strip")
-
-            browser.real_click("#btn-tuesday-deal", after_ms=350)
-            browser.wait_until(
-                "window.__fvpTest.vis('#tuesday-deal-modal')",
-                "mobile 390 HE modal open",
-                timeout_ms=8000,
-            )
-            _assert_clean_layout(browser, "mobile-390-he-modal")
-            _maybe_save_screenshot(browser, "mobile_390_he_rtl_modal")
-            assert browser.js_errors() == []
-
-        # 3. Mobile 360x800 English LTR
-        with ChromeCDPSession(width=360, height=800) as browser:
-            browser.navigate(f"{base_url}/?as_of=2026-11-24")
-            _wait_tuesday_strip_ready(browser, "active")
+        def _switch_locale_mobile(browser: ChromeCDPSession) -> None:
             browser.real_click("#btn-mobile-dock-more", after_ms=250)
             browser.wait_until(
                 "window.__fvpTest.vis('#btn-mobile-more-locale')",
@@ -537,16 +906,52 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
                 timeout_ms=6000,
             )
             browser.real_click("#btn-mobile-more-locale", after_ms=300)
-            assert browser.eval("document.documentElement.getAttribute('dir')") == "ltr"
-            _assert_clean_layout(browser, "mobile-360-en-strip")
-            _maybe_save_screenshot(browser, "mobile_360_en_ltr_strip")
-
-            browser.real_click("#btn-tuesday-deal", after_ms=350)
             browser.wait_until(
-                "window.__fvpTest.vis('#tuesday-deal-modal')",
-                "mobile 360 EN modal open",
-                timeout_ms=8000,
+                "document.documentElement.getAttribute('dir') === 'ltr'",
+                "mobile switched to EN LTR",
+                timeout_ms=6000,
             )
-            _assert_clean_layout(browser, "mobile-360-en-modal")
-            _maybe_save_screenshot(browser, "mobile_360_en_ltr_modal")
+            browser.pump(200)
+
+        # 1. Desktop 1440x900 — Hebrew RTL (+ waiting state) & English LTR
+        with ChromeCDPSession(width=1440, height=900) as browser:
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+            _capture_four_states(browser, "desktop_he_rtl", "rtl")
+
+            # Non-Tuesday waiting state Desktop HE RTL (captured before toggling locale to EN)
+            browser.navigate(f"{base_url}/?as_of=2026-11-30")
+            _wait_tuesday_strip_ready(browser, "waiting")
+            assert browser.eval("document.documentElement.getAttribute('dir')") == "rtl"
+            _assert_clean_layout(browser, "desktop-he-waiting")
+            _maybe_save_screenshot(browser, "desktop_he_rtl_waiting")
+
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+            _switch_locale_desktop(browser)
+            _capture_four_states(browser, "desktop_en_ltr", "ltr")
+            assert browser.js_errors() == []
+
+        # 2. Mobile 390x844 — Hebrew RTL & English LTR
+        with ChromeCDPSession(width=390, height=844) as browser:
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+            _capture_four_states(browser, "mobile_390_he_rtl", "rtl", check_mobile_strip_height=True)
+
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+            _switch_locale_mobile(browser)
+            _capture_four_states(browser, "mobile_390_en_ltr", "ltr", check_mobile_strip_height=True)
+            assert browser.js_errors() == []
+
+        # 3. Mobile 360x800 — Hebrew RTL & English LTR
+        with ChromeCDPSession(width=360, height=800) as browser:
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+            _capture_four_states(browser, "mobile_360_he_rtl", "rtl")
+
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
+            _wait_tuesday_strip_ready(browser, "active")
+            _switch_locale_mobile(browser)
+            _capture_four_states(browser, "mobile_360_en_ltr", "ltr")
             assert browser.js_errors() == []

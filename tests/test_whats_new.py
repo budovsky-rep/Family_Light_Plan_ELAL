@@ -213,10 +213,11 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
         self.assertIsNone(VERSION_RE.search(raw_text))
         self.assertIsNone(COMMIT_SHA_RE.search(raw_text))
 
-        # Verify expected entries (3 new master-plan features + 5 prior entries) and Deviation 23
+        # Verify expected entries (Tuesday multi-cabin + 3 master-plan features + 5 prior entries) and Deviation 23
         self.assertEqual(
-            [e["id"] for e in entries[:8]],
+            [e["id"] for e in entries[:9]],
             [
+                "tuesday-deal-multi-cabin",
                 "demand-heatmap",
                 "smart-search-weekends",
                 "flexible-range-search",
@@ -227,6 +228,9 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
                 "award-available-guide",
             ],
         )
+        self.assertEqual(entries_by_id["tuesday-deal-multi-cabin"]["kind"], "IMPROVED")
+        self.assertTrue(entries_by_id["tuesday-deal-multi-cabin"]["major"])
+        self.assertNotIn("cta", entries_by_id["tuesday-deal-multi-cabin"])
         for new_id in ("demand-heatmap", "smart-search-weekends", "flexible-range-search"):
             self.assertEqual(entries_by_id[new_id]["kind"], "NEW")
             self.assertTrue(entries_by_id[new_id]["major"])

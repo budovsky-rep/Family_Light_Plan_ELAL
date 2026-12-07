@@ -2,8 +2,9 @@
  * El Al Tuesday 50% Points Deal Scanner (`chrome_extension/tuesday_scanner.js`)
  * Runs on `https://www.elal.com/heb/frequentflyer/deals/weeklypoints*`.
  * Scans the live rendered DOM in the user's real Chrome browser (passing WAAP naturally),
- * previews parsed Economy-only departure periods & cities (never mixing Business/Premium),
- * auto-syncs once on valid deal detection, and provides a one-click floating RTL status pill.
+ * previews parsed multi-cabin (Economy, Premium, Business) departure periods & cities
+ * with strict per-cabin isolation, auto-syncs once on valid deal detection,
+ * and provides a one-click floating RTL status pill.
  */
 (() => {
   "use strict";
@@ -12,12 +13,27 @@
   const STORAGE_KEY_SERVER = "fvp_tuesday_server_url";
   const PILL_ID = "fvp-tuesday-scanner-pill";
 
-  const PERIOD_RE = /(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})/;
-  const ECONOMY_RE = /(?:מחלקת\s+)?תיירים\s*[:：]|Economy(?:\s+Class)?\s*[:：]/i;
-  const NON_ECONOMY_RE =
-    /(?:מחלקת\s+)?(?:עסקים|פרימיום|ראשונה)\s*[:：]|(?:Business|Premium|First)(?:\s+Class)?\s*[:：]/i;
+  const CANONICAL_CABINS = ["ECONOMY", "PREMIUM", "BUSINESS"];
+  const CABIN_LABELS_HE = {
+    ECONOMY: "תיירים",
+    PREMIUM: "פרימיום",
+    BUSINESS: "עסקים"
+  };
+
+  const PERIOD_RE =
+    /(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?!\d)/;
+  const CABIN_MARKER_RE =
+    /(?<PREMIUM>(?:מחלקת\s+)?(?:תיירים\s+)?פרימיום\s*[:：]|\bPremium(?:\s+Economy)?(?:\s+Class)?\s*[:：])|(?<ECONOMY>(?:מחלקת\s+)?תיירים\s*[:：]|\bEconomy(?:\s+Class)?\s*[:：])|(?<BUSINESS>(?:מחלקת\s+)?עסקים\s*[:：]|\bBusiness(?:\s+Class)?\s*[:：])|(?<UNSUPPORTED_STOP>(?:מחלקת\s+)?ראשונה\s*[:：]|\bFirst(?:\s+Class)?\s*[:：])/gi;
   const DISCLAIMER_RE =
-    /(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|תקנון|הזמינו\s+עכשיו|כל\s+הזכויות|^\s*\*)/i;
+    /(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|לתקנון|תקנון\s+המבצע|תקנון|להזמנת\s+כרטיס|הזמינו\s+עכשיו|לתשומת\s+לב|כל\s+הזכויות|^\s*\*|\*\s*המבצע|\*\s*תקף)/i;
+
+  function formatCabinsHe(cabins) {
+    const list = Array.isArray(cabins)
+      ? CANONICAL_CABINS.filter((c) => cabins.includes(c))
+      : [];
+    if (list.length === 0) return "כל המחלקות";
+    return list.map((c) => CABIN_LABELS_HE[c] || c).join(", ");
+  }
 
   function cleanLines(rawText) {
     return String(rawText || "")
@@ -53,8 +69,8 @@
   }
 
   /**
-   * Client-side preview extractor: strictly isolates Economy destinations per period
-   * without ever mixing Business or Premium destinations.
+   * Client-side preview extractor: strictly isolates Economy, Premium, and Business
+   * destinations per period with zero cross-cabin bleed and hard stop on unsupported cabins.
    */
   function extractPreviewFromText(rawText) {
     const lines = cleanLines(rawText);
@@ -76,7 +92,12 @@
     }
 
     const periods = [];
-    const uniqueCities = new Set();
+    const uniqueByCabin = {
+      ECONOMY: new Set(),
+      PREMIUM: new Set(),
+      BUSINESS: new Set()
+    };
+    const uniqueTotal = new Set();
 
     for (let a = 0; a < anchors.length; a += 1) {
       if (!anchors[a].isValid) continue;
@@ -88,79 +109,128 @@
         .map((l) => l.trim())
         .filter(Boolean);
 
-      const chunks = [];
-      let inEconomy = false;
+      const rawChunks = {
+        ECONOMY: [],
+        PREMIUM: [],
+        BUSINESS: []
+      };
+      let activeCabin = null;
+
       for (const line of slice) {
-        const econM = ECONOMY_RE.exec(line);
-        if (econM) {
-          let after = line.slice(econM.index + econM[0].length).trim();
-          const nonEconInline = NON_ECONOMY_RE.exec(after);
-          if (nonEconInline) {
-            after = after.slice(0, nonEconInline.index).trim();
-            inEconomy = false;
-          } else {
-            const discInline = DISCLAIMER_RE.exec(after);
-            if (discInline) {
-              after = after.slice(0, discInline.index).trim();
-              inEconomy = false;
-            } else {
-              inEconomy = true;
+        const discM = DISCLAIMER_RE.exec(line);
+        const hitDisclaimer = Boolean(discM);
+        const effectiveLine = discM ? line.slice(0, discM.index) : line;
+
+        const markers = [];
+        const markerRe = new RegExp(CABIN_MARKER_RE.source, "gi");
+        let mm;
+        while ((mm = markerRe.exec(effectiveLine)) !== null) {
+          const g = mm.groups || {};
+          const group = g.PREMIUM
+            ? "PREMIUM"
+            : g.ECONOMY
+              ? "ECONOMY"
+              : g.BUSINESS
+                ? "BUSINESS"
+                : "UNSUPPORTED_STOP";
+          markers.push({
+            start: mm.index,
+            end: mm.index + mm[0].length,
+            group
+          });
+        }
+
+        if (markers.length === 0) {
+          if (activeCabin !== null) {
+            if (/https?:\/\//i.test(effectiveLine) || effectiveLine.length > 140) {
+              activeCabin = null;
+            } else if (effectiveLine.trim()) {
+              rawChunks[activeCabin].push(effectiveLine.trim());
             }
           }
-          if (after) chunks.push(after);
-          continue;
+        } else {
+          const prefix = effectiveLine.slice(0, markers[0].start).trim();
+          if (activeCabin !== null && prefix) {
+            if (!/https?:\/\//i.test(prefix) && prefix.length <= 140) {
+              rawChunks[activeCabin].push(prefix);
+            }
+          }
+
+          for (let idx = 0; idx < markers.length; idx += 1) {
+            const mk = markers[idx];
+            const segEnd =
+              idx + 1 < markers.length ? markers[idx + 1].start : effectiveLine.length;
+            const segment = effectiveLine.slice(mk.end, segEnd).trim();
+            if (mk.group === "UNSUPPORTED_STOP") {
+              activeCabin = null;
+            } else if (/https?:\/\//i.test(segment)) {
+              activeCabin = null;
+            } else {
+              activeCabin = mk.group;
+              if (segment) {
+                rawChunks[mk.group].push(segment);
+              }
+            }
+          }
         }
 
-        if (!inEconomy) continue;
-
-        const nonEcon = NON_ECONOMY_RE.exec(line);
-        if (nonEcon) {
-          const prefix = line.slice(0, nonEcon.index).trim();
-          if (prefix) chunks.push(prefix);
-          inEconomy = false;
-          continue;
+        if (hitDisclaimer) {
+          activeCabin = null;
         }
-        const disc = DISCLAIMER_RE.exec(line);
-        if (disc) {
-          const prefix = line.slice(0, disc.index).trim();
-          if (prefix) chunks.push(prefix);
-          inEconomy = false;
-          continue;
-        }
-        if (/https?:\/\//i.test(line) || line.length > 140) {
-          inEconomy = false;
-          continue;
-        }
-        chunks.push(line);
       }
 
-      const periodCities = [];
-      const seenInPeriod = new Set();
-      for (const ch of chunks) {
-        for (const rawTok of ch.split(/[,،•|;]+/)) {
-          const tok = rawTok.replace(/^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$/g, "").trim();
-          if (!tok || tok.length < 2 || /^[\d.\-/]+$/.test(tok)) continue;
-          const key = tok.toLowerCase();
-          if (!seenInPeriod.has(key)) {
-            seenInPeriod.add(key);
-            periodCities.push(tok);
-            uniqueCities.add(key);
+      const seenByCabin = {
+        ECONOMY: new Set(),
+        PREMIUM: new Set(),
+        BUSINESS: new Set()
+      };
+      const citiesByCabin = {
+        ECONOMY: [],
+        PREMIUM: [],
+        BUSINESS: []
+      };
+
+      for (const cabin of CANONICAL_CABINS) {
+        for (const ch of rawChunks[cabin]) {
+          for (const rawTok of ch.split(/[,،•|;]+/)) {
+            const tok = rawTok.replace(/^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$/g, "").trim();
+            if (!tok || tok.length < 2 || /^[\d.\-/]+$/.test(tok)) continue;
+            const key = tok.toLowerCase();
+            if (!seenByCabin[cabin].has(key)) {
+              seenByCabin[cabin].add(key);
+              citiesByCabin[cabin].push(tok);
+              uniqueByCabin[cabin].add(key);
+              uniqueTotal.add(key);
+            }
           }
         }
       }
 
-      if (periodCities.length > 0) {
+      if (
+        citiesByCabin.ECONOMY.length +
+          citiesByCabin.PREMIUM.length +
+          citiesByCabin.BUSINESS.length >
+        0
+      ) {
         periods.push({
           label: anchors[a].label,
-          economyCities: periodCities
+          economyCities: citiesByCabin.ECONOMY,
+          premiumCities: citiesByCabin.PREMIUM,
+          businessCities: citiesByCabin.BUSINESS
         });
       }
     }
 
+    const availableCabins = CANONICAL_CABINS.filter((c) => uniqueByCabin[c].size > 0);
+
     return {
       periods,
       periodsCount: periods.length,
-      uniqueEconomyCitiesCount: uniqueCities.size
+      uniqueEconomyCitiesCount: uniqueByCabin.ECONOMY.size,
+      uniquePremiumCitiesCount: uniqueByCabin.PREMIUM.size,
+      uniqueBusinessCitiesCount: uniqueByCabin.BUSINESS.size,
+      uniqueTotalCitiesCount: uniqueTotal.size,
+      availableCabins
     };
   }
 
@@ -248,18 +318,29 @@
     if (previewEl) {
       previewEl.textContent =
         preview.periodsCount > 0
-          ? `זוהו ${preview.periodsCount} תקופות המראה · ${preview.uniqueEconomyCitiesCount} יעדי תיירים`
+          ? `זוהו ${preview.periodsCount} תקופות המראה · ${preview.uniqueTotalCitiesCount} יעדים (${formatCabinsHe(preview.availableCabins)})`
           : "טרם זוהו תקופות מבצע פעילות בעמוד";
     }
 
     if (preview.periodsCount === 0) {
       if (!options.silentIfEmpty) {
-        setStatusMessage("לא זוהו יעדי תיירים בעמוד (ייתכן שהמבצע טרם פורסם היום).", "err");
+        setStatusMessage("לא זוהו יעדי מבצע בעמוד (ייתכן שהמבצע טרם פורסם היום).", "err");
       }
       return { ok: false, preview, error: "NO_DEAL_FOUND" };
     }
 
-    const fingerprint = `${preview.periodsCount}:${preview.uniqueEconomyCitiesCount}:${preview.periods.map((p) => p.label).join(",")}`;
+    const fingerprint = [
+      preview.periodsCount,
+      preview.uniqueEconomyCitiesCount,
+      preview.uniquePremiumCitiesCount,
+      preview.uniqueBusinessCitiesCount,
+      preview.periods
+        .map(
+          (p) =>
+            `${p.label}[E${p.economyCities.length}/P${p.premiumCities.length}/B${p.businessCities.length}]`
+        )
+        .join(",")
+    ].join(":");
     if (options.auto && fingerprint === lastAutoSyncedFingerprint) {
       return { ok: true, skipped: true, preview };
     }
@@ -283,8 +364,19 @@
 
     if (resp && resp.ok) {
       lastAutoSyncedFingerprint = fingerprint;
+      const periodsCount = resp.periods_count || preview.periodsCount;
+      const totalCount =
+        resp.total_destinations_count ||
+        resp.economy_destinations_count ||
+        preview.uniqueTotalCitiesCount;
+      const syncedCabins =
+        Array.isArray(resp.available_cabins) && resp.available_cabins.length > 0
+          ? resp.available_cabins
+          : preview.availableCabins;
+      const cabinsSuffix =
+        syncedCabins && syncedCabins.length > 0 ? ` · ${formatCabinsHe(syncedCabins)}` : "";
       setStatusMessage(
-        `✓ סונכרן בהצלחה (${resp.periods_count || preview.periodsCount} תקופות · ${resp.economy_destinations_count || preview.uniqueEconomyCitiesCount} יעדי תיירים)`,
+        `✓ סונכרן בהצלחה (${periodsCount} תקופות · ${totalCount} יעדים${cabinsSuffix})`,
         "ok"
       );
     } else {

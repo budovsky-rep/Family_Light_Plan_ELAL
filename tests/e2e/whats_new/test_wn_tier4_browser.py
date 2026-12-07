@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def _load_top_whats_new_entry() -> dict[str, Any]:
     data = json.loads((REPO_ROOT / "frontend/public/whats_new.json").read_text(encoding="utf-8"))
     entries = data["entries"]
-    assert entries and entries[0]["id"] == "demand-heatmap", f"Unexpected newest entry: {entries[:2]}"
+    assert entries and entries[0]["id"] == "tuesday-deal-multi-cabin", f"Unexpected newest entry: {entries[:2]}"
     return entries[0]
 
 
@@ -169,7 +169,7 @@ def test_wn_t4_first_visit_seeds_seen_key_and_reload_stays_clean() -> None:
             assert "🛫" not in state["btnText"]
             assert state["dotVis"] is False
             assert state["bannerVis"] is False
-            assert state["seen"] == "demand-heatmap"
+            assert state["seen"] == "tuesday-deal-multi-cabin"
 
             # Reloading in the same visit must stay clean (no dot, no banner)
             browser.normal_reload()
@@ -181,7 +181,7 @@ def test_wn_t4_first_visit_seeds_seen_key_and_reload_stays_clean() -> None:
                   bannerVis: window.__fvpTest.vis('#whats-new-banner'),
                 }))()"""
             )
-            assert after_reload["seen"] == "demand-heatmap"
+            assert after_reload["seen"] == "tuesday-deal-multi-cabin"
             assert after_reload["dotVis"] is False
             assert after_reload["bannerVis"] is False
             _assert_zero_errors(browser)
@@ -228,10 +228,10 @@ def test_wn_t4_returning_visitor_with_older_seen_key_and_dialog_clears_unread() 
             )
             assert opened["dialogOpen"] is True
             assert opened["title"] == "מה חדש ב-breezyflights"
-            assert opened["rowCount"] == 8
+            assert opened["rowCount"] == 9
             assert opened["dotVis"] is False
             assert opened["bannerVis"] is False
-            assert opened["seenAfterOpen"] == "demand-heatmap"
+            assert opened["seenAfterOpen"] == "tuesday-deal-multi-cabin"
             _assert_zero_errors(browser)
 
 
@@ -315,7 +315,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             )
             assert after_dismiss["bannerVis"] is False
             assert after_dismiss["dotVis"] is False
-            assert after_dismiss["seen"] == "demand-heatmap"
+            assert after_dismiss["seen"] == "tuesday-deal-multi-cabin"
 
             # Sign out through real UI (#btn-header-account -> #btn-signout)
             browser.wait_until("window.__fvpTest.vis('#btn-header-account')", "account button visible")
@@ -325,7 +325,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             browser.wait_until("window.__fvpTest.vis('#btn-header-auth')", "guest auth button visible")
 
             # Seen key MUST survive scrubBrowserClientState()
-            assert browser.eval("localStorage.getItem('fvp_whats_new_seen_v1')") == "demand-heatmap"
+            assert browser.eval("localStorage.getItem('fvp_whats_new_seen_v1')") == "tuesday-deal-multi-cabin"
 
             # Reloading after sign-out must NOT re-announce old entries even though SW controls page
             browser.normal_reload()
@@ -339,7 +339,7 @@ def test_wn_t4_dismiss_banner_and_signout_preserves_seen_key() -> None:
             )
             assert after_signout_reload["bannerVis"] is False
             assert after_signout_reload["dotVis"] is False
-            assert after_signout_reload["seen"] == "demand-heatmap"
+            assert after_signout_reload["seen"] == "tuesday-deal-multi-cabin"
 
             # Also verify signing out when key was absent leaves it absent (never synthesized)
             user_client2, _ = env.make_user_client("wn_signout2@gmail.com", display_name="Test User 2")
@@ -382,6 +382,7 @@ def test_wn_t4_dialog_ctas_no_cta_for_award_guide_and_escape_focus() -> None:
                 })()"""
             )
             assert cta_map == [
+                {"id": "tuesday-deal-multi-cabin", "action": None},
                 {"id": "demand-heatmap", "action": None},
                 {"id": "smart-search-weekends", "action": None},
                 {"id": "flexible-range-search", "action": None},

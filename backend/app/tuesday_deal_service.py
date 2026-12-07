@@ -1,11 +1,11 @@
-"""El Al Tuesday 50% Points Deal Service (Asia/Jerusalem Clock + Economy-Only Parser).
+"""El Al Tuesday 50% Points Deal Service (Asia/Jerusalem Clock + Multi-Cabin Parser).
 
 Pure Python 3.13 stdlib (zero third-party runtime dependencies).
 Handles:
 - Authoritative Israel (`Asia/Jerusalem`) weekday/midnight boundary calculation (IST UTC+2 & IDT UTC+3)
 - Genuine HTML/text parsing of El Al's `weekly_points` promotion page
 - Strict WAAP/block-page detection (Reblaze/Link11 `247` / `492`, Akamai)
-- Strict Economy-only cabin isolation (never leaking Business/Premium cities into Economy)
+- Strict per-cabin isolation across Economy, Premium, and Business (with hard-stop on First / unsupported cabins)
 - Dynamic city-to-catalog & frontend dropdown code mapping (`LON`, `PAR`, `ROM`, `NYC`, `TYO`, etc.)
 """
 
@@ -242,15 +242,26 @@ _DEAL_DATE_PATTERNS = (
     ),
 )
 _DISCOUNT_PCT_RE = re.compile(r"(\d{1,2})\s*%")
+CANONICAL_TUESDAY_CABINS: tuple[str, ...] = ("ECONOMY", "PREMIUM", "BUSINESS")
+_CABIN_FIELD_BY_CODE: dict[str, str] = {
+    "ECONOMY": "economy_destinations",
+    "PREMIUM": "premium_destinations",
+    "BUSINESS": "business_destinations",
+}
+
 _PERIOD_RANGE_RE = re.compile(
     r"(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?!\d)"
 )
-_ECONOMY_LABEL_RE = re.compile(
-    r"(?:מחלקת\s+)?תיירים\s*[:：]|Economy(?:\s+Class)?\s*[:：]",
+_CABIN_MARKER_RE = re.compile(
+    r"(?P<PREMIUM>(?:מחלקת\s+)?(?:תיירים\s+)?פרימיום\s*[:：]|\bPremium(?:\s+Economy)?(?:\s+Class)?\s*[:：])"
+    r"|(?P<ECONOMY>(?:מחלקת\s+)?תיירים\s*[:：]|\bEconomy(?:\s+Class)?\s*[:：])"
+    r"|(?P<BUSINESS>(?:מחלקת\s+)?עסקים\s*[:：]|\bBusiness(?:\s+Class)?\s*[:：])"
+    r"|(?P<UNSUPPORTED_STOP>(?:מחלקת\s+)?ראשונה\s*[:：]|\bFirst(?:\s+Class)?\s*[:：])",
     re.IGNORECASE,
 )
-_NON_ECONOMY_LABEL_RE = re.compile(
-    r"(?:מחלקת\s+)?(?:עסקים|פרימיום|ראשונה)\s*[:：]|(?:Business|Premium|First)(?:\s+Class)?\s*[:：]",
+_SUPPORTED_CABIN_LABEL_RE = re.compile(
+    r"(?:מחלקת\s+)?(?:(?:תיירים\s+)?פרימיום|תיירים|עסקים)\s*[:：]"
+    r"|\b(?:Premium(?:\s+Economy)?(?:\s+Class)?|Economy(?:\s+Class)?|Business(?:\s+Class)?)\s*[:：]",
     re.IGNORECASE,
 )
 _STOP_DISCLAIMER_RE = re.compile(
@@ -442,8 +453,12 @@ def _format_period_label(start_d: date, end_d: date) -> str:
 def _detect_waf_block(raw_content: str) -> bool:
     low = raw_content.lower()
     if any(sig in low for sig in _WAF_SIGNATURES):
-        # Confirm it doesn't actually contain legitimate deal periods
-        if not (_PERIOD_RANGE_RE.search(raw_content) and _ECONOMY_LABEL_RE.search(raw_content)):
+        # Confirm it doesn't actually contain legitimate deal periods after HTML/entity cleanup
+        cleaned_text = "\n".join(html_to_clean_lines(raw_content))
+        if not (
+            _PERIOD_RANGE_RE.search(cleaned_text)
+            and _SUPPORTED_CABIN_LABEL_RE.search(cleaned_text)
+        ):
             return True
     return False
 
@@ -538,98 +553,180 @@ def _extract_header_metadata(lines: list[str]) -> tuple[int, str, str]:
     return discount_pct, headline_he, subtitle_he
 
 
-def _extract_economy_cities_from_slice(slice_lines: list[str]) -> list[dict[str, Any]]:
-    """Strictly extract Economy destinations from a period's text slice, never mixing Business/Premium."""
-    raw_chunks: list[str] = []
-    in_economy = False
+def _destination_dedup_key(dest: dict[str, Any]) -> str:
+    if dest.get("search_code"):
+        return f"code:{dest['search_code']}"
+    return f"raw:{_normalize_city_key(str(dest.get('city_he') or ''))}"
+
+
+def _merge_destination_lists(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+) -> None:
+    existing_keys = {_destination_dedup_key(d) for d in existing}
+    for d in incoming:
+        dk = _destination_dedup_key(d)
+        if dk not in existing_keys:
+            existing.append(d)
+            existing_keys.add(dk)
+
+
+def _compute_deal_cabin_metrics(deal: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Compute unique destination counts per cabin, union total, and canonical available_cabins."""
+    if not isinstance(deal, dict):
+        return {
+            "economy_destinations_count": 0,
+            "premium_destinations_count": 0,
+            "business_destinations_count": 0,
+            "total_destinations_count": 0,
+            "available_cabins": [],
+        }
+
+    periods = deal.get("periods")
+    if not isinstance(periods, list):
+        periods = []
+
+    unique_by_cabin: dict[str, set[str]] = {c: set() for c in CANONICAL_TUESDAY_CABINS}
+    unique_total: set[str] = set()
+
+    for period in periods:
+        if not isinstance(period, dict):
+            continue
+        for cabin in CANONICAL_TUESDAY_CABINS:
+            field = _CABIN_FIELD_BY_CODE[cabin]
+            dests = period.get(field)
+            if not isinstance(dests, list) or not dests:
+                continue
+            for d in dests:
+                if not isinstance(d, dict):
+                    continue
+                key = str(
+                    d.get("search_code") or d.get("city_he") or d.get("city_en") or ""
+                ).strip().casefold()
+                if key:
+                    unique_by_cabin[cabin].add(key)
+                    unique_total.add(key)
+
+    return {
+        "economy_destinations_count": len(unique_by_cabin["ECONOMY"]),
+        "premium_destinations_count": len(unique_by_cabin["PREMIUM"]),
+        "business_destinations_count": len(unique_by_cabin["BUSINESS"]),
+        "total_destinations_count": len(unique_total),
+        "available_cabins": [
+            c for c in CANONICAL_TUESDAY_CABINS if len(unique_by_cabin[c]) > 0
+        ],
+    }
+
+
+def _extract_cabin_cities_from_slice(
+    slice_lines: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Strictly extract Economy, Premium, and Business destinations from a period's text slice.
+
+    Supports multiline blocks, flattened single-line paste, HTML-derived lines,
+    non-Economy-only slices, URL active-cabin resets, and hard-stop on unsupported cabins
+    (`ראשונה:` / `First:`) with zero cross-cabin leakage.
+    """
+    raw_chunks: dict[str, list[str]] = {c: [] for c in CANONICAL_TUESDAY_CABINS}
+    active_cabin: Optional[str] = None
 
     for line in slice_lines:
-        econ_match = _ECONOMY_LABEL_RE.search(line)
-        if econ_match is not None:
-            after_econ = line[econ_match.end() :].strip()
-            # Check for inline Business/Premium marker on the exact same line
-            non_econ_inline = _NON_ECONOMY_LABEL_RE.search(after_econ)
-            if non_econ_inline is not None:
-                after_econ = after_econ[: non_econ_inline.start()].strip()
-                in_economy = False
-            else:
-                stop_inline = _STOP_DISCLAIMER_RE.search(after_econ)
-                if stop_inline is not None:
-                    after_econ = after_econ[: stop_inline.start()].strip()
-                    in_economy = False
+        disc_m = _STOP_DISCLAIMER_RE.search(line)
+        if disc_m is not None:
+            effective_line = line[: disc_m.start()]
+            hit_disclaimer = True
+        else:
+            effective_line = line
+            hit_disclaimer = False
+
+        markers = list(_CABIN_MARKER_RE.finditer(effective_line))
+        if not markers:
+            if active_cabin is not None:
+                low_eff = effective_line.lower()
+                if (
+                    "http://" in low_eff
+                    or "https://" in low_eff
+                    or len(effective_line) > 140
+                ):
+                    active_cabin = None
                 else:
-                    in_economy = True
-            if after_econ:
-                raw_chunks.append(after_econ)
-            continue
+                    stripped = effective_line.strip()
+                    if stripped:
+                        raw_chunks[active_cabin].append(stripped)
+        else:
+            prefix = effective_line[: markers[0].start()].strip()
+            if active_cabin is not None and prefix:
+                low_pref = prefix.lower()
+                if not (
+                    "http://" in low_pref
+                    or "https://" in low_pref
+                    or len(prefix) > 140
+                ):
+                    raw_chunks[active_cabin].append(prefix)
 
-        if not in_economy:
-            continue
-
-        # Inside Economy continuation lines: stop immediately on Business/Premium or disclaimer markers
-        non_econ_m = _NON_ECONOMY_LABEL_RE.search(line)
-        if non_econ_m is not None:
-            prefix = line[: non_econ_m.start()].strip()
-            if prefix:
-                raw_chunks.append(prefix)
-            in_economy = False
-            continue
-
-        stop_m = _STOP_DISCLAIMER_RE.search(line)
-        if stop_m is not None:
-            prefix = line[: stop_m.start()].strip()
-            if prefix:
-                raw_chunks.append(prefix)
-            in_economy = False
-            continue
-
-        # Stop if line looks like unrelated long prose or a URL
-        if "http://" in line.lower() or "https://" in line.lower() or len(line) > 140:
-            in_economy = False
-            continue
-
-        raw_chunks.append(line)
-
-    destinations: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
-
-    def _append_resolved(resolved_item: dict[str, Any]) -> None:
-        dedup_key = (
-            f"code:{resolved_item['search_code']}"
-            if resolved_item["search_code"]
-            else f"raw:{_normalize_city_key(resolved_item['city_he'])}"
-        )
-        if dedup_key in seen_keys:
-            return
-        seen_keys.add(dedup_key)
-        destinations.append(resolved_item)
-
-    for chunk in raw_chunks:
-        for token in _CITY_SPLIT_RE.split(chunk):
-            clean_tok = re.sub(r"^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$", "", token).strip()
-            if not clean_tok or len(clean_tok) < 2:
-                continue
-            if re.fullmatch(r"[\d.\-/]+", clean_tok):
-                continue
-            resolved = resolve_tuesday_destination(clean_tok)
-            if not resolved["matched"] and "/" in clean_tok:
-                sub_resolved_list: list[dict[str, Any]] = []
-                for sub_tok in clean_tok.split("/"):
-                    sub_clean = re.sub(
-                        r"^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$", "", sub_tok
-                    ).strip()
-                    if not sub_clean or len(sub_clean) < 2:
-                        continue
-                    if re.fullmatch(r"[\d.\-/]+", sub_clean):
-                        continue
-                    sub_resolved_list.append(resolve_tuesday_destination(sub_clean))
-                if any(sr["matched"] for sr in sub_resolved_list):
-                    for sr in sub_resolved_list:
-                        _append_resolved(sr)
+            for idx, m in enumerate(markers):
+                group = m.lastgroup
+                seg_end = (
+                    markers[idx + 1].start()
+                    if idx + 1 < len(markers)
+                    else len(effective_line)
+                )
+                segment = effective_line[m.end() : seg_end].strip()
+                if group == "UNSUPPORTED_STOP" or group not in raw_chunks:
+                    active_cabin = None
                     continue
-            _append_resolved(resolved)
+                low_seg = segment.lower()
+                if "http://" in low_seg or "https://" in low_seg:
+                    active_cabin = None
+                    continue
+                active_cabin = group
+                if segment:
+                    raw_chunks[group].append(segment)
 
-    return destinations
+        if hit_disclaimer:
+            active_cabin = None
+
+    destinations_by_cabin: dict[str, list[dict[str, Any]]] = {}
+
+    for cabin in CANONICAL_TUESDAY_CABINS:
+        destinations: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+
+        def _append_resolved(resolved_item: dict[str, Any]) -> None:
+            dedup_key = _destination_dedup_key(resolved_item)
+            if dedup_key in seen_keys:
+                return
+            seen_keys.add(dedup_key)
+            destinations.append(resolved_item)
+
+        for chunk in raw_chunks[cabin]:
+            for token in _CITY_SPLIT_RE.split(chunk):
+                clean_tok = re.sub(r"^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$", "", token).strip()
+                if not clean_tok or len(clean_tok) < 2:
+                    continue
+                if re.fullmatch(r"[\d.\-/]+", clean_tok):
+                    continue
+                resolved = resolve_tuesday_destination(clean_tok)
+                if not resolved["matched"] and "/" in clean_tok:
+                    sub_resolved_list: list[dict[str, Any]] = []
+                    for sub_tok in clean_tok.split("/"):
+                        sub_clean = re.sub(
+                            r"^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$", "", sub_tok
+                        ).strip()
+                        if not sub_clean or len(sub_clean) < 2:
+                            continue
+                        if re.fullmatch(r"[\d.\-/]+", sub_clean):
+                            continue
+                        sub_resolved_list.append(resolve_tuesday_destination(sub_clean))
+                    if any(sr["matched"] for sr in sub_resolved_list):
+                        for sr in sub_resolved_list:
+                            _append_resolved(sr)
+                        continue
+                _append_resolved(resolved)
+
+        destinations_by_cabin[cabin] = destinations
+
+    return destinations_by_cabin
 
 
 def _validate_source_url(source_url: Optional[str]) -> str:
@@ -691,62 +788,68 @@ def _normalize_structured_periods(raw_periods: Any) -> list[dict[str, Any]]:
                 f"Period end_date ({end_s}) must be >= start_date ({start_s})",
             )
 
-        raw_dests = item.get("economy_destinations")
-        if not isinstance(raw_dests, list):
+        dests_by_cabin: dict[str, list[dict[str, Any]]] = {
+            c: [] for c in CANONICAL_TUESDAY_CABINS
+        }
+        has_any_cabin_list = False
+        for cabin in CANONICAL_TUESDAY_CABINS:
+            field = _CABIN_FIELD_BY_CODE[cabin]
+            raw_dests = item.get(field)
+            if raw_dests is None:
+                continue
+            if not isinstance(raw_dests, list):
+                raise TuesdayDealError(
+                    "INVALID_PAYLOAD",
+                    f"Period {field} must be a list",
+                )
+            has_any_cabin_list = True
+            seen: set[str] = set()
+            for d_item in raw_dests:
+                if isinstance(d_item, str):
+                    resolved = resolve_tuesday_destination(d_item)
+                elif isinstance(d_item, dict):
+                    cand_name = (
+                        d_item.get("city_he")
+                        or d_item.get("city_en")
+                        or d_item.get("search_code")
+                        or d_item.get("name")
+                        or ""
+                    )
+                    resolved = resolve_tuesday_destination(str(cand_name))
+                else:
+                    continue
+                if not resolved["city_he"]:
+                    continue
+                dedup_key = _destination_dedup_key(resolved)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                dests_by_cabin[cabin].append(resolved)
+
+        if not has_any_cabin_list:
             raise TuesdayDealError(
                 "INVALID_PAYLOAD",
-                "Each period must provide an economy_destinations list",
+                "Each period must provide at least one cabin destination list "
+                "(economy_destinations, premium_destinations, or business_destinations).",
             )
 
-        dests: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for d_item in raw_dests:
-            if isinstance(d_item, str):
-                resolved = resolve_tuesday_destination(d_item)
-            elif isinstance(d_item, dict):
-                cand_name = (
-                    d_item.get("city_he")
-                    or d_item.get("city_en")
-                    or d_item.get("search_code")
-                    or d_item.get("name")
-                    or ""
-                )
-                resolved = resolve_tuesday_destination(str(cand_name))
-            else:
-                continue
-            if not resolved["city_he"]:
-                continue
-            dedup_key = (
-                f"code:{resolved['search_code']}"
-                if resolved["search_code"]
-                else f"raw:{_normalize_city_key(resolved['city_he'])}"
-            )
-            if dedup_key in seen:
-                continue
-            seen.add(dedup_key)
-            dests.append(resolved)
-
-        if not dests:
+        if not any(dests_by_cabin[c] for c in CANONICAL_TUESDAY_CABINS):
             continue
 
         rng_key = (start_s, end_s)
         if rng_key in by_range:
-            existing = by_range[rng_key]["economy_destinations"]
-            existing_keys = {
-                (f"code:{d['search_code']}" if d["search_code"] else f"raw:{_normalize_city_key(d['city_he'])}")
-                for d in existing
-            }
-            for d in dests:
-                dk = f"code:{d['search_code']}" if d["search_code"] else f"raw:{_normalize_city_key(d['city_he'])}"
-                if dk not in existing_keys:
-                    existing.append(d)
-                    existing_keys.add(dk)
+            existing_period = by_range[rng_key]
+            for cabin in CANONICAL_TUESDAY_CABINS:
+                field = _CABIN_FIELD_BY_CODE[cabin]
+                _merge_destination_lists(existing_period[field], dests_by_cabin[cabin])
         else:
             period_obj = {
                 "start_date": start_s,
                 "end_date": end_s,
                 "label": str(item.get("label") or _format_period_label(start_d, end_d)).strip(),
-                "economy_destinations": dests,
+                "economy_destinations": dests_by_cabin["ECONOMY"],
+                "premium_destinations": dests_by_cabin["PREMIUM"],
+                "business_destinations": dests_by_cabin["BUSINESS"],
             }
             by_range[rng_key] = period_obj
             normalized.append(period_obj)
@@ -754,7 +857,7 @@ def _normalize_structured_periods(raw_periods: Any) -> list[dict[str, Any]]:
     if not normalized:
         raise TuesdayDealError(
             "NO_DEAL_FOUND",
-            "No valid departure periods with Economy destinations were provided.",
+            "No valid departure periods with supported cabin destinations were provided.",
         )
     return normalized
 
@@ -836,28 +939,24 @@ def parse_tuesday_deal_content(
             slice_text = full_text[m_end:next_start]
             slice_lines = [ln.strip() for ln in slice_text.split("\n") if ln.strip()]
 
-            econ_dests = _extract_economy_cities_from_slice(slice_lines)
-            if not econ_dests:
+            cab_dests = _extract_cabin_cities_from_slice(slice_lines)
+            if not any(cab_dests[c] for c in CANONICAL_TUESDAY_CABINS):
                 continue
 
             rng_key = (start_d.isoformat(), end_d.isoformat())
             if rng_key in seen_ranges:
-                existing = seen_ranges[rng_key]["economy_destinations"]
-                existing_keys = {
-                    (f"code:{d['search_code']}" if d["search_code"] else f"raw:{_normalize_city_key(d['city_he'])}")
-                    for d in existing
-                }
-                for d in econ_dests:
-                    dk = f"code:{d['search_code']}" if d["search_code"] else f"raw:{_normalize_city_key(d['city_he'])}"
-                    if dk not in existing_keys:
-                        existing.append(d)
-                        existing_keys.add(dk)
+                existing_period = seen_ranges[rng_key]
+                for cabin in CANONICAL_TUESDAY_CABINS:
+                    field = _CABIN_FIELD_BY_CODE[cabin]
+                    _merge_destination_lists(existing_period[field], cab_dests[cabin])
             else:
                 p_obj = {
                     "start_date": start_d.isoformat(),
                     "end_date": end_d.isoformat(),
                     "label": _format_period_label(start_d, end_d),
-                    "economy_destinations": econ_dests,
+                    "economy_destinations": cab_dests["ECONOMY"],
+                    "premium_destinations": cab_dests["PREMIUM"],
+                    "business_destinations": cab_dests["BUSINESS"],
                 }
                 seen_ranges[rng_key] = p_obj
                 parsed_periods.append(p_obj)
@@ -865,9 +964,14 @@ def parse_tuesday_deal_content(
         if not parsed_periods:
             raise TuesdayDealError(
                 "NO_DEAL_FOUND",
-                "No departure periods with Economy class destinations were found in the submitted page content.",
+                "No departure periods with supported cabin destinations were found in the submitted page content.",
             )
 
+        available_cabins = [
+            cabin
+            for cabin in CANONICAL_TUESDAY_CABINS
+            if any(bool(p[_CABIN_FIELD_BY_CODE[cabin]]) for p in parsed_periods)
+        ]
         sha256_hex = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
         return {
             "deal_date": extracted_deal_date,
@@ -875,6 +979,7 @@ def parse_tuesday_deal_content(
             "headline_he": str(headline_he).strip() if headline_he else ext_headline,
             "subtitle_he": str(subtitle_he).strip() if subtitle_he else ext_subtitle,
             "periods": parsed_periods,
+            "available_cabins": available_cabins,
             "source_url": norm_url,
             "ingestion_method": norm_method,
             "raw_text_sha256": sha256_hex,
@@ -889,12 +994,18 @@ def parse_tuesday_deal_content(
                 f"discount_pct must be between 1 and 100, got {final_discount}",
             )
         norm_periods = _normalize_structured_periods(periods)
+        available_cabins = [
+            cabin
+            for cabin in CANONICAL_TUESDAY_CABINS
+            if any(bool(p[_CABIN_FIELD_BY_CODE[cabin]]) for p in norm_periods)
+        ]
         return {
             "deal_date": extracted_deal_date,
             "discount_pct": final_discount,
             "headline_he": str(headline_he or "").strip(),
             "subtitle_he": str(subtitle_he or "").strip(),
             "periods": norm_periods,
+            "available_cabins": available_cabins,
             "source_url": norm_url,
             "ingestion_method": norm_method,
             "raw_text_sha256": None,
@@ -924,6 +1035,8 @@ class TuesdayDealService:
 
         has_deal_for_today = today_deal is not None
         should_show_banner = bool(feature_enabled and clock["is_tuesday"] and has_deal_for_today)
+        active_deal = today_deal if feature_enabled else None
+        metrics = _compute_deal_cabin_metrics(active_deal)
 
         return {
             **clock,
@@ -932,7 +1045,8 @@ class TuesdayDealService:
             "deal_url": DEFAULT_TUESDAY_DEAL_URL,
             "has_deal_for_today": has_deal_for_today,
             "latest_deal_date": latest_deal_date,
-            "deal": today_deal if feature_enabled else None,
+            "deal": active_deal,
+            **metrics,
         }
 
     def get_feature_toggle_state(self, as_of: Optional[str] = None) -> dict[str, Any]:
@@ -977,15 +1091,10 @@ class TuesdayDealService:
             ingestion_method=payload.get("ingestion_method") or "browser_extension",
         )
         saved = self.repository.upsert_elal_tuesday_deal(parsed)
-
-        unique_dests = {
-            (d.get("search_code") or d.get("city_he"))
-            for p in saved.get("periods", [])
-            for d in p.get("economy_destinations", [])
-        }
+        metrics = _compute_deal_cabin_metrics(saved)
         return {
             "status": "ok",
             "deal": saved,
             "periods_count": len(saved.get("periods", [])),
-            "economy_destinations_count": len(unique_dests),
+            **metrics,
         }

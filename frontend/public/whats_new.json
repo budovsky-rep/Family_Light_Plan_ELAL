@@ -2,6 +2,16 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "tuesday-deal-multi-cabin",
+      "published_on": "2026-12-08",
+      "kind": "IMPROVED",
+      "major": true,
+      "title_he": "מבצע יום שלישי כולל עכשיו גם פרימיום ועסקים",
+      "title_en": "EL AL Tuesday deal now includes Premium and Business",
+      "body_he": "בימי שלישי אפשר לסנן את יעדי מבצע 50% ההנחה בנקודות לפי מחלקת תיירים, פרימיום או עסקים, ולחיצה על כל יעד פותחת מיד חיפוש גמיש על פני כל תקופת המבצע במחלקה שנבחרה.",
+      "body_en": "On Tuesdays you can filter the 50% off points deal destinations by Economy, Premium or Business, and clicking any destination immediately runs a flexible search across the full deal period in that cabin."
+    },
+    {
       "id": "demand-heatmap",
       "published_on": "2026-12-06",
       "kind": "NEW",

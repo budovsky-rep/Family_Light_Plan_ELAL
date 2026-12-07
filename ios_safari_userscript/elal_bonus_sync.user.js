@@ -1043,13 +1043,26 @@
     "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points";
   const TUESDAY_URL_RE = /elal\.com\/heb\/frequentflyer\/deals\/weeklypoints/i;
   const TUESDAY_PILL_ID = "fvp-ios-tuesday-pill";
+  const TUESDAY_CANONICAL_CABINS = ["ECONOMY", "PREMIUM", "BUSINESS"];
+  const TUESDAY_CABIN_LABELS_HE = {
+    ECONOMY: "תיירים",
+    PREMIUM: "פרימיום",
+    BUSINESS: "עסקים"
+  };
   const TUESDAY_PERIOD_RE =
-    /(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})/;
-  const TUESDAY_ECONOMY_RE = /(?:מחלקת\s+)?תיירים\s*[:：]|Economy(?:\s+Class)?\s*[:：]/i;
-  const TUESDAY_NON_ECONOMY_RE =
-    /(?:מחלקת\s+)?(?:עסקים|פרימיום|ראשונה)\s*[:：]|(?:Business|Premium|First)(?:\s+Class)?\s*[:：]/i;
+    /(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?!\d)/;
+  const TUESDAY_CABIN_MARKER_RE =
+    /(?<PREMIUM>(?:מחלקת\s+)?(?:תיירים\s+)?פרימיום\s*[:：]|\bPremium(?:\s+Economy)?(?:\s+Class)?\s*[:：])|(?<ECONOMY>(?:מחלקת\s+)?תיירים\s*[:：]|\bEconomy(?:\s+Class)?\s*[:：])|(?<BUSINESS>(?:מחלקת\s+)?עסקים\s*[:：]|\bBusiness(?:\s+Class)?\s*[:：])|(?<UNSUPPORTED_STOP>(?:מחלקת\s+)?ראשונה\s*[:：]|\bFirst(?:\s+Class)?\s*[:：])/gi;
   const TUESDAY_DISCLAIMER_RE =
-    /(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|תקנון|הזמינו\s+עכשיו|כל\s+הזכויות|^\s*\*)/i;
+    /(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|לתקנון|תקנון\s+המבצע|תקנון|להזמנת\s+כרטיס|הזמינו\s+עכשיו|לתשומת\s+לב|כל\s+הזכויות|^\s*\*|\*\s*המבצע|\*\s*תקף)/i;
+
+  function formatTuesdayCabinsHe(cabins) {
+    const list = Array.isArray(cabins)
+      ? TUESDAY_CANONICAL_CABINS.filter((c) => cabins.includes(c))
+      : [];
+    if (list.length === 0) return "כל המחלקות";
+    return list.map((c) => TUESDAY_CABIN_LABELS_HE[c] || c).join(", ");
+  }
 
   let tuesdayLastAutoSyncedFingerprint = "";
   let tuesdaySyncInFlight = false;
@@ -1121,7 +1134,12 @@
     }
 
     const periods = [];
-    const uniqueCities = new Set();
+    const uniqueByCabin = {
+      ECONOMY: new Set(),
+      PREMIUM: new Set(),
+      BUSINESS: new Set()
+    };
+    const uniqueTotal = new Set();
 
     for (let a = 0; a < anchors.length; a += 1) {
       if (!anchors[a].isValid) continue;
@@ -1133,79 +1151,128 @@
         .map((l) => l.trim())
         .filter(Boolean);
 
-      const chunks = [];
-      let inEconomy = false;
+      const rawChunks = {
+        ECONOMY: [],
+        PREMIUM: [],
+        BUSINESS: []
+      };
+      let activeCabin = null;
+
       for (const line of slice) {
-        const econM = TUESDAY_ECONOMY_RE.exec(line);
-        if (econM) {
-          let after = line.slice(econM.index + econM[0].length).trim();
-          const nonEconInline = TUESDAY_NON_ECONOMY_RE.exec(after);
-          if (nonEconInline) {
-            after = after.slice(0, nonEconInline.index).trim();
-            inEconomy = false;
-          } else {
-            const discInline = TUESDAY_DISCLAIMER_RE.exec(after);
-            if (discInline) {
-              after = after.slice(0, discInline.index).trim();
-              inEconomy = false;
-            } else {
-              inEconomy = true;
+        const discM = TUESDAY_DISCLAIMER_RE.exec(line);
+        const hitDisclaimer = Boolean(discM);
+        const effectiveLine = discM ? line.slice(0, discM.index) : line;
+
+        const markers = [];
+        const markerRe = new RegExp(TUESDAY_CABIN_MARKER_RE.source, "gi");
+        let mm;
+        while ((mm = markerRe.exec(effectiveLine)) !== null) {
+          const g = mm.groups || {};
+          const group = g.PREMIUM
+            ? "PREMIUM"
+            : g.ECONOMY
+              ? "ECONOMY"
+              : g.BUSINESS
+                ? "BUSINESS"
+                : "UNSUPPORTED_STOP";
+          markers.push({
+            start: mm.index,
+            end: mm.index + mm[0].length,
+            group
+          });
+        }
+
+        if (markers.length === 0) {
+          if (activeCabin !== null) {
+            if (/https?:\/\//i.test(effectiveLine) || effectiveLine.length > 140) {
+              activeCabin = null;
+            } else if (effectiveLine.trim()) {
+              rawChunks[activeCabin].push(effectiveLine.trim());
             }
           }
-          if (after) chunks.push(after);
-          continue;
+        } else {
+          const prefix = effectiveLine.slice(0, markers[0].start).trim();
+          if (activeCabin !== null && prefix) {
+            if (!/https?:\/\//i.test(prefix) && prefix.length <= 140) {
+              rawChunks[activeCabin].push(prefix);
+            }
+          }
+
+          for (let idx = 0; idx < markers.length; idx += 1) {
+            const mk = markers[idx];
+            const segEnd =
+              idx + 1 < markers.length ? markers[idx + 1].start : effectiveLine.length;
+            const segment = effectiveLine.slice(mk.end, segEnd).trim();
+            if (mk.group === "UNSUPPORTED_STOP") {
+              activeCabin = null;
+            } else if (/https?:\/\//i.test(segment)) {
+              activeCabin = null;
+            } else {
+              activeCabin = mk.group;
+              if (segment) {
+                rawChunks[mk.group].push(segment);
+              }
+            }
+          }
         }
 
-        if (!inEconomy) continue;
-
-        const nonEcon = TUESDAY_NON_ECONOMY_RE.exec(line);
-        if (nonEcon) {
-          const prefix = line.slice(0, nonEcon.index).trim();
-          if (prefix) chunks.push(prefix);
-          inEconomy = false;
-          continue;
+        if (hitDisclaimer) {
+          activeCabin = null;
         }
-        const disc = TUESDAY_DISCLAIMER_RE.exec(line);
-        if (disc) {
-          const prefix = line.slice(0, disc.index).trim();
-          if (prefix) chunks.push(prefix);
-          inEconomy = false;
-          continue;
-        }
-        if (/https?:\/\//i.test(line) || line.length > 140) {
-          inEconomy = false;
-          continue;
-        }
-        chunks.push(line);
       }
 
-      const periodCities = [];
-      const seenInPeriod = new Set();
-      for (const ch of chunks) {
-        for (const rawTok of ch.split(/[,،•|;]+/)) {
-          const tok = rawTok.replace(/^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$/g, "").trim();
-          if (!tok || tok.length < 2 || /^[\d.\-/]+$/.test(tok)) continue;
-          const key = tok.toLowerCase();
-          if (!seenInPeriod.has(key)) {
-            seenInPeriod.add(key);
-            periodCities.push(tok);
-            uniqueCities.add(key);
+      const seenByCabin = {
+        ECONOMY: new Set(),
+        PREMIUM: new Set(),
+        BUSINESS: new Set()
+      };
+      const citiesByCabin = {
+        ECONOMY: [],
+        PREMIUM: [],
+        BUSINESS: []
+      };
+
+      for (const cabin of TUESDAY_CANONICAL_CABINS) {
+        for (const ch of rawChunks[cabin]) {
+          for (const rawTok of ch.split(/[,،•|;]+/)) {
+            const tok = rawTok.replace(/^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$/g, "").trim();
+            if (!tok || tok.length < 2 || /^[\d.\-/]+$/.test(tok)) continue;
+            const key = tok.toLowerCase();
+            if (!seenByCabin[cabin].has(key)) {
+              seenByCabin[cabin].add(key);
+              citiesByCabin[cabin].push(tok);
+              uniqueByCabin[cabin].add(key);
+              uniqueTotal.add(key);
+            }
           }
         }
       }
 
-      if (periodCities.length > 0) {
+      if (
+        citiesByCabin.ECONOMY.length +
+          citiesByCabin.PREMIUM.length +
+          citiesByCabin.BUSINESS.length >
+        0
+      ) {
         periods.push({
           label: anchors[a].label,
-          economyCities: periodCities
+          economyCities: citiesByCabin.ECONOMY,
+          premiumCities: citiesByCabin.PREMIUM,
+          businessCities: citiesByCabin.BUSINESS
         });
       }
     }
 
+    const availableCabins = TUESDAY_CANONICAL_CABINS.filter((c) => uniqueByCabin[c].size > 0);
+
     return {
       periods,
       periodsCount: periods.length,
-      uniqueEconomyCitiesCount: uniqueCities.size
+      uniqueEconomyCitiesCount: uniqueByCabin.ECONOMY.size,
+      uniquePremiumCitiesCount: uniqueByCabin.PREMIUM.size,
+      uniqueBusinessCitiesCount: uniqueByCabin.BUSINESS.size,
+      uniqueTotalCitiesCount: uniqueTotal.size,
+      availableCabins
     };
   }
 
@@ -1270,7 +1337,11 @@
         ok: true,
         deal: data.deal || null,
         periods_count: data.periods_count || 0,
-        economy_destinations_count: data.economy_destinations_count || 0
+        economy_destinations_count: data.economy_destinations_count || 0,
+        premium_destinations_count: data.premium_destinations_count || 0,
+        business_destinations_count: data.business_destinations_count || 0,
+        total_destinations_count: data.total_destinations_count || 0,
+        available_cabins: Array.isArray(data.available_cabins) ? data.available_cabins : []
       };
     }
     if (gmRes && !gmRes.fallbackAllowed) {
@@ -1298,7 +1369,11 @@
         ok: true,
         deal: parsed.deal || null,
         periods_count: parsed.periods_count || 0,
-        economy_destinations_count: parsed.economy_destinations_count || 0
+        economy_destinations_count: parsed.economy_destinations_count || 0,
+        premium_destinations_count: parsed.premium_destinations_count || 0,
+        business_destinations_count: parsed.business_destinations_count || 0,
+        total_destinations_count: parsed.total_destinations_count || 0,
+        available_cabins: Array.isArray(parsed.available_cabins) ? parsed.available_cabins : []
       };
     } catch (err) {
       return { ok: false, error: String((err && err.message) || err) };
@@ -1324,21 +1399,32 @@
     if (previewEl) {
       previewEl.textContent =
         preview.periodsCount > 0
-          ? `זוהו ${preview.periodsCount} תקופות המראה · ${preview.uniqueEconomyCitiesCount} יעדי תיירים`
+          ? `זוהו ${preview.periodsCount} תקופות המראה · ${preview.uniqueTotalCitiesCount} יעדים (${formatTuesdayCabinsHe(preview.availableCabins)})`
           : "טרם זוהו תקופות מבצע פעילות בעמוד";
     }
 
     if (preview.periodsCount === 0) {
       if (!options.silentIfEmpty) {
         setTuesdayPillStatus(
-          "לא זוהו יעדי תיירים בעמוד (ייתכן שהמבצע טרם פורסם היום).",
+          "לא זוהו יעדי מבצע בעמוד (ייתכן שהמבצע טרם פורסם היום).",
           "err"
         );
       }
       return { ok: false, preview, error: "NO_DEAL_FOUND" };
     }
 
-    const fingerprint = `${preview.periodsCount}:${preview.uniqueEconomyCitiesCount}:${preview.periods.map((p) => p.label).join(",")}`;
+    const fingerprint = [
+      preview.periodsCount,
+      preview.uniqueEconomyCitiesCount,
+      preview.uniquePremiumCitiesCount,
+      preview.uniqueBusinessCitiesCount,
+      preview.periods
+        .map(
+          (p) =>
+            `${p.label}[E${p.economyCities.length}/P${p.premiumCities.length}/B${p.businessCities.length}]`
+        )
+        .join(",")
+    ].join(":");
     if (options.auto && fingerprint === tuesdayLastAutoSyncedFingerprint) {
       return { ok: true, skipped: true, preview };
     }
@@ -1356,8 +1442,19 @@
 
     if (resp && resp.ok) {
       tuesdayLastAutoSyncedFingerprint = fingerprint;
+      const periodsCount = resp.periods_count || preview.periodsCount;
+      const totalCount =
+        resp.total_destinations_count ||
+        resp.economy_destinations_count ||
+        preview.uniqueTotalCitiesCount;
+      const syncedCabins =
+        Array.isArray(resp.available_cabins) && resp.available_cabins.length > 0
+          ? resp.available_cabins
+          : preview.availableCabins;
+      const cabinsSuffix =
+        syncedCabins && syncedCabins.length > 0 ? ` · ${formatTuesdayCabinsHe(syncedCabins)}` : "";
       setTuesdayPillStatus(
-        `✅ סונכרן בהצלחה (${resp.periods_count || preview.periodsCount} תקופות · ${resp.economy_destinations_count || preview.uniqueEconomyCitiesCount} יעדי תיירים)!`,
+        `✅ סונכרן בהצלחה (${periodsCount} תקופות · ${totalCount} יעדים${cabinsSuffix})!`,
         "ok"
       );
     } else {
@@ -1422,7 +1519,7 @@
         </div>
       </div>
       <div id="fvp-ios-tuesday-body" style="display:flex;flex-direction:column;gap:8px;">
-        <div id="fvp-ios-tuesday-preview" style="font-size:12.5px;color:#fde68a;line-height:1.4;">סורק את עמוד המבצע (מחלקת תיירים)...</div>
+        <div id="fvp-ios-tuesday-preview" style="font-size:12.5px;color:#fde68a;line-height:1.4;">סורק את עמוד המבצע...</div>
         <button id="fvp-ios-tuesday-sync-btn" type="button" style="background:#d97706;color:#fff;border:none;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14px;width:100%;">
           🏷️ שלח מבצע ל-BreezyFlights
         </button>
@@ -1503,7 +1600,20 @@
           if (tuesdayBtn) tuesdayBtn.disabled = false;
           if (syncRes && syncRes.ok) {
             if (statusEl) {
-              statusEl.textContent = `✅ מבצע יום שלישי סונכרן בהצלחה (${syncRes.periods_count || preview.periodsCount} תקופות · ${syncRes.economy_destinations_count || preview.uniqueEconomyCitiesCount} יעדי תיירים)!`;
+              const periodsCount = syncRes.periods_count || preview.periodsCount;
+              const totalCount =
+                syncRes.total_destinations_count ||
+                syncRes.economy_destinations_count ||
+                preview.uniqueTotalCitiesCount;
+              const syncedCabins =
+                Array.isArray(syncRes.available_cabins) && syncRes.available_cabins.length > 0
+                  ? syncRes.available_cabins
+                  : preview.availableCabins;
+              const cabinsSuffix =
+                syncedCabins && syncedCabins.length > 0
+                  ? ` · ${formatTuesdayCabinsHe(syncedCabins)}`
+                  : "";
+              statusEl.textContent = `✅ מבצע יום שלישי סונכרן בהצלחה (${periodsCount} תקופות · ${totalCount} יעדים${cabinsSuffix})!`;
             }
             return;
           }

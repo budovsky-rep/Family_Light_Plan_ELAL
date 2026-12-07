@@ -2658,12 +2658,49 @@ class SQLiteRepository:
             periods = []
         if not isinstance(periods, list):
             periods = []
+
+        normalized_periods: list[dict[str, Any]] = []
+        for period in periods:
+            if not isinstance(period, dict):
+                continue
+            norm_period = dict(period)
+            for field in (
+                "economy_destinations",
+                "premium_destinations",
+                "business_destinations",
+            ):
+                val = norm_period.get(field)
+                if isinstance(val, list):
+                    norm_period[field] = [
+                        item
+                        for item in val
+                        if isinstance(item, dict)
+                        and any(
+                            isinstance(item.get(k), str) and item.get(k).strip()
+                            for k in ("search_code", "city_he", "city_en")
+                        )
+                    ]
+                else:
+                    norm_period[field] = []
+            normalized_periods.append(norm_period)
+
+        available_cabins = [
+            cabin
+            for cabin, field in (
+                ("ECONOMY", "economy_destinations"),
+                ("PREMIUM", "premium_destinations"),
+                ("BUSINESS", "business_destinations"),
+            )
+            if any(bool(p.get(field)) for p in normalized_periods)
+        ]
+
         return {
             "deal_date": str(row["deal_date"]),
             "discount_pct": int(row["discount_pct"]),
             "headline_he": str(row["headline_he"] or ""),
             "subtitle_he": str(row["subtitle_he"] or ""),
-            "periods": periods,
+            "periods": normalized_periods,
+            "available_cabins": available_cabins,
             "source_url": str(row["source_url"] or ""),
             "ingestion_method": str(row["ingestion_method"] or "browser_extension"),
             "raw_text_sha256": (
