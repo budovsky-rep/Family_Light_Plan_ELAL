@@ -1055,7 +1055,22 @@
   const TUESDAY_CABIN_MARKER_RE =
     /(?<PREMIUM>(?:מחלקת\s+)?(?:תיירים\s+)?פרימיום\s*[:：]|\bPremium(?:\s+Economy)?(?:\s+Class)?\s*[:：])|(?<ECONOMY>(?:מחלקת\s+)?תיירים\s*[:：]|\bEconomy(?:\s+Class)?\s*[:：])|(?<BUSINESS>(?:מחלקת\s+)?עסקים\s*[:：]|\bBusiness(?:\s+Class)?\s*[:：])|(?<UNSUPPORTED_STOP>(?:מחלקת\s+)?ראשונה\s*[:：]|\bFirst(?:\s+Class)?\s*[:：])/gi;
   const TUESDAY_DISCLAIMER_RE =
-    /(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|לתקנון|תקנון\s+המבצע|תקנון|להזמנת\s+כרטיס|הזמינו\s+עכשיו|לתשומת\s+לב|כל\s+הזכויות|^\s*\*|\*\s*המבצע|\*\s*תקף)/i;
+    /(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|לתקנון|תקנון\s+המבצע|תקנון|להזמנת\s+כרטיס|הזמינו\s+עכשיו|לתשומת\s+לב|כל\s+הזכויות|^\s*\*|\*\s*המבצע|\*\s*תקף|הצג\s+הכ[ו]?ל|הצג\s+עוד|\bshow\s+all\b|\bview\s+all\b|מיון\s+לפי|מיין\s+לפי|סנן\s+לפי|סינון\s+לפי|\bsort\s+by\b|\bfilter\s+by\b|פופולא?ריות|\bpopularity\b|(?:מחלקת\s+)?(?:(?:תיירים\s+)?פרימיום|תיירים|עסקים)\s*[-–—]\s*(?:ינואר|פברואר|מרץ|מרס|אפריל|מאי|יוני|יולי|אוגוסט|ספטמבר|אוקטובר|נובמבר|דצמבר|20\d{2})|\b(?:Premium(?:\s+Economy)?|Economy|Business)(?:\s+Class)?\s*[-–—]\s*(?:January|February|March|April|May|June|July|August|September|October|November|December|20\d{2})\b)/i;
+  const TUESDAY_NON_DEST_UI_TOKEN_RE =
+    /^(?:(?:מחלקת\s+)?(?:(?:תיירים\s+)?פרימיום|תיירים|עסקים|ראשונה)|(?:Premium(?:\s+Economy)?|Economy|Business|First)(?:\s+Class)?|הצג\s+הכ[ו]?ל|הצג\s+עוד|הכ[ו]?ל|כל\s+היעדים|show\s+all|view\s+all|all\s+destinations|מיון\s+לפי|מיין\s+לפי|סנן\s+לפי|סינון(?:\s+לפי)?|sort\s+by|filter\s+by|פופולא?ריות|popularity|מחיר(?:\s+(?:מהנמוך|מהגבוה))?|לפרטים\s+נוספים|קרא\s+עוד|להזמנה)$/i;
+  const TUESDAY_YEAR_IN_TOKEN_RE = /(?<!\d)20\d{2}(?!\d)/;
+
+  function isTuesdayNonDestinationUiToken(text) {
+    const cleaned = String(text || "")
+      .replace(/^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$/g, "")
+      .trim();
+    if (!cleaned) return true;
+    return (
+      TUESDAY_NON_DEST_UI_TOKEN_RE.test(cleaned) ||
+      TUESDAY_YEAR_IN_TOKEN_RE.test(cleaned) ||
+      TUESDAY_DISCLAIMER_RE.test(cleaned)
+    );
+  }
 
   function formatTuesdayCabinsHe(cabins) {
     const list = Array.isArray(cabins)
@@ -1186,10 +1201,15 @@
 
         if (markers.length === 0) {
           if (activeCabin !== null) {
-            if (/https?:\/\//i.test(effectiveLine) || effectiveLine.length > 140) {
+            const trimmedEff = effectiveLine.trim();
+            if (
+              /https?:\/\//i.test(effectiveLine) ||
+              effectiveLine.length > 140 ||
+              (trimmedEff && isTuesdayNonDestinationUiToken(trimmedEff))
+            ) {
               activeCabin = null;
-            } else if (effectiveLine.trim()) {
-              rawChunks[activeCabin].push(effectiveLine.trim());
+            } else if (trimmedEff) {
+              rawChunks[activeCabin].push(trimmedEff);
             }
           }
         } else {
@@ -1239,6 +1259,7 @@
           for (const rawTok of ch.split(/[,،•|;]+/)) {
             const tok = rawTok.replace(/^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$/g, "").trim();
             if (!tok || tok.length < 2 || /^[\d.\-/]+$/.test(tok)) continue;
+            if (isTuesdayNonDestinationUiToken(tok)) continue;
             const key = tok.toLowerCase();
             if (!seenByCabin[cabin].has(key)) {
               seenByCabin[cabin].add(key);

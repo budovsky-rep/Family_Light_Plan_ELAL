@@ -264,11 +264,50 @@ _SUPPORTED_CABIN_LABEL_RE = re.compile(
     r"|\b(?:Premium(?:\s+Economy)?(?:\s+Class)?|Economy(?:\s+Class)?|Business(?:\s+Class)?)\s*[:：]",
     re.IGNORECASE,
 )
+_HE_MONTHS_PATTERN = (
+    r"(?:ינואר|פברואר|מרץ|מרס|אפריל|מאי|יוני|יולי|אוגוסט|ספטמבר|אוקטובר|נובמבר|דצמבר)"
+)
+_EN_MONTHS_PATTERN = (
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+)
 _STOP_DISCLAIMER_RE = re.compile(
-    r"(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|לתקנון|תקנון\s+המבצע|להזמנת\s+כרטיס|הזמינו\s+עכשיו|לתשומת\s+לב|כל\s+הזכויות|^\s*\*|\*\s*המבצע|\*\s*תקף)",
+    r"(?:בכפוף\s+לתנאי|ט\.ל\.ח|תנאי\s+המבצע|לתקנון|תקנון\s+המבצע|להזמנת\s+כרטיס|הזמינו\s+עכשיו|לתשומת\s+לב|כל\s+הזכויות|^\s*\*|\*\s*המבצע|\*\s*תקף"
+    r"|הצג\s+הכ[ו]?ל|הצג\s+עוד|\bshow\s+all\b|\bview\s+all\b"
+    r"|מיון\s+לפי|מיין\s+לפי|סנן\s+לפי|סינון\s+לפי|\bsort\s+by\b|\bfilter\s+by\b"
+    r"|פופולא?ריות|\bpopularity\b"
+    r"|(?:מחלקת\s+)?(?:(?:תיירים\s+)?פרימיום|תיירים|עסקים)\s*[-–—]\s*(?:"
+    + _HE_MONTHS_PATTERN
+    + r"|20\d{2})"
+    r"|\b(?:Premium(?:\s+Economy)?|Economy|Business)(?:\s+Class)?\s*[-–—]\s*(?:"
+    + _EN_MONTHS_PATTERN
+    + r"|20\d{2})\b)",
     re.IGNORECASE,
 )
+_NON_DEST_UI_TOKEN_RE = re.compile(
+    r"^(?:(?:מחלקת\s+)?(?:(?:תיירים\s+)?פרימיום|תיירים|עסקים|ראשונה)"
+    r"|(?:Premium(?:\s+Economy)?|Economy|Business|First)(?:\s+Class)?"
+    r"|הצג\s+הכ[ו]?ל|הצג\s+עוד|הכ[ו]?ל|כל\s+היעדים|show\s+all|view\s+all|all\s+destinations"
+    r"|מיון\s+לפי|מיין\s+לפי|סנן\s+לפי|סינון(?:\s+לפי)?|sort\s+by|filter\s+by"
+    r"|פופולא?ריות|popularity|מחיר(?:\s+(?:מהנמוך|מהגבוה))?|לפרטים\s+נוספים|קרא\s+עוד|להזמנה)$",
+    re.IGNORECASE,
+)
+_YEAR_IN_TOKEN_RE = re.compile(r"(?<!\d)20\d{2}(?!\d)")
 _CITY_SPLIT_RE = re.compile(r"[,،•|;]+")
+
+
+def is_non_destination_ui_token(text: str) -> bool:
+    """Return True when a scraped token is clearly an El Al UI filter/sort/card label, not a city."""
+    cleaned = _BIDI_AND_ZW_RE.sub("", str(text or "")).strip()
+    cleaned = re.sub(r"^[\s\-–—•·*]+|[\s\-–—•·*.:;]+$", "", cleaned).strip()
+    if not cleaned:
+        return True
+    if _NON_DEST_UI_TOKEN_RE.fullmatch(cleaned):
+        return True
+    if _YEAR_IN_TOKEN_RE.search(cleaned):
+        return True
+    if _STOP_DISCLAIMER_RE.search(cleaned):
+        return True
+    return False
 
 
 class TuesdayDealError(Exception):
@@ -643,16 +682,16 @@ def _extract_cabin_cities_from_slice(
         if not markers:
             if active_cabin is not None:
                 low_eff = effective_line.lower()
+                stripped = effective_line.strip()
                 if (
                     "http://" in low_eff
                     or "https://" in low_eff
                     or len(effective_line) > 140
+                    or (stripped and is_non_destination_ui_token(stripped))
                 ):
                     active_cabin = None
-                else:
-                    stripped = effective_line.strip()
-                    if stripped:
-                        raw_chunks[active_cabin].append(stripped)
+                elif stripped:
+                    raw_chunks[active_cabin].append(stripped)
         else:
             prefix = effective_line[: markers[0].start()].strip()
             if active_cabin is not None and prefix:
@@ -707,6 +746,8 @@ def _extract_cabin_cities_from_slice(
                 if re.fullmatch(r"[\d.\-/]+", clean_tok):
                     continue
                 resolved = resolve_tuesday_destination(clean_tok)
+                if not resolved["matched"] and is_non_destination_ui_token(clean_tok):
+                    continue
                 if not resolved["matched"] and "/" in clean_tok:
                     sub_resolved_list: list[dict[str, Any]] = []
                     for sub_tok in clean_tok.split("/"):
@@ -717,7 +758,10 @@ def _extract_cabin_cities_from_slice(
                             continue
                         if re.fullmatch(r"[\d.\-/]+", sub_clean):
                             continue
-                        sub_resolved_list.append(resolve_tuesday_destination(sub_clean))
+                        sub_res = resolve_tuesday_destination(sub_clean)
+                        if not sub_res["matched"] and is_non_destination_ui_token(sub_clean):
+                            continue
+                        sub_resolved_list.append(sub_res)
                     if any(sr["matched"] for sr in sub_resolved_list):
                         for sr in sub_resolved_list:
                             _append_resolved(sr)
@@ -819,6 +863,8 @@ def _normalize_structured_periods(raw_periods: Any) -> list[dict[str, Any]]:
                 else:
                     continue
                 if not resolved["city_he"]:
+                    continue
+                if not resolved["matched"] and is_non_destination_ui_token(resolved["city_he"]):
                     continue
                 dedup_key = _destination_dedup_key(resolved)
                 if dedup_key in seen:
@@ -1017,6 +1063,48 @@ def parse_tuesday_deal_content(
     )
 
 
+def _sanitize_saved_deal(deal: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Strip any legacy unmatched El Al UI filter/sort tokens from already-persisted deals."""
+    if not isinstance(deal, dict):
+        return deal
+    periods = deal.get("periods")
+    if not isinstance(periods, list):
+        return deal
+
+    cleaned_periods: list[dict[str, Any]] = []
+    for period in periods:
+        if not isinstance(period, dict):
+            continue
+        p_copy = dict(period)
+        for cabin in CANONICAL_TUESDAY_CABINS:
+            field = _CABIN_FIELD_BY_CODE[cabin]
+            dests = p_copy.get(field)
+            if not isinstance(dests, list):
+                p_copy[field] = []
+                continue
+            p_copy[field] = [
+                d
+                for d in dests
+                if isinstance(d, dict)
+                and (
+                    bool(d.get("matched"))
+                    or not is_non_destination_ui_token(
+                        str(d.get("city_he") or d.get("city_en") or "")
+                    )
+                )
+            ]
+        cleaned_periods.append(p_copy)
+
+    out = dict(deal)
+    out["periods"] = cleaned_periods
+    out["available_cabins"] = [
+        cabin
+        for cabin in CANONICAL_TUESDAY_CABINS
+        if any(bool(p.get(_CABIN_FIELD_BY_CODE[cabin])) for p in cleaned_periods)
+    ]
+    return out
+
+
 class TuesdayDealService:
     """Orchestrates Israel-clock Tuesday deal reads and browser-scanned sync upserts."""
 
@@ -1031,7 +1119,9 @@ class TuesdayDealService:
 
         today_deal: Optional[dict[str, Any]] = None
         if clock["is_tuesday"]:
-            today_deal = self.repository.get_elal_tuesday_deal(clock["israel_date"])
+            today_deal = _sanitize_saved_deal(
+                self.repository.get_elal_tuesday_deal(clock["israel_date"])
+            )
 
         has_deal_for_today = today_deal is not None
         should_show_banner = bool(feature_enabled and clock["is_tuesday"] and has_deal_for_today)

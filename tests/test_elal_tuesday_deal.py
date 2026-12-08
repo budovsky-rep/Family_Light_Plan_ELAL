@@ -1625,3 +1625,103 @@ def test_admin_tuesday_deal_feature_toggle_api_and_auth() -> None:
         assert st_tue_on["feature_enabled"] is True
         assert st_tue_on["should_show_banner"] is True
         assert st_tue_on["deal"] is not None
+
+
+def test_parser_blocks_elal_ui_filter_sort_and_card_header_leakage() -> None:
+    """Regression: El Al filter/sort UI controls after the last period MUST NOT leak as destinations."""
+    multiline_text = """
+    תקף לרכישה היום: 08.12.2026
+    תקופות המראה:
+
+    01.03.27-24.03.27
+    תיירים: בוקרשט, לרנקה, סופיה, קישינב, מדריד
+    הצג הכול
+    תיירים
+    עסקים
+    מיון לפי
+    פופולאריות
+    מחלקת תיירים - ינואר 2027
+    """
+    singleline_text = " ".join(multiline_text.split())
+    html_text = """
+    <main>
+      <p>תקף לרכישה היום: 08.12.2026</p>
+      <div class="period">
+        <h3>01.03.27-24.03.27</h3>
+        <p>תיירים: בוקרשט, לרנקה, סופיה, קישינב, מדריד</p>
+      </div>
+      <div class="filters">
+        <button>הצג הכול</button>
+        <button>תיירים</button>
+        <button>עסקים</button>
+        <span>מיון לפי</span>
+        <span>פופולאריות</span>
+        <h4>מחלקת תיירים - ינואר 2027</h4>
+      </div>
+    </main>
+    """
+
+    for kwargs in (
+        {"raw_text": multiline_text},
+        {"raw_text": singleline_text},
+        {"raw_html": html_text},
+    ):
+        parsed = parse_tuesday_deal_content(**kwargs, ingestion_method="browser_extension")
+        assert len(parsed["periods"]) == 1
+        econ = parsed["periods"][0]["economy_destinations"]
+        assert [d["search_code"] for d in econ] == ["OTP", "LCA", "SOF", "RMO", "MAD"]
+        assert all(d["matched"] is True for d in econ)
+        assert parsed["periods"][0]["business_destinations"] == []
+        assert parsed["periods"][0]["premium_destinations"] == []
+        assert parsed["available_cabins"] == ["ECONOMY"]
+
+
+def test_saved_deal_sanitizes_legacy_ui_noise_while_preserving_unmatched_cities() -> None:
+    """Legacy persisted rows with leaked El Al UI tokens are sanitized on read; real unmatched cities stay."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = pathlib.Path(tmpdir) / "test.db"
+        repo = SQLiteRepository(db_path)
+        repo.init_schema()
+        from backend.app.tuesday_deal_service import TuesdayDealService
+
+        svc = TuesdayDealService(repo)
+        # Simulate a legacy row persisted before the parser fix
+        repo.upsert_elal_tuesday_deal(
+            {
+                "deal_date": "2026-12-08",
+                "discount_pct": 50,
+                "headline_he": "50% הנחה",
+                "subtitle_he": "",
+                "periods": [
+                    {
+                        "start_date": "2027-03-01",
+                        "end_date": "2027-03-24",
+                        "label": "01.03.27-24.03.27",
+                        "economy_destinations": [
+                            {"city_he": "בוקרשט", "city_en": "Bucharest", "search_code": "OTP", "airport_iatas": ["OTP"], "matched": True},
+                            {"city_he": "רייקיאוויק", "city_en": "רייקיאוויק", "search_code": None, "airport_iatas": [], "matched": False},
+                            {"city_he": "הצג הכול", "city_en": "הצג הכול", "search_code": None, "airport_iatas": [], "matched": False},
+                            {"city_he": "תיירים", "city_en": "תיירים", "search_code": None, "airport_iatas": [], "matched": False},
+                            {"city_he": "עסקים", "city_en": "עסקים", "search_code": None, "airport_iatas": [], "matched": False},
+                            {"city_he": "מיון לפי", "city_en": "מיון לפי", "search_code": None, "airport_iatas": [], "matched": False},
+                            {"city_he": "פופולאריות", "city_en": "פופולאריות", "search_code": None, "airport_iatas": [], "matched": False},
+                            {"city_he": "מחלקת תיירים - ינואר 2027", "city_en": "מחלקת תיירים - ינואר 2027", "search_code": None, "airport_iatas": [], "matched": False},
+                        ],
+                        "premium_destinations": [],
+                        "business_destinations": [],
+                    }
+                ],
+                "available_cabins": ["ECONOMY"],
+                "source_url": DEFAULT_TUESDAY_DEAL_URL,
+                "ingestion_method": "browser_extension",
+                "raw_text_sha256": None,
+            }
+        )
+
+        status = svc.get_tuesday_deal_status(as_of="2026-12-08")
+        assert status["deal"] is not None
+        econ = status["deal"]["periods"][0]["economy_destinations"]
+        assert [d["city_he"] for d in econ] == ["בוקרשט", "רייקיאוויק"]
+        assert status["economy_destinations_count"] == 2
+        assert status["total_destinations_count"] == 2
+
