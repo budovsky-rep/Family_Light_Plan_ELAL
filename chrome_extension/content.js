@@ -25,7 +25,7 @@
     jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12"
   };
 
-  // All 60 supported destinations in DESTINATION_CATALOG
+  // All 70 supported destinations in DESTINATION_CATALOG
   const PRIORITY_IATAS = [
     "ATH", "LCA", "RHO", "PFO", "TBS",
     "FCO", "MXP", "VIE", "BUD", "PRG", "BER", "MUC",
@@ -37,7 +37,8 @@
     "VCE", "GVA", "FRA", "LIS", "NCE",
     "DXB", "LAX", "BOS",
     "SZG", "TIA", "ZRH", "BSL", "NAP", "VRN", "LYS", "OPO",
-    "JMK", "PVK", "DBV", "ZAG", "LJU", "RMO", "SEZ"
+    "JMK", "PVK", "DBV", "ZAG", "LJU", "RMO", "SEZ",
+    "EZE", "CAG", "CPH", "LAS", "RAK", "MRS", "DME", "SFO", "ICN", "VAR"
   ];
   const ALLOWED_IATA_SET = new Set(PRIORITY_IATAS);
 

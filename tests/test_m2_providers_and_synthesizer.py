@@ -258,12 +258,13 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
     def test_anywhere_region_discovery_across_zones_a_to_e_f20(self) -> None:
         """2. Verify `F20` `ANYWHERE` expansion and multi-zone award discovery across Zones A-E."""
         anywhere_iatas = self.elal_adapter.expand_metro_iatas(["ANYWHERE"])
-        self.assertEqual(len(anywhere_iatas), 60)
+        self.assertEqual(len(anywhere_iatas), 70)
         self.assertEqual(set(anywhere_iatas), set(SUPPORTED_ELAL_DESTINATIONS))
         self.assertEqual(self.elal_adapter.expand_metro_iatas(["KIV"]), ["RMO"])
         for newly_added in (
             "SZG", "TIA", "ZRH", "BSL", "NAP", "VRN", "LYS", "OPO",
             "JMK", "PVK", "DBV", "ZAG", "LJU", "RMO", "SEZ",
+            "EZE", "CAG", "CPH", "LAS", "RAK", "MRS", "DME", "SFO", "ICN", "VAR",
         ):
             self.assertIn(newly_added, anywhere_iatas)
 
@@ -1187,7 +1188,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         )
         from backend.app.storage_cache.seed_data import DESTINATION_CATALOG
 
-        self.assertEqual(len(DESTINATION_CATALOG), 60)
+        self.assertEqual(len(DESTINATION_CATALOG), 70)
         for _iata_key, entry in DESTINATION_CATALOG.items():
             self.assertIn("climate_profile", entry)
             self.assertIn("monthly_weather", entry)

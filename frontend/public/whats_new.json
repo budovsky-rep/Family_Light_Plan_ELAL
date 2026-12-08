@@ -2,6 +2,16 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "all-70-elal-destinations",
+      "published_on": "2026-12-08",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "נוספו 10 יעדים חדשים — התאמה מלאה לכל 70 יעדי הבונוס של אל על",
+      "title_en": "10 new destinations added — full coverage of all 70 EL AL bonus routes",
+      "body_he": "מעכשיו אפשר לחפש מושבי בונוס, מזג אוויר והתראות גם לבואנוס איירס, סיאול, סן פרנסיסקו, לאס וגאס, קופנהגן, קליארי (סרדיניה), מרסיי, מרקש, ורנה ומוסקבה.",
+      "body_en": "You can now search bonus seats, weather suitability and alerts for Buenos Aires, Seoul, San Francisco, Las Vegas, Copenhagen, Cagliari (Sardinia), Marseille, Marrakech, Varna and Moscow."
+    },
+    {
       "id": "tuesday-deal-multi-cabin",
       "published_on": "2026-12-08",
       "kind": "IMPROVED",

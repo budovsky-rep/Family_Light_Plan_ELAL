@@ -116,6 +116,9 @@ CLOSE_OVERLAND_OPEN_JAW_CLUSTERS: list[set[str]] = [
     {"GVA", "LYS"},
     {"TIV", "DBV"},
     {"LJU", "ZAG"},
+    {"NCE", "MRS"},
+    {"LAX", "SFO"},
+    {"LAX", "LAS"},
 ]
 
 MIN_NIGHTS_FOR_REGIONAL_OPEN_JAW: int = 6
@@ -359,6 +362,16 @@ GOOGLE_FLIGHTS_PLACE_NAMES: dict[str, str] = {
     "DXB": "Dubai",
     "LAX": "Los Angeles",
     "BOS": "Boston",
+    "EZE": "Buenos Aires",
+    "CAG": "Cagliari",
+    "CPH": "Copenhagen",
+    "LAS": "Las Vegas",
+    "RAK": "Marrakech",
+    "MRS": "Marseille",
+    "DME": "Moscow",
+    "SFO": "San Francisco",
+    "ICN": "Seoul",
+    "VAR": "Varna",
 }
 
 

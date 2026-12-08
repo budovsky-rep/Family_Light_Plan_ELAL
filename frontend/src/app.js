@@ -336,7 +336,17 @@
     BKK: '🌴',
     HKT: '🏝️',
     TYO: '⛩️',
-    NRT: '⛩️'
+    NRT: '⛩️',
+    EZE: '💃',
+    CAG: '🏖️',
+    CPH: '🚲',
+    LAS: '🎰',
+    RAK: '🕌',
+    MRS: '⛵',
+    DME: '🏛️',
+    SFO: '🌉',
+    ICN: '🏯',
+    VAR: '🏖️'
   };
 
   const VACATION_TYPE_LABELS_HE = {
@@ -6525,7 +6535,17 @@
     SEZ: 'Seychelles',
     DXB: 'Dubai',
     LAX: 'Los Angeles',
-    BOS: 'Boston'
+    BOS: 'Boston',
+    EZE: 'Buenos Aires',
+    CAG: 'Cagliari',
+    CPH: 'Copenhagen',
+    LAS: 'Las Vegas',
+    RAK: 'Marrakech',
+    MRS: 'Marseille',
+    DME: 'Moscow',
+    SFO: 'San Francisco',
+    ICN: 'Seoul',
+    VAR: 'Varna'
   };
 
   function resolveGoogleFlightsPlace(iataCode, fallbackCityEn) {
