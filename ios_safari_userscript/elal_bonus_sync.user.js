@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.6.0
-// @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date), Tuesday 50% Weekly Points deals, and Quarterly Award Chart (awardtickets) from iPhone Safari and syncs directly to breezyflights.com.
+// @version      2.7.0
+// @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date), Tuesday 50% Weekly Points deals, and Quarterly Award Chart (awardtickets) from iPhone Safari or Android/Shield TV Firefox (with #autosync= scheduled & chained suite support) and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
 // @match        https://www.elal.com/heb/frequentflyer/point_party*
@@ -1600,6 +1600,8 @@
       });
       obs.observe(document.documentElement, { childList: true, subtree: true });
     }
+
+    maybeRunTuesdayAutoSync();
   }
 
   async function trySyncTuesdayDealFromRbdPage() {
@@ -2047,7 +2049,184 @@
       });
       obs.observe(document.documentElement, { childList: true, subtree: true });
     }
+    maybeRunAwardChartAutoSync();
   }
+
+  // ============================================================================
+  // SCHEDULED & CHAINED AUTO-SYNC (#autosync=...) FOR SHIELD TV / AUTOMATION
+  // Uses URL hash fragments (#autosync=...) rather than query strings (?...)
+  // because El Al's server/WAF rejects unknown query parameters with "Request Not Allowed".
+  // Hash fragments are never transmitted in the HTTP request.
+  //
+  // Supports:
+  //   1. Standalone triggers:
+  //      - /heb/frequentflyer/awardtickets#autosync=1
+  //      - /heb/frequentflyer/deals/weeklypoints/weekly_points#autosync=1
+  //      - /rbddataclients/#autosync=all   (or holidays / date&date=YYYY-MM-DD)
+  //   2. Full 3-in-1 chained suite (start on awardtickets):
+  //      - /heb/frequentflyer/awardtickets#autosync=suite
+  //        (or #autosync=suite_holidays for holidays instead of full-year RBD)
+  //        Step 1: Award Chart -> Step 2: Tuesday Deal -> Step 3: RBD Availability
+  // ============================================================================
+  const ELAL_RBD_PAGE_URL = "https://www.elal.com/rbddataclients/";
+  let autoSyncTriggered = false;
+
+  function getAutoSyncParams(hrefOverride) {
+    try {
+      const rawHref =
+        typeof hrefOverride === "string"
+          ? hrefOverride
+          : (window.location && window.location.href) || "";
+      const urlObj = new URL(rawHref);
+      const rawHash = String(urlObj.hash || "").replace(/^#/, "").trim();
+      const hashQuery = rawHash.includes("?")
+        ? rawHash.slice(rawHash.indexOf("?") + 1)
+        : rawHash;
+      const hashParams = new URLSearchParams(hashQuery);
+      const searchParams = urlObj.searchParams;
+      const mode = String(
+        hashParams.get("autosync") || searchParams.get("autosync") || ""
+      )
+        .trim()
+        .toLowerCase();
+      const dateIso = String(
+        hashParams.get("date") || searchParams.get("date") || ""
+      ).trim();
+      return { mode, dateIso };
+    } catch (_err) {
+      return { mode: "", dateIso: "" };
+    }
+  }
+
+  function resolveAutoSyncNextUrl(stage, mode) {
+    const cleanMode = String(mode || "").trim().toLowerCase();
+    if (cleanMode !== "suite" && cleanMode !== "suite_holidays") {
+      return "";
+    }
+    if (stage === "award_chart") {
+      return `${ELAL_TUESDAY_DEAL_URL}#autosync=${cleanMode}`;
+    }
+    if (stage === "tuesday") {
+      const rbdMode = cleanMode === "suite_holidays" ? "holidays" : "all";
+      return `${ELAL_RBD_PAGE_URL}#autosync=${rbdMode}`;
+    }
+    return "";
+  }
+
+  async function maybeRunAwardChartAutoSync() {
+    const { mode } = getAutoSyncParams();
+    if (
+      !mode ||
+      autoSyncTriggered ||
+      !["1", "true", "chart", "suite", "suite_holidays"].includes(mode)
+    ) {
+      return;
+    }
+    autoSyncTriggered = true;
+    await acquireScreenWakeLock();
+    setAwardChartPillStatus("🤖 הפעלה אוטומטית: ממתין לטעינת העמוד (3 שנ')...", "info");
+    await sleep(3000);
+
+    await fetchAndSyncAwardChart();
+
+    const nextUrl = resolveAutoSyncNextUrl("award_chart", mode);
+    if (nextUrl) {
+      setAwardChartPillStatus(
+        "🤖 שלב 1/3 (מחירון נקודות) הסתיים. ממשיך אוטומטית למבצע יום שלישי בעוד 3 שנ'...",
+        "info"
+      );
+      await sleep(3000);
+      window.location.href = nextUrl;
+    } else {
+      await releaseScreenWakeLock();
+    }
+  }
+
+  async function maybeRunTuesdayAutoSync() {
+    const { mode } = getAutoSyncParams();
+    if (
+      !mode ||
+      autoSyncTriggered ||
+      !["1", "true", "tuesday", "suite", "suite_holidays"].includes(mode)
+    ) {
+      return;
+    }
+    autoSyncTriggered = true;
+    await acquireScreenWakeLock();
+    await sleep(2500);
+
+    // Wait up to 15s if the initial 900ms auto-scan is currently uploading to the server
+    let waitedMs = 0;
+    while (tuesdaySyncInFlight && waitedMs < 15000) {
+      await sleep(500);
+      waitedMs += 500;
+    }
+
+    if (!tuesdayLastAutoSyncedFingerprint) {
+      await scanAndSyncTuesdayDeal({
+        auto: true,
+        silentIfEmpty: mode === "suite" || mode === "suite_holidays"
+      });
+    }
+
+    const nextUrl = resolveAutoSyncNextUrl("tuesday", mode);
+    if (nextUrl) {
+      setTuesdayPillStatus(
+        "🤖 שלב 2/3 (מבצע יום שלישי) נבדק. ממשיך אוטומטית לזמינות כרטיסי הבונוס בעוד 3 שנ'...",
+        "info"
+      );
+      await sleep(3000);
+      window.location.href = nextUrl;
+    } else {
+      await releaseScreenWakeLock();
+    }
+  }
+
+  async function maybeRunRbdAutoSync() {
+    const { mode, dateIso } = getAutoSyncParams();
+    if (
+      !mode ||
+      autoSyncTriggered ||
+      !["1", "true", "all", "holidays", "date"].includes(mode)
+    ) {
+      return;
+    }
+    autoSyncTriggered = true;
+
+    const targetMode =
+      mode === "holidays" ? "holidays" : mode === "date" ? "date" : "all";
+    const modeSelectEl = document.getElementById("fvp-mode-select");
+    const dateInputEl = document.getElementById("fvp-target-date");
+    const statusEl = document.getElementById("fvp-sync-status");
+
+    if (modeSelectEl) {
+      modeSelectEl.value = targetMode;
+    }
+    if (targetMode === "date" && dateInputEl && /^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+      dateInputEl.value = dateIso;
+    }
+    updateButtonLabelForSelection();
+
+    const modeLabel =
+      targetMode === "holidays"
+        ? "חגי וחופשות השנה"
+        : targetMode === "date"
+          ? "תאריך ספציפי"
+          : "כל השנה המלאה";
+    if (statusEl) {
+      statusEl.textContent = `🤖 הפעלה אוטומטית: מתחיל סנכרון ${modeLabel} בעוד 4 שנ'...`;
+    }
+
+    await sleep(4000);
+    if (!autoPilotRunning) {
+      runAutoPilot(false);
+    }
+  }
+
+  window.__FVP_IOS_AUTOSYNC__ = {
+    getAutoSyncParams,
+    resolveAutoSyncNextUrl
+  };
 
   window.__FVP_IOS_TUESDAY_SCANNER__ = {
     isIsraelTuesdayNow,
@@ -2079,6 +2258,7 @@
   } else {
     installPassiveXhrHook();
     createFloatingBadge();
+    maybeRunRbdAutoSync();
 
     const observer = new MutationObserver(() => {
       createFloatingBadge();
