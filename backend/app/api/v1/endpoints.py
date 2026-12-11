@@ -1838,6 +1838,16 @@ class VacationPlannerAPIRouter:
                 zr = self.analytics_service.get_zero_results(q_params)
                 return 200, private_json_headers, json.dumps(zr, ensure_ascii=False)
 
+            if method_u == "GET" and path == "/api/v1/admin/analytics/alerts":
+                self.auth_service.require_admin(request_headers)
+                alerts_stats = self.analytics_service.get_alerts_analytics(q_params)
+                return 200, private_json_headers, json.dumps(alerts_stats, ensure_ascii=False)
+
+            if method_u == "GET" and path == "/api/v1/admin/analytics/audience":
+                self.auth_service.require_admin(request_headers)
+                audience_stats = self.analytics_service.get_audience_analytics(q_params)
+                return 200, private_json_headers, json.dumps(audience_stats, ensure_ascii=False)
+
             if method_u == "GET" and path == "/api/v1/admin/analytics/export.csv":
                 self.auth_service.require_admin(request_headers)
                 fname, csv_text = self.analytics_service.export_csv(q_params)

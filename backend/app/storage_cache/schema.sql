@@ -337,7 +337,8 @@ CREATE TABLE IF NOT EXISTS usage_events (
         'proposal_shared',
         'proposal_emailed',
         'alert_created',
-        'alert_triggered'
+        'alert_triggered',
+        'alert_opened'
     )),
     event_date TEXT NOT NULL,                      -- UTC YYYY-MM-DD for fast daily partitioning
     visitor_day_hash TEXT NOT NULL CHECK (length(visitor_day_hash) = 32), -- HMAC-SHA256(daily_salt, ip|ua_family|lang)[:32]
@@ -365,6 +366,10 @@ CREATE TABLE IF NOT EXISTS usage_events (
     )),
     locale TEXT NOT NULL DEFAULT 'he' CHECK (locale IN ('he', 'en')),
     viewport_bucket TEXT CHECK (viewport_bucket IS NULL OR viewport_bucket IN ('mobile', 'tablet', 'desktop')),
+    referrer_host TEXT,
+    ua_family TEXT CHECK (ua_family IS NULL OR ua_family IN (
+        'chrome', 'safari', 'firefox', 'edge', 'mobile_app', 'other'
+    )),
     metadata_json TEXT NOT NULL DEFAULT '{}',      -- Non-PII structured attributes (<= 1 KB)
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -378,6 +383,8 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_travel_month ON usage_events(travel_
     WHERE event_type = 'search_executed' AND travel_month IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_usage_events_user_id ON usage_events(user_id)
     WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_usage_events_outbound_date ON usage_events(event_date, outbound_target)
+    WHERE event_type = 'outbound_booking_click';
 
 -- 11. SavedProposal: Snapshot-first user shortlist (no cascading FK to vacation_option_proposals)
 CREATE TABLE IF NOT EXISTS saved_proposals (
@@ -486,6 +493,7 @@ CREATE TABLE IF NOT EXISTS alert_deliveries (
 CREATE INDEX IF NOT EXISTS idx_alert_deliveries_alert_time ON alert_deliveries(alert_id, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_alert_deliveries_retry ON alert_deliveries(delivery_status, retry_count, sent_at)
     WHERE delivery_status = 'FAILED_SMTP';
+CREATE INDEX IF NOT EXISTS idx_alert_deliveries_status_sent ON alert_deliveries(delivery_status, sent_at);
 
 -- 17. ElAlTuesdayDeal: Cached El Al Tuesday 50% FlyCard points-discount promotions (Economy-only periods)
 CREATE TABLE IF NOT EXISTS elal_tuesday_deals (

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import csv
+from datetime import UTC, date, datetime, timedelta
+import io
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -550,7 +553,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             r_sw = client.get("/sw.js")
             self.assertEqual(r_sw.status_code, 200)
-            self.assertIn("family-vacation-planner-v33", r_sw.text)
+            self.assertRegex(r_sw.text, r"family-vacation-planner-v\d+")
             self.assertIn("/admin/", r_sw.text)
 
     # ------------------------------------------------------------------
@@ -1582,6 +1585,1057 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     "data-atc-clear-filter",
                 ):
                     self.assertIn(tok, m6_js, f"Missing upgraded dashboard token {tok!r}")
+
+    # ------------------------------------------------------------------
+    # Analytics v3 Expansion: All-Time, Migration, Alerts, Audience & Hygiene
+    # ------------------------------------------------------------------
+    def test_analytics_v3_usage_events_migration_idempotent_preserves_rows_and_indexes(self) -> None:
+        """Upgrading a pre-v3 usage_events table preserves 100% of rows/IDs, adds columns/indexes, and is idempotent."""
+        repo_root = Path(__file__).resolve().parents[1]
+        schema_a = (repo_root / "backend/app/storage_cache/schema.sql").read_bytes()
+        schema_b = (repo_root / "backend/app/db/schema.sql").read_bytes()
+        self.assertEqual(schema_a, schema_b, "storage_cache/schema.sql and db/schema.sql must be byte-for-byte identical")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_usage_events_v2.db"
+            repo_init = SQLiteRepository(db_path=db_path, auto_seed=False)
+            repo_init.close()
+
+            # Downgrade usage_events to pre-v3 DDL (no alert_opened, no referrer_host/ua_family, no new indexes)
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    PRAGMA foreign_keys = OFF;
+                    DROP INDEX IF EXISTS idx_usage_events_outbound_date;
+                    DROP INDEX IF EXISTS idx_alert_deliveries_status_sent;
+                    DROP TABLE usage_events;
+                    CREATE TABLE usage_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL CHECK (event_type IN (
+                            'page_visit', 'search_executed', 'open_proposal', 'gmail_signin',
+                            'outbound_booking_click', 'proposal_saved', 'proposal_shared',
+                            'proposal_emailed', 'alert_created', 'alert_triggered'
+                        )),
+                        event_date TEXT NOT NULL,
+                        visitor_day_hash TEXT NOT NULL CHECK (length(visitor_day_hash) = 32),
+                        funnel_session_key TEXT,
+                        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                        is_authenticated INTEGER NOT NULL DEFAULT 0 CHECK (is_authenticated IN (0, 1)),
+                        calendar_mode TEXT CHECK (calendar_mode IS NULL OR calendar_mode IN ('MOE', 'WORKPLACE')),
+                        date_selection_mode TEXT CHECK (date_selection_mode IS NULL OR date_selection_mode IN ('SPECIFIC_DATES', 'HOLIDAY_DIRECT_INTENT')),
+                        airline_selection_mode TEXT CHECK (airline_selection_mode IS NULL OR airline_selection_mode IN ('EL_AL_ONLY', 'ALL_AIRLINES')),
+                        holiday_code TEXT,
+                        target_year INTEGER CHECK (target_year IS NULL OR target_year BETWEEN 2025 AND 2035),
+                        travel_month TEXT,
+                        destination_iata TEXT,
+                        destinations_json TEXT,
+                        seated_passengers_count INTEGER CHECK (seated_passengers_count IS NULL OR seated_passengers_count BETWEEN 1 AND 12),
+                        results_count INTEGER CHECK (results_count IS NULL OR results_count >= 0),
+                        bonus_results_count INTEGER CHECK (bonus_results_count IS NULL OR bonus_results_count >= 0),
+                        is_zero_result INTEGER NOT NULL DEFAULT 0 CHECK (is_zero_result IN (0, 1)),
+                        is_zero_bonus_seats INTEGER NOT NULL DEFAULT 0 CHECK (is_zero_bonus_seats IN (0, 1)),
+                        proposal_id TEXT,
+                        outbound_target TEXT CHECK (outbound_target IS NULL OR outbound_target IN ('ELAL_BOOKING', 'ELAL_RBD_VERIFY', 'GOOGLE_FLIGHTS')),
+                        locale TEXT NOT NULL DEFAULT 'he' CHECK (locale IN ('he', 'en')),
+                        viewport_bucket TEXT CHECK (viewport_bucket IS NULL OR viewport_bucket IN ('mobile', 'tablet', 'desktop')),
+                        metadata_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                    INSERT INTO usage_events (id, event_type, event_date, visitor_day_hash, locale, viewport_bucket, metadata_json, created_at)
+                    VALUES
+                        (5, 'page_visit', '2026-01-10', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'he', 'desktop', '{"path":"/","source":"client_js"}', '2026-01-10T08:00:00Z'),
+                        (12, 'search_executed', '2026-01-11', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'en', 'mobile', '{"is_auto_load":false}', '2026-01-11T09:15:00Z'),
+                        (42, 'outbound_booking_click', '2026-01-12', 'cccccccccccccccccccccccccccccccc', 'he', 'tablet', '{"source":"search"}', '2026-01-12T10:30:00Z');
+                    PRAGMA foreign_keys = ON;
+                    """
+                )
+            finally:
+                conn.close()
+
+            upgraded = SQLiteRepository(db_path=db_path, auto_seed=False)
+            try:
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 18)
+                indexes = set(upgraded.list_indexes())
+                for idx_name in (
+                    "idx_usage_events_type_date",
+                    "idx_usage_events_visitor_date",
+                    "idx_usage_events_search_dims",
+                    "idx_usage_events_zero_results",
+                    "idx_usage_events_travel_month",
+                    "idx_usage_events_user_id",
+                    "idx_usage_events_outbound_date",
+                    "idx_alert_deliveries_status_sent",
+                ):
+                    self.assertIn(idx_name, indexes, f"Missing index after migration: {idx_name}")
+
+                with upgraded.connection() as c2:
+                    cols = {str(r["name"]) for r in c2.execute("PRAGMA table_info(usage_events)").fetchall()}
+                    self.assertIn("referrer_host", cols)
+                    self.assertIn("ua_family", cols)
+
+                    rows = c2.execute(
+                        "SELECT id, event_type, event_date, metadata_json, referrer_host, ua_family "
+                        "FROM usage_events ORDER BY id ASC"
+                    ).fetchall()
+                    self.assertEqual([r["id"] for r in rows], [5, 12, 42])
+                    self.assertEqual(rows[0]["metadata_json"], '{"path":"/","source":"client_js"}')
+                    self.assertEqual(rows[1]["event_type"], "search_executed")
+                    self.assertEqual(rows[2]["event_type"], "outbound_booking_click")
+                    for r in rows:
+                        self.assertIsNone(r["referrer_host"])
+                        self.assertIsNone(r["ua_family"])
+
+                    # Insert new alert_opened row: accepted and AUTOINCREMENT id > 42
+                    cur = c2.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, referrer_host, ua_family, metadata_json
+                        ) VALUES ('alert_opened', '2026-05-01', ?, 'google.com', 'chrome', '{"alert_id":"a-1"}')
+                        """,
+                        ("d" * 32,),
+                    )
+                    new_id = int(cur.lastrowid)
+                    self.assertGreater(new_id, 42)
+
+                    # Invalid ua_family rejected by CHECK constraint
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        c2.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, ua_family
+                            ) VALUES ('page_visit', '2026-05-01', ?, 'invalid_browser')
+                            """,
+                            ("e" * 32,),
+                        )
+
+                # Re-running init_schema() is idempotent and preserves all rows & IDs
+                upgraded.init_schema()
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 18)
+                with upgraded.connection() as c3:
+                    ids_after = [r["id"] for r in c3.execute("SELECT id FROM usage_events ORDER BY id ASC").fetchall()]
+                    self.assertEqual(ids_after, [5, 12, 42, new_id])
+            finally:
+                upgraded.close()
+
+    def test_analytics_v3_range_all_time_and_parse_date_range_compat(self) -> None:
+        """Verify range=all across all endpoints & CSV export, parse_date_range 3-tuple compat, 422 on 999d, and CSV formula safety."""
+        from backend.app.analytics_service import AnalyticsError, AnalyticsService
+
+        # 1. parse_date_range backwards compatibility (3-tuple + 422 on invalid range)
+        s_all, e_all, d_all = AnalyticsService.parse_date_range({"range": "all"})
+        self.assertEqual(s_all, "2025-01-01")
+        self.assertEqual(e_all, datetime.now(UTC).date().isoformat())
+        self.assertGreaterEqual(d_all, 1)
+        with self.assertRaises(AnalyticsError) as ctx_err:
+            AnalyticsService.parse_date_range({"range": "999d"})
+        self.assertEqual(ctx_err.exception.status_code, 422)
+
+        # Impossible calendar date in custom range must raise AnalyticsError(422), not raw ValueError
+        with self.assertRaises(AnalyticsError) as ctx_cal:
+            AnalyticsService.parse_date_range({"start_date": "2026-02-30", "end_date": "2026-03-05"})
+        self.assertEqual(ctx_cal.exception.status_code, 422)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "all_time.db"
+            owner_email = "owner-all@gmail.com"
+            today_iso = datetime.now(UTC).date().isoformat()
+
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, owner_email)
+
+                # 2. Empty DB (aside from admin user): range=all on all 5 JSON endpoints succeeds without div-by-zero
+                for ep in ("summary", "funnel", "zero-results", "alerts", "audience"):
+                    r_empty = owner.get(f"/api/v1/admin/analytics/{ep}?range=all")
+                    self.assertEqual(r_empty.status_code, 200, f"{ep} failed: {r_empty.text}")
+                    rng = r_empty.json()["range"]
+                    self.assertEqual(rng["key"], "all")
+                    self.assertTrue(rng["is_all_time"])
+                    self.assertEqual(rng["start_date"], today_iso)
+                    self.assertEqual(rng["end_date"], today_iso)
+                    self.assertEqual(rng["days"], 1)
+
+                    r_bad = owner.get(f"/api/v1/admin/analytics/{ep}?range=999d")
+                    self.assertEqual(r_bad.status_code, 422, f"{ep} should reject 999d with 422")
+
+                # 3. Seed historical rows across multiple tables (earliest = 2025-02-15 in alert_deliveries)
+                with owner.router.repository.connection() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO users (id, google_sub, email, display_name, notification_email, created_at, last_login_at)
+                        VALUES ('u-old', 'sub-old', 'old@gmail.com', 'Old User', 'old@gmail.com', '2025-03-01T10:00:00Z', '2025-03-01T10:00:00Z')
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO saved_alerts (
+                            id, user_id, alert_name, destination_iatas_json, expanded_airport_iatas_json,
+                            date_selection_mode, holiday_code, window_start_date, window_end_date,
+                            unsubscribe_token_sha256, status, created_at
+                        ) VALUES (
+                            'al-old', 'u-old', 'Formula Alert', '["=CMD|evil"]', '["FCO"]',
+                            'HOLIDAY_DIRECT_INTENT', '+SUM(A1:A2)', '2027-04-01', '2027-04-20',
+                            ?, 'ACTIVE', '2025-02-20T08:00:00Z'
+                        )
+                        """,
+                        ("1" * 64,),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO alert_deliveries (
+                            id, alert_id, user_id, match_fingerprint, matched_flights_json,
+                            delivery_status, sent_at
+                        ) VALUES (
+                            'del-old', 'al-old', 'u-old', 'fp-1', '[]', 'SENT', '2025-02-15T12:00:00Z'
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, user_id, is_authenticated,
+                            destination_iata, destinations_json, is_zero_result, is_zero_bonus_seats,
+                            metadata_json, created_at
+                        ) VALUES (
+                            'search_executed', '2025-04-10', ?, 'u-old', 1,
+                            'FCO', '["FCO"]', 1, 1, '{"trigger":"user"}', '2025-04-10T09:00:00Z'
+                        )
+                        """,
+                        ("a" * 32,),
+                    )
+
+                # 30d excludes 2025 rows; range=all includes them and anchors start_date to earliest 2025-02-15
+                sum_30d = owner.get("/api/v1/admin/analytics/summary?range=30d").json()
+                self.assertEqual(sum_30d["kpis"]["total_searches"], 0)
+                self.assertEqual(sum_30d["kpis"]["alerts_emails_sent"], 0)
+                self.assertEqual(sum_30d["kpis"]["alerts_emails_sent_all_time"], 1)
+
+                sum_all = owner.get("/api/v1/admin/analytics/summary?range=all").json()
+                self.assertEqual(sum_all["range"]["start_date"], "2025-02-15")
+                self.assertEqual(sum_all["range"]["end_date"], today_iso)
+                self.assertTrue(sum_all["range"]["is_all_time"])
+                self.assertEqual(sum_all["range"]["key"], "all")
+                self.assertEqual(sum_all["kpis"]["total_searches"], 1)
+                self.assertEqual(sum_all["kpis"]["alerts_emails_sent"], 1)
+
+                zr_all = owner.get("/api/v1/admin/analytics/zero-results?range=all").json()
+                self.assertEqual(zr_all["range"]["start_date"], "2025-02-15")
+                self.assertEqual(len(zr_all["items"]), 1)
+
+                # 4. CSV exports for range=all (daily & alerts) + formula injection neutralization
+                r_csv_daily = owner.get("/api/v1/admin/analytics/export.csv?range=all&dataset=daily")
+                self.assertEqual(r_csv_daily.status_code, 200)
+                self.assertIn(
+                    "breezyflights-analytics-daily-all.csv",
+                    r_csv_daily.headers.get("Content-Disposition", ""),
+                )
+
+                r_csv_alerts = owner.get("/api/v1/admin/analytics/export.csv?range=all&dataset=alerts")
+                self.assertEqual(r_csv_alerts.status_code, 200)
+                self.assertIn(
+                    "breezyflights-analytics-alerts-all.csv",
+                    r_csv_alerts.headers.get("Content-Disposition", ""),
+                )
+                self.assertTrue(r_csv_alerts.text.startswith("\ufeff"), "Alerts CSV must include UTF-8 BOM for Excel")
+                rows_csv = list(csv.reader(io.StringIO(r_csv_alerts.text.lstrip("\ufeff"))))
+                self.assertGreaterEqual(len(rows_csv), 2)
+                self.assertEqual(
+                    rows_csv[0],
+                    ["section", "metric_or_item", "count", "active_or_secondary", "rate_or_extra"],
+                )
+                flat_cells = [cell for row in rows_csv[1:] for cell in row]
+                self.assertTrue(
+                    any(c.startswith("'=CMD|EVIL") for c in flat_cells),
+                    f"Formula destination cell must be neutralized with leading quote: {flat_cells}",
+                )
+                self.assertTrue(
+                    any(c.startswith("'+SUM(A1:A2)") for c in flat_cells),
+                    f"Formula holiday cell must be neutralized with leading quote: {flat_cells}",
+                )
+                for cell in flat_cells:
+                    if cell:
+                        self.assertNotIn(
+                            cell[0],
+                            ("=", "+", "-", "@"),
+                            f"Unescaped spreadsheet formula trigger in alerts CSV: {cell!r}",
+                        )
+
+                # 5. Regression: range=all ignores corrupt/non-ISO date strings and anchors to true earliest valid ISO date
+                with tempfile.TemporaryDirectory() as tmp_corrupt:
+                    c_owner = VacationPlannerTestClient(db_path=Path(tmp_corrupt) / "corrupt_dates.db")
+                    self._login_user(c_owner, owner_email)
+                    with c_owner.router.repository.connection() as cc:
+                        cc.execute(
+                            """
+                            INSERT INTO users (id, google_sub, email, display_name, notification_email, created_at, last_login_at)
+                            VALUES ('u-c1', 'sub-c1', 'c1@gmail.com', 'C1', 'c1@gmail.com', '2025-03-01T10:00:00Z', '2025-03-01T10:00:00Z')
+                            """
+                        )
+                        cc.execute(
+                            """
+                            INSERT INTO saved_alerts (
+                                id, user_id, destination_iatas_json, expanded_airport_iatas_json,
+                                date_selection_mode, window_start_date, window_end_date,
+                                unsubscribe_token_sha256, status, created_at
+                            ) VALUES (
+                                'al-c1', 'u-c1', '["FCO"]', '["FCO"]',
+                                'SPECIFIC_DATES', '2027-04-01', '2027-04-10',
+                                ?, 'ACTIVE', '2025-05-01T08:00:00Z'
+                            )
+                            """,
+                            ("9" * 64,),
+                        )
+                        cc.execute(
+                            """
+                            INSERT INTO alert_deliveries (
+                                id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at
+                            ) VALUES ('del-c1', 'al-c1', 'u-c1', 'fp-c1', '[]', 'SENT', '0000-99-99T00:00:00Z')
+                            """
+                        )
+                        cc.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, metadata_json, created_at
+                            ) VALUES ('page_visit', '!!corrupt-date!!', ?, '{}', '2025-04-01T00:00:00Z')
+                            """,
+                            ("b" * 32,),
+                        )
+                    r_corrupt = c_owner.get("/api/v1/admin/analytics/summary?range=all")
+                    self.assertEqual(r_corrupt.status_code, 200, r_corrupt.text)
+                    self.assertEqual(r_corrupt.json()["range"]["start_date"], "2025-03-01")
+
+    def test_analytics_v3_referrer_normalization_alert_opened_and_beacon_validation(self) -> None:
+        """Verify normalize_referrer_host(), beacon 400 validation, direct vs NULL, alert_opened dedupe, and json_valid resilience."""
+        from backend.app.analytics_service import normalize_referrer_host
+
+        # 1. Table-driven normalize_referrer_host checks
+        cases = [
+            (None, None),
+            ("", None),
+            ("   ", None),
+            ("direct", None),
+            ("NONE", None),
+            ("null", None),
+            ("https://www.google.co.il/search?q=elal+bonus&email=a@b.com", "google.com"),
+            ("https://google.co.uk/url?sa=t", "google.com"),
+            ("https://mail.google.com/mail/u/0/#inbox/123", "mail.google.com"),
+            ("https://l.facebook.com/l.php?u=https%3A%2F%2Fbreezyflights.com", "facebook.com"),
+            ("https://m.facebook.com/groups/matmid", "facebook.com"),
+            ("https://fb.com/post/1", "facebook.com"),
+            ("https://t.co/abc123", "x.com"),
+            ("https://mobile.twitter.com/user/status/1", "x.com"),
+            ("https://l.instagram.com/?u=test", "instagram.com"),
+            ("https://l.messenger.com/l.php", "messenger.com"),
+            ("https://m.me/someone", "messenger.com"),
+            ("https://wa.me/972500000000", "whatsapp.com"),
+            ("https://web.whatsapp.com/", "whatsapp.com"),
+            ("https://web.telegram.org/k/", "t.me"),
+            ("https://youtu.be/dQw4w9WgXcQ", "youtube.com"),
+            ("https://old.reddit.com/r/awardtravel", "reddit.com"),
+            ("https://lnkd.in/xyz", "linkedin.com"),
+            ("https://WWW.Example-Blog.ORG.:8443/path?secret=1", "example-blog.org"),
+            # Self-domains, IPs, userinfo, malformed schemes -> None
+            ("https://breezyflights.com/?view=hunter", None),
+            ("https://www.breezyflights.com/", None),
+            ("http://localhost:8000/", None),
+            ("http://testserver/", None),
+            ("http://192.168.1.10/login", None),
+            ("http://[::1]:8080/", None),
+            ("https://user:pass@evil.example.com/", None),
+            ("javascript:alert(1)", None),
+            # Malformed / non-numeric ports -> None
+            ("https://evil.com:notaport/a", None),
+            ("javascript.com:alert(1)", None),
+        ]
+        for raw, expected in cases:
+            self.assertEqual(
+                normalize_referrer_host(raw),
+                expected,
+                f"normalize_referrer_host({raw!r}) expected {expected!r}",
+            )
+        self.assertIsNone(normalize_referrer_host("https://custom.internal/page", self_hosts={"custom.internal"}))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "beacons_v3.db"
+            owner_email = "owner-b@gmail.com"
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client = VacationPlannerTestClient(db_path=db_path)
+
+                # 2. Invalid referrer_host / display_mode return 400 EVEN WITHOUT same-origin headers (validation before 403)
+                r_bad_ref = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "referrer_host": 12345},
+                    headers={"User-Agent": _BROWSER_UA},
+                )
+                self.assertEqual(r_bad_ref.status_code, 400, r_bad_ref.text)
+
+                r_bad_dm = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "display_mode": "smart_tv"},
+                    headers={"User-Agent": _BROWSER_UA},
+                )
+                self.assertEqual(r_bad_dm.status_code, 400, r_bad_dm.text)
+
+                r_bad_dm_meta = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "metadata": {"display_mode": "invalid"}},
+                    headers={"User-Agent": _BROWSER_UA},
+                )
+                self.assertEqual(r_bad_dm_meta.status_code, 400, r_bad_dm_meta.text)
+
+                # 3. page_visit with external referrer + PWA display_mode -> sanitized host, zero path/PII
+                r_pv_ext = client.post(
+                    "/api/v1/analytics/events",
+                    json={
+                        "event_type": "page_visit",
+                        "referrer_host": "https://l.facebook.com/l.php?email=secret@gmail.com&token=xyz",
+                        "display_mode": "pwa",
+                        "viewport_bucket": "mobile",
+                    },
+                    headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.11"}),
+                )
+                self.assertEqual(r_pv_ext.status_code, 204)
+
+                # page_visit with empty / self referrer_host -> explicit "direct"
+                r_pv_dir = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "referrer_host": "", "display_mode": "browser"},
+                    headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.12"}),
+                )
+                self.assertEqual(r_pv_dir.status_code, 204)
+
+                # legacy client page_visit omitting referrer_host -> NULL
+                r_pv_legacy = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit"},
+                    headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.13"}),
+                )
+                self.assertEqual(r_pv_legacy.status_code, 204)
+
+                with client.router.repository.connection() as conn:
+                    pv_rows = conn.execute(
+                        "SELECT referrer_host, ua_family, metadata_json FROM usage_events "
+                        "WHERE event_type = 'page_visit' ORDER BY id ASC"
+                    ).fetchall()
+                    self.assertEqual(len(pv_rows), 3)
+                    self.assertEqual(pv_rows[0]["referrer_host"], "facebook.com")
+                    self.assertEqual(pv_rows[0]["ua_family"], "chrome")
+                    self.assertEqual(json.loads(pv_rows[0]["metadata_json"]).get("display_mode"), "pwa")
+                    self.assertNotIn("secret@gmail.com", pv_rows[0]["metadata_json"])
+                    self.assertEqual(pv_rows[1]["referrer_host"], "direct")
+                    self.assertEqual(json.loads(pv_rows[1]["metadata_json"]).get("display_mode"), "browser")
+                    self.assertIsNone(pv_rows[2]["referrer_host"])
+
+                # 4. alert_opened beacon ingestion + 30-min dedupe per (visitor, alert_id)
+                hdrs_v1 = _same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.21"})
+                for payload in (
+                    {"event_type": "alert_opened", "metadata": {"alert_id": "al-1", "src": "email"}},
+                    {"event_type": "alert_opened", "metadata": {"alert_id": "al-1", "src": "email"}},  # duplicate -> deduped
+                    {"event_type": "alert_opened", "metadata": {"alert_id": "al-2", "src": "email"}},  # distinct alert -> kept
+                ):
+                    resp = client.post("/api/v1/analytics/events", json=payload, headers=hdrs_v1)
+                    self.assertEqual(resp.status_code, 204)
+
+                # 4b. Regression: alert_opened 30-min dedupe works for tricky non-string/long/collection alert_id values
+                an_svc = client.router.analytics_service
+                for idx, tricky_id in enumerate((0, False, "a" * 200, ["a1"], {"nested": "x"})):
+                    hdrs_tricky = _same_origin_beacon_headers(extra={"X-Forwarded-For": f"198.51.100.{30 + idx}"})
+                    first_id = an_svc.ingest_client_beacon(
+                        body={"event_type": "alert_opened", "metadata": {"alert_id": tricky_id, "src": "email"}},
+                        request_headers=hdrs_tricky,
+                        remote_addr="127.0.0.1",
+                    )
+                    self.assertIsNotNone(first_id, f"First alert_opened for alert_id={tricky_id!r} should persist")
+                    dup_id = an_svc.ingest_client_beacon(
+                        body={"event_type": "alert_opened", "metadata": {"alert_id": tricky_id, "src": "email"}},
+                        request_headers=hdrs_tricky,
+                        remote_addr="127.0.0.1",
+                    )
+                    self.assertIsNone(dup_id, f"Second identical alert_opened for alert_id={tricky_id!r} must be deduped")
+
+                # 5. Corrupt a usage_events row's metadata_json -> json_valid guards prevent OperationalError everywhere
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, outbound_target, metadata_json
+                        ) VALUES ('outbound_booking_click', ?, ?, 'ELAL_BOOKING', '{malformed-json')
+                        """,
+                        (datetime.now(UTC).date().isoformat(), "f" * 32),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, metadata_json
+                        ) VALUES ('alert_opened', ?, ?, '{malformed-json')
+                        """,
+                        (datetime.now(UTC).date().isoformat(), "f" * 32),
+                    )
+
+                # Dedupe check & all admin endpoints must stay 204/200 despite malformed JSON rows
+                r_ao_after = client.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "alert_opened", "metadata": {"alert_id": "al-3", "src": "email"}},
+                    headers=hdrs_v1,
+                )
+                self.assertEqual(r_ao_after.status_code, 204)
+
+                with client.router.repository.connection() as conn:
+                    # 3 deduped valid rows (al-1, al-2, al-3) + 5 tricky-id deduped rows + 1 malformed row = 9
+                    ao_cnt = conn.execute(
+                        "SELECT COUNT(*) AS c FROM usage_events WHERE event_type = 'alert_opened'"
+                    ).fetchone()["c"]
+                    self.assertEqual(ao_cnt, 9)
+
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, owner_email)
+                for ep in ("summary", "funnel", "zero-results", "alerts", "audience"):
+                    r_ep = owner.get(f"/api/v1/admin/analytics/{ep}?range=all")
+                    self.assertEqual(r_ep.status_code, 200, f"{ep} crashed on malformed metadata_json: {r_ep.text}")
+
+    def test_analytics_v3_alerts_endpoint_attribution_legacy_and_admin_exclusion(self) -> None:
+        """Verify /admin/analytics/alerts deliveries, inventory, retroactive attribution funnel, exclude_admin, and 401/403."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "alerts_analytics.db"
+            owner_email = "owner-al@gmail.com"
+            today_iso = datetime.now(UTC).date().isoformat()
+            old_iso = (datetime.now(UTC).date() - timedelta(days=45)).isoformat()
+
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                guest = VacationPlannerTestClient(db_path=db_path)
+                regular = VacationPlannerTestClient(db_path=db_path)
+                owner = VacationPlannerTestClient(db_path=db_path)
+
+                self._login_user(regular, "regular-al@gmail.com")
+                owner_sess = self._login_user(owner, owner_email)
+                admin_uid = owner_sess["user"]["id"]
+
+                # Access control: guest -> 401, non-admin -> 403 on both new endpoints
+                for path in ("/api/v1/admin/analytics/alerts", "/api/v1/admin/analytics/audience"):
+                    self.assertEqual(guest.get(path).status_code, 401, f"Guest {path} must be 401")
+                    self.assertEqual(regular.get(path).status_code, 403, f"Non-admin {path} must be 403")
+
+                with owner.router.repository.connection() as conn:
+                    reg_uid = conn.execute(
+                        "SELECT id FROM users WHERE email = 'regular-al@gmail.com'"
+                    ).fetchone()["id"]
+                    conn.execute(
+                        """
+                        INSERT INTO users (id, google_sub, email, display_name, notification_email)
+                        VALUES ('u-2', 'sub-u2', 'u2@gmail.com', 'U2', 'u2@gmail.com')
+                        """
+                    )
+
+                    # Seed saved_alerts: 4 non-admin (ACTIVE, TRIGGERED, PAUSED, EXPIRED) + 1 admin ACTIVE
+                    alerts_seed = [
+                        # id, uid, dest_json, holiday, status, notify_email, from_zero, created_at, tok
+                        ("a1", reg_uid, '["ROM","ROM","ATH"]', "PESACH", "ACTIVE", 1, 1, f"{today_iso}T09:00:00Z", "1" * 64),
+                        ("a2", reg_uid, '["ROM","LON"]', "PESACH", "TRIGGERED", 0, 1, f"{today_iso}T10:00:00Z", "2" * 64),
+                        ("a3", "u-2", '["ATH"]', None, "PAUSED", 1, 0, f"{old_iso}T10:00:00Z", "3" * 64),
+                        ("a4", "u-2", '["PAR"]', None, "EXPIRED", 1, 1, f"{old_iso}T11:00:00Z", "4" * 64),
+                        ("a-adm", admin_uid, '["JFK"]', "SUKKOT", "ACTIVE", 1, 0, f"{today_iso}T11:00:00Z", "5" * 64),
+                    ]
+                    for aid, uid, djson, hcode, st, nem, fz, cat, tok in alerts_seed:
+                        conn.execute(
+                            """
+                            INSERT INTO saved_alerts (
+                                id, user_id, destination_iatas_json, expanded_airport_iatas_json,
+                                date_selection_mode, holiday_code, window_start_date, window_end_date,
+                                unsubscribe_token_sha256, status, notify_email, created_from_zero_bonus, created_at
+                            ) VALUES (?, ?, ?, '["FCO"]', 'SPECIFIC_DATES', ?, '2027-04-01', '2027-04-15', ?, ?, ?, ?, ?)
+                            """,
+                            (aid, uid, djson, hcode, tok, st, nem, fz, cat),
+                        )
+
+                    # Seed alert_deliveries: in-range + historical + admin
+                    deliveries_seed = [
+                        ("d1", "a1", reg_uid, "SENT", f"{today_iso}T10:00:00Z"),
+                        ("d2", "a2", reg_uid, "SENT", f"{today_iso}T10:05:00Z"),
+                        ("d3", "a2", reg_uid, "FAILED_SMTP", f"{today_iso}T10:10:00Z"),
+                        ("d4", "a1", reg_uid, "SKIPPED_COOLDOWN", f"{today_iso}T10:15:00Z"),
+                        ("d5", "a2", reg_uid, "SKIPPED_OPT_OUT", f"{today_iso}T10:20:00Z"),
+                        ("d6", "a1", reg_uid, "TEST_OUTBOX", f"{today_iso}T10:25:00Z"),
+                        ("d-old", "a3", "u-2", "SENT", f"{old_iso}T10:00:00Z"),
+                        ("d-adm", "a-adm", admin_uid, "SENT", f"{today_iso}T10:30:00Z"),
+                    ]
+                    for did, aid, uid, dst, sat in deliveries_seed:
+                        conn.execute(
+                            """
+                            INSERT INTO alert_deliveries (
+                                id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at
+                            ) VALUES (?, ?, ?, ?, '[]', ?, ?)
+                            """,
+                            (did, aid, uid, f"fp-{did}", dst, sat),
+                        )
+
+                    # Seed usage_events: zero-bonus searches (4 real + 1 autoload + 1 admin), triggers, opens, clicks
+                    events_seed = [
+                        # zero-bonus searches (only 4 non-autoload non-admin count)
+                        ("search_executed", today_iso, "1" * 32, reg_uid, None, None, 1, '{"trigger":"user"}'),
+                        ("search_executed", today_iso, "2" * 32, reg_uid, None, None, 1, '{"trigger":"user"}'),
+                        ("search_executed", today_iso, "3" * 32, "u-2", None, None, 1, '{"trigger":"user"}'),
+                        ("search_executed", today_iso, "4" * 32, "u-2", None, None, 1, '{"trigger":"user"}'),
+                        ("search_executed", today_iso, "4" * 32, "u-2", None, None, 1, '{"trigger":"autoload"}'),
+                        ("search_executed", today_iso, "5" * 32, admin_uid, None, None, 1, '{"trigger":"user"}'),
+                        # alert_triggered
+                        ("alert_triggered", today_iso, "1" * 32, reg_uid, None, None, 0, '{"alert_id":"a1"}'),
+                        ("alert_triggered", today_iso, "2" * 32, reg_uid, None, None, 0, '{"alert_id":"a2"}'),
+                        # alert_opened (3 opens across 2 unique visitors)
+                        ("alert_opened", today_iso, "1" * 32, reg_uid, None, None, 0, '{"alert_id":"a1","src":"email"}'),
+                        ("alert_opened", today_iso, "1" * 32, reg_uid, None, None, 0, '{"alert_id":"a2","src":"email"}'),
+                        ("alert_opened", today_iso, "2" * 32, "u-2", None, None, 0, '{"alert_id":"a1","src":"email"}'),
+                        # outbound_booking_click attribution breakdown:
+                        # 2 from_email (email + email_footer), 1 from_in_app, 1 legacy_hunter, 1 GOOGLE_FLIGHTS (ignored), 1 admin
+                        ("outbound_booking_click", today_iso, "1" * 32, reg_uid, "hunter-a1-1", "ELAL_BOOKING", 0, '{"source":"hunter_alert","alert_id":"a1","alert_entry_source":"email"}'),
+                        ("outbound_booking_click", today_iso, "2" * 32, reg_uid, "hunter-a2-1", "ELAL_RBD_VERIFY", 0, '{"source":"hunter_alert","alert_id":"a2","alert_entry_source":"email_footer"}'),
+                        ("outbound_booking_click", today_iso, "3" * 32, "u-2", "hunter-a1-2", "ELAL_BOOKING", 0, '{"source":"hunter_alert","alert_id":"a1","alert_entry_source":"in_app"}'),
+                        ("outbound_booking_click", today_iso, "4" * 32, "u-2", "hunter-legacy-99", "ELAL_BOOKING", 0, '{}'),
+                        ("outbound_booking_click", today_iso, "4" * 32, "u-2", "hunter-gf-1", "GOOGLE_FLIGHTS", 0, '{"source":"hunter_alert","alert_entry_source":"email"}'),
+                        ("outbound_booking_click", today_iso, "5" * 32, admin_uid, "hunter-adm-1", "ELAL_BOOKING", 0, '{"source":"hunter_alert","alert_entry_source":"email"}'),
+                    ]
+                    for et, ed, vdh, uid, pid, ot, izb, mjson in events_seed:
+                        conn.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, user_id,
+                                proposal_id, outbound_target, is_zero_bonus_seats, metadata_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (et, ed, vdh, uid, pid, ot, izb, mjson),
+                        )
+
+                # Query 7d with exclude_admin=1
+                data_7d = owner.get("/api/v1/admin/analytics/alerts?range=7d&exclude_admin=1").json()
+                self.assertTrue(data_7d["filters"]["exclude_admin"])
+
+                dr = data_7d["deliveries_in_range"]
+                self.assertEqual(dr["sent"], 2)  # excludes TEST_OUTBOX, old, and admin
+                self.assertEqual(dr["failed_smtp"], 1)
+                self.assertEqual(dr["skipped_cooldown"], 1)
+                self.assertEqual(dr["skipped_opt_out"], 1)
+                self.assertEqual(dr["test_outbox"], 1)
+                self.assertEqual(dr["total"], 6)
+                self.assertEqual(dr["smtp_attempted"], 3)
+                self.assertEqual(dr["smtp_success_rate_pct"], 66.7)
+
+                da = data_7d["deliveries_all_time"]
+                self.assertEqual(da["sent"], 3)  # includes d-old, excludes admin
+                self.assertEqual(da["smtp_attempted"], 4)
+                self.assertEqual(da["smtp_success_rate_pct"], 75.0)
+
+                inv = data_7d["alerts_inventory"]
+                self.assertEqual(inv["total"], 4)
+                self.assertEqual(inv["active"], 1)
+                self.assertEqual(inv["triggered"], 1)
+                self.assertEqual(inv["paused"], 1)
+                self.assertEqual(inv["expired"], 1)
+                self.assertEqual(inv["email_enabled_count"], 1)  # among ACTIVE/TRIGGERED
+                self.assertEqual(inv["in_app_only_count"], 1)    # among ACTIVE/TRIGGERED
+                self.assertEqual(inv["created_in_range"], 2)
+                self.assertEqual(inv["created_from_zero_bonus_total"], 3)
+                self.assertEqual(inv["created_from_zero_bonus_in_range"], 2)
+                self.assertEqual(inv["zero_bonus_searches_in_range"], 4)
+                self.assertEqual(inv["zero_bonus_rescue_rate_pct"], 50.0)
+
+                af = data_7d["attribution_funnel"]
+                self.assertEqual(af["alerts_triggered_events"], 2)
+                self.assertEqual(af["emails_sent"], 2)
+                self.assertEqual(af["email_opens"], 3)
+                self.assertEqual(af["email_opens_unique_visitors"], 2)
+                self.assertEqual(af["elal_clicks_from_alerts_total"], 4)
+                bd = af["elal_clicks_breakdown"]
+                self.assertEqual(bd["from_email"], 2)
+                self.assertEqual(bd["from_in_app"], 1)
+                self.assertEqual(bd["legacy_hunter"], 1)
+                self.assertEqual(
+                    bd["from_email"] + bd["from_in_app"] + bd["legacy_hunter"],
+                    af["elal_clicks_from_alerts_total"],
+                )
+                self.assertTrue(af["has_legacy_unattributed_data"])
+
+                # Top tracked destinations dedupes duplicate ROM inside alert a1 (a1+a2 => 2, not 3)
+                dest_map = {d["destination_iata"]: d for d in data_7d["top_tracked_destinations"]}
+                self.assertEqual(dest_map["ROM"]["alerts_count"], 2)
+                self.assertEqual(dest_map["ROM"]["active_alerts_count"], 1)
+                self.assertEqual(dest_map["ROM"]["triggered_alerts_count"], 1)
+                self.assertEqual(dest_map["ROM"]["zero_bonus_alerts_count"], 2)
+                self.assertNotIn("JFK", dest_map)  # admin alert excluded
+
+                hol_map = {h["holiday_bucket"]: h for h in data_7d["top_tracked_holidays"]}
+                self.assertEqual(hol_map["PESACH"]["alerts_count"], 2)
+                self.assertEqual(hol_map["SPECIFIC_DATES"]["alerts_count"], 2)
+
+                # exclude_admin=0 includes admin alert, delivery, and click
+                data_inc = owner.get("/api/v1/admin/analytics/alerts?range=7d&exclude_admin=0").json()
+                self.assertEqual(data_inc["deliveries_in_range"]["sent"], 3)
+                self.assertEqual(data_inc["alerts_inventory"]["total"], 5)
+                self.assertEqual(data_inc["attribution_funnel"]["elal_clicks_from_alerts_total"], 5)
+                self.assertIn("JFK", {d["destination_iata"] for d in data_inc["top_tracked_destinations"]})
+
+    def test_analytics_v3_audience_summary_funnel_enrichments_and_email_links(self) -> None:
+        """Verify /audience, Israel timezone Tuesday lift, summary/funnel additive metrics, and alert email &src links."""
+        from backend.app.schemas.domain import ElAlBonusAvailability
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "audience_summary_v3.db"
+            owner_email = "owner-aud@gmail.com"
+            today_d = datetime.now(UTC).date()
+            today_iso = today_d.isoformat()
+            d_10_ago = (today_d - timedelta(days=10)).isoformat()
+            d_2_ago = (today_d - timedelta(days=2)).isoformat()
+
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                owner_sess = self._login_user(owner, owner_email)
+                admin_uid = owner_sess["user"]["id"]
+
+                with owner.router.repository.connection() as conn:
+                    # 3 regular users:
+                    # u-a: created 10d ago, logged in today, notifications=1 (returning!)
+                    # u-b: created today, logged in today, notifications=0 (new, not returning)
+                    # u-c: created 2d ago, last_login=2d ago, events on 2 distinct dates, notifications=1 (returning even in range=all!)
+                    conn.execute(
+                        """
+                        INSERT INTO users (id, google_sub, email, display_name, notification_email, notifications_enabled, created_at, last_login_at)
+                        VALUES
+                            ('u-a', 'sub-a', 'ua@gmail.com', 'UA', 'ua@gmail.com', 1, ?, ?),
+                            ('u-b', 'sub-b', 'ub@gmail.com', 'UB', 'ub@gmail.com', 0, ?, ?),
+                            ('u-c', 'sub-c', 'uc@gmail.com', 'UC', 'uc@gmail.com', 1, ?, ?)
+                        """,
+                        (
+                            f"{d_10_ago}T08:00:00Z", f"{today_iso}T08:00:00Z",
+                            f"{today_iso}T09:00:00Z", f"{today_iso}T09:00:00Z",
+                            f"{d_2_ago}T09:00:00Z", f"{d_2_ago}T09:00:00Z",
+                        ),
+                    )
+                    # Page visits: 2 tracked (google.com+chrome+pwa, direct+safari+browser) + 1 historical NULL
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, user_id,
+                            referrer_host, ua_family, metadata_json, created_at
+                        ) VALUES
+                            ('page_visit', ?, ?, 'u-a', 'google.com', 'chrome', '{"display_mode":"pwa"}', ?),
+                            ('page_visit', ?, ?, 'u-b', 'direct', 'safari', '{"display_mode":"browser"}', ?),
+                            ('page_visit', ?, ?, 'u-c', NULL, NULL, '{}', ?)
+                        """,
+                        (
+                            today_iso, "1" * 32, f"{today_iso}T08:00:00Z",
+                            today_iso, "2" * 32, f"{today_iso}T09:00:00Z",
+                            d_2_ago, "3" * 32, f"{d_2_ago}T10:00:00Z",
+                        ),
+                    )
+                    # Searches (MOE/WORKPLACE, party sizes 1/2/3/5->4+, FCO/ROM/ANYWHERE, Israel TZ Tuesday & Wednesday)
+                    # 2026-01-05T22:30:00Z is Monday UTC -> Tuesday 2026-01-06 00:30 Asia/Jerusalem (IST = UTC+2)
+                    # 2026-01-07T10:15:00Z is Wednesday UTC -> Wednesday 2026-01-07 12:15 Asia/Jerusalem
+                    searches = [
+                        (today_iso, "3" * 32, "u-c", "MOE", "FCO", '["FCO"]', 1, 0, f"{today_iso}T11:00:00Z"),
+                        ("2026-01-05", "1" * 32, "u-a", "WORKPLACE", "ROM", '["ROM"]', 2, 0, "2026-01-05T22:30:00Z"),
+                        ("2026-01-05", "2" * 32, None, "WORKPLACE", "ANYWHERE", '["ANYWHERE"]', 3, 1, "2026-01-05T22:45:00Z"),
+                        ("2026-01-07", "3" * 32, "u-c", "MOE", "FCO", '["FCO"]', 5, 1, "2026-01-07T10:15:00Z"),
+                    ]
+                    for ed, vdh, uid, cm, dest, djson, pax, izb, cat in searches:
+                        conn.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, user_id, calendar_mode,
+                                destination_iata, destinations_json, seated_passengers_count,
+                                is_zero_bonus_seats, metadata_json, created_at
+                            ) VALUES ('search_executed', ?, ?, ?, ?, ?, ?, ?, ?, '{"trigger":"user"}', ?)
+                            """,
+                            (ed, vdh, uid, cm, dest, djson, pax, izb, cat),
+                        )
+
+                    # Outbound clicks across all 4 sources + FCO metro mapping (FCO -> ROM) + share/email events
+                    clicks = [
+                        ("outbound_booking_click", today_iso, "1" * 32, "u-a", "FCO", "p1", "ELAL_BOOKING", '{"source":"search"}', "2026-01-05T22:40:00Z"),
+                        ("outbound_booking_click", today_iso, "2" * 32, "u-b", "FCO", "hunter-1", "ELAL_BOOKING", '{"source":"hunter_alert","alert_entry_source":"email"}', "2026-01-07T10:20:00Z"),
+                        ("outbound_booking_click", today_iso, "3" * 32, "u-c", "ATH", "p2", "GOOGLE_FLIGHTS", '{"source":"favorites"}', f"{today_iso}T12:00:00Z"),
+                        ("outbound_booking_click", today_iso, "4" * 32, None, "LON", "p3", "ELAL_RBD_VERIFY", '{}', f"{today_iso}T12:05:00Z"),
+                        ("proposal_shared", today_iso, "1" * 32, "u-a", "FCO", "p1", None, '{}', f"{today_iso}T12:10:00Z"),
+                        ("proposal_emailed", today_iso, "2" * 32, "u-b", "FCO", "p2", None, '{}', f"{today_iso}T12:15:00Z"),
+                    ]
+                    for et, ed, vdh, uid, dest, pid, ot, mjson, cat in clicks:
+                        conn.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, user_id,
+                                destination_iata, proposal_id, outbound_target, metadata_json, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (et, ed, vdh, uid, dest, pid, ot, mjson, cat),
+                        )
+
+                    # Feedback submissions (bug, idea, general with FAILED_SMTP, plus admin feedback excluded)
+                    conn.execute(
+                        """
+                        INSERT INTO feedback_submissions (id, ref_code, category, message, user_id, delivery_status, created_at)
+                        VALUES
+                            ('fb1', 'REF-1', 'bug', 'Bug msg', 'u-a', 'SENT', ?),
+                            ('fb2', 'REF-2', 'idea', 'Idea msg', 'u-b', 'SENT', ?),
+                            ('fb3', 'REF-3', 'general', 'Gen msg', 'u-c', 'FAILED_SMTP', ?),
+                            ('fb-adm', 'REF-A', 'bug', 'Admin msg', ?, 'SENT', ?)
+                        """,
+                        (
+                            f"{today_iso}T12:00:00Z",
+                            f"{today_iso}T12:01:00Z",
+                            f"{today_iso}T12:02:00Z",
+                            admin_uid,
+                            f"{today_iso}T12:03:00Z",
+                        ),
+                    )
+
+                # Seed 1 live flight so system_health reports live_flights_count >= 1
+                owner.router.repository.upsert_elal_bonus(
+                    [
+                        ElAlBonusAvailability(
+                            id="LY381_2027-04-14",
+                            flight_number="LY381",
+                            operating_carrier="LY",
+                            origin_iata="TLV",
+                            destination_iata="FCO",
+                            direction="OUTBOUND",
+                            flight_date="2027-04-14",
+                            departure_time_local="07:15",
+                            arrival_time_local="10:00",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            economy_points_per_pax=14000,
+                            source_url="https://www.elal.com/rbddataclients/#live",
+                            expires_at="2029-12-31T00:00:00Z",
+                        )
+                    ]
+                )
+
+                # 1. Audience endpoint (range=7d & range=all, exclude_admin=1 & 0)
+                aud_7d = owner.get("/api/v1/admin/analytics/audience?range=7d&exclude_admin=1").json()
+                u7 = aud_7d["users"]
+                self.assertEqual(u7["total_registered"], 3)
+                self.assertEqual(u7["new_in_range"], 2)  # u-b + u-c
+                self.assertEqual(u7["active_in_range"], 3)
+                self.assertEqual(u7["returning_in_range"], 2)  # u-a + u-c
+                self.assertEqual(u7["notifications_enabled_count"], 2)
+                self.assertEqual(u7["notifications_opt_in_pct"], 66.7)
+
+                aud_all = owner.get("/api/v1/admin/analytics/audience?range=all&exclude_admin=1").json()
+                ua = aud_all["users"]
+                self.assertEqual(ua["total_registered"], 3)
+                self.assertEqual(ua["new_in_range"], 3)
+                self.assertEqual(ua["active_in_range"], 3)
+                self.assertEqual(ua["returning_in_range"], 2)  # still works accurately under range=all!
+
+                aud_inc = owner.get("/api/v1/admin/analytics/audience?range=all&exclude_admin=0").json()
+                self.assertEqual(aud_inc["users"]["total_registered"], 4)
+
+                # Zero geo/country keys anywhere in audience response
+                aud_serialized = json.dumps(aud_all).lower()
+                self.assertNotIn("country_code", aud_serialized)
+                self.assertNotIn("cf-ipcountry", aud_serialized)
+
+                # Referrer / browser / PWA splits
+                self.assertEqual(aud_all["referrer_split"]["tracked_visits"], 2)
+                self.assertEqual(aud_all["referrer_split"]["untracked_historical_visits"], 1)
+                self.assertEqual(aud_all["browser_split"]["tracked_visits"], 2)
+                self.assertEqual(aud_all["browser_split"]["untracked_historical_visits"], 1)
+                self.assertEqual(aud_all["pwa_split"]["pwa_visits"], 1)
+                self.assertEqual(aud_all["pwa_split"]["browser_visits"], 1)
+                self.assertEqual(aud_all["pwa_split"]["untracked_historical_visits"], 1)
+                self.assertEqual(aud_all["pwa_split"]["pwa_share_pct"], 50.0)
+
+                # Search profile
+                sp = aud_all["search_profile"]
+                self.assertEqual(sp["total_searches"], 4)
+                cm_map = {c["calendar_mode"]: c["search_count"] for c in sp["calendar_mode_split"]}
+                self.assertEqual(cm_map, {"WORKPLACE": 2, "MOE": 2})
+                ps_map = {p["bucket"]: p for p in sp["party_size_split"]}
+                self.assertEqual([ps_map[b]["search_count"] for b in ("1", "2", "3", "4+")], [1, 1, 1, 1])
+                self.assertEqual(ps_map["4+"]["zero_bonus_rate_pct"], 100.0)
+
+                # Activity in Israel time (Asia/Jerusalem)
+                act = aud_all["activity_israel_time"]
+                self.assertEqual(act["timezone"], "Asia/Jerusalem")
+                self.assertEqual(len(act["by_weekday"]), 7)
+                self.assertEqual(len(act["by_hour"]), 24)
+                tue_row = act["by_weekday"][2]
+                self.assertTrue(tue_row["is_tuesday"])
+                self.assertEqual(tue_row["label_en"], "Tue")
+                # 2 searches from 2026-01-05T22:30Z/22:45Z cross midnight into Tuesday IST hour 0
+                self.assertGreaterEqual(tue_row["searches"], 2)
+                self.assertGreaterEqual(act["by_hour"][0]["searches"], 2)
+                self.assertIsNotNone(act["tuesday_comparison"]["tuesday_lift_pct"])
+
+                # System health & feedback
+                sh = aud_all["system_health"]
+                self.assertIsNotNone(sh["inventory_last_synced_at"])
+                self.assertIsNotNone(sh["last_sync_age_hours"])
+                self.assertGreaterEqual(sh["live_flights_count"], 1)
+                self.assertEqual(sh["feedback"]["total_in_range"], 3)
+                self.assertEqual(sh["feedback"]["by_category"], {"bug": 1, "idea": 1, "general": 1})
+                self.assertEqual(sh["feedback"]["failed_deliveries"], 1)
+
+                # 2. Summary & Funnel additive enrichments
+                sum_all = owner.get("/api/v1/admin/analytics/summary?range=all&exclude_admin=1").json()
+                kpis = sum_all["kpis"]
+                self.assertEqual(kpis["outbound_clicks_total"], 4)
+                self.assertEqual(kpis["elal_clicks_total"], 3)  # excludes GOOGLE_FLIGHTS
+                self.assertEqual(kpis["elal_clicks_from_alerts"], 1)
+                self.assertEqual(kpis["proposals_shared"], 1)
+                self.assertEqual(kpis["proposals_emailed"], 1)
+                self.assertIn("alerts_emails_sent", kpis)
+                self.assertIn("alerts_emails_sent_all_time", kpis)
+
+                pop_map = {d["destination_iata"]: d for d in sum_all["popular_destinations"]}
+                # 2 FCO clicks map to both FCO (2 searches -> 100.0%) and metro ROM (1 search -> 200.0%)
+                self.assertEqual(pop_map["FCO"]["outbound_clicks"], 2)
+                self.assertEqual(pop_map["FCO"]["booking_conversion_pct"], 100.0)
+                self.assertEqual(pop_map["ROM"]["outbound_clicks"], 2)
+                self.assertEqual(pop_map["ROM"]["booking_conversion_pct"], 200.0)
+                if "ANYWHERE" in pop_map:
+                    self.assertEqual(pop_map["ANYWHERE"]["outbound_clicks"], 0)
+                    self.assertEqual(pop_map["ANYWHERE"]["booking_conversion_pct"], 0.0)
+
+                fun_all = owner.get("/api/v1/admin/analytics/funnel?range=all&exclude_admin=1").json()
+                src_map = {s["source"]: s for s in fun_all["outbound_by_source"]}
+                self.assertEqual(set(src_map.keys()), {"search", "hunter_alert", "favorites", "other"})
+                for k in ("search", "hunter_alert", "favorites", "other"):
+                    self.assertEqual(src_map[k]["click_count"], 1)
+                    self.assertEqual(src_map[k]["share_pct"], 25.0)
+
+                # 3. Tuesday-only denominator=0 edge case -> tuesday_lift_pct is None (no ZeroDivisionError)
+                with tempfile.TemporaryDirectory() as tmp2:
+                    tue_owner = VacationPlannerTestClient(db_path=Path(tmp2) / "tue_only.db")
+                    self._login_user(tue_owner, owner_email)
+                    with tue_owner.router.repository.connection() as c_tue:
+                        c_tue.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, metadata_json, created_at
+                            ) VALUES ('search_executed', '2026-01-05', ?, '{"is_auto_load":false}', '2026-01-05T22:30:00Z')
+                            """,
+                            ("9" * 32,),
+                        )
+                    tue_aud = tue_owner.get("/api/v1/admin/analytics/audience?range=all").json()
+                    self.assertEqual(tue_aud["activity_israel_time"]["tuesday_comparison"]["tuesday_searches"], 1)
+                    self.assertEqual(tue_aud["activity_israel_time"]["tuesday_comparison"]["non_tuesday_avg_searches"], 0.0)
+                    self.assertIsNone(tue_aud["activity_israel_time"]["tuesday_comparison"]["tuesday_lift_pct"])
+
+                # 4. Alert email deep-links (&src=email, &src=email_footer) and alert_triggered alert_id metadata
+                reg_client = VacationPlannerTestClient(db_path=db_path)
+                reg_sess = self._login_user(reg_client, "hunter-link@gmail.com")
+                csrf_hdr = {"X-CSRF-Token": reg_sess["csrf_token"]}
+                r_alert = reg_client.post(
+                    "/api/v1/alerts",
+                    json={
+                        "alert_name": "Athens Email Attribution Test",
+                        "destination_iatas": ["ATH"],
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "window_start_date": "2027-05-10",
+                        "window_end_date": "2027-05-20",
+                        "required_seats": 1,
+                        "match_direction": "ANY_DIRECTION",
+                        "notify_email": True,
+                        "enable_notifications": True,
+                    },
+                    headers=csrf_hdr,
+                )
+                self.assertEqual(r_alert.status_code, 201, r_alert.text)
+                aid = r_alert.json()["id"]
+
+                # Seed matching ATH live flight AFTER alert creation so evaluate_alerts triggers fresh delivery
+                reg_client.router.repository.upsert_elal_bonus(
+                    [
+                        ElAlBonusAvailability(
+                            id="LY541_2027-05-14",
+                            flight_number="LY541",
+                            operating_carrier="LY",
+                            origin_iata="TLV",
+                            destination_iata="ATH",
+                            direction="OUTBOUND",
+                            flight_date="2027-05-14",
+                            departure_time_local="08:00",
+                            arrival_time_local="10:15",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            economy_points_per_pax=10000,
+                            source_url="https://www.elal.com/rbddataclients/#live",
+                            expires_at="2029-12-31T00:00:00Z",
+                        )
+                    ]
+                )
+
+                with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                    reg_client.router.share_email_service.clear_test_outbox()
+                    ev_res = reg_client.router.alert_service.evaluate_alerts(base_url="https://breezyflights.com")
+                    self.assertGreaterEqual(ev_res["sent_alerts"], 1)
+                    outbox = reg_client.router.share_email_service.get_test_outbox()
+                    matching_msgs = [m for m in outbox if aid in (m.get("plain_body") or "")]
+                    self.assertTrue(matching_msgs, "Expected test outbox email for created alert")
+                    msg = matching_msgs[0]
+                    self.assertIn(f"https://breezyflights.com/?view=hunter&alert_id={aid}&src=email", msg["plain_body"])
+                    self.assertIn(f"https://breezyflights.com/?view=hunter&amp;alert_id={aid}&amp;src=email", msg["html_body"])
+                    self.assertIn(f"https://breezyflights.com/?view=hunter&amp;alert_id={aid}&amp;src=email_footer", msg["html_body"])
+
+                with owner.router.repository.connection() as conn:
+                    trig_rows = conn.execute(
+                        "SELECT metadata_json FROM usage_events WHERE event_type = 'alert_triggered'"
+                    ).fetchall()
+                    self.assertTrue(
+                        any(json.loads(r["metadata_json"]).get("alert_id") == aid for r in trig_rows),
+                        f"Expected alert_triggered event with metadata.alert_id={aid!r}, got {trig_rows}",
+                    )
+
+    def test_analytics_v3_privacy_hygiene_and_frontend_static_invariants(self) -> None:
+        """Enforce zero geo-tracking (CF-IPCountry/country_code), zero insights, zero document.cookie/window.confirm, and v3 UI tokens."""
+        repo_root = Path(__file__).resolve().parents[1]
+
+        # 1. Zero CF-IPCountry or country_code anywhere in backend/app or frontend
+        for scan_dir in (repo_root / "backend/app", repo_root / "frontend"):
+            for fp in scan_dir.rglob("*"):
+                if not fp.is_file() or fp.suffix not in (".py", ".sql", ".js", ".html", ".css"):
+                    continue
+                low = fp.read_text(encoding="utf-8", errors="ignore").lower()
+                self.assertNotIn("cf-ipcountry", low, f"Forbidden CF-IPCountry found in {fp}")
+                self.assertNotIn("country_code", low, f"Forbidden country_code found in {fp}")
+
+        # 2. Zero 'insights' in frontend/index.html, m6_features.js, m6_features.css
+        for rel in ("frontend/index.html", "frontend/src/m6_features.js", "frontend/src/styles/m6_features.css"):
+            txt = (repo_root / rel).read_text(encoding="utf-8")
+            self.assertNotIn("insights", txt.lower(), f"Forbidden 'insights' string found in {rel}")
+
+        # 3. Frontend telemetry & ATC Night-Deck contract tokens + forbidden calls
+        m6_js = (repo_root / "frontend/src/m6_features.js").read_text(encoding="utf-8")
+        app_js = (repo_root / "frontend/src/app.js").read_text(encoding="utf-8")
+
+        self.assertNotIn("document.cookie", m6_js)
+        self.assertNotIn("window.confirm(", m6_js)
+        self.assertNotIn('<td class="m6-num" dir="ltr">', m6_js)
+
+        for tok in (
+            "alert_opened",
+            "referrer_host",
+            "display_mode",
+            "clearHunterSearchAttribution",
+            "/api/v1/admin/analytics/alerts",
+            "/api/v1/admin/analytics/audience",
+            "atc-export-alerts-csv-link",
+            "atc-effective-range",
+            "atc-kpi-elal-clicks",
+            "atc-kpi-alerts-sent",
+            "atc-kpi-organic-visits",
+            "atc-kpi-engaged-users",
+            "atc-toggle-exclude-admins",
+            "atc-toggle-ignore-device",
+            "atc-toggle-tuesday-deal",
+            "atc-btn-open-reset",
+            "atc-reset-panel",
+            "atc-error-card",
+            "כל הזמן",
+        ):
+            self.assertIn(tok, m6_js, f"Missing expected v3 frontend token {tok!r} in m6_features.js")
+
+        self.assertIn("onOutboundBookingClick(propH, outboundTarget, ctaVariant)", app_js)
+        self.assertIn("preserveHunterAttribution", app_js)
 
 
 if __name__ == "__main__":

@@ -217,12 +217,14 @@ class SQLiteRepository:
                 "idx_usage_events_zero_results",
                 "idx_usage_events_travel_month",
                 "idx_usage_events_user_id",
+                "idx_usage_events_outbound_date",
                 "idx_saved_proposals_user_active",
                 "idx_saved_proposals_dest_dates",
                 "idx_saved_alerts_user_status",
                 "idx_saved_alerts_active_window",
                 "idx_alert_deliveries_alert_time",
                 "idx_alert_deliveries_retry",
+                "idx_alert_deliveries_status_sent",
                 "idx_elal_tuesday_deals_scanned",
                 "idx_feedback_submissions_created",
             }
@@ -821,6 +823,156 @@ class SQLiteRepository:
                         WHERE status IN ('ACTIVE', 'TRIGGERED');
                     """
                 )
+
+            # Analytics expansion idempotent table-rebuild migration for usage_events:
+            # add 'alert_opened' to event_type CHECK, add nullable referrer_host & ua_family columns,
+            # preserve 100% of rows/IDs/sqlite_sequence, and recreate all 7 indexes atomically.
+            ue_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(usage_events)").fetchall()
+            }
+            ue_master_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_events'"
+            ).fetchone()
+            ue_sql = str(ue_master_row["sql"] or "") if ue_master_row is not None else ""
+            if ue_sql and (
+                "alert_opened" not in ue_sql
+                or "referrer_host" not in ue_cols
+                or "ua_family" not in ue_cols
+            ):
+                ref_host_expr = "referrer_host" if "referrer_host" in ue_cols else "NULL"
+                ua_family_expr = "ua_family" if "ua_family" in ue_cols else "NULL"
+                prev_seq = 0
+                has_seq_tbl = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+                ).fetchone()
+                if has_seq_tbl is not None:
+                    seq_row = conn.execute(
+                        "SELECT seq FROM sqlite_sequence WHERE name = 'usage_events'"
+                    ).fetchone()
+                    if seq_row is not None and seq_row["seq"] is not None:
+                        prev_seq = int(seq_row["seq"])
+                seq_restore_sql = (
+                    f"""
+                    DELETE FROM sqlite_sequence WHERE name = 'usage_events';
+                    INSERT INTO sqlite_sequence (name, seq)
+                    VALUES ('usage_events', MAX({prev_seq}, COALESCE((SELECT MAX(id) FROM usage_events), 0)));
+                    """
+                    if prev_seq > 0
+                    else ""
+                )
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                try:
+                    conn.executescript(
+                        f"""
+                        BEGIN;
+                        DROP TABLE IF EXISTS usage_events__an_mig;
+                        CREATE TABLE usage_events__an_mig (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            event_type TEXT NOT NULL CHECK (event_type IN (
+                                'page_visit',
+                                'search_executed',
+                                'open_proposal',
+                                'gmail_signin',
+                                'outbound_booking_click',
+                                'proposal_saved',
+                                'proposal_shared',
+                                'proposal_emailed',
+                                'alert_created',
+                                'alert_triggered',
+                                'alert_opened'
+                            )),
+                            event_date TEXT NOT NULL,
+                            visitor_day_hash TEXT NOT NULL CHECK (length(visitor_day_hash) = 32),
+                            funnel_session_key TEXT,
+                            user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                            is_authenticated INTEGER NOT NULL DEFAULT 0 CHECK (is_authenticated IN (0, 1)),
+                            calendar_mode TEXT CHECK (calendar_mode IS NULL OR calendar_mode IN ('MOE', 'WORKPLACE')),
+                            date_selection_mode TEXT CHECK (date_selection_mode IS NULL OR date_selection_mode IN ('SPECIFIC_DATES', 'HOLIDAY_DIRECT_INTENT')),
+                            airline_selection_mode TEXT CHECK (airline_selection_mode IS NULL OR airline_selection_mode IN ('EL_AL_ONLY', 'ALL_AIRLINES')),
+                            holiday_code TEXT,
+                            target_year INTEGER CHECK (target_year IS NULL OR target_year BETWEEN 2025 AND 2035),
+                            travel_month TEXT,
+                            destination_iata TEXT,
+                            destinations_json TEXT,
+                            seated_passengers_count INTEGER CHECK (seated_passengers_count IS NULL OR seated_passengers_count BETWEEN 1 AND 12),
+                            results_count INTEGER CHECK (results_count IS NULL OR results_count >= 0),
+                            bonus_results_count INTEGER CHECK (bonus_results_count IS NULL OR bonus_results_count >= 0),
+                            is_zero_result INTEGER NOT NULL DEFAULT 0 CHECK (is_zero_result IN (0, 1)),
+                            is_zero_bonus_seats INTEGER NOT NULL DEFAULT 0 CHECK (is_zero_bonus_seats IN (0, 1)),
+                            proposal_id TEXT,
+                            outbound_target TEXT CHECK (outbound_target IS NULL OR outbound_target IN (
+                                'ELAL_BOOKING',
+                                'ELAL_RBD_VERIFY',
+                                'GOOGLE_FLIGHTS'
+                            )),
+                            locale TEXT NOT NULL DEFAULT 'he' CHECK (locale IN ('he', 'en')),
+                            viewport_bucket TEXT CHECK (viewport_bucket IS NULL OR viewport_bucket IN ('mobile', 'tablet', 'desktop')),
+                            referrer_host TEXT,
+                            ua_family TEXT CHECK (ua_family IS NULL OR ua_family IN (
+                                'chrome', 'safari', 'firefox', 'edge', 'mobile_app', 'other'
+                            )),
+                            metadata_json TEXT NOT NULL DEFAULT '{{}}',
+                            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                        );
+                        INSERT INTO usage_events__an_mig (
+                            id, event_type, event_date, visitor_day_hash, funnel_session_key,
+                            user_id, is_authenticated, calendar_mode, date_selection_mode,
+                            airline_selection_mode, holiday_code, target_year, travel_month,
+                            destination_iata, destinations_json, seated_passengers_count,
+                            results_count, bonus_results_count, is_zero_result,
+                            is_zero_bonus_seats, proposal_id, outbound_target, locale,
+                            viewport_bucket, referrer_host, ua_family, metadata_json, created_at
+                        )
+                        SELECT
+                            id, event_type, event_date, visitor_day_hash, funnel_session_key,
+                            user_id, is_authenticated, calendar_mode, date_selection_mode,
+                            airline_selection_mode, holiday_code, target_year, travel_month,
+                            destination_iata, destinations_json, seated_passengers_count,
+                            results_count, bonus_results_count, is_zero_result,
+                            is_zero_bonus_seats, proposal_id, outbound_target, locale,
+                            viewport_bucket, {ref_host_expr}, {ua_family_expr}, metadata_json, created_at
+                        FROM usage_events;
+                        DROP TABLE usage_events;
+                        ALTER TABLE usage_events__an_mig RENAME TO usage_events;
+                        {seq_restore_sql}
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_type_date ON usage_events(event_type, event_date);
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_visitor_date ON usage_events(visitor_day_hash, event_date, event_type, created_at);
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_search_dims ON usage_events(event_date, airline_selection_mode, holiday_code, destination_iata)
+                            WHERE event_type = 'search_executed';
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_zero_results ON usage_events(event_date, destination_iata, holiday_code, travel_month)
+                            WHERE event_type = 'search_executed' AND (is_zero_result = 1 OR is_zero_bonus_seats = 1);
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_travel_month ON usage_events(travel_month, destination_iata, holiday_code)
+                            WHERE event_type = 'search_executed' AND travel_month IS NOT NULL;
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_user_id ON usage_events(user_id)
+                            WHERE user_id IS NOT NULL;
+                        CREATE INDEX IF NOT EXISTS idx_usage_events_outbound_date ON usage_events(event_date, outbound_target)
+                            WHERE event_type = 'outbound_booking_click';
+                        COMMIT;
+                        """
+                    )
+                except Exception:
+                    if conn.in_transaction:
+                        conn.rollback()
+                    raise
+                finally:
+                    conn.execute("PRAGMA foreign_keys = ON;")
+
+            # Ensure analytics expansion indexes exist idempotently on every startup
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_usage_events_outbound_date
+                    ON usage_events(event_date, outbound_target)
+                    WHERE event_type = 'outbound_booking_click';
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_alert_deliveries_status_sent
+                    ON alert_deliveries(delivery_status, sent_at);
+                """
+            )
 
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA foreign_keys = ON;")

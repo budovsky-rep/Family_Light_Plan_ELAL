@@ -2558,7 +2558,8 @@ class AlertService:
         esc = html.escape
         clean_base = base_url.rstrip("/")
         aid = str(alert_row.get("id") or alert_row.get("alert_id") or "")
-        hunter_deep_link = f"{clean_base}/?view=hunter&alert_id={urllib.parse.quote(aid, safe='')}"
+        hunter_deep_link = f"{clean_base}/?view=hunter&alert_id={urllib.parse.quote(aid, safe='')}&src=email"
+        hunter_footer_link = f"{clean_base}/?view=hunter&alert_id={urllib.parse.quote(aid, safe='')}&src=email_footer"
 
         dests = json.loads(str(alert_row.get("destination_iatas_json") or "[]"))
         first_dest = dests[0] if dests else ""
@@ -2765,7 +2766,7 @@ class AlertService:
       </div>
     </div>
     <div style="background:#F8FAFC;padding:12px 22px;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;text-align:{align};">
-      <div><a href="{esc(hunter_deep_link)}" style="color:#1452A6;text-decoration:none;font-weight:700;">{esc(manage_lbl)}</a> · <a href="{esc(unsubscribe_url)}" style="color:#64748B;text-decoration:underline;">{esc(unsub_lbl)}</a></div>
+      <div><a href="{esc(hunter_footer_link)}" style="color:#1452A6;text-decoration:none;font-weight:700;">{esc(manage_lbl)}</a> · <a href="{esc(unsubscribe_url)}" style="color:#64748B;text-decoration:underline;">{esc(unsub_lbl)}</a></div>
       <div style="margin-top:6px;">{esc(disclaimer)}</div>
     </div>
   </div>
@@ -3075,6 +3076,7 @@ class AlertService:
                                 "holiday_code": synced_row.get("holiday_code"),
                                 "travel_month": str(synced_row.get("window_start_date") or "")[:7],
                                 "metadata": {
+                                    "alert_id": aid,
                                     "delivery_status": deliv_status,
                                     "matches_count": len(live_matches),
                                 },

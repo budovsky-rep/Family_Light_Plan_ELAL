@@ -13042,6 +13042,14 @@
 
   async function runVacationSearch(opts) {
     const isAutoLoad = Boolean(opts && opts.isAutoLoad === true);
+    if (
+      !(opts && opts.preserveHunterAttribution === true) &&
+      !isAutoLoad &&
+      window.FVP_M6 &&
+      typeof window.FVP_M6.clearHunterSearchAttribution === 'function'
+    ) {
+      window.FVP_M6.clearHunterSearchAttribution();
+    }
     if (state.isDateRangePickerOpen) {
       closeDateRangePicker({ restoreFocus: false });
     }
@@ -16023,7 +16031,7 @@
           syncDateRangeTriggers();
           persistOneWayUiState();
           applyCabinFilterForProgrammaticSearch(p.preferred_cabins);
-          return runVacationSearch();
+          return runVacationSearch({ preserveHunterAttribution: Boolean(p.from_hunter_alert_id) });
         }
         if (p.date_selection_mode === 'HOLIDAY_DIRECT_INTENT' && p.holiday_code) {
           setDateMode('HOLIDAY_DIRECT_INTENT');
@@ -16103,7 +16111,7 @@
           syncDateRangeTriggers();
         }
         applyCabinFilterForProgrammaticSearch(p.preferred_cabins);
-        return runVacationSearch();
+        return runVacationSearch({ preserveHunterAttribution: Boolean(p.from_hunter_alert_id) });
       },
       selectSingleDestinationAndSearch: (code) => {
         if (!code) return;
