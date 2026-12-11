@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.7.0
+// @version      2.7.1
 // @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date), Tuesday 50% Weekly Points deals, and Quarterly Award Chart (awardtickets) from iPhone Safari or Android/Shield TV Firefox (with #autosync= scheduled & chained suite support) and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
@@ -605,6 +605,42 @@
     }
   }
 
+  async function sendSyncCompletionToServer(opts) {
+    const endpointUrl = `${SERVER_URL}/api/v1/elal-bonus/sync/complete`;
+    const payloadStr = JSON.stringify({
+      sync_mode: (opts && opts.syncMode) || "all",
+      sync_source: (opts && opts.syncSource) || "ios_userscript",
+      windows_total: Number((opts && opts.windowsTotal) || 0),
+      windows_synced: Number((opts && opts.windowsSynced) || 0),
+      records_synced: Number((opts && opts.recordsSynced) || 0)
+    });
+
+    const gmRes = await postJsonWithGmXhr(endpointUrl, payloadStr);
+    if (gmRes && gmRes.ok) {
+      return { ok: true, completion: (gmRes.data && gmRes.data.completion) || null };
+    }
+    if (gmRes && !gmRes.fallbackAllowed) {
+      return { ok: false, error: gmRes.error };
+    }
+
+    try {
+      const resp = await fetch(endpointUrl, {
+        method: "POST",
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+        body: payloadStr
+      });
+      const txt = await resp.text();
+      const parsed = parseJsonIfNeeded(txt) || {};
+      if (!resp.ok) {
+        return { ok: false, error: parsed.error || `HTTP ${resp.status}: ${txt.slice(0, 200)}` };
+      }
+      return { ok: true, completion: parsed.completion || null };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  }
+
   function detectSelectedCabinOnPage() {
     const selects = Array.from(document.querySelectorAll("select"));
     for (const sel of selects) {
@@ -1018,6 +1054,16 @@
 
       if (autoPilotRunning && !abortedOnError) {
         savedResumeState = null;
+        if (modeChoice === "all" || modeChoice === "holidays") {
+          const isAutoSyncRun = Boolean(getAutoSyncParams().mode);
+          await sendSyncCompletionToServer({
+            syncMode: modeChoice,
+            syncSource: isAutoSyncRun ? "shield_tv_autosync" : "ios_userscript",
+            windowsTotal: activeWindows.length,
+            windowsSynced: activeWindows.length,
+            recordsSynced: totalSyncedCount
+          });
+        }
       }
 
       autoPilotRunning = false;

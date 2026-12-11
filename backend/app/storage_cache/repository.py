@@ -977,6 +977,53 @@ class SQLiteRepository:
                 """
             )
 
+            # Seed baseline bonus sync completion timestamp once on existing live DBs
+            # so partial window uploads during the next sync do not prematurely advance
+            # the dashboard's "last synced" timestamp before the full run completes.
+            existing_comp = conn.execute(
+                "SELECT 1 FROM elal_tuesday_deals WHERE deal_date = ?",
+                (self.BONUS_SYNC_COMPLETION_KEY,),
+            ).fetchone()
+            if existing_comp is None:
+                live_max_row = conn.execute(
+                    """
+                    SELECT MAX(fetched_at) AS max_fetched
+                    FROM elal_bonus_availability
+                    WHERE source_url LIKE '%#live%'
+                    """
+                ).fetchone()
+                raw_max = (
+                    str(live_max_row["max_fetched"] or "").strip()
+                    if live_max_row is not None
+                    else ""
+                )
+                max_dt = _parse_iso_utc(raw_max) if raw_max else None
+                if max_dt is not None:
+                    norm_max = (
+                        max_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                    )
+                    baseline_json = json.dumps(
+                        {
+                            "completed_at": norm_max,
+                            "sync_mode": "all",
+                            "sync_source": "migration_baseline",
+                            "windows_total": 0,
+                            "windows_synced": 0,
+                            "records_synced": 0,
+                        },
+                        ensure_ascii=False,
+                    )
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO elal_tuesday_deals (
+                            deal_date, discount_pct, headline_he, subtitle_he,
+                            periods_json, source_url, ingestion_method,
+                            raw_text_sha256, scanned_at, updated_at
+                        ) VALUES (?, 50, '', '', ?, 'https://www.elal.com/rbddataclients/', 'manual_api', NULL, ?, ?)
+                        """,
+                        (self.BONUS_SYNC_COMPLETION_KEY, baseline_json, norm_max, norm_max),
+                    )
+
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA foreign_keys = ON;")
 
@@ -2560,15 +2607,31 @@ class SQLiteRepository:
 
         total_rows = len(parsed_items)
         last_sync_utc: Optional[str] = None
+        last_partial_sync_utc: Optional[str] = None
         oldest_sync_utc: Optional[str] = None
         last_age_hours: Optional[float] = None
+        completed_meta = self.get_last_completed_bonus_sync()
         if fetched_pairs:
             max_dt, max_iso = max(fetched_pairs, key=lambda x: x[0])
             _, min_iso = min(fetched_pairs, key=lambda x: x[0])
-            last_sync_utc = max_iso
+            last_partial_sync_utc = max_iso
             oldest_sync_utc = min_iso
+            comp_dt = (
+                _parse_iso_utc(str(completed_meta.get("completed_at") or ""))
+                if isinstance(completed_meta, dict)
+                else None
+            )
+            if comp_dt is not None:
+                eff_dt = comp_dt
+                eff_iso = (
+                    comp_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                )
+            else:
+                eff_dt = max_dt
+                eff_iso = max_iso
+            last_sync_utc = eff_iso
             last_age_hours = round(
-                max(0.0, (ref_now - max_dt).total_seconds() / 3600.0), 1
+                max(0.0, (ref_now - eff_dt).total_seconds() / 3600.0), 1
             )
 
         parsed_holidays: list[tuple[str, str, str, str]] = []
@@ -2698,6 +2761,8 @@ class SQLiteRepository:
             "health_state": health_state,
             "last_synced_at": last_sync_utc,
             "last_synced_at_utc": last_sync_utc,
+            "last_partial_sync_at_utc": last_partial_sync_utc,
+            "last_completed_sync": completed_meta,
             "oldest_synced_at_utc": oldest_sync_utc,
             "age_hours": last_age_hours,
             "last_sync_age_hours": last_age_hours,
@@ -2761,13 +2826,19 @@ class SQLiteRepository:
                 for dt in (_parse_iso_utc(r["fetched_at"]) for r in active_rows)
                 if dt is not None
             ]
+            completed_meta = self.get_last_completed_bonus_sync()
+            completed_dt = (
+                _parse_iso_utc(str(completed_meta.get("completed_at") or ""))
+                if isinstance(completed_meta, dict)
+                else None
+            )
             if parsed_active:
-                max_dt = max(parsed_active)
+                eff_dt = completed_dt if completed_dt is not None else max(parsed_active)
                 last_synced_iso = (
-                    max_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                    eff_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
                 )
                 age_hours_raw = max(
-                    0.0, (ref_now - max_dt).total_seconds() / 3600.0
+                    0.0, (ref_now - eff_dt).total_seconds() / 3600.0
                 )
                 return {
                     "inventory_last_synced_at": last_synced_iso,
@@ -2791,11 +2862,16 @@ class SQLiteRepository:
                 for dt in (_parse_iso_utc(r["fetched_at"]) for r in hist_rows)
                 if dt is not None
             ]
-            last_synced_iso = (
-                max(parsed_hist).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-                if parsed_hist
-                else None
-            )
+            if completed_dt is not None and (parsed_hist or not live_mode):
+                last_synced_iso = (
+                    completed_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                )
+            else:
+                last_synced_iso = (
+                    max(parsed_hist).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                    if parsed_hist
+                    else None
+                )
             return {
                 "inventory_last_synced_at": last_synced_iso,
                 "is_inventory_stale": True,
@@ -2926,11 +3002,13 @@ class SQLiteRepository:
         return self._row_to_elal_tuesday_deal(row)
 
     TUESDAY_FEATURE_CONFIG_KEY = "__FEATURE_CONFIG__"
+    BONUS_SYNC_COMPLETION_KEY = "__BONUS_SYNC_COMPLETION__"
+    _INTERNAL_CONFIG_KEYS = (TUESDAY_FEATURE_CONFIG_KEY, BONUS_SYNC_COMPLETION_KEY)
 
     def get_elal_tuesday_deal(self, deal_date: str) -> Optional[dict[str, Any]]:
         """Fetch a stored El Al Tuesday deal by ISO date (`YYYY-MM-DD`)."""
         key = str(deal_date or "").strip()
-        if not key or key == self.TUESDAY_FEATURE_CONFIG_KEY:
+        if not key or key in self._INTERNAL_CONFIG_KEYS:
             return None
         with self.connection() as conn:
             row = conn.execute(
@@ -2943,10 +3021,82 @@ class SQLiteRepository:
         """Fetch the most recent stored El Al Tuesday deal ordered by `deal_date DESC`."""
         with self.connection() as conn:
             row = conn.execute(
-                "SELECT * FROM elal_tuesday_deals WHERE deal_date <> ? ORDER BY deal_date DESC, updated_at DESC LIMIT 1",
-                (self.TUESDAY_FEATURE_CONFIG_KEY,),
+                "SELECT * FROM elal_tuesday_deals WHERE deal_date NOT IN (?, ?) ORDER BY deal_date DESC, updated_at DESC LIMIT 1",
+                self._INTERNAL_CONFIG_KEYS,
             ).fetchone()
         return self._row_to_elal_tuesday_deal(row) if row is not None else None
+
+    def get_last_completed_bonus_sync(self) -> Optional[dict[str, Any]]:
+        """Return metadata for the last fully completed bonus availability sync run, or None."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT periods_json FROM elal_tuesday_deals WHERE deal_date = ?",
+                (self.BONUS_SYNC_COMPLETION_KEY,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(str(row["periods_json"] or "{}"))
+            if isinstance(data, dict) and data.get("completed_at"):
+                parsed_dt = _parse_iso_utc(str(data["completed_at"]))
+                if parsed_dt is not None:
+                    data["completed_at"] = (
+                        parsed_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                    )
+                    return data
+        except (ValueError, TypeError):
+            pass
+        return None
+
+    def record_bonus_sync_completion(
+        self,
+        *,
+        sync_mode: str = "all",
+        sync_source: str = "browser_extension",
+        windows_total: int = 0,
+        windows_synced: int = 0,
+        records_synced: int = 0,
+        completed_at: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Record the exact UTC timestamp of a fully completed bonus availability sync run."""
+        if completed_at:
+            parsed_dt = _parse_iso_utc(str(completed_at))
+            if parsed_dt is None:
+                raise ValueError("completed_at must be a valid ISO-8601 UTC timestamp")
+            comp_iso = parsed_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        else:
+            comp_iso = (
+                datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            )
+        clean_mode = str(sync_mode or "all").strip().lower()
+        if clean_mode not in ("all", "holidays", "date", "manual"):
+            clean_mode = "all"
+        clean_source = str(sync_source or "browser_extension").strip()[:64] or "browser_extension"
+        payload = {
+            "completed_at": comp_iso,
+            "sync_mode": clean_mode,
+            "sync_source": clean_source,
+            "windows_total": max(0, int(windows_total)),
+            "windows_synced": max(0, int(windows_synced)),
+            "records_synced": max(0, int(records_synced)),
+        }
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO elal_tuesday_deals (
+                    deal_date, discount_pct, headline_he, subtitle_he,
+                    periods_json, source_url, ingestion_method,
+                    raw_text_sha256, scanned_at, updated_at
+                ) VALUES (?, 50, '', '', ?, 'https://www.elal.com/rbddataclients/', 'browser_extension', NULL, ?, ?)
+                ON CONFLICT(deal_date) DO UPDATE SET
+                    periods_json = excluded.periods_json,
+                    scanned_at = excluded.scanned_at,
+                    updated_at = excluded.updated_at
+                """,
+                (self.BONUS_SYNC_COMPLETION_KEY, payload_json, comp_iso, comp_iso),
+            )
+        return payload
 
     def get_elal_tuesday_deal_feature_enabled(self) -> bool:
         """Return whether the EL AL Tuesday 50% Deal feature is enabled (defaults to True)."""

@@ -137,6 +137,48 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === "SYNC_ELAL_COMPLETE") {
+    const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const bodyObj = {
+      sync_mode: String(msg.syncMode || "all"),
+      sync_source: String(msg.syncSource || "chrome_extension"),
+      windows_total: Number(msg.windowsTotal || 0),
+      windows_synced: Number(msg.windowsSynced || 0),
+      records_synced: Number(msg.recordsSynced || 0)
+    };
+    fetch(`${serverUrl}/api/v1/elal-bonus/sync/complete`, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyObj)
+    })
+      .then(async (resp) => {
+        const text = await resp.text();
+        let parsed = null;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch (_ignore) {
+          parsed = null;
+        }
+        if (!resp.ok) {
+          sendResponse({
+            ok: false,
+            error: (parsed && parsed.error) || `HTTP ${resp.status}: ${text}`
+          });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          completion: (parsed && parsed.completion) || null
+        });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, error: String(err.message || err) });
+      });
+
+    return true;
+  }
+
   if (msg.action !== "SYNC_ELAL_ROWS") {
     return false;
   }

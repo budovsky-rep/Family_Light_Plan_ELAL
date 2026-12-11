@@ -2621,6 +2621,53 @@ class VacationPlannerAPIRouter:
                     json.dumps({"status": "ok", "chart": chart_status}, ensure_ascii=False),
                 )
 
+            # 6c. POST /api/v1/elal-bonus/sync/complete
+            if method_u == "POST" and path == "/api/v1/elal-bonus/sync/complete":
+                body = dict(json_body) if isinstance(json_body, dict) else {}
+                sync_mode = str(body.get("sync_mode") or "all").strip().lower()
+                if sync_mode not in ("all", "holidays", "date", "manual"):
+                    raise ValueError(
+                        "sync_mode must be one of: all, holidays, date, manual"
+                    )
+                sync_source = (
+                    str(body.get("sync_source") or "browser_extension").strip()[:64]
+                    or "browser_extension"
+                )
+                windows_total = (
+                    _parse_strict_int(body["windows_total"], "windows_total", min_val=0, max_val=200)
+                    if "windows_total" in body and body["windows_total"] is not None
+                    else 0
+                )
+                windows_synced = (
+                    _parse_strict_int(body["windows_synced"], "windows_synced", min_val=0, max_val=200)
+                    if "windows_synced" in body and body["windows_synced"] is not None
+                    else 0
+                )
+                records_synced = (
+                    _parse_strict_int(body["records_synced"], "records_synced", min_val=0, max_val=1000000)
+                    if "records_synced" in body and body["records_synced"] is not None
+                    else 0
+                )
+                completion = self.repository.record_bonus_sync_completion(
+                    sync_mode=sync_mode,
+                    sync_source=sync_source,
+                    windows_total=windows_total,
+                    windows_synced=windows_synced,
+                    records_synced=records_synced,
+                )
+                no_store_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                }
+                return (
+                    200,
+                    no_store_headers,
+                    json.dumps(
+                        {"status": "ok", "completion": completion},
+                        ensure_ascii=False,
+                    ),
+                )
+
             # 6. POST /api/v1/elal-bonus/sync
             if method_u == "POST" and path == "/api/v1/elal-bonus/sync":
                 if not isinstance(json_body, dict):

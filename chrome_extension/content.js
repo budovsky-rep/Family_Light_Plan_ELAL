@@ -552,6 +552,43 @@
     return extracted;
   }
 
+  function sendSyncCompletionPromise(opts) {
+    return new Promise((resolve) => {
+      if (!isExtensionContextAlive()) {
+        resolve({ ok: false, contextInvalidated: true, error: "Extension context invalidated" });
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(
+          {
+            action: "SYNC_ELAL_COMPLETE",
+            serverUrl: "https://breezyflights.com",
+            syncMode: (opts && opts.syncMode) || "all",
+            syncSource: "chrome_extension",
+            windowsTotal: Number((opts && opts.windowsTotal) || 0),
+            windowsSynced: Number((opts && opts.windowsSynced) || 0),
+            recordsSynced: Number((opts && opts.recordsSynced) || 0)
+          },
+          (resp) => {
+            try {
+              const lastErr = chrome.runtime && chrome.runtime.lastError;
+              if (lastErr) {
+                resolve({ ok: false, error: String(lastErr.message || lastErr) });
+                return;
+              }
+            } catch (err) {
+              resolve({ ok: false, error: String((err && err.message) || err) });
+              return;
+            }
+            resolve(resp || { ok: false, error: "No response from extension worker" });
+          }
+        );
+      } catch (err) {
+        resolve({ ok: false, error: String((err && err.message) || err) });
+      }
+    });
+  }
+
   function sendRowsToServerPromise(rows, reconcileSlices) {
     return new Promise((resolve) => {
       const hasRows = Array.isArray(rows) && rows.length > 0;
@@ -997,6 +1034,14 @@
 
       if (autoPilotRunning && !abortedOnError) {
         savedResumeState = null;
+        if (modeChoice === "all" || modeChoice === "holidays") {
+          await sendSyncCompletionPromise({
+            syncMode: modeChoice,
+            windowsTotal: activeWindows.length,
+            windowsSynced: activeWindows.length,
+            recordsSynced: totalSyncedCount
+          });
+        }
       }
 
       autoPilotRunning = false;
