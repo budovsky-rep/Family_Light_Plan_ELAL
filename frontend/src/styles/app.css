@@ -11714,6 +11714,821 @@ body.is-keyboard-open .profile-sheet-footer {
   margin-block-start: 0;
 }
 
+/* Official EL AL Award Points Pricing, Option B Profile Lock, Brass FLY CARD Strip, Sort Bar & Admin Expiry Alert */
+.profile-matmid-card {
+  margin-block-end: 12px;
+  padding-block: 12px;
+  padding-inline: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: #F8FAFD;
+  min-width: 0;
+}
+
+.profile-matmid-guest-lock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-inline-start: 3px solid var(--azure-elal);
+  padding-inline-start: 10px;
+}
+
+.profile-matmid-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-matmid-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.profile-matmid-title {
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--ink-flightdeck);
+}
+
+.profile-matmid-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 2px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  background: var(--brass-tint);
+  border: 1px solid var(--brass-border);
+  color: #8A5106;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.profile-matmid-benefits {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-label);
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.btn-profile-gmail-unlock {
+  width: 100%;
+  min-height: 40px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--azure-border);
+  background: var(--azure-tint);
+  color: var(--azure-elal);
+  font-family: var(--font-body);
+  font-size: var(--fs-label);
+  font-weight: 800;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-profile-gmail-unlock:hover {
+  background: #DCE9FA;
+  border-color: var(--azure-elal);
+}
+
+.btn-profile-gmail-unlock:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.profile-matmid-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.profile-matmid-field-label {
+  font-size: var(--fs-label);
+  font-weight: 700;
+  color: var(--ink-flightdeck);
+}
+
+.profile-flycard-segment {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+}
+
+.profile-flycard-opt {
+  min-height: 36px;
+  padding-block: 6px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: var(--fs-label);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.profile-flycard-opt.is-active {
+  background: var(--surface-boarding);
+  border-color: var(--border-subtle);
+  color: var(--ink-flightdeck);
+  box-shadow: 0 1px 3px rgba(11, 31, 58, 0.08);
+}
+
+.profile-flycard-opt[data-flycard-choice="true"].is-active {
+  background: var(--surface-boarding);
+  border-color: var(--azure-border);
+  color: var(--azure-elal);
+}
+
+.profile-flycard-opt:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 1px;
+}
+
+.profile-points-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.profile-points-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-boarding);
+  color: var(--ink-flightdeck);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+
+.profile-points-input:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 1px;
+}
+
+.btn-clear-matmid-points {
+  min-height: 38px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-boarding);
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-clear-matmid-points:hover {
+  background: var(--azure-tint);
+  border-color: var(--azure-border);
+  color: var(--azure-elal);
+}
+
+.profile-matmid-helper {
+  font-size: var(--fs-tag);
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+/* Proposal Card Official Single-Ticket Points Cell + Quiet Informational Note */
+.stub-kpi-grid > .kpi-cell-points {
+  border-inline-start: 3px solid var(--azure-elal);
+  width: 100%;
+  min-width: 0;
+}
+
+.oneway-narrow-facts-grid > .kpi-cell-points {
+  grid-column: 1 / -1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  background: var(--surface-boarding);
+  border: 1px solid var(--border-subtle);
+  border-inline-start: 3px solid var(--azure-elal);
+  border-radius: var(--radius-sm);
+  padding-block: 6px;
+  padding-inline: 9px;
+  cursor: help;
+  min-width: 0;
+}
+
+.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell-points {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.kpi-cell-points .kpi-cell-head {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+}
+
+.points-chip {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.points-chip-season {
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+}
+
+.points-chip-flycard {
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.points-chip-tuesday {
+  background: var(--pine-tint);
+  border: 1px solid var(--pine-border);
+  color: var(--pine-bridge);
+}
+
+.points-primary-val {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1.25;
+}
+
+.points-mono-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--ink-flightdeck);
+}
+
+.points-unit {
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.points-regular-struck {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.points-taxes-note {
+  font-family: var(--font-body);
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.points-flycard-subtle-note {
+  margin-block-start: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-body);
+  font-size: 0.76rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 0.15s ease;
+}
+
+.points-flycard-subtle-note:hover {
+  color: var(--azure-elal);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.points-flycard-subtle-note:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.points-balance-cover-note {
+  margin-block-start: 2px;
+  color: var(--pine-bridge);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Soft Guest Personalization Banner (shown once above results, dismissible) */
+.guest-personalize-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-block-end: 10px;
+  padding-block: 10px;
+  padding-inline: 14px;
+  border-radius: var(--radius-md);
+  background: var(--azure-tint);
+  border: 1px solid var(--azure-border);
+  color: var(--ink-flightdeck);
+}
+
+.guest-personalize-copy {
+  margin: 0;
+  flex: 1 1 280px;
+  min-width: 0;
+  font-size: var(--fs-label);
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.guest-personalize-lead {
+  color: var(--ink-flightdeck);
+  font-weight: 800;
+  margin-inline-end: 4px;
+}
+
+.guest-personalize-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-guest-personalize-signin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--azure-border);
+  background: var(--surface-boarding);
+  color: var(--azure-elal);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-guest-personalize-signin:hover {
+  background: #F4F8FE;
+  border-color: var(--azure-elal);
+}
+
+.btn-guest-personalize-signin:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.btn-guest-personalize-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-guest-personalize-dismiss:hover {
+  background: rgba(20, 82, 166, 0.1);
+  color: var(--ink-flightdeck);
+}
+
+.btn-guest-personalize-dismiss:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+/* 1-Click FLY CARD Undo Banner, Points Budget Banner & Results Sort Bar */
+.flycard-undo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-block-end: 10px;
+  padding-block: 9px;
+  padding-inline: 12px;
+  border-radius: var(--radius-md);
+  background: var(--pine-tint);
+  border: 1px solid var(--pine-border);
+  color: #085543;
+  font-size: var(--fs-label);
+  font-weight: 700;
+}
+
+.flycard-undo-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-flycard-undo {
+  min-height: 30px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pine-bridge);
+  background: var(--surface-boarding);
+  color: var(--pine-bridge);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.btn-flycard-undo:hover {
+  background: #D6F3EA;
+}
+
+.btn-flycard-undo-dismiss {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #085543;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-flycard-undo-dismiss:hover {
+  background: rgba(12, 122, 96, 0.12);
+}
+
+.points-budget-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block-end: 10px;
+  padding-block: 9px;
+  padding-inline: 12px;
+  border-radius: var(--radius-md);
+  background: #F8FAFD;
+  border: 1px solid var(--border-subtle);
+  border-inline-start: 3px solid var(--brass-matmid);
+  color: var(--ink-flightdeck);
+  font-size: var(--fs-label);
+}
+
+.points-budget-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.points-budget-msg {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.btn-points-budget-action {
+  min-height: 30px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--azure-border);
+  background: var(--azure-tint);
+  color: var(--azure-elal);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-points-budget-action:hover {
+  background: #DCE8FA;
+}
+
+.points-budget-flycard-hint,
+.empty-flycard-unlock-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-block: 8px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--brass-tint);
+  border: 1px solid var(--brass-border);
+  color: #6E3E04;
+  font-size: var(--fs-label);
+  font-weight: 700;
+}
+
+.empty-flycard-unlock-callout {
+  margin-block: 10px;
+  justify-content: center;
+  text-align: center;
+}
+
+.empty-flycard-unlock-text {
+  margin: 0;
+}
+
+.btn-points-flycard-unlock {
+  min-height: 34px;
+  padding-block: 5px;
+  padding-inline: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--brass-matmid);
+  background: var(--surface-boarding);
+  color: #6E3E04;
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.btn-points-flycard-unlock:hover {
+  background: #FCEAD0;
+}
+
+.results-sort-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  margin-block-end: 10px;
+}
+
+.results-sort-label {
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.results-sort-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+}
+
+.results-sort-pill {
+  min-height: 30px;
+  padding-block: 4px;
+  padding-inline: 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.results-sort-pill.is-active {
+  background: var(--surface-boarding);
+  border-color: var(--azure-border);
+  color: var(--azure-elal);
+  box-shadow: 0 1px 3px rgba(11, 31, 58, 0.08);
+}
+
+.results-sort-pill:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 1px;
+}
+
+/* Handoff Modal Official Award Breakdown Strip */
+.handoff-award-pricing-strip {
+  margin-block-start: 10px;
+  padding-block: 9px;
+  padding-inline: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid var(--brass-border);
+  border-inline-start: 3px solid var(--brass-matmid);
+  color: var(--ink-flightdeck);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.handoff-award-pricing-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.handoff-award-pricing-label {
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.handoff-award-pricing-tier {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  background: var(--brass-tint);
+  border: 1px solid var(--brass-border);
+  color: #7C4706;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.handoff-award-pricing-val-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.handoff-award-pricing-pts {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--ink-flightdeck);
+}
+
+.handoff-award-pricing-unit {
+  font-size: var(--fs-tag);
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.handoff-award-pricing-legs {
+  font-size: var(--fs-tag);
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+.handoff-award-pricing-note {
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: #8A5106;
+}
+
+/* Admin Panel Quarterly Award Chart Expiry Status */
+.admin-award-chart-summary-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.admin-award-chart-summary-badge.is-warning {
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #FEF3C7;
+}
+
+.admin-award-chart-summary-badge.is-expired {
+  background: rgba(239, 68, 68, 0.28);
+  border: 1px solid rgba(248, 113, 113, 0.75);
+  color: #FEE2E2;
+}
+
+.admin-award-chart-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-block: 8px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.admin-award-chart-status[data-award-chart-level="OK"] {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  color: #D1FAE5;
+}
+
+.admin-award-chart-status[data-award-chart-level="WARNING"] {
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  color: #FEF3C7;
+}
+
+.admin-award-chart-status[data-award-chart-level="EXPIRED"] {
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.7);
+  color: #FEE2E2;
+}
+
+.admin-award-chart-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-award-chart-msg {
+  font-weight: 700;
+}
+
+.admin-award-chart-reminder {
+  font-size: 0.72rem;
+  opacity: 0.9;
+}
+
+.admin-award-chart-link {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  color: #FFFFFF;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+
+.admin-award-chart-link:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.admin-award-chart-link:focus-visible {
+  outline: 2px solid #FFFFFF;
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

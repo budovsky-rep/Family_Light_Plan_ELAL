@@ -90,7 +90,7 @@ def _canonical_card_payload(
     in_flt: str = "LY386",
     out_seats: int = 2,
     in_seats: int = 2,
-    min_pts: int = 28000,
+    min_pts: int = 48000,
     coverage: str = "BOTH_DIRECTIONS",
     strategy: str = "FULL_BONUS_SAME_CABIN",
 ) -> dict:
@@ -167,6 +167,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
         self.assertEqual(it["bonus_direction_coverage"], "NONE")
         self.assertIsNone(it["min_points_per_bonus_ticket"])
         self.assertIsNone(it["min_points_basis"])
+        self.assertIsNone(it.get("elal_award_pricing"))
         self.assertIsNone(it["booking_deep_link_url"])
         self.assertIsNone(it["elal_google_flights_url"])
         self.assertIsNone(it["elal_google_flights_single_adult_url"])
@@ -247,8 +248,8 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertFalse(changes["seats_changed"])
             self.assertFalse(changes["points_changed"])
             self.assertFalse(changes["coverage_changed"])
-            self.assertEqual(changes["saved_min_points"], 28000)
-            self.assertEqual(changes["live_min_points"], 28000)
+            self.assertEqual(changes["saved_min_points"], 48000)
+            self.assertEqual(changes["live_min_points"], 48000)
             self.assertEqual(changes["saved_outbound_seats"], 2)
             self.assertEqual(changes["live_outbound_seats"], 2)
             self.assertEqual(changes["saved_inbound_seats"], 2)
@@ -275,7 +276,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertTrue(it["outbound_bonus_seats_is_two_plus"])
             self.assertTrue(it["inbound_bonus_seats_is_two_plus"])
             self.assertEqual(it["bonus_direction_coverage"], "BOTH_DIRECTIONS")
-            self.assertEqual(it["min_points_per_bonus_ticket"], 28000)
+            self.assertEqual(it["min_points_per_bonus_ticket"], 48000)
             self.assertEqual(it["min_points_basis"], "ROUND_TRIP")
             self.assertTrue(it["booking_deep_link_url"])
             self.assertTrue(it["elal_google_flights_url"])
@@ -321,7 +322,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             )
             self.assertEqual(r_save.status_code, 201, r_save.text)
 
-            # Subsequent sync drops outbound to 1 seat (not 2+) and increases points to 17,000 each (34,000 RT)
+            # Subsequent sync drops outbound to 1 seat (not 2+) and user enables FLY CARD (-20% official FCO Summer: 48,000 -> 38,400 RT / 24,000 -> 19,200 OW)
             client.router.repository.upsert_elal_bonus(
                 [
                     _live_award(
@@ -332,7 +333,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
                         flight_date="2027-04-14",
                         economy_seats=1,
                         economy_two_plus=False,
-                        economy_points=17000,
+                        economy_points=24000,
                     ),
                     _live_award(
                         flight_number="LY386",
@@ -344,10 +345,16 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
                         arr_time="18:30",
                         economy_seats=2,
                         economy_two_plus=True,
-                        economy_points=17000,
+                        economy_points=24000,
                     ),
                 ]
             )
+            r_fc = client.put(
+                "/api/v1/profile",
+                json={"has_flycard": True, "flycard_tier": "FLY_CARD"},
+                headers=hdr,
+            )
+            self.assertEqual(r_fc.status_code, 200, r_fc.text)
 
             r_get = client.get("/api/v1/favorites")
             self.assertEqual(r_get.status_code, 200)
@@ -360,7 +367,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertFalse(it["outbound_bonus_seats_is_two_plus"])
             self.assertEqual(it["inbound_bonus_seats"], 2)
             self.assertTrue(it["inbound_bonus_seats_is_two_plus"])
-            self.assertEqual(it["min_points_per_bonus_ticket"], 34000)
+            self.assertEqual(it["min_points_per_bonus_ticket"], 38400)
 
             ch = item["live_changes"]
             self.assertTrue(ch["has_changes"])
@@ -369,14 +376,14 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertFalse(ch["coverage_changed"])
             self.assertEqual(ch["saved_outbound_seats"], 2)
             self.assertEqual(ch["live_outbound_seats"], 1)
-            self.assertEqual(ch["saved_min_points"], 28000)
-            self.assertEqual(ch["live_min_points"], 34000)
-            self.assertEqual(ch["saved_min_points_one_way"], 14000)
-            self.assertEqual(ch["live_min_points_one_way"], 17000)
+            self.assertEqual(ch["saved_min_points"], 48000)
+            self.assertEqual(ch["live_min_points"], 38400)
+            self.assertEqual(ch["saved_min_points_one_way"], 24000)
+            self.assertEqual(ch["live_min_points_one_way"], 19200)
             self.assertTrue(ch["summary_he"])
-            self.assertIn("14,000", ch["summary_he"])
-            self.assertIn("17,000", ch["summary_he"])
-            self.assertNotIn("34,000", ch["summary_he"])
+            self.assertIn("24,000", ch["summary_he"])
+            self.assertIn("19,200", ch["summary_he"])
+            self.assertNotIn("38,400", ch["summary_he"])
 
     def test_sync_removal_marks_sold_out_and_enforces_iron_rule(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:
@@ -493,7 +500,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertEqual(it["bonus_direction_coverage"], "OUTBOUND_ONLY")
             self.assertEqual(it["outbound_bonus_seats"], 2)
             self.assertEqual(it["inbound_bonus_seats"], 0)
-            self.assertEqual(it["min_points_per_bonus_ticket"], 14000)
+            self.assertEqual(it["min_points_per_bonus_ticket"], 24000)
             self.assertEqual(it["min_points_basis"], "ONE_WAY")
 
             ch = item["live_changes"]
@@ -501,8 +508,8 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertTrue(ch["coverage_changed"])
             self.assertTrue(ch["seats_changed"])
             self.assertFalse(ch["points_changed"])
-            self.assertEqual(ch["saved_min_points_one_way"], 14000)
-            self.assertEqual(ch["live_min_points_one_way"], 14000)
+            self.assertEqual(ch["saved_min_points_one_way"], 24000)
+            self.assertEqual(ch["live_min_points_one_way"], 24000)
             self.assertIn("חזור", ch["summary_he"])
             self.assertNotIn("מחיר הנקודות עודכן", ch["summary_he"])
 
@@ -806,7 +813,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             self.assertEqual(patched["live_availability_status"], "AVAILABLE")
             self.assertTrue(patched["is_bookable"])
             self.assertIn("live_proposal", patched)
-            self.assertEqual(patched["live_proposal"]["itinerary"]["min_points_per_bonus_ticket"], 28000)
+            self.assertEqual(patched["live_proposal"]["itinerary"]["min_points_per_bonus_ticket"], 48000)
 
     def test_legacy_17_table_db_upgrade_to_16_tables_idempotency_and_legacy_check_safety(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:
@@ -905,7 +912,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             repo_up = SQLiteRepository(db_path=db_path, auto_seed=False)
             repo_up.init_schema()
             try:
-                self.assertEqual(repo_up.get_health_status()["tables_count"], 18)
+                self.assertEqual(repo_up.get_health_status()["tables_count"], 20)
                 self.assertNotIn("proposal_share_links", repo_up.list_tables())
                 self.assertNotIn("idx_share_links_user", repo_up.list_indexes())
                 self.assertNotIn("idx_share_links_expires", repo_up.list_indexes())
@@ -1233,7 +1240,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
                 in_flt="LY386",
                 out_seats=10,
                 in_seats=10,
-                min_pts=24000,
+                min_pts=48000,
                 strategy="SPLIT_CABIN_BONUS",
             )
             r_save = client.post("/api/v1/favorites", json={"proposal_snapshot": payload}, headers=hdr)
@@ -1284,7 +1291,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
                 in_flt="LY386",
                 out_seats=5,
                 in_seats=5,
-                min_pts=24000,
+                min_pts=48000,
                 strategy="FULL_BONUS_SAME_CABIN",
             )
             single_cabin_payload["itinerary"]["preferred_cabins"] = ["ECONOMY"]

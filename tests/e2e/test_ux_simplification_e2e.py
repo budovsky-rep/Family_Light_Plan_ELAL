@@ -81,7 +81,7 @@ _EXTERNAL_BLOCKED_URLS = [
 
 _HEBREW_RE = re.compile(r"[\u0590-\u05FF]+")
 _RGB_RE = re.compile(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
-_IATA_FRONT_RE = re.compile(r"\b(?:[A-Z]{3}|LY\d+)\b")
+_IATA_FRONT_RE = re.compile(r"\b(?:(?!FLY\s+CARD\b)[A-Z]{3}|LY\d+)\b")
 
 
 @atexit.register
@@ -1387,6 +1387,8 @@ def _assert_redesigned_card(
     route_r, main_r, stub_r = card["routeRect"], card["mainRect"], card["stubRect"]
     figure = itinerary.get("min_points_per_bonus_ticket")
     has_figure = figure not in (None, "", 0)
+    official_pricing = itinerary.get("elal_award_pricing")
+    has_official_pricing = isinstance(official_pricing, dict) and int(official_pricing.get("active_points") or 0) > 0
     stub = card["stub"]
     for part in ("rating", "weather", "book"):
         info = stub[part]
@@ -1407,10 +1409,10 @@ def _assert_redesigned_card(
         kinds = [child["kind"] for child in strip["children"]]
         if is_one_way:
             assert strip["isOneWay"] is True, f"{where}: one-way strip missing .is-oneway-strip"
-            expected_kinds = ["oneway-flight-date", "oneway-trip-length"]
+            expected_kinds = ["oneway-flight-date", "oneway-trip-length"] + (["bonus-points"] if has_official_pricing else [])
         else:
             assert strip["isOneWay"] is False, f"{where}: round-trip strip must not carry .is-oneway-strip"
-            expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else [])
+            expected_kinds = ["workdays-cost"] + (["school-fit"] if has_kids else []) + (["bonus-points"] if has_official_pricing else [])
         assert kinds == expected_kinds, f"{where}: strip fields {kinds}, expected {expected_kinds}"
         assert all(child["visible"] for child in strip["children"]), f"{where}: hidden strip field: {strip['children']}"
         rects = [child["rect"] for child in strip["children"]]
@@ -1445,7 +1447,8 @@ def _assert_redesigned_card(
                 f"{where}: one-way narrow card missing honest .oneway-narrow-facts: {ow_nf}"
             )
         else:
-            assert stub["kpiGrids"] == 1 and stub["kpiCells"] == (2 if has_kids else 1), f"{where}: narrow stub facts: {stub}"
+            expected_narrow_kpis = (2 if has_kids else 1) + (1 if has_official_pricing else 0)
+            assert stub["kpiGrids"] == 1 and stub["kpiCells"] == expected_narrow_kpis, f"{where}: narrow stub facts: {stub}"
 
     # Stage 0: estimated points pills are never rendered in the card DOM, while backend API fields stay intact.
     assert card["pillCount"] == 0 and card["pill"] is None, (
@@ -1466,9 +1469,9 @@ def _assert_redesigned_card(
                 f"{where}: API both-direction itinerary should keep ROUND_TRIP basis & cheaper one-way figure"
             )
 
-    # Card face: no round-trip wording, no airport codes; English shows no Hebrew.
+    # Card face: no legacy round-trip wording, no airport codes; English shows no Hebrew.
     front_low = card["frontText"].casefold()
-    for word in ("הלוך ושוב", "round trip", "round-trip"):
+    for word in ("הלוך ושוב", "round trip"):
         assert word not in front_low, f"{where}: {word!r} on the card face: {card['frontText']!r}"
     code_re = _CARD_FRONT_IATA_ONLY_RE if layout == "desk" else _IATA_FRONT_RE
     assert not code_re.search(card["frontText"]), f"{where}: airport code on the card face: {code_re.findall(card['frontText'])}"
@@ -1979,6 +1982,7 @@ def test_tier1_f3_three_step_search_traveler_steppers_and_dest_quick_chips(
                 matmidDetailsExists: Boolean(matmidDetails),
                 matmidOpenDefault: Boolean(matmidDetails && matmidDetails.open),
                 matmidInputVisDefault: window.__fvpTest.vis('#prof-matmid-points'),
+                guestLockVisDefault: window.__fvpTest.vis('#profile-matmid-guest-lock'),
                 hasAutoWorkplaceJargon: profileText.includes('מצב חגי משק אוטומטי'),
               };
             })()
@@ -1993,7 +1997,10 @@ def test_tier1_f3_three_step_search_traveler_steppers_and_dest_quick_chips(
                 f"[{ctx}] Stepper {st['sel']} must be visible & >=44x44px, got {st}"
             )
         assert profile_audit["matmidDetailsExists"] is False and profile_audit["matmidInputVisDefault"] is False, (
-            f"[{ctx}] Matmid points input must be removed from #zone-profile: {profile_audit}"
+            f"[{ctx}] Matmid points input must remain hidden for guests in #zone-profile: {profile_audit}"
+        )
+        assert profile_audit["guestLockVisDefault"] is True, (
+            f"[{ctx}] Option B guest lock card #profile-matmid-guest-lock must be visible for guests: {profile_audit}"
         )
         assert profile_audit["hasAutoWorkplaceJargon"] is False, f"[{ctx}] Legacy workplace-auto text inside profile sheet"
 
@@ -2894,8 +2901,8 @@ def test_tier1_f10_repo_invariants_sw_v8_schema_and_protected_files() -> None:
     """
     # 1. Service Worker cache bump to v9 (the card redesign changed `app.js` / `app.css`)
     sw_text = (REPO_ROOT / "frontend/public/sw.js").read_text(encoding="utf-8")
-    assert "const CACHE_NAME = 'family-vacation-planner-v33';" in sw_text, (
-        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v33'"
+    assert "const CACHE_NAME = 'family-vacation-planner-v36';" in sw_text, (
+        "frontend/public/sw.js MUST update CACHE_NAME to 'family-vacation-planner-v36'"
     )
     assert "family-vacation-planner-v8" not in sw_text, "the previous cache name must not remain in frontend/public/sw.js"
 
@@ -3308,9 +3315,11 @@ def test_tier2_traveler_stepper_bounds_and_matmid_disclosure_boundary(
     _, kids_max = _read_counts()
     assert 4 <= kids_max <= 6, f"Children upper bound expected in [4, 6], got {kids_max}"
 
-    # Stage 0: Matmid points disclosure/input is removed from #zone-profile; apply & reopen verify stepper persistence
-    assert browser.eval("document.getElementById('profile-matmid-details') === null && document.getElementById('prof-matmid-points') === null") is True, (
-        "#profile-matmid-details and #prof-matmid-points must be removed from #zone-profile"
+    # Option B: For guests, #profile-matmid-details is removed, #prof-matmid-points is hidden, and #profile-matmid-guest-lock is visible
+    assert browser.eval(
+        "document.getElementById('profile-matmid-details') === null && !window.__fvpTest.vis('#prof-matmid-points') && window.__fvpTest.vis('#profile-matmid-guest-lock')"
+    ) is True, (
+        "Guest #zone-profile must show #profile-matmid-guest-lock and keep #prof-matmid-points hidden"
     )
 
     apply_sel = "#btn-apply-profile-sheet" if browser.vis("#btn-apply-profile-sheet") else "#btn-close-profile-sheet"
@@ -4653,7 +4662,7 @@ def test_tier2_alerts_terminology_zero_hunt_and_n2_badge_xss_safety(
 
 _DESK_COMPACT_MQ = "(min-width: 900px) and (hover: hover) and (pointer: fine)"
 _ROUTE_FLIGHT_RE = re.compile(r"^LY\d+ · \d{2}:\d{2}–\d{2}:\d{2}$")
-_CARD_FRONT_IATA_ONLY_RE = re.compile(r"\b[A-Z]{3}\b")
+_CARD_FRONT_IATA_ONLY_RE = re.compile(r"\b(?!FLY\s+CARD\b)[A-Z]{3}\b")
 
 
 def _compact_card_audit(browser: UxCDPSession, idx: int, root: str = "#proposals-container") -> dict[str, Any]:
@@ -4757,13 +4766,13 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
             assert len(a["flights"]) == 2 and sum(1 for f in a["flights"] if f) == 1 and sum(1 for e in a["emptyLegs"] if e) == 1, (
                 f"one-way card needs 1 bonus flight line + 1 honest empty leg: {ctx}"
             )
-            assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 0 and a["stripKpiCells"] == 0 and a["stripOneWayFacts"] == 2, (
-                f"one-way card keeps 2 honest facts in strip and 0 fabricated workday/school KPIs: {ctx}"
+            assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 1 and a["stripKpiCells"] == 1 and a["stripOneWayFacts"] == 2, (
+                f"one-way card keeps 2 honest facts + 1 official points cell in strip and 0 fabricated workday/school KPIs: {ctx}"
             )
         else:
             assert len(a["flights"]) == 2 and all(a["flights"]), f"both route endpoints need a flight line: {ctx}"
-            assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 2 and a["stripKpiCells"] == 2, (
-                f"family card keeps both facts in the strip under the route, none on the stub: {ctx}"
+            assert a["stubKpiCells"] == 0 and a["mainKpiCells"] == 3 and a["stripKpiCells"] == 3, (
+                f"family card keeps workdays, school, and official points in the strip under the route, none on the stub: {ctx}"
             )
         assert a["laneCount"] == 0, f"compact card must not render per-direction lanes: {ctx}"
         assert a["chipsInsideMain"] and all(a["chipsInsideMain"]), f"seat chips must sit unclipped inside the pass body: {ctx}"
@@ -4791,9 +4800,9 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     for ep in fco_card["endpoints"]:
         assert _is_green_text(ep["chip"]["color"]) and _is_soft_green_bg(ep["chip"]["bg"]), ep
     assert (fco_itin["min_points_per_bonus_ticket"], fco_itin["min_points_basis"], fco_itin["min_points_one_way"]) == (
-        30000,
+        38400,
         "ROUND_TRIP",
-        15000,
+        19200,
     ), fco_itin
     assert fco_card["pillCount"] == 0 and fco_card["pill"] is None, fco_card["pill"]
     assert "30,000" not in fco_card["frontText"] and "15,000" not in fco_card["frontText"], (
@@ -4903,7 +4912,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
         hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True
     )
     couple = _compact_card_audit(hb, 0)
-    assert couple["compact"] and couple["stubKpiCells"] == 0 and couple["mainKpiCells"] == 1 and couple["stripKpiCells"] == 1, couple
+    assert couple["compact"] and couple["stubKpiCells"] == 0 and couple["mainKpiCells"] == 2 and couple["stripKpiCells"] == 2, couple
     assert couple["badgeCount"] == 0 and couple["laneCount"] == 0, f"no bonus label, no lanes: {couple}"
     _assert_all_cards_redesigned(
         hb, couple_payload["proposals"], layout="desk", locale="he", has_kids=False, ctx="tier2-desk-compact-couple"
@@ -4912,7 +4921,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert couple_card["bonusDirections"] == "both" and _chip_texts(couple_card) == ["2+ בונוס", "2+ בונוס"], (
         f"2 adults on 2+ seats both ways: a green chip at each date: {couple_card['endpoints']}"
     )
-    assert [child["kind"] for child in couple_card["strip"]["children"]] == ["workdays-cost"], couple_card["strip"]
+    assert [child["kind"] for child in couple_card["strip"]["children"]] == ["workdays-cost", "bonus-points"], couple_card["strip"]
     for ep in couple_card["endpoints"]:
         assert _is_green_text(ep["chip"]["color"]), ep
 
@@ -4956,8 +4965,8 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert touch_desktop["badgeCount"] == 0 and touch_desktop["laneCount"] == 0 and touch_desktop["strategyTags"] == 0, (
         f"no layout shows a bonus label or a lane row: {touch_desktop}"
     )
-    assert touch_desktop["stubKpiCells"] == 0 and touch_desktop["stripKpiCells"] == 2, (
-        f"a wide touch screen shows the facts in the strip under the route: {touch_desktop}"
+    assert touch_desktop["stubKpiCells"] == 0 and touch_desktop["stripKpiCells"] == 3, (
+        f"a wide touch screen shows the facts + official points cell in the strip under the route: {touch_desktop}"
     )
     assert touch_desktop["stubSecondaryActions"] == 1 and touch_desktop["headerIcons"] == [], (
         f"without a mouse, Save / More stay as labelled buttons on the stub: {touch_desktop}"
@@ -4981,7 +4990,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
         hb, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_codes=["ROM"], expect_cards=True, is_mobile=True
     )
     phone = _compact_card_audit(hb, 0)
-    assert phone["compact"] is False and phone["toggles"] == 1 and phone["stubKpiCells"] == 2 and phone["stripKpiCells"] == 0, (
+    assert phone["compact"] is False and phone["toggles"] == 1 and phone["stubKpiCells"] == 3 and phone["stripKpiCells"] == 0, (
         f"phone keeps the drawer layout, without a strip, even when the browser reports a mouse: {phone}"
     )
     # The stacked phone card measures 1px of scroll width from its tear-line notches, so the seat chips are checked
@@ -5020,7 +5029,7 @@ def test_tier2_hover_desktop_compact_card_flights_merged_badge_and_facts_row(
     assert fav["compact"] is True and fav["toggles"] == 0, f"favorites card not compact: {fav}"
     assert fav["badgeCount"] == 0 and fav["laneCount"] == 0, f"favorites card must not show a bonus label or lanes: {fav}"
     assert _ROUTE_FLIGHT_RE.match(fav["flights"][0]) and _ROUTE_FLIGHT_RE.match(fav["flights"][1]), fav
-    assert fav["stubKpiCells"] == 0 and fav["mainKpiCells"] == 2 and fav["stripKpiCells"] == 2, fav
+    assert fav["stubKpiCells"] == 0 and fav["mainKpiCells"] == 3 and fav["stripKpiCells"] == 3, fav
     assert len(fav["headerIcons"]) == 2, fav
     assert fav["chipsInsideMain"] == [True, True], fav
     fav_cards = _assert_all_cards_redesigned(
@@ -5124,22 +5133,27 @@ def test_tier2_card_redesign_strip_chips_and_one_way_points_three_screens_he_en(
                 f"[{ctx}] the seed must yield both / outbound-only / inbound-only cards: {sorted(cards)}"
             )
 
-            # Both directions: API retains 30,000 / 15,000, while card UI renders zero estimated points pills.
+            # Official EL AL award chart: family (FLY CARD) = 38,400/19,200; guest (Matmid) = 48,000/24,000
             api_itins = _index_api_itineraries(proposals)
             rome_itin = api_itins[rome_key]
+            expected_rome = (38400, "ROUND_TRIP", 19200) if has_kids else (48000, "ROUND_TRIP", 24000)
             assert (
                 rome_itin["min_points_per_bonus_ticket"],
                 rome_itin["min_points_basis"],
                 rome_itin["min_points_one_way"],
-            ) == (30000, "ROUND_TRIP", 15000), f"[{ctx}] {rome_itin}"
+            ) == expected_rome, f"[{ctx}] {rome_itin}"
             rome = cards[rome_key]
             assert rome["pillCount"] == 0 and rome["pill"] is None, f"[{ctx}] {rome['pill']}"
             assert "30,000" not in rome["allText"] and "15,000" not in rome["allText"], (
-                f"[{ctx}] estimated points must not appear on the Rome card"
+                f"[{ctx}] legacy estimated points must not appear on the Rome card"
             )
 
-            # One direction: API retains direction figure (Athens 8,500 outbound, Larnaca 7,500 return), UI renders zero pill.
-            one_way_expected = {("ATH", "outbound"): 8500, ("LCA", "inbound"): 7500}
+            # One direction: official EL AL Summer rates (FLY CARD for family, Matmid for guest)
+            one_way_expected = (
+                {("ATH", "outbound"): 10200, ("LCA", "inbound"): 9200}
+                if has_kids
+                else {("ATH", "outbound"): 12750, ("LCA", "inbound"): 11500}
+            )
             seen_one_way: set[tuple[str, str]] = set()
             for key, card in cards.items():
                 expected = one_way_expected.get((key[0], key[4]))
@@ -5223,7 +5237,7 @@ def test_tier2_card_redesign_asymmetric_prices_show_cheaper_one_way_and_single_s
                     london_itin["min_points_per_bonus_ticket"],
                     london_itin["min_points_basis"],
                     london_itin["min_points_one_way"],
-                ) == (62500, "ROUND_TRIP", 30000), f"[{ctx}] {london_itin}"
+                ) == (77500, "ROUND_TRIP", 38750), f"[{ctx}] {london_itin}"
                 london = cards[london_key]
                 assert london["pillCount"] == 0 and london["pill"] is None, f"[{ctx}] {london['pill']}"
                 for wrong in ("62,500", "31,250", "32,500", "30,000"):
@@ -5241,7 +5255,7 @@ def test_tier2_card_redesign_asymmetric_prices_show_cheaper_one_way_and_single_s
                 vienna_itin = itineraries[vienna_key]
                 assert (vienna_itin["outbound_bonus_seats"], vienna_itin["outbound_bonus_seats_is_two_plus"]) == (1, False), vienna_itin
                 assert vienna_itin["inbound_bonus_seats_is_two_plus"] is True, vienna_itin
-                assert vienna_itin["min_points_one_way"] == 15000, vienna_itin
+                assert vienna_itin["min_points_one_way"] == 18750, vienna_itin
                 vienna = cards[vienna_key]
                 out_chip, in_chip = vienna["endpoints"][0]["chip"], vienna["endpoints"][1]["chip"]
                 assert out_chip["text"] == f"1 {unit}" and out_chip["seats"] == "1" and out_chip["twoPlus"] == "false", f"[{ctx}] {out_chip}"
@@ -5294,7 +5308,7 @@ def test_tier2_card_redesign_favorites_view_desktop_touch_and_mobile_he_en(
         saved_itineraries[rome_key]["min_points_per_bonus_ticket"],
         saved_itineraries[rome_key]["min_points_basis"],
         saved_itineraries[rome_key]["min_points_one_way"],
-    ) == (30000, "ROUND_TRIP", 15000), saved_itineraries[rome_key]
+    ) == (38400, "ROUND_TRIP", 19200), saved_itineraries[rome_key]
 
     for label, session, layout, width, height, mobile in (
         ("desktop-1440-mouse", hover_browser, "desk", 1440, 900, False),

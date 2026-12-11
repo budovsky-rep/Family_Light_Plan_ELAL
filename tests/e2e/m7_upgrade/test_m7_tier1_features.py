@@ -556,7 +556,7 @@ def test_f4_proposal_share_links_table_removed_and_16_tables_present() -> None:
         assert "proposal_share_links" not in tables
         assert "bonus_inventory_snapshots" not in tables
         assert "feedback_submissions" in tables
-        assert len(tables) == 18, f"Expected exactly 18 tables, found {len(tables)}: {sorted(tables)}"
+        assert len(tables) == 20, f"Expected exactly 20 tables, found {len(tables)}: {sorted(tables)}"
 
 
 def test_f4_static_codebase_free_of_compare_matrix_and_dedicated_share() -> None:

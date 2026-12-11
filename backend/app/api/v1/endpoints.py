@@ -62,6 +62,10 @@ from backend.app.tuesday_deal_service import (
     TuesdayDealError,
     TuesdayDealService,
 )
+from backend.app.pricing.elal_award_chart_service import (
+    ElAlAwardChartError,
+    ElAlAwardChartService,
+)
 from backend.app.calendar_engine.moe_calendar_service import (
     IsraeliWorkplaceCalendarService,
     MoECalendarAutoUpdaterService,
@@ -94,6 +98,7 @@ from backend.app.schemas.domain import (
     OVERLAP_POLICIES,
     PASSENGER_FARE_TYPES,
     SEARCH_DIRECTION_VALUES,
+    SORT_BY_VALUES,
     VACATION_TYPES,
     VACATION_TYPE_ICONS,
     VACATION_TYPE_LABELS_EN,
@@ -118,6 +123,11 @@ _VALID_PROGRAMS = {e.value for e in LoyaltyProgramCode}
 _VALID_DATE_MODES = {e.value for e in DateSelectionMode}
 _VALID_DATE_WINDOW_MODES = set(DATE_WINDOW_MODE_VALUES)
 _VALID_SEARCH_DIRECTIONS = set(SEARCH_DIRECTION_VALUES)
+_VALID_SORT_BY = set(SORT_BY_VALUES)
+
+
+class _BadRequestValueError(ValueError):
+    """Validation error mapped to HTTP 400 Bad Request."""
 _VALID_AIRLINE_MODES = {e.value for e in AirlineSelectionMode}
 _VALID_HOLIDAY_CODES = set(DIRECT_HOLIDAY_CODES) | {
     "YOM_KIPPUR_SUKKOT_BRIDGE",
@@ -1075,6 +1085,18 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
             if not isinstance(payload[bool_key], bool):
                 raise ValueError(f"{bool_key} must be a boolean")
 
+    if "ignore_points_budget" in payload and payload["ignore_points_budget"] is not None:
+        if not isinstance(payload["ignore_points_budget"], bool):
+            raise _BadRequestValueError("ignore_points_budget must be a boolean")
+
+    if "sort_by" in payload and payload["sort_by"] is not None:
+        raw_sb = payload["sort_by"]
+        if not isinstance(raw_sb, str) or raw_sb.strip().upper() not in _VALID_SORT_BY:
+            raise _BadRequestValueError(
+                f"Invalid sort_by: {raw_sb!r}. Allowed: {sorted(_VALID_SORT_BY)}"
+            )
+        payload["sort_by"] = raw_sb.strip().upper()
+
     if "date_selection_mode" in payload:
         d_mode = payload["date_selection_mode"]
         if not isinstance(d_mode, str) or d_mode not in _VALID_DATE_MODES:
@@ -1443,17 +1465,26 @@ class VacationPlannerAPIRouter:
         self.maximizer_engine = VacationMaximizerEngine(self.calendar_service)
         self.elal_adapter = ElAlRbdDataClientAdapter(self.repository)
         self.commercial_adapter = AllAirlinesSearchAdapter(self.repository)
+        self.tuesday_deal_service = TuesdayDealService(self.repository)
+        self.award_chart_service = ElAlAwardChartService(
+            repository=self.repository,
+            share_email_service=self.share_email_service,
+        )
         self.planner_service = BonusVacationPlannerService(
             self.repository,
             self.calendar_service,
             self.maximizer_engine,
             self.elal_adapter,
             self.commercial_adapter,
+            award_chart_service=self.award_chart_service,
+            tuesday_deal_service=self.tuesday_deal_service,
         )
         self.shortlist_service = ShortlistService(
             self.repository,
             planner_service=self.planner_service,
             analytics_service=self.analytics_service,
+            award_chart_service=self.award_chart_service,
+            tuesday_deal_service=self.tuesday_deal_service,
         )
         self.alert_service = AlertService(
             self.repository,
@@ -1464,8 +1495,8 @@ class VacationPlannerAPIRouter:
         self.alert_worker = AlertEvaluatorWorker(
             self.alert_service,
             base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
+            award_chart_service=self.award_chart_service,
         )
-        self.tuesday_deal_service = TuesdayDealService(self.repository)
         self.demand_heatmap_service = DemandHeatmapService(
             self.repository,
             self.calendar_service,
@@ -1529,6 +1560,41 @@ class VacationPlannerAPIRouter:
         except Exception:
             # Never fail a sync response due to alert evaluation or SMTP errors
             pass
+        try:
+            self.award_chart_service.maybe_send_expiry_reminder(
+                request_headers=request_headers
+            )
+        except Exception:
+            pass
+
+    def _build_admin_bonus_sync_payload(
+        self,
+        *,
+        as_of: Optional[str] = None,
+        request_headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Build admin-only bonus sync diagnostics enriched with quarterly award chart status."""
+        diag = dict(self.repository.get_bonus_sync_diagnostics())
+        reminder_as_of = (
+            as_of
+            if self.share_email_service.is_test_mode_allowed(request_headers)
+            else None
+        )
+        try:
+            self.award_chart_service.maybe_send_expiry_reminder(
+                as_of=reminder_as_of,
+                request_headers=request_headers,
+            )
+        except Exception:
+            pass
+        try:
+            diag["award_chart_status"] = self.award_chart_service.get_chart_status(
+                as_of=as_of,
+                include_admin_fields=True,
+            )
+        except Exception:
+            diag["award_chart_status"] = None
+        return diag
 
     def _build_effective_request_profile(
         self,
@@ -1585,6 +1651,21 @@ class VacationPlannerAPIRouter:
         if explicit_matmid is not None:
             prof_dict["matmid_points_balance"] = explicit_matmid
             prof_dict["passenger_loyalty_wallets"] = []
+
+        # Option B strict server enforcement: guests (`session is None`) never use FLY CARD
+        # rates or Matmid points balance filtering regardless of client-supplied payload.
+        if session is None:
+            prof_dict["has_flycard"] = False
+            prof_dict["flycard_tier"] = "NONE"
+            prof_dict["flycard_companion_vouchers"] = 0
+            prof_dict["matmid_points_balance"] = 0
+            prof_dict["passenger_loyalty_wallets"] = []
+        else:
+            if bool(prof_dict.get("has_flycard")):
+                if not prof_dict.get("flycard_tier") or prof_dict.get("flycard_tier") == "NONE":
+                    prof_dict["flycard_tier"] = "FLY_CARD"
+            else:
+                prof_dict["flycard_tier"] = "NONE"
 
         if frameworks_csv is not None and frameworks_csv.strip():
             _validate_optional_str(frameworks_csv, "frameworks", max_len=1024)
@@ -1713,7 +1794,7 @@ class VacationPlannerAPIRouter:
                     "version": "1.0.0",
                     "sqlite_version": sqlite3.sqlite_version,
                     "wal_mode": bool(health.get("wal_mode", True)),
-                    "tables_count": int(health.get("tables_count", 17)),
+                    "tables_count": int(health.get("tables_count", 20)),
                     "db_path": str(self.repository.db_path),
                     **freshness,
                 }
@@ -1756,7 +1837,10 @@ class VacationPlannerAPIRouter:
                     }
                     if is_admin:
                         sess_payload["admin_bonus_sync"] = (
-                            self.repository.get_bonus_sync_diagnostics()
+                            self._build_admin_bonus_sync_payload(
+                                as_of=q_params.get("as_of") or q_params.get("now"),
+                                request_headers=request_headers,
+                            )
                         )
                 return (
                     200,
@@ -2051,10 +2135,16 @@ class VacationPlannerAPIRouter:
 
             if method_u == "GET" and path == "/api/v1/admin/bonus-sync-status":
                 self.auth_service.require_admin(request_headers)
+                as_of_raw = q_params.get("as_of") or q_params.get("now")
                 admin_payload = {
                     "status": "ok",
-                    "admin_bonus_sync": self.repository.get_bonus_sync_diagnostics(),
-                    "tuesday_deal_feature": self.tuesday_deal_service.get_feature_toggle_state(),
+                    "admin_bonus_sync": self._build_admin_bonus_sync_payload(
+                        as_of=as_of_raw,
+                        request_headers=request_headers,
+                    ),
+                    "tuesday_deal_feature": self.tuesday_deal_service.get_feature_toggle_state(
+                        as_of=as_of_raw
+                    ),
                 }
                 return (
                     200,
@@ -2227,6 +2317,13 @@ class VacationPlannerAPIRouter:
                 )
                 for untrusted_key in ("id", "profile_id", "user_id", "email", "is_persisted"):
                     body.pop(untrusted_key, None)
+
+                if "has_flycard" in body and body["has_flycard"] is not None:
+                    if bool(body["has_flycard"]):
+                        if not body.get("flycard_tier") or body.get("flycard_tier") == "NONE":
+                            body["flycard_tier"] = "FLY_CARD"
+                    else:
+                        body["flycard_tier"] = "NONE"
 
                 # Minimize children PII: default generic child_name, default birth_date to None
                 if "children" in body and isinstance(body["children"], list):
@@ -2474,6 +2571,55 @@ class VacationPlannerAPIRouter:
                     "Cache-Control": "no-store",
                 }
                 return 200, no_store_headers, json.dumps(sync_result, ensure_ascii=False)
+
+            # 6b. GET /api/v1/elal-award-chart/status & POST /api/v1/elal-award-chart/sync
+            if method_u == "GET" and path == "/api/v1/elal-award-chart/status":
+                as_of_raw = q_params.get("as_of") or q_params.get("now")
+                chart_status = self.award_chart_service.get_chart_status(
+                    as_of=as_of_raw,
+                    include_admin_fields=False,
+                )
+                reminder_as_of = (
+                    as_of_raw
+                    if self.share_email_service.is_test_mode_allowed(request_headers)
+                    else None
+                )
+                try:
+                    self.award_chart_service.maybe_send_expiry_reminder(
+                        as_of=reminder_as_of,
+                        request_headers=request_headers,
+                    )
+                except Exception:
+                    pass
+                no_store_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                }
+                return 200, no_store_headers, json.dumps(chart_status, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/elal-award-chart/sync":
+                if not isinstance(json_body, dict):
+                    raise ElAlAwardChartError(
+                        "INVALID_PAYLOAD",
+                        "Request body must be a JSON object.",
+                    )
+                body = dict(json_body)
+                source_url_raw = body.get("source_url") or body.get("sourceUrl")
+                ingestion_method_raw = body.get("ingestion_method") or "browser_extension"
+                chart_status = self.award_chart_service.sync_award_chart(
+                    body,
+                    source_url=str(source_url_raw) if source_url_raw is not None else None,
+                    ingestion_method=str(ingestion_method_raw),
+                )
+                no_store_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                }
+                return (
+                    200,
+                    no_store_headers,
+                    json.dumps({"status": "ok", "chart": chart_status}, ensure_ascii=False),
+                )
 
             # 6. POST /api/v1/elal-bonus/sync
             if method_u == "POST" and path == "/api/v1/elal-bonus/sync":
@@ -2761,6 +2907,8 @@ class VacationPlannerAPIRouter:
                     setattr(query, "_resolved_target_year", resolved_ty)
 
                 session = self.auth_service.resolve_session(request_headers)
+                if session is None:
+                    query.ignore_points_budget = False
                 profile, has_persisted_profile = self._build_effective_request_profile(
                     session=session,
                     body=body,
@@ -2824,6 +2972,22 @@ class VacationPlannerAPIRouter:
                         self.planner_service, "last_workdays_budget_exceeded", False
                     )
                 )
+                if session is None:
+                    points_budget_filtered_count = 0
+                    flycard_unlockable_count = 0
+                else:
+                    points_budget_filtered_count = int(
+                        getattr(
+                            self.planner_service, "last_points_budget_filtered_count", 0
+                        )
+                        or 0
+                    )
+                    flycard_unlockable_count = int(
+                        getattr(
+                            self.planner_service, "last_flycard_unlockable_count", 0
+                        )
+                        or 0
+                    )
                 total_proposals_before_cap = max(
                     len(proposals),
                     int(
@@ -2859,6 +3023,25 @@ class VacationPlannerAPIRouter:
                         f"No flight windows matched a budget of up to {budget_str} workdays off for this selection. "
                         f"Try increasing the workdays budget or selecting '✨ Best Maximization Next Year'."
                     )
+                elif not proposals and points_budget_filtered_count > 0:
+                    bal_eff = (
+                        int(
+                            self.planner_service.wallet_engine.effective_elal_points_balance(
+                                profile, query.enabled_loyalty_programs
+                            )
+                        )
+                        if session is not None
+                        else 0
+                    )
+                    bal_str = f"{bal_eff:,}"
+                    status_msg_he = (
+                        f"נמצאו {points_budget_filtered_count} אפשרויות בונוס, אך כולן מעל יתרת הנקודות שהוגדרה ({bal_str} נק׳). "
+                        f"ניתן להציג גם אפשרויות מעל היתרה או לעדכן את יתרת הנקודות בפרופיל."
+                    )
+                    status_msg_en = (
+                        f"Found {points_budget_filtered_count} bonus options, but all exceed your points balance ({bal_str} pts). "
+                        f"You can show over-budget options too or update your balance in your profile."
+                    )
                 elif not proposals and live_mode:
                     status_msg_he = (
                         "אין משיכה של טיסות מהשרת (לא נמצאו טיסות אמיתיות מסונכרנות במסד הנתונים עבור יעד ומועד זה. "
@@ -2877,12 +3060,16 @@ class VacationPlannerAPIRouter:
                     if getattr(p, "itinerary", None) is not None
                     and getattr(p.itinerary, "bonus_direction_coverage", "NONE") != "NONE"
                 )
-                zero_bonus_suggestion = build_zero_bonus_alert_suggestion(
-                    query=query,
-                    profile=profile,
-                    proposals=proposals,
-                    repository=self.repository,
-                    workdays_budget_exceeded=workdays_budget_exceeded,
+                zero_bonus_suggestion = (
+                    None
+                    if points_budget_filtered_count > 0
+                    else build_zero_bonus_alert_suggestion(
+                        query=query,
+                        profile=profile,
+                        proposals=proposals,
+                        repository=self.repository,
+                        workdays_budget_exceeded=workdays_budget_exceeded,
+                    )
                 )
                 # Server-authoritative first-party analytics event (M6a/M6b)
                 derived_travel_month: Optional[str] = None
@@ -3007,6 +3194,15 @@ class VacationPlannerAPIRouter:
                     metadata=search_meta,
                 )
                 freshness = self.repository.get_public_inventory_freshness()
+                active_matmid_balance = (
+                    int(
+                        self.planner_service.wallet_engine.effective_elal_points_balance(
+                            profile, query.enabled_loyalty_programs
+                        )
+                    )
+                    if session is not None
+                    else 0
+                )
                 resp_payload = {
                     "query": query_dict,
                     "calendar_mode": calendar_mode,
@@ -3015,6 +3211,12 @@ class VacationPlannerAPIRouter:
                     "total_proposals_before_cap": total_proposals_before_cap,
                     "live_fetch_mode": live_mode,
                     "workdays_budget_exceeded": workdays_budget_exceeded,
+                    "points_budget_filtered_count": points_budget_filtered_count,
+                    "flycard_unlockable_count": flycard_unlockable_count,
+                    "active_has_flycard": bool(profile.has_flycard),
+                    "active_matmid_points_balance": active_matmid_balance,
+                    "ignore_points_budget": bool(query.ignore_points_budget),
+                    "sort_by": str(query.sort_by),
                     "status_message_he": status_msg_he,
                     "status_message_en": status_msg_en,
                     "weather_fallback_message_he": weather_fallback_he,
@@ -3201,6 +3403,32 @@ class VacationPlannerAPIRouter:
                     },
                     ensure_ascii=False,
                 ),
+            )
+        except ElAlAwardChartError as ac_exc:
+            ac_headers = (
+                private_json_headers
+                if is_private_route
+                else {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                }
+            )
+            return (
+                ac_exc.status_code,
+                ac_headers,
+                json.dumps(
+                    {
+                        "error": redact_pii(ac_exc.detail),
+                        "error_code": ac_exc.error_code,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        except _BadRequestValueError as bad_req_exc:
+            return (
+                400,
+                active_err_headers,
+                json.dumps({"error": redact_pii(str(bad_req_exc))}, ensure_ascii=False),
             )
         except (
             ValueError,

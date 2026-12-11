@@ -213,10 +213,12 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
         self.assertIsNone(VERSION_RE.search(raw_text))
         self.assertIsNone(COMMIT_SHA_RE.search(raw_text))
 
-        # Verify expected entries (Tuesday multi-cabin + 3 master-plan features + 5 prior entries) and Deviation 23
+        # Verify expected entries (Official award pricing + 70 destinations + Tuesday multi-cabin + 3 master-plan features + 5 prior entries)
         self.assertEqual(
-            [e["id"] for e in entries[:9]],
+            [e["id"] for e in entries[:11]],
             [
+                "elal-official-award-pricing-flycard",
+                "all-70-elal-destinations",
                 "tuesday-deal-multi-cabin",
                 "demand-heatmap",
                 "smart-search-weekends",
@@ -228,6 +230,12 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
                 "award-available-guide",
             ],
         )
+        self.assertEqual(entries_by_id["elal-official-award-pricing-flycard"]["kind"], "NEW")
+        self.assertTrue(entries_by_id["elal-official-award-pricing-flycard"]["major"])
+        self.assertNotIn("cta", entries_by_id["elal-official-award-pricing-flycard"])
+        self.assertEqual(entries_by_id["all-70-elal-destinations"]["kind"], "NEW")
+        self.assertTrue(entries_by_id["all-70-elal-destinations"]["major"])
+        self.assertNotIn("cta", entries_by_id["all-70-elal-destinations"])
         self.assertEqual(entries_by_id["tuesday-deal-multi-cabin"]["kind"], "IMPROVED")
         self.assertTrue(entries_by_id["tuesday-deal-multi-cabin"]["major"])
         self.assertNotIn("cta", entries_by_id["tuesday-deal-multi-cabin"])

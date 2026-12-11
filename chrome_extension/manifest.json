@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "El Al Bonus Sync -> Family Vacation Planner",
-  "version": "2.5.2",
-  "description": "Safely scans El Al rbddataclients and Tuesday 50% weeklypoints deals in your browser and syncs to breezyflights.com.",
+  "version": "2.6.0",
+  "description": "Safely scans El Al rbddataclients, Tuesday 50% weeklypoints deals, and quarterly award chart rates in your browser and syncs to breezyflights.com.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://www.elal.com/*",
@@ -29,6 +29,14 @@
         "https://www.elal.com/heb/frequentflyer/point_party*"
       ],
       "js": ["tuesday_scanner.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.elal.com/heb/frequentflyer/awardtickets*",
+        "https://www.elal.com/eng/frequentflyer/awardtickets*"
+      ],
+      "js": ["award_chart_scanner.js"],
       "run_at": "document_idle"
     }
   ]

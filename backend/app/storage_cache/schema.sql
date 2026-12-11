@@ -531,3 +531,30 @@ CREATE TABLE IF NOT EXISTS feedback_submissions (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_submissions_created ON feedback_submissions(created_at DESC);
+
+-- 19. ElAlAwardChartSnapshot: Quarterly official EL AL Matmid / Sun d'Or award chart snapshots (`getClubAirRates`)
+CREATE TABLE IF NOT EXISTS elal_award_chart_snapshots (
+    sale_end_day TEXT PRIMARY KEY,
+    sale_start_day TEXT NOT NULL,
+    destinations_count INTEGER NOT NULL CHECK (destinations_count >= 1),
+    records_json TEXT NOT NULL CHECK (json_valid(records_json)),
+    source_url TEXT NOT NULL DEFAULT 'https://www.elal.com/api/bonusCal/getClubAirRates',
+    ingestion_method TEXT NOT NULL DEFAULT 'browser_extension' CHECK (ingestion_method IN (
+        'browser_extension', 'manual_api', 'bundled_seed'
+    )),
+    payload_sha256 TEXT,
+    synced_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_elal_award_chart_snapshots_synced
+    ON elal_award_chart_snapshots(sale_end_day DESC, updated_at DESC);
+
+-- 20. ElAlAwardChartExpiryNotification: Atomic deduplication ledger for one-time quarterly expiry admin emails
+CREATE TABLE IF NOT EXISTS elal_award_chart_expiry_notifications (
+    sale_end_day TEXT PRIMARY KEY,
+    delivery_status TEXT NOT NULL CHECK (delivery_status IN ('PENDING', 'SENT', 'TEST_OUTBOX', 'FAILED_SMTP')),
+    recipient_email_sha256 TEXT NOT NULL DEFAULT '',
+    error_code TEXT,
+    sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

@@ -2,6 +2,16 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "elal-official-award-pricing-flycard",
+      "published_on": "2026-12-11",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "תעריפי נקודות רשמיים של אל על וסינון לפי יתרה",
+      "title_en": "Official EL AL award point rates and balance filtering",
+      "body_he": "בכל כרטיס טיסה מוצגת עכשיו עלות כרטיס בונוס בודד לפי תעריף אל על הרשמי (כולל חורף וקיץ, כיוון אחד ומסלול משולב). משתמשים מחוברים ב-Gmail יכולים לבחור תעריף FLY CARD, לשמור יתרת נקודות לסינון אוטומטי ולמיין לפי הכי מעט נקודות.",
+      "body_en": "Each flight card now displays the exact single bonus ticket cost from EL AL's official chart (including winter and summer seasons, one-way, and open-jaw routes). Signed-in Gmail users can select FLY CARD rates, save a points balance for automatic filtering, and sort by lowest points."
+    },
+    {
       "id": "all-70-elal-destinations",
       "published_on": "2026-12-08",
       "kind": "NEW",

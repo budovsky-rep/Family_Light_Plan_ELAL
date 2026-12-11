@@ -2110,7 +2110,7 @@ class TestTier2F22FullBonusSameCabinBoundaries(Tier2BoundaryTestBase):
         self.assertEqual(itin["min_points_per_bonus_ticket"], 30000)
         self.assertEqual(itin["min_points_basis"], "ROUND_TRIP")
 
-        # Search-level filter compares against the single-ticket minimum (30,000), not 120,000
+        # Search-level filter compares against the single-ticket official Matmid minimum (48,000 for FCO Summer), not 192,000
         planner = self.get_planner()
         base_q = {
             "date_selection_mode": "SPECIFIC_DATES",
@@ -2121,7 +2121,7 @@ class TestTier2F22FullBonusSameCabinBoundaries(Tier2BoundaryTestBase):
             "destination_iatas": ["FCO"],
         }
         at_one_ticket = planner.search_vacations(
-            {**base_q, "matmid_points_balance": 30000},
+            {**base_q, "matmid_points_balance": 48000},
             profile=prof_one_ticket,
             persist_results=False,
         )
@@ -2130,7 +2130,7 @@ class TestTier2F22FullBonusSameCabinBoundaries(Tier2BoundaryTestBase):
             {_get_field(p.itinerary, "fulfillment_strategy") for p in at_one_ticket},
         )
         below_one_ticket = planner.search_vacations(
-            {**base_q, "matmid_points_balance": 29999},
+            {**base_q, "matmid_points_balance": 47999},
             profile=prof_one_ticket,
             persist_results=False,
         )
@@ -2627,6 +2627,7 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
 
     def test_f26_02_matmid_balance_single_ticket_minimum_boundaries_r2(self) -> None:
         client = self.get_client()
+        self.authenticate_test_client(client, email="f26_02_boundaries@gmail.com")
         base_payload = {
             "date_selection_mode": "SPECIFIC_DATES",
             "airline_selection_mode": "EL_AL_ONLY",
@@ -2635,7 +2636,7 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
             "flex_days_plus_minus": 0,
             "destination_iatas": ["FCO"],
         }
-        # Guest (2 adults) and inline 5-pax family both keep FULL_BONUS_SAME_CABIN at 30,000
+        # Authenticated user (2 adults) and inline 5-pax family both keep FULL_BONUS_SAME_CABIN at 48,000 (FCO Summer Matmid)
         five_pax_inline = {
             "adults_count": 2,
             "children": [
@@ -2645,29 +2646,29 @@ class TestTier2F26CashAndPointsBoundaries(Tier2BoundaryTestBase):
             ],
         }
         for extra in ({}, {"profile": five_pax_inline}):
-            r_30k = client.post(
+            r_48k = client.post(
                 "/api/v1/vacations/search",
-                json={**base_payload, **extra, "matmid_points_balance": 30000},
+                json={**base_payload, **extra, "matmid_points_balance": 48000},
             )
-            self.assertEqual(r_30k.status_code, 200)
-            itins_30k = _assert_run11_search_response_contract(
-                self, r_30k.json(), is_bonus_search=True
+            self.assertEqual(r_48k.status_code, 200)
+            itins_48k = _assert_run11_search_response_contract(
+                self, r_48k.json(), is_bonus_search=True
             )
             self.assertIn(
                 "FULL_BONUS_SAME_CABIN",
-                {it["fulfillment_strategy"] for it in itins_30k},
+                {it["fulfillment_strategy"] for it in itins_48k},
             )
 
-        # Boundary at 29,999 on 2-direction FCO (round-trip 30,000 dropped; no spurious same-airport 1-way)
-        r_29999 = client.post(
+        # Boundary at 47,999 on 2-direction FCO (round-trip 48,000 dropped; no spurious same-airport 1-way)
+        r_47999 = client.post(
             "/api/v1/vacations/search",
-            json={**base_payload, "matmid_points_balance": 29999},
+            json={**base_payload, "matmid_points_balance": 47999},
         )
-        itins_29999 = _assert_run11_search_response_contract(
-            self, r_29999.json(), is_bonus_search=True
+        itins_47999 = _assert_run11_search_response_contract(
+            self, r_47999.json(), is_bonus_search=True
         )
         self.assertEqual(
-            {it["fulfillment_strategy"] for it in itins_29999},
+            {it["fulfillment_strategy"] for it in itins_47999},
             {"CASH_AND_POINTS"},
         )
 

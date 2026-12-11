@@ -290,7 +290,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 it_2["bonus_direction_coverage"],
                 ("BOTH_DIRECTIONS", "OUTBOUND_ONLY", "INBOUND_ONLY"),
             )
-            self.assertIs(it_2["points_are_estimated"], True)
+            self.assertIs(it_2["points_are_estimated"], False)
 
             # Ephemeral guest proposals resolve cleanly for guest requester; removed /compare and .ics endpoints return 404
             pids = [props_1[0]["id"], props_2[0]["id"]]
@@ -874,8 +874,8 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 guest_client = VacationPlannerTestClient(db_path=legacy_db)
                 repo = guest_client.router.repository
 
-                # All 17 tables exist; #live flights are 100% preserved; legacy profile is quarantined
-                self.assertEqual(repo.get_health_status()["tables_count"], 18)
+                # All 20 tables exist; #live flights are 100% preserved; legacy profile is quarantined
+                self.assertEqual(repo.get_health_status()["tables_count"], 20)
                 live_flights = repo.get_cached_elal_bonus(destinations=["LCA"])
                 self.assertEqual(len(live_flights), 2)
                 self.assertIsNone(repo.get_profile("default-family-profile"))

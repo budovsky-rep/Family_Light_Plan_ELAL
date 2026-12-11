@@ -1271,7 +1271,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             health = h_resp.json()
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
-            self.assertEqual(health["tables_count"], 18)
+            self.assertEqual(health["tables_count"], 20)
             s_resp = client.post(
                 "/api/v1/vacations/search",
                 {"date_selection_mode": "HOLIDAY_DIRECT_INTENT", "direct_holiday_code": "PESACH", "direct_target_year": 2027, "airline_selection_mode": "EL_AL_ONLY", "destination_iatas": ["FCO"]},
@@ -1288,7 +1288,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert health is not None
         self.assertEqual(health["status"], "ok")
         self.assertTrue(health["wal_mode"])
-        self.assertEqual(health["tables_count"], 18)
+        self.assertEqual(health["tables_count"], 20)
 
         req = urllib.request.Request(
             f"{base_url}/api/v1/vacations/search",
@@ -1368,7 +1368,11 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         tab_spec = soup.find("button", id="tab-mode-specific")
         self.assertIsNotNone(tab_spec)
         self.assertFalse(tab_spec.has_attr("hidden"))
-        self.assertIsNone(soup.find("input", id="prof-matmid-points"))
+        self.assertIsNotNone(soup.find(id="profile-matmid-guest-lock"))
+        self.assertIsNotNone(soup.find("input", id="prof-matmid-points"))
+        matmid_ctrl = soup.find(id="profile-matmid-controls")
+        self.assertIsNotNone(matmid_ctrl)
+        self.assertTrue(matmid_ctrl.has_attr("hidden"))
         self.assertIsNone(soup.find(id="profile-matmid-details"))
 
         # Parse base and @media (min-width: ...) CSS rules
@@ -2440,7 +2444,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             )
             self.assertEqual(post_login_state["jsErrors"], [])
             self.assertEqual(post_login_state["ages"], [2, 8])
-            self.assertFalse(post_login_state["hasMatmidInput"])
+            self.assertTrue(post_login_state["hasMatmidInput"])
             self.assertTrue(post_login_state["saveBtnRemovedAfterLogin"])
             self.assertIn("שמור ועדכן", post_login_state["applyBtnTextAfterLogin"])
             self.assertFalse(post_login_state["hasZeroAlertAfterLogin"])
@@ -2494,7 +2498,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             )
             self.assertEqual(reload_state["jsErrors"], [])
             self.assertEqual(reload_state["ages"], [2, 8])
-            self.assertFalse(reload_state["hasMatmidInput"])
+            self.assertTrue(reload_state["hasMatmidInput"])
             self.assertNotIn("מתמיד", reload_state["hhSummary"])
             self.assertIn("2 ילדים", reload_state["hhSummary"])
 
@@ -2536,7 +2540,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(guard_state["jsErrors"], [])
             self.assertIsNone(guard_state["draftItem"])
             self.assertEqual(guard_state["ages"], [2, 8])
-            self.assertFalse(guard_state["hasMatmidInput"])
+            self.assertTrue(guard_state["hasMatmidInput"])
             db_prof_after_guard = browser_client.get("/api/v1/profile").json()
             self.assertTrue(db_prof_after_guard["is_persisted"])
             self.assertEqual(
@@ -2558,7 +2562,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                   }
                   return {
                     ages: Array.from(document.querySelectorAll('[data-child-age]')).map((el) => Number(el.value)),
-                    hasMatmidInput: Boolean(document.getElementById('prof-matmid-points')),
+                    hasMatmidInputVisible: Boolean(document.getElementById('profile-matmid-controls') && !document.getElementById('profile-matmid-controls').hasAttribute('hidden')),
                     calRows: document.querySelectorAll('#moe-calendar-tbody tr').length,
                     lsLen: window.localStorage.length,
                     ssLen: window.sessionStorage.length,
@@ -2569,7 +2573,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             )
             self.assertEqual(signout_state["jsErrors"], [])
             self.assertEqual(signout_state["ages"], [])
-            self.assertFalse(signout_state["hasMatmidInput"])
+            self.assertFalse(signout_state["hasMatmidInputVisible"])
             self.assertGreater(signout_state["calRows"], 0)
             self.assertEqual(signout_state["lsLen"], 0)
             self.assertEqual(signout_state["ssLen"], 0)
@@ -4335,33 +4339,34 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 # R2: repeated per-card .two-plus-note removed; 2+ explanation lives in unified top info bar
                 self.assertIsNone(card["twoPlusText"])
 
-            # Stage 0: API retains points metadata while the card UI renders zero estimated points pills.
+            # Official EL AL pricing: FCO April Summer Matmid = 48,000 RT (24,000 OW); card renders official single-ticket points
             full_card = by_strat["FULL_BONUS_SAME_CABIN"]
             self.assertIsNone(full_card["stratTagText"])
             full_api = _api_itineraries_for_card(full_card)
             self.assertEqual(len(full_api), 1)
-            self.assertEqual(full_api[0]["min_points_per_bonus_ticket"], 30000)
+            self.assertEqual(full_api[0]["min_points_per_bonus_ticket"], 48000)
             self.assertEqual(full_api[0]["min_points_basis"], "ROUND_TRIP")
             one_way_pts = full_api[0]["min_points_one_way"]
             self.assertIsInstance(one_way_pts, int)
-            self.assertGreater(one_way_pts, 0)
-            self.assertLess(one_way_pts, 30000)
-            self.assertIsNone(full_card["minPoints"])
-            for points_tok in ("הלוך ושוב", "round trip", "30,000", f"{one_way_pts:,}", expected_from_prefix):
-                self.assertNotIn(points_tok, full_card["text"])
+            self.assertEqual(one_way_pts, 24000)
+            self.assertIn("48,000", full_card["text"])
+            self.assertNotIn("30,000", full_card["text"])
+            self.assertNotIn(expected_from_prefix, full_card["text"])
 
-        # Verify backend API below-minimum (29,999 < 30,000) still promotes CASH_AND_POINTS while UI has no Matmid balance input
-        self.assertTrue(_cdp_eval("document.getElementById('prof-matmid-points') === null"))
-        cp_api_resp = active_browser_client.post(
+        # Verify guest UI keeps #prof-matmid-points hidden behind #profile-matmid-guest-lock, and authenticated below-minimum (47,999 < 48,000) promotes CASH_AND_POINTS
+        self.assertTrue(_cdp_eval("Boolean(document.getElementById('profile-matmid-controls')?.hasAttribute('hidden'))"))
+        auth_cp_client = self.get_client(seeded_db_path)
+        self.authenticate_test_client(auth_cp_client, email="scen24_cp@gmail.com")
+        cp_api_resp = auth_cp_client.post(
             "/api/v1/vacations/search",
             json={
                 "date_selection_mode": "SPECIFIC_DATES",
                 "airline_selection_mode": "EL_AL_ONLY",
                 "enabled_loyalty_programs": ["ELAL_MATMID"],
-                "matmid_points_balance": 29999,
+                "matmid_points_balance": 47999,
                 "inline_profile": {
                     "adults_count": 2,
-                    "matmid_points_balance": 29999,
+                    "matmid_points_balance": 47999,
                     "children": [
                         {"child_name": "ילד/ה", "child_age_years": 5},
                         {"child_name": "ילד/ה", "child_age_years": 9},
@@ -4428,7 +4433,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             ow_pts, ow_basis, ow_one_way = next(iter(ow_figures))
             self.assertEqual(ow_basis, "ONE_WAY")
             self.assertEqual(ow_one_way, ow_pts)
-            self.assertNotIn(f"{ow_pts:,}", ow_card["text"])
+            # Official EL AL pricing: ATH Winter one-way Matmid = 8,750 is displayed on the card (without legacy "החל מ-" prefix)
+            self.assertEqual(ow_pts, 8750)
+            self.assertIn(f"{ow_pts:,}", ow_card["text"])
             self.assertNotIn(expected_ow_prefix, ow_card["text"])
             for card in ath_snap["cards"]:
                 for bad_tok in forbidden_ui_tokens:

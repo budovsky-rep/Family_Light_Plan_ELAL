@@ -1320,6 +1320,13 @@
     destFilterQuery: '',
     selectedDestinations: [],
     showAllProposals: false,
+    sortBy: 'RECOMMENDED',
+    ignorePointsBudget: false,
+    pointsBudgetFilteredCount: 0,
+    flycardUnlockableCount: 0,
+    activeHasFlycard: false,
+    activeMatmidPointsBalance: 0,
+    flycardUndoState: null,
     auth: {
       authenticated: false,
       isAdmin: false,
@@ -1364,7 +1371,15 @@
     searchLoadingKind: 'SPECIFIC_DATES',
     searchLoadingStage: 'initial',
     searchLoadingCancelVisible: false,
-    inFlightSearchSnapshot: null
+    inFlightSearchSnapshot: null,
+    guestPersonalizeBannerDismissed: (() => {
+      try {
+        return typeof sessionStorage !== 'undefined' &&
+          sessionStorage.getItem('fvp_guest_personalize_dismissed') === '1';
+      } catch (_err) {
+        return false;
+      }
+    })()
   };
 
   let latestSearchSeq = 0;
@@ -2461,8 +2476,19 @@
           profileSheetOpenerEl =
             options.opener || (activeEl && activeEl !== document.body ? activeEl : btnEditTravelers);
         }
+        const flycardFocusTarget =
+          options.focusFlycard &&
+          (document.querySelector('#profile-flycard-toggle .profile-flycard-opt[data-flycard-choice="true"]') ||
+            document.getElementById('btn-profile-gmail-unlock'));
+        const matmidFocusTarget =
+          options.focusMatmid &&
+          (() => {
+            const el = document.getElementById('prof-matmid-points');
+            return el && !el.disabled ? el : document.getElementById('btn-profile-gmail-unlock');
+          })();
         const focusTarget =
-          (options.focusMatmid && document.getElementById('prof-matmid-points')) ||
+          flycardFocusTarget ||
+          matmidFocusTarget ||
           document.querySelector('#zone-profile .btn-stepper-adults-plus') ||
           document.getElementById('btn-apply-profile-sheet');
         if (focusTarget) {
@@ -2539,16 +2565,23 @@
         profileSheetOpenerEl =
           options.opener || (activeEl && activeEl !== document.body ? activeEl : btnEditTravelers);
       }
-      if (options.focusMatmid) {
+      if (options.focusFlycard || options.focusMatmid) {
         const focusEl =
-          document.getElementById('prof-matmid-points') ||
+          (options.focusFlycard &&
+            (document.querySelector('#profile-flycard-toggle .profile-flycard-opt[data-flycard-choice="true"]') ||
+              document.getElementById('btn-profile-gmail-unlock'))) ||
+          (options.focusMatmid &&
+            (() => {
+              const el = document.getElementById('prof-matmid-points');
+              return el && !el.disabled ? el : document.getElementById('btn-profile-gmail-unlock');
+            })()) ||
           document.querySelector('#zone-profile .btn-stepper-adults-plus') ||
           document.getElementById('btn-apply-profile-sheet');
         if (focusEl) {
           setTimeout(() => {
             if (!state.isProfileSheetOpen) return;
             focusEl.focus();
-            if (typeof focusEl.select === 'function') focusEl.select();
+            if (options.focusMatmid && typeof focusEl.select === 'function') focusEl.select();
           }, 90);
         }
       }
@@ -2993,7 +3026,14 @@
       vt: vacTypes,
       wd: maxWorkdays,
       ad: adults,
-      ch: children
+      ch: children,
+      sortBy: state.sortBy || 'RECOMMENDED',
+      ignoreBudget: Boolean(state.ignorePointsBudget),
+      fc: Boolean(state.auth && state.auth.authenticated && state.profile && state.profile.has_flycard),
+      pts:
+        state.auth && state.auth.authenticated
+          ? Math.max(0, Math.round(Number((state.profile && state.profile.matmid_points_balance) || 0)))
+          : 0
     });
   }
 
@@ -5415,10 +5455,15 @@
 
   function syncHouseholdDisplaySummary() {
     const isHe = state.locale === 'he';
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
     const adults = Math.max(1, Number((state.profile && state.profile.adults_count) || 2));
     const kids = Array.isArray(state.profile && state.profile.children)
       ? state.profile.children.length
       : 0;
+    const matmidBal = isAuthed
+      ? Math.max(0, Math.round(Number((state.profile && state.profile.matmid_points_balance) || 0)))
+      : 0;
+    const hasFlycard = isAuthed && Boolean(state.profile && state.profile.has_flycard);
 
     const summaryText = document.getElementById('household-summary-text');
     if (summaryText) {
@@ -5433,28 +5478,63 @@
       if (kids > 0) {
         parts.push(isHe ? `${kNum} ${kids === 1 ? 'ילד' : 'ילדים'}` : `${kNum} ${kids === 1 ? 'Child' : 'Children'}`);
       }
+      if (matmidBal > 0) {
+        const ptsNum = `<span class="num" dir="ltr">${escapeHtml(matmidBal.toLocaleString('en-US'))}</span>`;
+        parts.push(isHe ? `🪙 ${ptsNum} נק׳` : `🪙 ${ptsNum} pts`);
+      }
+      if (hasFlycard) {
+        parts.push('💳 FLY CARD');
+      }
       summaryText.innerHTML = parts.join(' · ');
     }
   }
 
   function syncHouseholdMatmidBalance(readFromDomInput) {
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
     const matmidInput = document.getElementById('prof-matmid-points');
+    const clearBtn = document.getElementById('btn-clear-matmid-points');
     let matmidTotal = 0;
-    if (readFromDomInput && matmidInput) {
-      matmidTotal = Math.max(0, Math.round(Number(matmidInput.value || 0)));
+    if (!isAuthed) {
+      matmidTotal = 0;
+      if (state.profile) {
+        state.profile.matmid_points_balance = 0;
+        state.profile.has_flycard = false;
+        state.profile.flycard_tier = 'NONE';
+        state.profile.passenger_loyalty_wallets = [];
+      }
+      if (matmidInput) {
+        matmidInput.value = '0';
+        matmidInput.disabled = true;
+      }
+    } else if (readFromDomInput && matmidInput && !matmidInput.disabled) {
+      const rawNum = Number(matmidInput.value || 0);
+      matmidTotal = Number.isFinite(rawNum) && rawNum > 0 ? Math.round(rawNum) : 0;
       if (state.profile) {
         state.profile.matmid_points_balance = matmidTotal;
         state.profile.passenger_loyalty_wallets = [];
       }
     } else if (state.profile) {
-      matmidTotal = Math.max(0, Math.round(Number(state.profile.matmid_points_balance || 0)));
+      const rawNum = Number(state.profile.matmid_points_balance || 0);
+      matmidTotal = Number.isFinite(rawNum) && rawNum > 0 ? Math.round(rawNum) : 0;
       state.profile.matmid_points_balance = matmidTotal;
       state.profile.passenger_loyalty_wallets = [];
       if (matmidInput) {
+        matmidInput.disabled = false;
         matmidInput.value = String(matmidTotal);
       }
     } else if (matmidInput) {
-      matmidTotal = Math.max(0, Math.round(Number(matmidInput.value || 0)));
+      const rawNum = Number(matmidInput.value || 0);
+      matmidTotal = Number.isFinite(rawNum) && rawNum > 0 ? Math.round(rawNum) : 0;
+    }
+
+    if (clearBtn) {
+      if (isAuthed && matmidTotal > 0) {
+        clearBtn.removeAttribute('hidden');
+        clearBtn.style.display = 'inline-flex';
+      } else {
+        clearBtn.setAttribute('hidden', '');
+        clearBtn.style.display = 'none';
+      }
     }
 
     syncHouseholdDisplaySummary();
@@ -5468,6 +5548,23 @@
     const adultsEl = document.getElementById('prof-adults-count');
     if (adultsEl && adultsEl.value !== '') {
       state.profile.adults_count = Number(adultsEl.value);
+    }
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
+    if (isAuthed) {
+      const activeFcBtn = document.querySelector('#profile-flycard-toggle .profile-flycard-opt.is-active');
+      if (activeFcBtn) {
+        const fcChoice = activeFcBtn.getAttribute('data-flycard-choice') === 'true';
+        state.profile.has_flycard = fcChoice;
+        if (fcChoice) {
+          const curTier = String(state.profile.flycard_tier || '').trim().toUpperCase();
+          state.profile.flycard_tier = curTier && curTier !== 'NONE' ? curTier : 'FLY_CARD';
+        } else {
+          state.profile.flycard_tier = 'NONE';
+        }
+      }
+    } else {
+      state.profile.has_flycard = false;
+      state.profile.flycard_tier = 'NONE';
     }
     syncHouseholdMatmidBalance(true);
     state.profile.passenger_loyalty_wallets = [];
@@ -5959,12 +6056,76 @@
         ? (isHe ? '🏷️ מבצע שלישי: פעיל' : '🏷️ Tuesday Deal: ON')
         : (isHe ? '🏷️ מבצע שלישי: מושבת' : '🏷️ Tuesday Deal: OFF');
 
+    const chart = sync.award_chart_status && typeof sync.award_chart_status === 'object'
+      ? sync.award_chart_status
+      : null;
+    const formatChartDateDdMmYyyy = (isoStr) => {
+      const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+      return m ? `${m[3]}.${m[2]}.${m[1]}` : String(isoStr || '');
+    };
+    let chartSummaryBadgeHtml = '';
+    let chartBannerHtml = '';
+    if (chart) {
+      const chartLevel = String(
+        chart.alert_level || (chart.is_expired ? 'EXPIRED' : chart.is_expiring_soon ? 'WARNING' : 'OK')
+      ).toUpperCase();
+      const chartEndFmt = formatChartDateDdMmYyyy(chart.sale_end_day);
+      const chartDestCnt = Number(chart.destinations_count || 0);
+      const chartDaysLeft = Math.max(0, Number(chart.days_until_expiry ?? 0));
+      const chartSyncUrl = String(
+        chart.sync_page_url || 'https://www.elal.com/heb/frequentflyer/awardtickets'
+      );
+      if (chartLevel === 'EXPIRED') {
+        chartSummaryBadgeHtml = `<span class="admin-award-chart-summary-badge is-expired">${isHe ? '🚨 מחירון פג תוקף' : '🚨 Chart expired'}</span>`;
+      } else if (chartLevel === 'WARNING') {
+        const warnBadgeTxt =
+          chartDaysLeft === 0
+            ? (isHe ? '⚠️ מחירון פוקע היום' : '⚠️ Chart expires today')
+            : (isHe ? `⚠️ מחירון פוקע בעוד ${chartDaysLeft} ימים` : `⚠️ Chart expires in ${chartDaysLeft}d`);
+        chartSummaryBadgeHtml = `<span class="admin-award-chart-summary-badge is-warning">${warnBadgeTxt}</span>`;
+      }
+      const chartMsgHtml =
+        chartLevel === 'EXPIRED'
+          ? (isHe
+              ? `🚨 מחירון הנקודות של אל על פג תוקף (<span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span>) — יש לסנכרן את מחירון הרבעון החדש`
+              : `🚨 EL AL award chart expired (<span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span>) — sync the new quarterly chart`)
+          : chartLevel === 'WARNING'
+            ? (chartDaysLeft === 0
+                ? (isHe
+                    ? `⚠️ מחירון הנקודות של אל על פוקע היום (<span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span>) — מומלץ לסנכרן רבעון חדש`
+                    : `⚠️ EL AL award chart expires today (<span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span>) — quarterly sync recommended`)
+                : (isHe
+                    ? `⚠️ מחירון הנקודות של אל על פוקע בעוד <span class="admin-sync-mono" dir="ltr">${chartDaysLeft}</span> ימים (<span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span>) — מומלץ לסנכרן רבעון חדש`
+                    : `⚠️ EL AL award chart expires in <span class="admin-sync-mono" dir="ltr">${chartDaysLeft}</span> days (<span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span>) — quarterly sync recommended`))
+            : (isHe
+                ? `✓ מחירון נקודות אל על בתוקף עד <span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span> · <span class="admin-sync-mono" dir="ltr">${chartDestCnt}</span> יעדים`
+                : `✓ EL AL award chart valid until <span class="admin-sync-mono" dir="ltr">${escapeHtml(chartEndFmt)}</span> · <span class="admin-sync-mono" dir="ltr">${chartDestCnt}</span> destinations`);
+      const reminderNoteHtml =
+        chartLevel === 'EXPIRED' && chart.expiry_reminder_sent_at
+          ? `<span class="admin-award-chart-reminder">${isHe ? 'תזכורת מייל נשלחה:' : 'Reminder emailed:'} <span class="admin-sync-mono" dir="ltr">${escapeHtml(formatAdminIsraelDateTime(chart.expiry_reminder_sent_at, true))}</span></span>`
+          : '';
+      const chartCtaLabel =
+        chartLevel === 'OK'
+          ? (isHe ? 'פתח מחירון באל על ↗' : 'Open EL AL chart ↗')
+          : (isHe ? 'פתח לסנכרון רבעוני באל על ↗' : 'Open EL AL to sync chart ↗');
+      chartBannerHtml = `
+        <div class="admin-award-chart-status" id="admin-award-chart-status" data-award-chart-level="${escapeHtml(chartLevel)}">
+          <div class="admin-award-chart-text">
+            <span class="admin-award-chart-msg">${chartMsgHtml}</span>
+            ${reminderNoteHtml}
+          </div>
+          <a class="admin-award-chart-link" href="${escapeHtml(chartSyncUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(chartCtaLabel)}</a>
+        </div>
+      `;
+    }
+
     slot.innerHTML = `
       <details class="admin-sync-telemetry" id="admin-bonus-sync-panel" data-health="${escapeHtml(healthState)}"${state.isAdminSyncExpanded ? ' open' : ''}>
         <summary class="admin-sync-summary">
           <div class="admin-sync-summary-main">
             <span class="admin-sync-crest">🛡️ ${isHe ? 'אדמין' : 'Admin'}</span>
             <span class="admin-sync-health-pill">● ${escapeHtml(healthLabel)}</span>
+            ${chartSummaryBadgeHtml}
             <span class="admin-sync-stat">
               <strong>${isHe ? 'סנכרון אחרון:' : 'Last sync:'}</strong>
               ${lastSyncIso ? `<span class="admin-sync-mono" dir="ltr">${escapeHtml(lastDtFull)}</span>` : escapeHtml(lastDtFull)}
@@ -5983,6 +6144,7 @@
           </div>
         </summary>
         <div class="admin-sync-drawer">
+          ${chartBannerHtml}
           <div class="admin-sync-toolbar">
             <div class="admin-sync-toolbar-info">
               <span class="admin-sync-source-tag">${sourceTag}</span>
@@ -6197,6 +6359,57 @@
     if (btnAdultsPlus) btnAdultsPlus.disabled = adultsCount >= 6;
     if (btnKidsMinus) btnKidsMinus.disabled = kidsCount <= 0;
     if (btnKidsPlus) btnKidsPlus.disabled = kidsCount >= 6;
+
+    const isAuthedProfile = Boolean(state.auth && state.auth.authenticated);
+    const guestLockEl = document.getElementById('profile-matmid-guest-lock');
+    const matmidControlsEl = document.getElementById('profile-matmid-controls');
+    const matmidPointsInput = document.getElementById('prof-matmid-points');
+    const clearMatmidBtn = document.getElementById('btn-clear-matmid-points');
+    const flycardToggleWrap = document.getElementById('profile-flycard-toggle');
+    if (guestLockEl && matmidControlsEl) {
+      if (isAuthedProfile) {
+        guestLockEl.setAttribute('hidden', '');
+        guestLockEl.style.display = 'none';
+        matmidControlsEl.removeAttribute('hidden');
+        matmidControlsEl.style.display = 'flex';
+        matmidControlsEl.setAttribute('data-guest-locked', 'false');
+      } else {
+        guestLockEl.removeAttribute('hidden');
+        guestLockEl.style.display = 'flex';
+        guestLockEl.setAttribute('data-guest-locked', 'true');
+        matmidControlsEl.setAttribute('hidden', '');
+        matmidControlsEl.style.display = 'none';
+      }
+    }
+    if (flycardToggleWrap) {
+      const hasFc = isAuthedProfile && Boolean(state.profile && state.profile.has_flycard);
+      flycardToggleWrap.querySelectorAll('[data-flycard-choice]').forEach((btn) => {
+        const isTrueBtn = btn.getAttribute('data-flycard-choice') === 'true';
+        const isActive = isTrueBtn === hasFc;
+        btn.classList.toggle('is-active', isActive);
+        btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+        btn.disabled = !isAuthedProfile;
+      });
+    }
+    if (matmidPointsInput) {
+      const balVal = isAuthedProfile
+        ? Math.max(0, Math.round(Number((state.profile && state.profile.matmid_points_balance) || 0)))
+        : 0;
+      matmidPointsInput.disabled = !isAuthedProfile;
+      if (document.activeElement !== matmidPointsInput) {
+        matmidPointsInput.value = String(balVal);
+      }
+      if (clearMatmidBtn) {
+        if (isAuthedProfile && balVal > 0) {
+          clearMatmidBtn.removeAttribute('hidden');
+          clearMatmidBtn.style.display = 'inline-flex';
+        } else {
+          clearMatmidBtn.setAttribute('hidden', '');
+          clearMatmidBtn.style.display = 'none';
+        }
+      }
+    }
+
     syncHouseholdDisplaySummary();
     syncSearchDirtyState();
 
@@ -7019,6 +7232,89 @@
       ? `<span class="handoff-slip-dates" dir="ltr">${escapeHtml(ow.flightDateIso)}</span>`
       : `<span class="handoff-slip-dates" dir="ltr">${escapeHtml(depIso)} → ${escapeHtml(retIso)}</span>`;
 
+    const awardPricing =
+      it && it.elal_award_pricing && typeof it.elal_award_pricing === 'object'
+        ? it.elal_award_pricing
+        : null;
+    let handoffAwardPricingHtml = '';
+    if (awardPricing && Number(awardPricing.active_points) > 0) {
+      const apActive = Math.round(Number(awardPricing.active_points));
+      const apRegular = Math.round(Number(awardPricing.regular_points || apActive));
+      const apFlycard = Math.round(Number(awardPricing.flycard_points || apActive));
+      const apTue = Boolean(awardPricing.tuesday_deal_applied);
+      const apTuePts =
+        awardPricing.tuesday_flycard_points > 0
+          ? Math.round(Number(awardPricing.tuesday_flycard_points))
+          : null;
+      const apTier = String(awardPricing.active_rate_tier || 'MATMID').toUpperCase();
+      const apIsFc = apTier === 'FLYCARD' || apTier === 'FLYCARD_TUESDAY_50';
+      const apSeasonLbl = (code) => {
+        const s = String(code || '').toUpperCase();
+        if (s === 'WINTER') return isHe ? 'חורף' : 'Winter';
+        if (s === 'SUMMER') return isHe ? 'קיץ' : 'Summer';
+        return isHe ? 'חורף+קיץ' : 'Winter+Summer';
+      };
+      const apLegs = [];
+      if (awardPricing.outbound_leg && Number(awardPricing.outbound_leg.regular_points) > 0) {
+        const ol = awardPricing.outbound_leg;
+        const olPts = apIsFc
+          ? (ol.tuesday_deal_applied && ol.tuesday_flycard_points > 0
+              ? ol.tuesday_flycard_points
+              : ol.flycard_points)
+          : ol.regular_points;
+        apLegs.push(
+          isHe
+            ? `הלוך (${ol.iata} · ${apSeasonLbl(ol.season)}): ${Math.round(Number(olPts)).toLocaleString('en-US')} נק׳`
+            : `Outbound (${ol.iata} · ${apSeasonLbl(ol.season)}): ${Math.round(Number(olPts)).toLocaleString('en-US')} pts`
+        );
+      }
+      if (awardPricing.inbound_leg && Number(awardPricing.inbound_leg.regular_points) > 0) {
+        const il = awardPricing.inbound_leg;
+        const ilPts = apIsFc
+          ? (il.tuesday_deal_applied && il.tuesday_flycard_points > 0
+              ? il.tuesday_flycard_points
+              : il.flycard_points)
+          : il.regular_points;
+        apLegs.push(
+          isHe
+            ? `חזור (${il.iata} · ${apSeasonLbl(il.season)}): ${Math.round(Number(ilPts)).toLocaleString('en-US')} נק׳`
+            : `Return (${il.iata} · ${apSeasonLbl(il.season)}): ${Math.round(Number(ilPts)).toLocaleString('en-US')} pts`
+        );
+      }
+      const apTierBadge =
+        apTier === 'FLYCARD_TUESDAY_50'
+          ? (isHe ? 'FLY CARD + -50% שלישי' : 'FLY CARD + -50% Tue')
+          : apIsFc
+            ? 'FLY CARD'
+            : (isHe ? 'מתמיד רגיל' : 'Regular Matmid');
+      const apCompareNote = !apIsFc && !(state.auth && state.auth.authenticated)
+        ? (() => {
+            const cmpPts = apTue && apTuePts > 0 ? apTuePts : apFlycard;
+            return isHe
+              ? `למחזיקי FLY CARD: ${cmpPts.toLocaleString('en-US')} נק׳`
+              : `FLY CARD holders: ${cmpPts.toLocaleString('en-US')} pts`;
+          })()
+        : '';
+      const apBasisLbl =
+        String(awardPricing.basis || 'ROUND_TRIP').toUpperCase() === 'ONE_WAY'
+          ? (isHe ? 'כרטיס בודד · כיוון אחד' : 'Single ticket · one-way')
+          : (isHe ? 'כרטיס בודד · הלוך־חזור' : 'Single ticket · round-trip');
+      handoffAwardPricingHtml = `
+        <div class="handoff-award-pricing-strip" data-points-tier="${escapeHtml(apTier)}">
+          <div class="handoff-award-pricing-top">
+            <span class="handoff-award-pricing-label">🪙 ${escapeHtml(apBasisLbl)}</span>
+            <span class="handoff-award-pricing-tier">${escapeHtml(apTierBadge)}</span>
+          </div>
+          <div class="handoff-award-pricing-val-row">
+            <strong class="handoff-award-pricing-pts" dir="ltr">${apActive.toLocaleString('en-US')}</strong>
+            <span class="handoff-award-pricing-unit">${isHe ? 'נק׳ + מיסי נמל · לפי תעריף אל על הרשמי' : 'pts + taxes · official EL AL chart'}</span>
+          </div>
+          ${apLegs.length > 0 ? `<div class="handoff-award-pricing-legs">${escapeHtml(apLegs.join(' + '))}</div>` : ''}
+          ${apCompareNote ? `<div class="handoff-award-pricing-note">${escapeHtml(apCompareNote)}</div>` : ''}
+        </div>
+      `;
+    }
+
     bodyEl.innerHTML = `
       <div class="handoff-cheatsheet" id="booking-handoff-cheatsheet" data-bonus-directions="${escapeHtml(dirInfo.dirAttr)}">
         <div class="handoff-slip-head">
@@ -7047,6 +7343,7 @@
           </span>
         </div>
         ${handoffLegsHtml}
+        ${handoffAwardPricingHtml}
       </div>
 
       <ol class="handoff-steps" id="booking-handoff-steps">
@@ -10966,6 +11263,161 @@
     });
   }
 
+  function formatAwardSeasonLabel(seasonCode, isHe) {
+    const s = String(seasonCode || '').trim().toUpperCase();
+    if (s === 'WINTER') return isHe ? 'חורף' : 'Winter';
+    if (s === 'SUMMER') return isHe ? 'קיץ' : 'Summer';
+    if (s === 'MIXED') return isHe ? 'חורף+קיץ' : 'Winter+Summer';
+    return '';
+  }
+
+  function formatAwardChartDateDdMmYyyy(isoStr) {
+    const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : String(isoStr || '');
+  }
+
+  function renderProposalPointsCellHtml(it, tipKey, isHe) {
+    const pricing =
+      it && it.elal_award_pricing && typeof it.elal_award_pricing === 'object'
+        ? it.elal_award_pricing
+        : null;
+    if (!pricing || !(Number(pricing.active_points) > 0)) {
+      return '';
+    }
+    const activePts = Math.round(Number(pricing.active_points));
+    const regularPts = Math.round(Number(pricing.regular_points || activePts));
+    const flycardPts = Math.round(Number(pricing.flycard_points || activePts));
+    const tueApplied = Boolean(pricing.tuesday_deal_applied);
+    const tueFlycardPts =
+      pricing.tuesday_flycard_points > 0
+        ? Math.round(Number(pricing.tuesday_flycard_points))
+        : null;
+    const targetFlycardPts =
+      tueApplied && tueFlycardPts > 0 ? tueFlycardPts : flycardPts;
+    const tier = String(pricing.active_rate_tier || 'MATMID').trim().toUpperCase();
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
+    const hasFlycard =
+      isAuthed && (tier === 'FLYCARD' || tier === 'FLYCARD_TUESDAY_50');
+    const basis = String(pricing.basis || 'ROUND_TRIP').trim().toUpperCase();
+    const isOneWayBasis = basis === 'ONE_WAY';
+
+    const labelText = isHe
+      ? (isOneWayBasis ? '🪙 כרטיס בודד · כיוון אחד' : '🪙 כרטיס בודד · הלוך־חזור')
+      : (isOneWayBasis ? '🪙 Single ticket · one-way' : '🪙 Single ticket · round-trip');
+
+    const seasonTxt = formatAwardSeasonLabel(pricing.season_summary, isHe);
+    let chipHtml = '';
+    if (hasFlycard && tueApplied) {
+      chipHtml = `<span class="points-chip points-chip-tuesday">${isHe ? '🏷️ -50% שלישי' : '🏷️ -50% Tue'}</span>`;
+    } else if (hasFlycard) {
+      chipHtml = '<span class="points-chip points-chip-flycard">FLY CARD</span>';
+    } else if (seasonTxt) {
+      chipHtml = `<span class="points-chip points-chip-season">${escapeHtml(seasonTxt)}</span>`;
+    }
+
+    const primaryValHtml = `
+                    <strong class="kpi-cell-val points-primary-val">
+                      <span class="points-mono-val" dir="ltr">${escapeHtml(activePts.toLocaleString('en-US'))}</span>
+                      <span class="points-unit">${isHe ? 'נק׳' : 'pts'}</span>
+                      <span class="points-taxes-note">${isHe ? '+ מיסי נמל' : '+ taxes'}</span>
+                    </strong>`;
+
+    let stripHtml = '';
+    if (!isAuthed) {
+      const targetFmt = escapeHtml(targetFlycardPts.toLocaleString('en-US'));
+      const nudgeLabelHtml =
+        tueApplied && tueFlycardPts > 0
+          ? (isHe
+              ? `למחזיקי FLY CARD (מבצע שלישי): <span class="num" dir="ltr">${targetFmt}</span> נק׳`
+              : `FLY CARD holders (Tuesday deal): <span class="num" dir="ltr">${targetFmt}</span> pts`)
+          : (isHe
+              ? `למחזיקי FLY CARD: <span class="num" dir="ltr">${targetFmt}</span> נק׳`
+              : `FLY CARD holders: <span class="num" dir="ltr">${targetFmt}</span> pts`);
+      const nudgeTitle = isHe
+        ? 'התחברות עם Gmail להצגת תעריפי FLY CARD'
+        : 'Sign in with Gmail to show FLY CARD rates';
+      stripHtml = `
+                    <button type="button" class="points-flycard-subtle-note" data-guest-flycard-cta="true" data-flycard-points="${targetFlycardPts}" title="${escapeHtml(nudgeTitle)}">${nudgeLabelHtml}</button>`;
+    } else {
+      const bal = Math.max(
+        0,
+        Math.round(Number((state.profile && state.profile.matmid_points_balance) || 0))
+      );
+      const coversCnt = bal >= activePts && activePts > 0 ? Math.floor(bal / activePts) : 0;
+      if (coversCnt > 0) {
+        const coversTxt = isHe
+          ? (coversCnt === 1
+              ? 'היתרה מספיקה לכרטיס 1'
+              : `היתרה מספיקה ל-<span class="num" dir="ltr">${coversCnt}</span> כרטיסים`)
+          : (coversCnt === 1
+              ? 'Balance covers 1 ticket'
+              : `Balance covers <span class="num" dir="ltr">${coversCnt}</span> tickets`);
+        stripHtml = `
+                    <div class="points-balance-cover-note">${coversTxt}</div>`;
+      }
+    }
+
+    const legParts = [];
+    if (pricing.outbound_leg && Number(pricing.outbound_leg.regular_points) > 0) {
+      const ol = pricing.outbound_leg;
+      const olPts = hasFlycard
+        ? (ol.tuesday_deal_applied && ol.tuesday_flycard_points > 0
+            ? ol.tuesday_flycard_points
+            : ol.flycard_points)
+        : ol.regular_points;
+      legParts.push(
+        isHe
+          ? `הלוך ${ol.iata} (${formatAwardSeasonLabel(ol.season, true)}): ${Math.round(Number(olPts)).toLocaleString('en-US')} נק׳`
+          : `Out ${ol.iata} (${formatAwardSeasonLabel(ol.season, false)}): ${Math.round(Number(olPts)).toLocaleString('en-US')} pts`
+      );
+    }
+    if (pricing.inbound_leg && Number(pricing.inbound_leg.regular_points) > 0) {
+      const il = pricing.inbound_leg;
+      const ilPts = hasFlycard
+        ? (il.tuesday_deal_applied && il.tuesday_flycard_points > 0
+            ? il.tuesday_flycard_points
+            : il.flycard_points)
+        : il.regular_points;
+      legParts.push(
+        isHe
+          ? `חזור ${il.iata} (${formatAwardSeasonLabel(il.season, true)}): ${Math.round(Number(ilPts)).toLocaleString('en-US')} נק׳`
+          : `Ret ${il.iata} (${formatAwardSeasonLabel(il.season, false)}): ${Math.round(Number(ilPts)).toLocaleString('en-US')} pts`
+      );
+    }
+    const validUntilFmt = formatAwardChartDateDdMmYyyy(pricing.chart_valid_until);
+    const tipIdPts = `kpi-tip-points-${tipKey}`;
+    const tipTitle = isHe
+      ? 'תעריף כרטיס בונוס רשמי של אל על'
+      : 'Official EL AL Bonus Ticket Rate';
+    const tipCalc =
+      legParts.length > 0
+        ? (isHe
+            ? `${legParts.join(' + ')}${validUntilFmt ? ` · בתוקף עד ${validUntilFmt}` : ''}`
+            : `${legParts.join(' + ')}${validUntilFmt ? ` · valid until ${validUntilFmt}` : ''}`)
+        : (isHe
+            ? `לפי תעריף אל על הרשמי${validUntilFmt ? ` (עד ${validUntilFmt})` : ''}`
+            : `Based on official EL AL chart${validUntilFmt ? ` (until ${validUntilFmt})` : ''}`);
+    const tipMeaning = isHe
+      ? 'כולל הושבה וכבודה · לפי תעריף אל על הרשמי · לא כולל מיסי נמל ואגרות.'
+      : 'Includes seat & baggage · based on official EL AL chart · excludes airport taxes & fees.';
+    const pointsTooltipHtml = renderKpiTooltipHtml(
+      tipIdPts,
+      tipTitle,
+      tipCalc,
+      tipMeaning,
+      isHe
+    );
+
+    return `
+                  <div class="score-pill kpi-cell kpi-cell-points" data-kpi="bonus-points" data-points-tier="${escapeHtml(tier)}" data-active-points="${activePts}" tabindex="0" aria-describedby="${escapeHtml(tipIdPts)}">
+                    <div class="kpi-cell-head">
+                      <span class="kpi-cell-label">${escapeHtml(labelText)}</span>
+                      ${chipHtml}
+                    </div>${primaryValHtml}${stripHtml}
+                    ${pointsTooltipHtml}
+                  </div>`;
+  }
+
   function renderProposalCardHtml(p, opts) {
     if (!p || typeof p !== 'object') return '';
     const options = opts || {};
@@ -11102,6 +11554,7 @@
     let pairedVacationAttr = '';
     let factCellsHtml = '';
     let oneWayFactCellsHtml = '';
+    const pointsCellHtml = renderProposalPointsCellHtml(it, tipKey, isHe);
 
     if (ow.isOneWay) {
       const flightDateContextText = formatOneWayFlightDateContext(ow.flightDateIso, p, isHe);
@@ -11116,7 +11569,7 @@
                       <span class="ow-copy-wide">${escapeHtml(isHe ? 'גמיש — לבחירתך בכיוון השני' : 'Flexible — your choice')}</span>
                       <span class="ow-copy-narrow">${escapeHtml(isHe ? 'גמיש — לבחירתך' : 'Flexible — your choice')}</span>
                     </strong>
-                  </div>`;
+                  </div>${pointsCellHtml}`;
     } else {
       const wpFallback =
         p &&
@@ -11256,6 +11709,9 @@
                     <strong class="kpi-cell-val"><span class="${missedParenCls}">${escapeHtml(schoolFrontText)}</span></strong>
                     ${schoolFitTooltipHtml}
                   </div>`;
+      }
+      if (pointsCellHtml) {
+        factCellsHtml += pointsCellHtml;
       }
     }
 
@@ -11767,6 +12223,183 @@
     `;
   }
 
+  function renderFlycardUndoBanner() {
+    const el = document.getElementById('flycard-undo-banner');
+    if (!el) return;
+    const isHe = state.locale === 'he';
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
+    if (!isAuthed || !state.flycardUndoState) {
+      el.innerHTML = '';
+      el.setAttribute('hidden', '');
+      el.style.display = 'none';
+      return;
+    }
+    const msg = isHe
+      ? '✓ תעריף FLY CARD הופעל בחשבונך.'
+      : '✓ FLY CARD rates activated on your account.';
+    const undoLabel = isHe ? 'מעדיף תעריף רגיל? החזר' : 'Prefer regular rates? Undo';
+    const dismissAria = isHe ? 'סגור הודעה' : 'Dismiss notice';
+    el.innerHTML = `
+      <span class="flycard-undo-msg">${escapeHtml(msg)}</span>
+      <div class="flycard-undo-actions">
+        <button type="button" class="btn-flycard-undo" id="btn-undo-flycard-activation">${escapeHtml(undoLabel)}</button>
+        <button type="button" class="btn-flycard-undo-dismiss" id="btn-dismiss-flycard-undo" aria-label="${escapeHtml(dismissAria)}">✕</button>
+      </div>
+    `;
+    el.removeAttribute('hidden');
+    el.style.display = 'flex';
+  }
+
+  function renderGuestPersonalizeBanner() {
+    const el = document.getElementById('guest-personalize-banner');
+    if (!el) return;
+    const isHe = state.locale === 'he';
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
+    const hasResults =
+      state.hasExecutedSearch &&
+      !state.validationErrorHe &&
+      !state.validationErrorEn &&
+      getRenderableBonusProposals(state.proposals).length > 0;
+    if (isAuthed || !hasResults || state.guestPersonalizeBannerDismissed) {
+      el.innerHTML = '';
+      el.setAttribute('hidden', '');
+      el.style.display = 'none';
+      return;
+    }
+    const leadTxt = isHe
+      ? 'התאם את התוצאות אליך —'
+      : 'Personalize your results —';
+    const bodyTxt = isHe
+      ? 'התחברות עם Gmail שומרת את הרכב הנוסעים, מסננת לפי יתרת הנקודות שלך, מתאימה תעריף למחזיקי FLY CARD ומאפשרת לשמור מועדפים והתראות.'
+      : 'sign in with Gmail to save travelers, filter by points balance, match FLY CARD rates, and save favorites and alerts.';
+    const ctaTxt = isHe ? 'כניסה עם Gmail' : 'Sign in with Gmail';
+    const dismissAria = isHe ? 'סגור הצעה' : 'Dismiss suggestion';
+    el.innerHTML = `
+      <p class="guest-personalize-copy">
+        <strong class="guest-personalize-lead">${escapeHtml(leadTxt)}</strong>
+        <span>${escapeHtml(bodyTxt)}</span>
+      </p>
+      <div class="guest-personalize-actions">
+        <button type="button" class="btn-guest-personalize-signin" id="btn-guest-personalize-signin">
+          <svg class="google-mark-svg" viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
+            <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"></path>
+            <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.71H.96v2.33A9 9 0 0 0 9 18z"></path>
+            <path fill="#FBBC05" d="M3.97 10.71A5.41 5.41 0 0 1 3.69 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.82.96 4.04l3.01-2.33z"></path>
+            <path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"></path>
+          </svg>
+          <span>${escapeHtml(ctaTxt)}</span>
+        </button>
+        <button type="button" class="btn-guest-personalize-dismiss" id="btn-dismiss-guest-personalize" aria-label="${escapeHtml(dismissAria)}">✕</button>
+      </div>
+    `;
+    el.removeAttribute('hidden');
+    el.style.display = 'flex';
+  }
+
+  function renderPointsBudgetBanner() {
+    const el = document.getElementById('points-budget-banner');
+    if (!el) return;
+    const isHe = state.locale === 'he';
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
+    const hasResults =
+      state.hasExecutedSearch &&
+      !state.validationErrorHe &&
+      !state.validationErrorEn &&
+      getRenderableBonusProposals(state.proposals).length > 0;
+    const bal = isAuthed
+      ? Math.max(
+          0,
+          Math.round(
+            Number(
+              state.activeMatmidPointsBalance ||
+                (state.profile && state.profile.matmid_points_balance) ||
+                0
+            )
+          )
+        )
+      : 0;
+    if (!isAuthed || !hasResults) {
+      el.innerHTML = '';
+      el.setAttribute('hidden', '');
+      el.style.display = 'none';
+      return;
+    }
+    if (state.ignorePointsBudget && bal > 0) {
+      const msg = isHe ? '🪙 מציג גם מעל היתרה' : '🪙 Showing over-budget options too';
+      const btnLbl = isHe ? 'החזר סינון יתרה' : 'Restore balance filter';
+      el.innerHTML = `
+        <span class="points-budget-msg">${escapeHtml(msg)}</span>
+        <button type="button" class="btn-points-budget-action" id="btn-restore-points-budget">${escapeHtml(btnLbl)}</button>
+      `;
+      el.setAttribute('data-budget-mode', 'ignored');
+      el.removeAttribute('hidden');
+      el.style.display = 'flex';
+      return;
+    }
+    const filteredCnt = Math.max(0, Number(state.pointsBudgetFilteredCount || 0));
+    if (filteredCnt > 0 && bal > 0) {
+      const balFmt = bal.toLocaleString('en-US');
+      const msg = isHe
+        ? `🪙 ${filteredCnt} הצעות נוספות הוסתרו כי הן מעל יתרת הנקודות שלך (${balFmt} נק׳ לכרטיס בודד).`
+        : `🪙 ${filteredCnt} more options hidden above your points balance (${balFmt} pts per ticket).`;
+      const showBtnLbl = isHe ? 'הצג גם מעל היתרה' : 'Show over-budget too';
+      const unlockCnt = Math.max(0, Number(state.flycardUnlockableCount || 0));
+      const hasFc = Boolean(state.activeHasFlycard);
+      const unlockHtml =
+        !hasFc && unlockCnt > 0
+          ? `<div class="points-budget-flycard-hint">
+               <span>${
+                 isHe
+                   ? `עם FLY CARD נמצאו <span class="num" dir="ltr">${unlockCnt}</span> טיסות שנכנסות ביתרה שלך`
+                   : `With FLY CARD, <span class="num" dir="ltr">${unlockCnt}</span> flights fit your balance`
+               }</span>
+               <button type="button" class="btn-points-flycard-unlock" id="btn-enable-flycard-from-empty">${
+                 isHe ? 'הפעל תעריף FLY CARD' : 'Switch to FLY CARD'
+               }</button>
+             </div>`
+          : '';
+      el.innerHTML = `
+        <div class="points-budget-row">
+          <span class="points-budget-msg">${escapeHtml(msg)}</span>
+          <button type="button" class="btn-points-budget-action" id="btn-show-over-budget">${escapeHtml(showBtnLbl)}</button>
+        </div>
+        ${unlockHtml}
+      `;
+      el.setAttribute('data-budget-mode', 'filtered');
+      el.removeAttribute('hidden');
+      el.style.display = 'flex';
+      return;
+    }
+    el.innerHTML = '';
+    el.setAttribute('hidden', '');
+    el.style.display = 'none';
+  }
+
+  function renderResultsSortBar() {
+    const bar = document.getElementById('results-sort-bar');
+    if (!bar) return;
+    const showBar = Boolean(
+      state.hasExecutedSearch &&
+        !state.validationErrorHe &&
+        !state.validationErrorEn &&
+        getRenderableBonusProposals(state.proposals).length > 0
+    );
+    if (!showBar) {
+      bar.setAttribute('hidden', '');
+      bar.style.display = 'none';
+      return;
+    }
+    const activeSort = String(state.sortBy || 'RECOMMENDED').toUpperCase();
+    bar.querySelectorAll('[data-sort-by]').forEach((btn) => {
+      const val = String(btn.getAttribute('data-sort-by') || '').toUpperCase();
+      const isAct = val === activeSort;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-checked', isAct ? 'true' : 'false');
+    });
+    bar.removeAttribute('hidden');
+    bar.style.display = 'flex';
+  }
+
   function renderProposals() {
     const container = document.getElementById('proposals-container');
     if (!container) return;
@@ -11777,6 +12410,10 @@
     const isHe = state.locale === 'he';
     const renderableProposals = getRenderableBonusProposals(state.proposals);
     updateZoneResultsTitle();
+    renderFlycardUndoBanner();
+    renderGuestPersonalizeBanner();
+    renderPointsBudgetBanner();
+    renderResultsSortBar();
     clearProposalRegistryPrefix('search:');
 
     if (state.isSearching && state.searchLoadingVisible && state.searchLoadingMode === 'skeleton') {
@@ -11831,7 +12468,27 @@
         ? formatCabinListLabel(activeQueryCabins, isHe)
         : '';
       const isMultiCabinFilter = activeQueryCabins.length > 1;
+      const isPointsBudgetEmpty = Boolean(
+        state.auth &&
+          state.auth.authenticated &&
+          Number(state.pointsBudgetFilteredCount || 0) > 0 &&
+          !state.ignorePointsBudget
+      );
+      const pointsFilteredCnt = Math.max(0, Number(state.pointsBudgetFilteredCount || 0));
+      const flycardUnlockCnt = Math.max(0, Number(state.flycardUnlockableCount || 0));
+      const activePtsBal = Math.max(
+        0,
+        Math.round(
+          Number(
+            state.activeMatmidPointsBalance ||
+              (state.profile && state.profile.matmid_points_balance) ||
+              0
+          )
+        )
+      );
+      const activePtsBalFmt = activePtsBal.toLocaleString('en-US');
       const isStandardUnsynced =
+        !isPointsBudgetEmpty &&
         !isBudgetEmpty &&
         !isCabinFilteredEmpty &&
         !isOneWayEmpty &&
@@ -11856,51 +12513,66 @@
       const owRetEmpty = (lastQEmpty && lastQEmpty.specific_return_date) || (document.getElementById('input-ret-date') || {}).value || owDepEmpty;
       const owWindowPhraseHe = formatOneWayWindowPhrase(owDepEmpty, owRetEmpty, true);
       const owWindowPhraseEn = formatOneWayWindowPhrase(owDepEmpty, owRetEmpty, false);
-      const badgeText = isBudgetEmpty
-        ? (isHe ? `💼 תקציב ימי חופש (עד ${bStr})` : `💼 Workdays Budget (up to ${bStr})`)
-        : isCabinFilteredEmpty
-          ? (isHe ? `✈️ מחלקת בונוס: ${cabinFilterLabel}` : `✈️ Bonus cabin: ${cabinFilterLabel}`)
-          : isOneWayEmpty
+      const badgeText = isPointsBudgetEmpty
+        ? (isHe ? `🪙 יתרת נקודות (${activePtsBalFmt} נק׳)` : `🪙 Points balance (${activePtsBalFmt} pts)`)
+        : isBudgetEmpty
+          ? (isHe ? `💼 תקציב ימי חופש (עד ${bStr})` : `💼 Workdays Budget (up to ${bStr})`)
+          : isCabinFilteredEmpty
+            ? (isHe ? `✈️ מחלקת בונוס: ${cabinFilterLabel}` : `✈️ Bonus cabin: ${cabinFilterLabel}`)
+            : isOneWayEmpty
+              ? (isHe
+                  ? (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 כיוון אחד · חזרה לישראל' : '🛫 כיוון אחד · יציאה מישראל')
+                  : (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 One way · returning to Israel' : '🛫 One way · leaving Israel'))
+              : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
+      const headlineText = isPointsBudgetEmpty
+        ? (isHe ? 'נמצאו טיסות בונוס, אך הן מעל יתרת הנקודות שלך' : 'Bonus flights found, above your points balance')
+        : isBudgetEmpty
+          ? (isHe ? 'אין חלונות בתקציב ימי החופש שנבחר' : 'No Windows Within Workdays Budget')
+          : isCabinFilteredEmpty
+            ? (isHe ? 'אין מושבי בונוס במחלקות שנבחרו' : 'No bonus seats in the selected cabins')
+            : isOneWayEmpty
+              ? (isHe ? 'אין מושבי בונוס בחלון הזה' : 'No bonus seats in this window')
+              : (isHe ? 'מחכה למשיכת טיסות' : 'Awaiting Flight Sync');
+      const subText = isPointsBudgetEmpty
+        ? (isHe
+            ? `${pointsFilteredCnt} הצעות בונוס הוסתרו כי עלות כרטיס בודד בהן גבוהה מיתרת הנקודות שלך (${activePtsBalFmt} נק׳). אפשר להציג גם הצעות מעל היתרה.`
+            : `${pointsFilteredCnt} bonus options were hidden because a single ticket exceeds your points balance (${activePtsBalFmt} pts). You can show over-budget options too.`)
+        : isBudgetEmpty
+          ? (rawHe && isHe
+              ? rawHe
+              : (!isHe && state.statusMessageEn
+                  ? String(state.statusMessageEn)
+                  : (isHe
+                      ? `לא נמצאו חלונות טיסה בתקציב של עד ${bStr} ימי חופש מהעבודה עבור הבחירה הנוכחית. ניתן להסיר את המגבלה או לבחור ב״✨ החופשה הכי משתלמת בשנה הקרובה״.`
+                      : `No flight windows matched a budget of up to ${bStr} workdays off for this selection. Clear the budget filter or try '✨ Best Value Vacation This Year'.`)))
+          : isCabinFilteredEmpty
             ? (isHe
-                ? (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 כיוון אחד · חזרה לישראל' : '🛫 כיוון אחד · יציאה מישראל')
-                : (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 One way · returning to Israel' : '🛫 One way · leaving Israel'))
-            : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
-      const headlineText = isBudgetEmpty
-        ? (isHe ? 'אין חלונות בתקציב ימי החופש שנבחר' : 'No Windows Within Workdays Budget')
-        : isCabinFilteredEmpty
-          ? (isHe ? 'אין מושבי בונוס במחלקות שנבחרו' : 'No bonus seats in the selected cabins')
-          : isOneWayEmpty
-            ? (isHe ? 'אין מושבי בונוס בחלון הזה' : 'No bonus seats in this window')
-            : (isHe ? 'מחכה למשיכת טיסות' : 'Awaiting Flight Sync');
-      const subText = isBudgetEmpty
-        ? (rawHe && isHe
-            ? rawHe
-            : (!isHe && state.statusMessageEn
-                ? String(state.statusMessageEn)
-                : (isHe
-                    ? `לא נמצאו חלונות טיסה בתקציב של עד ${bStr} ימי חופש מהעבודה עבור הבחירה הנוכחית. ניתן להסיר את המגבלה או לבחור ב״✨ החופשה הכי משתלמת בשנה הקרובה״.`
-                    : `No flight windows matched a budget of up to ${bStr} workdays off for this selection. Clear the budget filter or try '✨ Best Value Vacation This Year'.`)))
-        : isCabinFilteredEmpty
-          ? (isHe
-              ? (isMultiCabinFilter
-                  ? `לא נמצאו מושבי בונוס במחלקות ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקות האלה.`
-                  : `לא נמצאו מושבי בונוס במחלקת ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקה הזאת.`)
-              : (isMultiCabinFilter
-                  ? `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for these cabins.`
-                  : `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for this cabin.`))
-          : isOneWayEmpty
-            ? (isHe
-                ? `לא נמצאו טיסות בונוס ${executedDirEmpty === 'INBOUND_ONLY' ? 'בחזרה לישראל' : 'ביציאה מישראל'}${owWindowPhraseHe ? ` ${owWindowPhraseHe}` : ''}. אפשר להרחיב את החלון, או להפעיל התראה ונעדכן כשייפתח מושב.`
-                : `No ${executedDirEmpty === 'INBOUND_ONLY' ? 'return' : 'outbound'} bonus flights were found${owWindowPhraseEn ? ` ${owWindowPhraseEn}` : ''}. Widen the window, or turn on an alert and we'll update you when a seat opens.`)
-            : isStandardUnsynced
-              ? isHe
-                ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
-                : 'No open award seats are currently available in the database for the selected destination and holiday (the bonus flight database updates once daily). Try another destination or vacation window.'
-              : isHe
-                ? rawHe
-                : String(state.statusMessageEn || 'No matching flights found for the current search filters.');
+                ? (isMultiCabinFilter
+                    ? `לא נמצאו מושבי בונוס במחלקות ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקות האלה.`
+                    : `לא נמצאו מושבי בונוס במחלקת ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקה הזאת.`)
+                : (isMultiCabinFilter
+                    ? `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for these cabins.`
+                    : `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for this cabin.`))
+            : isOneWayEmpty
+              ? (isHe
+                  ? `לא נמצאו טיסות בונוס ${executedDirEmpty === 'INBOUND_ONLY' ? 'בחזרה לישראל' : 'ביציאה מישראל'}${owWindowPhraseHe ? ` ${owWindowPhraseHe}` : ''}. אפשר להרחיב את החלון, או להפעיל התראה ונעדכן כשייפתח מושב.`
+                  : `No ${executedDirEmpty === 'INBOUND_ONLY' ? 'return' : 'outbound'} bonus flights were found${owWindowPhraseEn ? ` ${owWindowPhraseEn}` : ''}. Widen the window, or turn on an alert and we'll update you when a seat opens.`)
+              : isStandardUnsynced
+                ? isHe
+                  ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
+                  : 'No open award seats are currently available in the database for the selected destination and holiday (the bonus flight database updates once daily). Try another destination or vacation window.'
+                : isHe
+                  ? rawHe
+                  : String(state.statusMessageEn || 'No matching flights found for the current search filters.');
 
       const emptyActionButtons = [];
+      if (isPointsBudgetEmpty) {
+        emptyActionButtons.push(`
+            <button type="button" class="btn-secondary" id="btn-show-over-budget">
+              ${isHe ? 'הצג גם מעל היתרה' : 'Show over-budget too'}
+            </button>
+        `);
+      }
       if (isBudgetEmpty) {
         emptyActionButtons.push(`
             <button type="button" class="btn-secondary" id="btn-empty-clear-budget">
@@ -11915,11 +12587,25 @@
             </button>
         `);
       }
-      const emptyActionsHtml = emptyActionButtons.length > 0
+      const emptyFlycardCalloutHtml =
+        isPointsBudgetEmpty && !Boolean(state.activeHasFlycard) && flycardUnlockCnt > 0
+          ? `
+            <div class="empty-flycard-unlock-callout" data-flycard-unlockable="${flycardUnlockCnt}">
+              <p class="empty-flycard-unlock-text">${
+                isHe
+                  ? `עם FLY CARD נמצאו <span class="num" dir="ltr">${flycardUnlockCnt}</span> טיסות שנכנסות ביתרה שלך`
+                  : `With FLY CARD, <span class="num" dir="ltr">${flycardUnlockCnt}</span> flights fit within your balance`
+              }</p>
+              <button type="button" class="btn-points-flycard-unlock" id="btn-enable-flycard-from-empty">
+                ${isHe ? 'הפעל תעריף FLY CARD והצג תוצאות' : 'Switch to FLY CARD & show results'}
+              </button>
+            </div>
+          `
+          : '';
+      const emptyActionsHtml = emptyActionButtons.length > 0 || emptyFlycardCalloutHtml
         ? `
-          <div class="awaiting-flights-actions">
-            ${emptyActionButtons.join('')}
-          </div>
+          ${emptyFlycardCalloutHtml}
+          ${emptyActionButtons.length > 0 ? `<div class="awaiting-flights-actions">${emptyActionButtons.join('')}</div>` : ''}
         `
         : '';
 
@@ -12509,6 +13195,10 @@
     renderCalendarTable();
     renderWorkplaceCalendarTable();
     renderInventoryFreshnessBanner();
+    renderFlycardUndoBanner();
+    renderGuestPersonalizeBanner();
+    renderPointsBudgetBanner();
+    renderResultsSortBar();
     renderProposals();
     renderSearchLoadingUi();
     if (state.isBookingHandoffOpen && state.bookingHandoffProposal) {
@@ -12627,7 +13317,123 @@
     }
   }
 
-  function startGoogleSignIn() {
+  function captureSearchSnapshotForOAuth() {
+    const selectHolidayEl = document.getElementById('select-direct-holiday');
+    const selectedHolidayOpt =
+      selectHolidayEl && selectHolidayEl.selectedOptions && selectHolidayEl.selectedOptions[0];
+    const directTargetYear =
+      selectedHolidayOpt && selectedHolidayOpt.dataset && selectedHolidayOpt.dataset.year
+        ? Number(selectedHolidayOpt.dataset.year)
+        : null;
+    const depEl = document.getElementById('input-dep-date');
+    const retEl = document.getElementById('input-ret-date');
+    return {
+      dateSelectionMode: state.dateSelectionMode || 'SPECIFIC_DATES',
+      dateWindowMode: state.dateWindowMode || 'EXACT',
+      searchDirection: state.searchDirection || 'ROUND_TRIP',
+      selectedDestinations: getSelectedDestinationCodes().filter((c) => c && c !== 'ANYWHERE'),
+      directHolidayCode: (selectHolidayEl && selectHolidayEl.value) || 'BEST_YEAR_MAXIMIZER',
+      directTargetYear,
+      smartPreset: state.smartPreset || 'BEST_YEAR_MAXIMIZER',
+      weekendFlexDays: Number(state.weekendFlexDays ?? 1),
+      specificDepDate: depEl ? String(depEl.value || '') : '',
+      specificRetDate: retEl ? String(retEl.value || '') : '',
+      flexWindowStart: state.flexWindowStart || null,
+      flexWindowEnd: state.flexWindowEnd || null,
+      flexMinNights: Number(state.flexMinNights || 6),
+      flexMaxNights: Number(state.flexMaxNights || 8),
+      oneWayTargetDate: state.oneWayTargetDate || null,
+      oneWayFlexDays: normalizeOneWayFlexDays(state.oneWayFlexDays),
+      selectedCabins: normalizeSelectedCabins(state.selectedCabins),
+      sortBy: state.sortBy || 'RECOMMENDED',
+      hadExecutedSearch: Boolean(state.hasExecutedSearch)
+    };
+  }
+
+  function restoreSearchSnapshotFromOAuth(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    const dir = String(snap.searchDirection || 'ROUND_TRIP').trim().toUpperCase();
+    const isOw = dir === 'OUTBOUND_ONLY' || dir === 'INBOUND_ONLY';
+    if (isOw) {
+      if (snap.oneWayTargetDate && drpIsIso(snap.oneWayTargetDate)) {
+        state.oneWayTargetDate = snap.oneWayTargetDate;
+      }
+      if (snap.oneWayFlexDays !== undefined && snap.oneWayFlexDays !== null) {
+        state.oneWayFlexDays = normalizeOneWayFlexDays(snap.oneWayFlexDays);
+      }
+      setDateMode('ONE_WAY_SEARCH', { direction: dir });
+    } else {
+      const dMode =
+        String(snap.dateSelectionMode || '').toUpperCase() === 'HOLIDAY_DIRECT_INTENT'
+          ? 'HOLIDAY_DIRECT_INTENT'
+          : 'SPECIFIC_DATES';
+      setDateMode(dMode);
+      if (dMode === 'SPECIFIC_DATES') {
+        const dwMode =
+          String(snap.dateWindowMode || '').toUpperCase() === 'FLEXIBLE_RANGE'
+            ? 'FLEXIBLE_RANGE'
+            : 'EXACT';
+        if (dwMode === 'FLEXIBLE_RANGE') {
+          if (snap.flexWindowStart) state.flexWindowStart = snap.flexWindowStart;
+          if (snap.flexWindowEnd) state.flexWindowEnd = snap.flexWindowEnd;
+          if (snap.flexMinNights) state.flexMinNights = Number(snap.flexMinNights);
+          if (snap.flexMaxNights) state.flexMaxNights = Number(snap.flexMaxNights);
+        }
+        setDateWindowMode(dwMode);
+      } else {
+        const sp = String(snap.smartPreset || 'BEST_YEAR_MAXIMIZER');
+        if (snap.weekendFlexDays !== undefined && snap.weekendFlexDays !== null) {
+          state.weekendFlexDays = Math.max(0, Math.min(2, Number(snap.weekendFlexDays)));
+        }
+        if (sp === 'WEEKEND_GETAWAY') {
+          setSmartPreset('WEEKEND_GETAWAY');
+        } else if (sp === 'BEST_YEAR_MAXIMIZER') {
+          setSmartPreset('BEST_YEAR_MAXIMIZER');
+        } else {
+          setSmartPreset('HOLIDAY_PICKER', { holidayCode: snap.directHolidayCode });
+          const holSel = document.getElementById('select-direct-holiday');
+          if (holSel && snap.directHolidayCode) {
+            const matchIdx = Array.from(holSel.options || []).findIndex(
+              (o) =>
+                String(o.value) === String(snap.directHolidayCode) &&
+                (!snap.directTargetYear ||
+                  !o.dataset ||
+                  !o.dataset.year ||
+                  String(o.dataset.year) === String(snap.directTargetYear))
+            );
+            if (matchIdx >= 0) {
+              holSel.selectedIndex = matchIdx;
+              state.userSelectedHoliday = true;
+            }
+          }
+        }
+      }
+    }
+    const depEl = document.getElementById('input-dep-date');
+    const retEl = document.getElementById('input-ret-date');
+    if (depEl && snap.specificDepDate) depEl.value = snap.specificDepDate;
+    if (retEl && snap.specificRetDate) retEl.value = snap.specificRetDate;
+    if (Array.isArray(snap.selectedDestinations)) {
+      state.selectedDestinations = snap.selectedDestinations
+        .map((c) => String(c || '').trim().toUpperCase())
+        .filter((c) => c && c !== 'ANYWHERE');
+      syncNativeSelectFromDestState();
+      renderDestinationMultiSelect();
+    }
+    if (Array.isArray(snap.selectedCabins)) {
+      state.selectedCabins = normalizeSelectedCabins(snap.selectedCabins);
+      syncCabinPills();
+    }
+    const restoredSort = String(snap.sortBy || 'RECOMMENDED').trim().toUpperCase();
+    state.sortBy = restoredSort === 'POINTS_LOW_TO_HIGH' ? 'POINTS_LOW_TO_HIGH' : 'RECOMMENDED';
+    syncDateRangeTriggers();
+    syncSearchFiltersSummary();
+  }
+
+  function startGoogleSignIn(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const activateFlycard = Boolean(opts.activateFlycard);
+    const source = opts.source ? String(opts.source) : null;
     const canSignIn = Boolean(
       state.auth && (state.auth.oauthConfigured || state.auth.testMode)
     );
@@ -12647,9 +13453,10 @@
         (state.profileDirty ||
           Number(state.profile.adults_count || 2) !== 2 ||
           Number(state.profile.matmid_points_balance || 0) > 0 ||
+          Boolean(state.profile.has_flycard) ||
           (Array.isArray(state.profile.children) && state.profile.children.length > 0))
     );
-    if (hasDraftChanges && state.profile) {
+    if ((hasDraftChanges || activateFlycard) && state.profile) {
       try {
         sessionStorage.setItem(
           'fvp_pending_oauth_draft',
@@ -12657,10 +13464,15 @@
             ts: Date.now(),
             adults_count: state.profile.adults_count,
             matmid_points_balance: state.profile.matmid_points_balance,
+            has_flycard: Boolean(state.profile.has_flycard),
             children: (state.profile.children || []).map((c) => ({
               child_age_years: Number(c.child_age_years ?? 6),
               framework_type: c.framework_type || null
-            }))
+            })),
+            activate_flycard: activateFlycard,
+            activate_flycard_source: source,
+            source: source,
+            last_search_snapshot: captureSearchSnapshotForOAuth()
           })
         );
       } catch (_sErr) {
@@ -12711,6 +13523,13 @@
     syncSearchCtaUi();
     state.lastSearchProfile = null;
     state.showAllProposals = false;
+    state.ignorePointsBudget = false;
+    state.flycardUndoState = null;
+    state.pointsBudgetFilteredCount = 0;
+    state.flycardUnlockableCount = 0;
+    state.activeHasFlycard = false;
+    state.activeMatmidPointsBalance = 0;
+    state.sortBy = 'RECOMMENDED';
     state.selectedCabins = [];
     syncCabinPills();
 
@@ -12722,6 +13541,10 @@
     await scrubBrowserClientState();
     syncPlanningModeUi();
     renderProfileControls();
+    renderFlycardUndoBanner();
+    renderGuestPersonalizeBanner();
+    renderPointsBudgetBanner();
+    renderResultsSortBar();
     renderCalendarTable();
     renderWorkplaceCalendarTable();
     renderInventoryFreshnessBanner();
@@ -12749,6 +13572,13 @@
       state.totalProposalsBeforeCap = 0;
       state.lastSearchProfile = null;
       state.showAllProposals = false;
+      state.ignorePointsBudget = false;
+      state.flycardUndoState = null;
+      state.pointsBudgetFilteredCount = 0;
+      state.flycardUnlockableCount = 0;
+      state.activeHasFlycard = false;
+      state.activeMatmidPointsBalance = 0;
+      state.sortBy = 'RECOMMENDED';
       state.saveFeedbackHe = '✓ הנתונים השמורים נמחקו מהחשבון.';
       state.saveFeedbackEn = '✓ Saved profile data deleted from your account.';
       setDateMode('SPECIFIC_DATES');
@@ -12959,6 +13789,13 @@
           pendingDraft = null;
         }
 
+        const prevHasFlycard = Boolean(loadedProfile.has_flycard);
+        const prevFlycardTier = String(
+          loadedProfile.flycard_tier || (prevHasFlycard ? 'FLY_CARD' : 'NONE')
+        );
+        const wantActivateFlycard = Boolean(pendingDraft && pendingDraft.activate_flycard === true);
+        let shouldAutoReSearchAfterOAuth = false;
+
         if (loadedProfile.is_persisted === false && pendingDraft) {
           loadedProfile.adults_count = Number(pendingDraft.adults_count || 2);
           loadedProfile.matmid_points_balance = Number(pendingDraft.matmid_points_balance || 0);
@@ -12980,6 +13817,10 @@
                 };
               })
             : [];
+          if (wantActivateFlycard) {
+            loadedProfile.has_flycard = true;
+            loadedProfile.flycard_tier = 'FLY_CARD';
+          }
           try {
             const savedDraft = await apiSend('PUT', '/api/v1/profile', {
               ...loadedProfile,
@@ -12988,6 +13829,12 @@
             savedDraft.passenger_loyalty_wallets = [];
             state.profile = savedDraft;
             state.profileDirty = false;
+            if (wantActivateFlycard && !prevHasFlycard) {
+              state.flycardUndoState = {
+                prevHasFlycard,
+                prevFlycardTier
+              };
+            }
             const isWpSaved = isWorkplaceModeProfile(state.profile);
             state.saveFeedbackHe = isWpSaved
               ? '✓ הפרופיל נשמר בחשבון שלך.'
@@ -12999,9 +13846,45 @@
             state.profile = loadedProfile;
             state.profileDirty = true;
           }
+          shouldAutoReSearchAfterOAuth = Boolean(
+            wantActivateFlycard || (pendingDraft.last_search_snapshot && pendingDraft.last_search_snapshot.hadExecutedSearch)
+          );
+        } else if (loadedProfile.is_persisted !== false && wantActivateFlycard && !prevHasFlycard) {
+          loadedProfile.has_flycard = true;
+          loadedProfile.flycard_tier = 'FLY_CARD';
+          try {
+            const savedFc = await apiSend('PUT', '/api/v1/profile', {
+              ...loadedProfile,
+              has_flycard: true,
+              flycard_tier: 'FLY_CARD',
+              notifications_enabled: Boolean(state.notificationsOptIn)
+            });
+            savedFc.passenger_loyalty_wallets = [];
+            state.profile = savedFc;
+            state.profileDirty = false;
+            state.flycardUndoState = {
+              prevHasFlycard,
+              prevFlycardTier
+            };
+          } catch (_fcSaveErr) {
+            state.profile = loadedProfile;
+            state.profileDirty = true;
+          }
+          shouldAutoReSearchAfterOAuth = true;
         } else {
           state.profile = loadedProfile;
           state.profileDirty = false;
+          if (pendingDraft && (wantActivateFlycard || (pendingDraft.last_search_snapshot && pendingDraft.last_search_snapshot.hadExecutedSearch))) {
+            shouldAutoReSearchAfterOAuth = true;
+          }
+        }
+
+        if (pendingDraft && pendingDraft.last_search_snapshot) {
+          state._pendingOAuthSearchSnapshot = pendingDraft.last_search_snapshot;
+          state._pendingOAuthAutoSearch = shouldAutoReSearchAfterOAuth;
+        } else {
+          state._pendingOAuthSearchSnapshot = null;
+          state._pendingOAuthAutoSearch = false;
         }
       } else {
         state.auth = {
@@ -13015,6 +13898,9 @@
         };
         state.adminBonusSync = null;
         state.notificationsOptIn = false;
+        state.flycardUndoState = null;
+        state._pendingOAuthSearchSnapshot = null;
+        state._pendingOAuthAutoSearch = false;
         try {
           sessionStorage.removeItem('fvp_pending_oauth_draft');
         } catch (_rmErr) {
@@ -13033,6 +13919,17 @@
         window.FVP_M6.onAuthLoaded();
       }
       await loadCalendarForSchoolYear(refIso);
+      if (state._pendingOAuthSearchSnapshot) {
+        const snapToRestore = state._pendingOAuthSearchSnapshot;
+        const autoRun = Boolean(state._pendingOAuthAutoSearch);
+        state._pendingOAuthSearchSnapshot = null;
+        state._pendingOAuthAutoSearch = false;
+        restoreSearchSnapshotFromOAuth(snapToRestore);
+        if (autoRun) {
+          await runVacationSearch({ isAutoLoad: false });
+          return;
+        }
+      }
       renderProposals();
       syncSearchFiltersSummary();
     } catch (err) {
@@ -13115,7 +14012,16 @@
     const minNightsInputVal = Number((document.getElementById('input-min-nights') || {}).value || 4);
     const maxNightsInputVal = Number((document.getElementById('input-max-nights') || {}).value || 7);
     const bridgeDays = Number((document.getElementById('input-bridge-days') || {}).value || 3);
-    const matmidBalanceVal = 0;
+    const isAuthedSearch = Boolean(state.auth && state.auth.authenticated);
+    const matmidBalanceVal = isAuthedSearch
+      ? Math.max(0, Math.round(Number((state.profile && state.profile.matmid_points_balance) || 0)))
+      : 0;
+    const hasFlycardVal = isAuthedSearch
+      ? Boolean(state.profile && state.profile.has_flycard)
+      : false;
+    const flycardTierVal = hasFlycardVal
+      ? (String((state.profile && state.profile.flycard_tier) || '').trim().toUpperCase() || 'FLY_CARD')
+      : 'NONE';
 
     const weatherModeVal = state.weatherFilterMode || 'SOFT_PRIORITIZE';
     state.weatherFilterMode = weatherModeVal;
@@ -13190,9 +14096,13 @@
           airline_selection_mode: 'EL_AL_ONLY',
           enabled_loyalty_programs: ['ELAL_MATMID'],
           matmid_points_balance: matmidBalanceVal,
+          sort_by: state.sortBy || 'RECOMMENDED',
+          ignore_points_budget: Boolean(state.ignorePointsBudget),
           inline_profile: {
             adults_count: Number((state.profile && state.profile.adults_count) || 2),
             matmid_points_balance: matmidBalanceVal,
+            has_flycard: hasFlycardVal,
+            flycard_tier: flycardTierVal,
             children: inlineChildren
           },
           destination_iatas: destCodes,
@@ -13209,9 +14119,13 @@
           airline_selection_mode: 'EL_AL_ONLY',
           enabled_loyalty_programs: ['ELAL_MATMID'],
           matmid_points_balance: matmidBalanceVal,
+          sort_by: state.sortBy || 'RECOMMENDED',
+          ignore_points_budget: Boolean(state.ignorePointsBudget),
           inline_profile: {
             adults_count: Number((state.profile && state.profile.adults_count) || 2),
             matmid_points_balance: matmidBalanceVal,
+            has_flycard: hasFlycardVal,
+            flycard_tier: flycardTierVal,
             children: inlineChildren
           },
           destination_iatas: destCodes,
@@ -13286,9 +14200,20 @@
       state.lastSearchQuery = res.query || payload || null;
       state.lastSearchCalendarMode =
         res.calendar_mode || (inlineChildren.length === 0 ? 'WORKPLACE' : 'MOE');
+      state.pointsBudgetFilteredCount = Number(res.points_budget_filtered_count || 0);
+      state.flycardUnlockableCount = Number(res.flycard_unlockable_count || 0);
+      state.activeHasFlycard = Boolean(
+        res.active_has_flycard !== undefined ? res.active_has_flycard : hasFlycardVal
+      );
+      state.activeMatmidPointsBalance = Number(
+        res.active_matmid_points_balance !== undefined
+          ? res.active_matmid_points_balance
+          : matmidBalanceVal
+      );
       state.lastSearchProfile = {
         adults_count: payload.inline_profile.adults_count,
-        matmid_points_balance: matmidBalanceVal,
+        matmid_points_balance: state.activeMatmidPointsBalance,
+        has_flycard: state.activeHasFlycard,
         children: inlineChildren.map((c) => ({ ...c }))
       };
       state.proposals = res.proposals || [];
@@ -13316,6 +14241,8 @@
       const detailSuffixHe = detail && /[\u0590-\u05FF]/.test(detail) ? ` (${detail})` : '';
       state.proposals = [];
       state.totalProposalsBeforeCap = 0;
+      state.pointsBudgetFilteredCount = 0;
+      state.flycardUnlockableCount = 0;
       state.lastSearchProfile = null;
       state.lastSearchDemandContext = null;
       state.showAllProposals = false;
@@ -14330,10 +15257,88 @@
       });
     }
 
+    const btnProfileGmailUnlock = document.getElementById('btn-profile-gmail-unlock');
+    if (btnProfileGmailUnlock) {
+      btnProfileGmailUnlock.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        startGoogleSignIn({ activateFlycard: false, source: 'profile_personalize_card' });
+      });
+    }
+
+    const flycardToggleEl = document.getElementById('profile-flycard-toggle');
+    if (flycardToggleEl) {
+      flycardToggleEl.addEventListener('click', (ev) => {
+        if (!state.auth || !state.auth.authenticated) return;
+        const optBtn = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('[data-flycard-choice]')
+          : null;
+        if (!optBtn || optBtn.disabled) return;
+        if (!state.profile) state.profile = createCleanGuestProfile();
+        const nextHasFc = optBtn.getAttribute('data-flycard-choice') === 'true';
+        state.profile.has_flycard = nextHasFc;
+        state.profile.flycard_tier = nextHasFc
+          ? (String(state.profile.flycard_tier || '').trim().toUpperCase() &&
+             String(state.profile.flycard_tier || '').trim().toUpperCase() !== 'NONE'
+              ? String(state.profile.flycard_tier).trim().toUpperCase()
+              : 'FLY_CARD')
+          : 'NONE';
+        state.ignorePointsBudget = false;
+        state.profileDirty = true;
+        renderProfileControls();
+      });
+    }
+
+    const matmidPointsInputEl = document.getElementById('prof-matmid-points');
+    if (matmidPointsInputEl) {
+      const onPointsChange = () => {
+        if (!state.auth || !state.auth.authenticated) return;
+        syncHouseholdMatmidBalance(true);
+        state.ignorePointsBudget = false;
+        state.profileDirty = true;
+        syncSearchDirtyState();
+      };
+      matmidPointsInputEl.addEventListener('input', onPointsChange);
+      matmidPointsInputEl.addEventListener('change', onPointsChange);
+    }
+
+    const btnClearMatmidPoints = document.getElementById('btn-clear-matmid-points');
+    if (btnClearMatmidPoints) {
+      btnClearMatmidPoints.addEventListener('click', () => {
+        if (!state.auth || !state.auth.authenticated) return;
+        if (!state.profile) state.profile = createCleanGuestProfile();
+        state.profile.matmid_points_balance = 0;
+        const inp = document.getElementById('prof-matmid-points');
+        if (inp) inp.value = '0';
+        state.ignorePointsBudget = false;
+        state.profileDirty = true;
+        renderProfileControls();
+      });
+    }
+
+    const sortBarEl = document.getElementById('results-sort-bar');
+    if (sortBarEl) {
+      sortBarEl.addEventListener('click', (ev) => {
+        const sortBtn = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('[data-sort-by]')
+          : null;
+        if (!sortBtn) return;
+        const nextSort = String(sortBtn.getAttribute('data-sort-by') || 'RECOMMENDED')
+          .trim()
+          .toUpperCase();
+        const normalized = nextSort === 'POINTS_LOW_TO_HIGH' ? 'POINTS_LOW_TO_HIGH' : 'RECOMMENDED';
+        if (normalized === state.sortBy) return;
+        state.sortBy = normalized;
+        renderResultsSortBar();
+        runVacationSearch();
+      });
+    }
+
     const btnApplyProfileSheet = document.getElementById('btn-apply-profile-sheet');
     if (btnApplyProfileSheet) {
       btnApplyProfileSheet.addEventListener('click', async () => {
         syncProfileStateFromDom();
+        state.ignorePointsBudget = false;
         state.validationErrorHe = null;
         state.validationErrorEn = null;
         state.profileSaveErrorHe = null;
@@ -14342,8 +15347,15 @@
 
         if (state.auth && state.auth.authenticated) {
           try {
+            const nextHasFc = Boolean(state.profile && state.profile.has_flycard);
+            const curTier = String((state.profile && state.profile.flycard_tier) || '')
+              .trim()
+              .toUpperCase();
+            const nextTier = nextHasFc ? (curTier && curTier !== 'NONE' ? curTier : 'FLY_CARD') : 'NONE';
             const saveBody = {
               ...state.profile,
+              has_flycard: nextHasFc,
+              flycard_tier: nextTier,
               matmid_points_balance: Number((state.profile && state.profile.matmid_points_balance) || 0),
               notifications_enabled: Boolean(state.notificationsOptIn)
             };
@@ -15475,6 +16487,122 @@
         const calmMonth = String(calmAltBtn.getAttribute('data-calm-month') || '').trim();
         if (window.FVP_BRIDGE && typeof window.FVP_BRIDGE.runFlexibleMonthSearch === 'function') {
           window.FVP_BRIDGE.runFlexibleMonthSearch(calmDest, calmMonth);
+        }
+        return;
+      }
+      const guestPersonalizeSigninBtn = target.closest('#btn-guest-personalize-signin');
+      if (guestPersonalizeSigninBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        startGoogleSignIn({ activateFlycard: false, source: 'guest_personalize_banner' });
+        return;
+      }
+      const dismissGuestPersonalizeBtn = target.closest('#btn-dismiss-guest-personalize');
+      if (dismissGuestPersonalizeBtn) {
+        ev.preventDefault();
+        state.guestPersonalizeBannerDismissed = true;
+        try {
+          sessionStorage.setItem('fvp_guest_personalize_dismissed', '1');
+        } catch (_err) {}
+        renderGuestPersonalizeBanner();
+        return;
+      }
+      const guestFlycardCtaBtn = target.closest('[data-guest-flycard-cta="true"]');
+      if (guestFlycardCtaBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        startGoogleSignIn({ activateFlycard: true, source: 'card_flycard_cta' });
+        return;
+      }
+      const openProfileFlycardBtn = target.closest('[data-open-profile-flycard="true"]');
+      if (openProfileFlycardBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setProfileSheetOpen(true, { focusFlycard: true, opener: openProfileFlycardBtn });
+        return;
+      }
+      const undoFlycardBtn = target.closest('#btn-undo-flycard-activation');
+      if (undoFlycardBtn) {
+        ev.preventDefault();
+        const undoInfo = state.flycardUndoState || { prevHasFlycard: false, prevFlycardTier: 'NONE' };
+        if (state.auth && state.auth.authenticated && state.profile) {
+          const prevFc = Boolean(undoInfo.prevHasFlycard);
+          const prevTier = prevFc
+            ? (String(undoInfo.prevFlycardTier || '').trim().toUpperCase() || 'FLY_CARD')
+            : 'NONE';
+          state.profile.has_flycard = prevFc;
+          state.profile.flycard_tier = prevTier;
+          state.ignorePointsBudget = false;
+          state.flycardUndoState = null;
+          renderFlycardUndoBanner();
+          renderProfileControls();
+          apiSend('PUT', '/api/v1/profile', {
+            ...state.profile,
+            has_flycard: prevFc,
+            flycard_tier: prevTier,
+            notifications_enabled: Boolean(state.notificationsOptIn)
+          })
+            .then((saved) => {
+              if (saved) {
+                saved.passenger_loyalty_wallets = [];
+                state.profile = saved;
+                state.profileDirty = false;
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              renderProfileControls();
+              runVacationSearch();
+            });
+        } else {
+          state.flycardUndoState = null;
+          renderFlycardUndoBanner();
+        }
+        return;
+      }
+      const dismissFlycardUndoBtn = target.closest('#btn-dismiss-flycard-undo');
+      if (dismissFlycardUndoBtn) {
+        state.flycardUndoState = null;
+        renderFlycardUndoBanner();
+        return;
+      }
+      const showOverBudgetBtn = target.closest('#btn-show-over-budget');
+      if (showOverBudgetBtn) {
+        state.ignorePointsBudget = true;
+        runVacationSearch();
+        return;
+      }
+      const restorePointsBudgetBtn = target.closest('#btn-restore-points-budget');
+      if (restorePointsBudgetBtn) {
+        state.ignorePointsBudget = false;
+        runVacationSearch();
+        return;
+      }
+      const enableFlycardFromEmptyBtn = target.closest('#btn-enable-flycard-from-empty');
+      if (enableFlycardFromEmptyBtn) {
+        if (state.auth && state.auth.authenticated && state.profile) {
+          state.profile.has_flycard = true;
+          state.profile.flycard_tier = 'FLY_CARD';
+          state.ignorePointsBudget = false;
+          renderProfileControls();
+          apiSend('PUT', '/api/v1/profile', {
+            ...state.profile,
+            has_flycard: true,
+            flycard_tier: 'FLY_CARD',
+            notifications_enabled: Boolean(state.notificationsOptIn)
+          })
+            .then((saved) => {
+              if (saved) {
+                saved.passenger_loyalty_wallets = [];
+                state.profile = saved;
+                state.profileDirty = false;
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              renderProfileControls();
+              runVacationSearch();
+            });
         }
         return;
       }

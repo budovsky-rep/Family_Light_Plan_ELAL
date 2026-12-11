@@ -211,13 +211,13 @@ def test_t1_f1_unverified_4pax_economy_only_attaches_hybrid_alternative() -> Non
 
 def test_t1_f1_cash_and_points_wins_when_points_below_threshold() -> None:
     with M7TestEnv() as env:
-        guest = env.make_guest_client()
+        user, _ = env.make_user_client(email="prod.t1.f1.balance@gmail.com")
         env.clear_all_bonus_rows()
-        assert env.sync_roundtrip("FCO", CLEAN_DEP, CLEAN_RET, out_econ="2+", in_econ="2+", client=guest).status_code == 200
+        assert env.sync_roundtrip("FCO", CLEAN_DEP, CLEAN_RET, out_econ="2+", in_econ="2+", client=user).status_code == 200
 
-        # FCO roundtrip requires 30,000 points; 10,000 filters out all classic bonus strategies
+        # Official FCO Summer roundtrip requires 48,000 points; 10,000 filters out all classic bonus strategies for signed-in user
         resp = env.search_explicit(
-            guest,
+            user,
             ["FCO"],
             CLEAN_DEP,
             CLEAN_RET,
@@ -1066,7 +1066,7 @@ def test_t1_f6_service_worker_cache_bumped_to_v5() -> None:
         base_url, _ = env.start_live_server()
         status, body = http_get_text(base_url, "/sw.js")
         assert status == 200, f"GET /sw.js returned {status}"
-        assert "family-vacation-planner-v33" in body, f"Expected CACHE_NAME 'family-vacation-planner-v33' in /sw.js:\n{body[:400]}"
+        assert "family-vacation-planner-v36" in body, f"Expected CACHE_NAME 'family-vacation-planner-v36' in /sw.js:\n{body[:400]}"
 
 
 def test_t1_f6_rtl_hebrew_default_and_locale_toggle_to_ltr_english() -> None:

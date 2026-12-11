@@ -767,6 +767,44 @@
           <div id="children-list-container" class="compact-profile-list"></div>
         </div>
 
+        <!-- Matmid Membership & Points Balance (Option B: Authenticated Gmail Only) -->
+        <div class="profile-matmid-card" id="profile-matmid-section">
+          <div class="profile-matmid-guest-lock" id="profile-matmid-guest-lock" data-guest-locked="true">
+            <div class="profile-matmid-head">
+              <strong class="profile-matmid-title" data-he="התאמת נקודות ופרופיל אישי" data-en="Points &amp; personal profile">התאמת נקודות ופרופיל אישי</strong>
+            </div>
+            <ul class="profile-matmid-benefits">
+              <li data-he="סינון חופשות אוטומטי לפי יתרת הנקודות שלך" data-en="Auto-filter trips by your points balance">סינון חופשות אוטומטי לפי יתרת הנקודות שלך</li>
+              <li data-he="הצגת תעריף מדויק למחזיקי FLY CARD" data-en="Show accurate rates for FLY CARD holders">הצגת תעריף מדויק למחזיקי FLY CARD</li>
+              <li data-he="שמירת הרכב הנוסעים, מועדפים והתראות לביקורים הבאים" data-en="Save travelers, favorites, and alerts for future visits">שמירת הרכב הנוסעים, מועדפים והתראות לביקורים הבאים</li>
+            </ul>
+            <button type="button" class="btn-profile-gmail-unlock" id="btn-profile-gmail-unlock" data-profile-flycard-unlock="true" data-he="התחברות עם Gmail" data-en="Sign in with Gmail">התחברות עם Gmail</button>
+          </div>
+
+          <div class="profile-matmid-controls" id="profile-matmid-controls" data-guest-locked="false" hidden style="display: none;">
+            <div class="profile-matmid-head">
+              <strong class="profile-matmid-title" data-he="הנוסע המתמיד ונקודות" data-en="Matmid &amp; points">הנוסע המתמיד ונקודות</strong>
+            </div>
+
+            <div class="profile-matmid-field">
+              <span class="profile-matmid-field-label" id="profile-flycard-label" data-he="סוג חברות" data-en="Membership tier">סוג חברות</span>
+              <div class="profile-flycard-segment" id="profile-flycard-toggle" role="radiogroup" aria-labelledby="profile-flycard-label">
+                <button type="button" class="profile-flycard-opt is-active" role="radio" aria-checked="true" data-flycard-choice="false" data-he="מתמיד רגיל" data-en="Regular Matmid">מתמיד רגיל</button>
+                <button type="button" class="profile-flycard-opt" role="radio" aria-checked="false" data-flycard-choice="true" data-he="FLY CARD" data-en="FLY CARD">FLY CARD</button>
+              </div>
+            </div>
+
+            <div class="profile-matmid-field">
+              <label class="profile-matmid-field-label" for="prof-matmid-points" data-he="יתרת נקודות (אופציונלי — לסינון כרטיסים)" data-en="Points balance (optional — filters tickets)">יתרת נקודות (אופציונלי — לסינון כרטיסים)</label>
+              <div class="profile-points-input-row">
+                <input type="number" id="prof-matmid-points" class="profile-points-input" min="0" step="1000" value="0" inputmode="numeric" dir="ltr" disabled />
+                <button type="button" class="btn-clear-matmid-points" id="btn-clear-matmid-points" hidden style="display: none;" data-he="נקה" data-en="Clear">נקה</button>
+              </div>
+              <span class="profile-matmid-helper" data-he="מסנן חופשות שכרטיס בודד בהן נכנס ביתרה (0 = הצג הכל)" data-en="Filters trips where a single ticket fits your balance (0 = show all)">מסנן חופשות שכרטיס בודד בהן נכנס ביתרה (0 = הצג הכל)</span>
+            </div>
+          </div>
+        </div>
+
         <div class="profile-sheet-footer">
           <button type="button" class="btn-primary" id="btn-apply-profile-sheet" data-he="✓ שמור ועדכן חופשות" data-en="✓ Save &amp; Update Vacations">✓ שמור ועדכן חופשות</button>
         </div>
@@ -798,6 +836,44 @@
           aria-live="polite"
           hidden
         ></div>
+        <div
+          id="flycard-undo-banner"
+          class="flycard-undo-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+          style="display: none;"
+        ></div>
+        <div
+          id="guest-personalize-banner"
+          class="guest-personalize-banner"
+          role="region"
+          aria-label="התאמה אישית של תוצאות החיפוש"
+          data-aria-he="התאמה אישית של תוצאות החיפוש"
+          data-aria-en="Personalize search results"
+          hidden
+          style="display: none;"
+        ></div>
+        <div
+          id="points-budget-banner"
+          class="points-budget-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+          style="display: none;"
+        ></div>
+        <div
+          id="results-sort-bar"
+          class="results-sort-bar"
+          hidden
+          style="display: none;"
+        >
+          <span class="results-sort-label" id="results-sort-label" data-he="מיון תוצאות" data-en="Sort results">מיון תוצאות</span>
+          <div class="results-sort-pills" role="radiogroup" aria-labelledby="results-sort-label">
+            <button type="button" class="results-sort-pill is-active" role="radio" aria-checked="true" data-sort-by="RECOMMENDED" data-he="✨ מומלץ" data-en="✨ Recommended">✨ מומלץ</button>
+            <button type="button" class="results-sort-pill" role="radio" aria-checked="false" data-sort-by="POINTS_LOW_TO_HIGH" data-he="🪙 הכי מעט נקודות" data-en="🪙 Lowest points">🪙 הכי מעט נקודות</button>
+          </div>
+        </div>
         <div class="proposals-grid" id="proposals-container">
           <p data-he="מחשב חלופות חופשה וכרטיסי בונוס..." data-en="Computing vacation &amp; award seat proposals...">מחשב חלופות חופשה וכרטיסי בונוס...</p>
         </div>

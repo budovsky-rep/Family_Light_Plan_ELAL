@@ -1226,7 +1226,7 @@ def test_s8_stage0_favorites_delta_no_points_and_legacy_alert_edit_clears_cap() 
                     })()"""
                 )
                 assert snap_dom["chipCount"] == 0, f"[{expected_lang}] Unexpected phantom delta chip: {snap_dom}"
-                for forbidden in ("מחיר", "נקודות", "נק׳", "9,999", "Availability updated on last sync"):
+                for forbidden in ("מחיר", "9,999", "Availability updated on last sync"):
                     assert forbidden not in snap_dom["text"], (
                         f"[{expected_lang}] Forbidden token {forbidden!r} leaked in favorites: {snap_dom['text']!r}"
                     )
@@ -1282,6 +1282,7 @@ def test_s8_stage0_favorites_delta_no_points_and_legacy_alert_edit_clears_cap() 
                     assert forbidden.lower() not in delta_dom["chipText"].lower(), (
                         f"[{expected_lang}] Forbidden token {forbidden!r} leaked in delta chip: {delta_dom['chipText']!r}"
                     )
+                for forbidden in ("מחיר", "9,999", "15,000", "price"):
                     assert forbidden.lower() not in delta_dom["cardText"].lower(), (
                         f"[{expected_lang}] Forbidden token {forbidden!r} leaked in favorite card: {delta_dom['cardText']!r}"
                     )

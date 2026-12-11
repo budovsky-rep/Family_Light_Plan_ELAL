@@ -502,26 +502,34 @@ class TestMinPointsOneWaySearchAndFavorites(unittest.TestCase):
 
     def test_search_and_favorites_live_proposal_carry_the_cheaper_direction(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:
-            # Rows that keep their stored price in the search: a half-price outbound row
+            # Cross-season official EL AL FCO itinerary: 2027-03-24 (Winter: 16,000) + 2027-03-28 (Summer: 24,000) = 40,000 RT; min one-way = 16,000
+            cross_dep = "2027-03-24"
+            cross_ret = "2027-03-28"
             client = self._client(
                 tmpdir,
                 [
-                    _award(direction="OUTBOUND", economy_points=7500, live=False),
-                    _award(direction="INBOUND", economy_points=15000, live=False),
+                    _award(direction="OUTBOUND", flight_date=cross_dep, economy_points=16000, live=True),
+                    _award(direction="INBOUND", flight_date=cross_ret, economy_points=24000, live=True),
                 ],
             )
             sess = self._login(client, "one.way.asym@gmail.com")
             hdr = {"X-CSRF-Token": sess["csrf_token"]}
+            cross_body = {
+                **self.SEARCH_BODY,
+                "specific_departure_date": cross_dep,
+                "specific_return_date": cross_ret,
+            }
 
-            r_search = client.post("/api/v1/vacations/search", json=self.SEARCH_BODY, headers=hdr)
+            r_search = client.post("/api/v1/vacations/search", json=cross_body, headers=hdr)
             self.assertEqual(r_search.status_code, 200, r_search.text)
             proposals = r_search.json()["proposals"]
             self.assertGreater(len(proposals), 0)
             search_it = proposals[0]["itinerary"]
             self.assertEqual(search_it["bonus_direction_coverage"], "BOTH_DIRECTIONS")
-            self.assertEqual(search_it["min_points_per_bonus_ticket"], 22500)
+            self.assertEqual(search_it["min_points_per_bonus_ticket"], 40000)
             self.assertEqual(search_it["min_points_basis"], "ROUND_TRIP")
-            self.assertEqual(search_it["min_points_one_way"], 7500)
+            self.assertEqual(search_it["min_points_one_way"], 16000)
+            self.assertIs(search_it["points_are_estimated"], False)
 
             r_save = client.post(
                 "/api/v1/favorites", json={"proposal_snapshot": proposals[0]}, headers=hdr
@@ -531,21 +539,20 @@ class TestMinPointsOneWaySearchAndFavorites(unittest.TestCase):
             self.assertTrue(saved["is_bookable"])
             live_it = saved["live_proposal"]["itinerary"]
             self.assertEqual(set(live_it.keys()), set(search_it.keys()))
-            self.assertEqual(live_it["min_points_per_bonus_ticket"], 22500)
+            self.assertEqual(live_it["min_points_per_bonus_ticket"], 40000)
             self.assertEqual(live_it["min_points_basis"], "ROUND_TRIP")
-            self.assertEqual(live_it["min_points_one_way"], 7500)
+            self.assertEqual(live_it["min_points_one_way"], 16000)
 
             # The same value comes back from the favorites list
             r_list = client.get("/api/v1/favorites")
             self.assertEqual(r_list.status_code, 200, r_list.text)
             listed = r_list.json()["items"][0]["live_proposal"]["itinerary"]
-            self.assertEqual(listed["min_points_one_way"], 7500)
-            self.assertEqual(listed["min_points_per_bonus_ticket"], 22500)
+            self.assertEqual(listed["min_points_one_way"], 16000)
+            self.assertEqual(listed["min_points_per_bonus_ticket"], 40000)
 
     def test_search_with_live_rows_reports_the_one_way_price_of_the_same_rows(self) -> None:
-        # The search prices live-synced rows at the catalog price of the destination (Rome:
-        # 15,000 each way). The one-way figure is read from the same rows as the existing
-        # round-trip figure, so the two always describe the same prices.
+        # Official EL AL award chart prices FCO April (Summer) at 24,000 each way (48,000 RT Matmid).
+        # The one-way figure is read from the same official chart legs as the round-trip figure.
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:
             client = self._client(
                 tmpdir,
@@ -567,17 +574,18 @@ class TestMinPointsOneWaySearchAndFavorites(unittest.TestCase):
                     self.assertIsNone(itin["min_points_one_way"])
                     continue
                 self.assertEqual(itin["min_points_basis"], "ROUND_TRIP")
-                self.assertEqual(itin["min_points_per_bonus_ticket"], 30000)
-                self.assertEqual(itin["min_points_one_way"], 15000)
+                self.assertEqual(itin["min_points_per_bonus_ticket"], 48000)
+                self.assertEqual(itin["min_points_one_way"], 24000)
+                self.assertIs(itin["points_are_estimated"], False)
 
             r_save = client.post(
                 "/api/v1/favorites", json={"proposal_snapshot": proposals[0]}, headers=hdr
             )
             self.assertEqual(r_save.status_code, 201, r_save.text)
             live_it = r_save.json()["live_proposal"]["itinerary"]
-            self.assertEqual(live_it["min_points_per_bonus_ticket"], 30000)
+            self.assertEqual(live_it["min_points_per_bonus_ticket"], 48000)
             self.assertEqual(live_it["min_points_basis"], "ROUND_TRIP")
-            self.assertEqual(live_it["min_points_one_way"], 15000)
+            self.assertEqual(live_it["min_points_one_way"], 24000)
 
     def test_favorite_that_loses_a_direction_follows_the_one_way_figure(self) -> None:
         with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0"}), tempfile.TemporaryDirectory() as tmpdir:
@@ -598,7 +606,7 @@ class TestMinPointsOneWaySearchAndFavorites(unittest.TestCase):
             )
             self.assertEqual(r_save.status_code, 201, r_save.text)
 
-            # The cheap outbound row sells out: only the 15,000 return direction is left
+            # Outbound row sells out: only the 24,000 official FCO Summer return direction is left
             client.router.repository.upsert_elal_bonus(
                 [_award(direction="OUTBOUND", economy_seats=0, economy_points=7500)]
             )
@@ -607,8 +615,8 @@ class TestMinPointsOneWaySearchAndFavorites(unittest.TestCase):
             self.assertTrue(item["is_bookable"])
             self.assertEqual(live_it["bonus_direction_coverage"], "INBOUND_ONLY")
             self.assertEqual(live_it["min_points_basis"], "ONE_WAY")
-            self.assertEqual(live_it["min_points_per_bonus_ticket"], 15000)
-            self.assertEqual(live_it["min_points_one_way"], 15000)
+            self.assertEqual(live_it["min_points_per_bonus_ticket"], 24000)
+            self.assertEqual(live_it["min_points_one_way"], 24000)
 
             # Both rows sell out: the unavailable favorite carries no points figure at all
             client.router.repository.upsert_elal_bonus(
@@ -621,6 +629,7 @@ class TestMinPointsOneWaySearchAndFavorites(unittest.TestCase):
             self.assertIsNone(gone_it["min_points_one_way"])
             self.assertIsNone(gone_it["min_points_per_bonus_ticket"])
             self.assertIsNone(gone_it["min_points_basis"])
+            self.assertIsNone(gone_it.get("elal_award_pricing"))
 
     def _build_live(self, client: VacationPlannerTestClient, out, inn, **overrides):
         service = client.router.shortlist_service

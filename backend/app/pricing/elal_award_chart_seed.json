@@ -1,0 +1,1478 @@
+{
+  "schema_version": 1,
+  "source": "OFFICIAL_ELAL_CLUB_RATES",
+  "source_url": "https://www.elal.com/api/bonusCal/getClubAirRates",
+  "fetched_at": "2026-12-10T00:33:58Z",
+  "sale_start_day": "2026-12-01",
+  "sale_end_day": "2027-02-28",
+  "seasons": {
+    "winter": {
+      "start_mm_dd": "11-01",
+      "end_mm_dd": "03-24"
+    },
+    "summer": {
+      "start_mm_dd": "03-25",
+      "end_mm_dd": "10-31"
+    }
+  },
+  "records": {
+    "AEP": {
+      "iata": "AEP",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 60000,
+        "winter_economy_flycard": 48000,
+        "winter_premium_matmid": 132500,
+        "winter_premium_flycard": 106000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 85000,
+        "summer_economy_flycard": 68000,
+        "summer_premium_matmid": 140000,
+        "summer_premium_flycard": 112000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "AMS": {
+      "iata": "AMS",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 22500,
+        "winter_economy_flycard": 18000,
+        "winter_premium_matmid": 32500,
+        "winter_premium_flycard": 26000,
+        "winter_business_matmid": 60000,
+        "winter_business_flycard": 48000,
+        "summer_economy_matmid": 30000,
+        "summer_economy_flycard": 24000,
+        "summer_premium_matmid": 37750,
+        "summer_premium_flycard": 30200,
+        "summer_business_matmid": 60000,
+        "summer_business_flycard": 48000
+      }
+    },
+    "ATH": {
+      "iata": "ATH",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 30250,
+        "winter_business_flycard": 24200,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 30250,
+        "summer_business_flycard": 24200
+      }
+    },
+    "BCM": {
+      "iata": "BCM",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "BCN": {
+      "iata": "BCN",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 22750,
+        "winter_economy_flycard": 18200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 54000,
+        "winter_business_flycard": 43200,
+        "summer_economy_matmid": 26000,
+        "summer_economy_flycard": 20800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 54000,
+        "summer_business_flycard": 43200
+      }
+    },
+    "BEG": {
+      "iata": "BEG",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 15250,
+        "winter_economy_flycard": 12200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "BER": {
+      "iata": "BER",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 43500,
+        "winter_business_flycard": 34800,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 43500,
+        "summer_business_flycard": 34800
+      }
+    },
+    "BKK": {
+      "iata": "BKK",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 50000,
+        "winter_economy_flycard": 40000,
+        "winter_premium_matmid": 70000,
+        "winter_premium_flycard": 56000,
+        "winter_business_matmid": 131000,
+        "winter_business_flycard": 104800,
+        "summer_economy_matmid": 57500,
+        "summer_economy_flycard": 46000,
+        "summer_premium_matmid": 70000,
+        "summer_premium_flycard": 56000,
+        "summer_business_matmid": 131000,
+        "summer_business_flycard": 104800
+      }
+    },
+    "BOJ": {
+      "iata": "BOJ",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "BOS": {
+      "iata": "BOS",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 40000,
+        "winter_economy_flycard": 32000,
+        "winter_premium_matmid": 80000,
+        "winter_premium_flycard": 64000,
+        "winter_business_matmid": 140000,
+        "winter_business_flycard": 112000,
+        "summer_economy_matmid": 60000,
+        "summer_economy_flycard": 48000,
+        "summer_premium_matmid": 106500,
+        "summer_premium_flycard": 85200,
+        "summer_business_matmid": 140000,
+        "summer_business_flycard": 112000
+      }
+    },
+    "BSL": {
+      "iata": "BSL",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "BUD": {
+      "iata": "BUD",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 13000,
+        "winter_economy_flycard": 10400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 34500,
+        "winter_business_flycard": 27600,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 34500,
+        "summer_business_flycard": 27600
+      }
+    },
+    "BUE": {
+      "iata": "BUE",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 60000,
+        "winter_economy_flycard": 48000,
+        "winter_premium_matmid": 132500,
+        "winter_premium_flycard": 106000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 85000,
+        "summer_economy_flycard": 68000,
+        "summer_premium_matmid": 140000,
+        "summer_premium_flycard": 112000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "BUS": {
+      "iata": "BUS",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "CAG": {
+      "iata": "CAG",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 24000,
+        "summer_economy_flycard": 19200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "CDG": {
+      "iata": "CDG",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 18500,
+        "winter_economy_flycard": 14800,
+        "winter_premium_matmid": 34000,
+        "winter_premium_flycard": 27200,
+        "winter_business_matmid": 60000,
+        "winter_business_flycard": 48000,
+        "summer_economy_matmid": 30000,
+        "summer_economy_flycard": 24000,
+        "summer_premium_matmid": 37750,
+        "summer_premium_flycard": 30200,
+        "summer_business_matmid": 60000,
+        "summer_business_flycard": 48000
+      }
+    },
+    "CPH": {
+      "iata": "CPH",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 22500,
+        "winter_economy_flycard": 18000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 26500,
+        "summer_economy_flycard": 21200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "CTA": {
+      "iata": "CTA",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 24000,
+        "summer_economy_flycard": 19200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "DBV": {
+      "iata": "DBV",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 15500,
+        "winter_economy_flycard": 12400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "DME": {
+      "iata": "DME",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 21000,
+        "winter_economy_flycard": 16800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 39000,
+        "winter_business_flycard": 31200,
+        "summer_economy_matmid": 21000,
+        "summer_economy_flycard": 16800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 39000,
+        "summer_business_flycard": 31200
+      }
+    },
+    "DXB": {
+      "iata": "DXB",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 22750,
+        "winter_economy_flycard": 18200,
+        "winter_premium_matmid": 32750,
+        "winter_premium_flycard": 26200,
+        "winter_business_matmid": 50000,
+        "winter_business_flycard": 40000,
+        "summer_economy_matmid": 26000,
+        "summer_economy_flycard": 20800,
+        "summer_premium_matmid": 37750,
+        "summer_premium_flycard": 30200,
+        "summer_business_matmid": 50000,
+        "summer_business_flycard": 40000
+      }
+    },
+    "EAP": {
+      "iata": "EAP",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "EFL": {
+      "iata": "EFL",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "EWR": {
+      "iata": "EWR",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 40000,
+        "winter_economy_flycard": 32000,
+        "winter_premium_matmid": 82500,
+        "winter_premium_flycard": 66000,
+        "winter_business_matmid": 150000,
+        "winter_business_flycard": 120000,
+        "summer_economy_matmid": 60000,
+        "summer_economy_flycard": 48000,
+        "summer_premium_matmid": 108500,
+        "summer_premium_flycard": 86800,
+        "summer_business_matmid": 150000,
+        "summer_business_flycard": 120000
+      }
+    },
+    "EZE": {
+      "iata": "EZE",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 60000,
+        "winter_economy_flycard": 48000,
+        "winter_premium_matmid": 132500,
+        "winter_premium_flycard": 106000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 85000,
+        "summer_economy_flycard": 68000,
+        "summer_premium_matmid": 140000,
+        "summer_premium_flycard": 112000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "FCO": {
+      "iata": "FCO",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 45000,
+        "winter_business_flycard": 36000,
+        "summer_economy_matmid": 24000,
+        "summer_economy_flycard": 19200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 45000,
+        "summer_business_flycard": 36000
+      }
+    },
+    "FLL": {
+      "iata": "FLL",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 50000,
+        "winter_economy_flycard": 40000,
+        "winter_premium_matmid": 102000,
+        "winter_premium_flycard": 81600,
+        "winter_business_matmid": 175000,
+        "winter_business_flycard": 140000,
+        "summer_economy_matmid": 70000,
+        "summer_economy_flycard": 56000,
+        "summer_premium_matmid": 123750,
+        "summer_premium_flycard": 99000,
+        "summer_business_matmid": 175000,
+        "summer_business_flycard": 140000
+      }
+    },
+    "FRA": {
+      "iata": "FRA",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 18250,
+        "winter_economy_flycard": 14600,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 43500,
+        "winter_business_flycard": 34800,
+        "summer_economy_matmid": 20250,
+        "summer_economy_flycard": 16200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 43500,
+        "summer_business_flycard": 34800
+      }
+    },
+    "GPA": {
+      "iata": "GPA",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "GVA": {
+      "iata": "GVA",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 61250,
+        "winter_business_flycard": 49000,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 61250,
+        "summer_business_flycard": 49000
+      }
+    },
+    "HAN": {
+      "iata": "HAN",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 50000,
+        "winter_economy_flycard": 40000,
+        "winter_premium_matmid": 70000,
+        "winter_premium_flycard": 56000,
+        "winter_business_matmid": 131000,
+        "winter_business_flycard": 104800,
+        "summer_economy_matmid": 57500,
+        "summer_economy_flycard": 46000,
+        "summer_premium_matmid": 70000,
+        "summer_premium_flycard": 56000,
+        "summer_business_matmid": 131000,
+        "summer_business_flycard": 104800
+      }
+    },
+    "HER": {
+      "iata": "HER",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "HKT": {
+      "iata": "HKT",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 52500,
+        "winter_economy_flycard": 42000,
+        "winter_premium_matmid": 70000,
+        "winter_premium_flycard": 56000,
+        "winter_business_matmid": 131000,
+        "winter_business_flycard": 104800,
+        "summer_economy_matmid": 58750,
+        "summer_economy_flycard": 47000,
+        "summer_premium_matmid": 70000,
+        "summer_premium_flycard": 56000,
+        "summer_business_matmid": 131000,
+        "summer_business_flycard": 104800
+      }
+    },
+    "ICN": {
+      "iata": "ICN",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 77500,
+        "winter_economy_flycard": 62000,
+        "winter_premium_matmid": 95000,
+        "winter_premium_flycard": 76000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 87750,
+        "summer_economy_flycard": 70200,
+        "summer_premium_matmid": 120000,
+        "summer_premium_flycard": 96000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "JFK": {
+      "iata": "JFK",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 40000,
+        "winter_economy_flycard": 32000,
+        "winter_premium_matmid": 82500,
+        "winter_premium_flycard": 66000,
+        "winter_business_matmid": 150000,
+        "winter_business_flycard": 120000,
+        "summer_economy_matmid": 60000,
+        "summer_economy_flycard": 48000,
+        "summer_premium_matmid": 108500,
+        "summer_premium_flycard": 86800,
+        "summer_business_matmid": 150000,
+        "summer_business_flycard": 120000
+      }
+    },
+    "JMK": {
+      "iata": "JMK",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "JSH": {
+      "iata": "JSH",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "JTR": {
+      "iata": "JTR",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "KLX": {
+      "iata": "KLX",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "KRK": {
+      "iata": "KRK",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "LAX": {
+      "iata": "LAX",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 60000,
+        "winter_economy_flycard": 48000,
+        "winter_premium_matmid": 132500,
+        "winter_premium_flycard": 106000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 85000,
+        "summer_economy_flycard": 68000,
+        "summer_premium_matmid": 140000,
+        "summer_premium_flycard": 112000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "LCA": {
+      "iata": "LCA",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 9500,
+        "winter_economy_flycard": 7600,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 19500,
+        "winter_business_flycard": 15600,
+        "summer_economy_matmid": 11500,
+        "summer_economy_flycard": 9200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 19500,
+        "summer_business_flycard": 15600
+      }
+    },
+    "LHR": {
+      "iata": "LHR",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 22500,
+        "winter_economy_flycard": 18000,
+        "winter_premium_matmid": 34000,
+        "winter_premium_flycard": 27200,
+        "winter_business_matmid": 60000,
+        "winter_business_flycard": 48000,
+        "summer_economy_matmid": 26500,
+        "summer_economy_flycard": 21200,
+        "summer_premium_matmid": 38750,
+        "summer_premium_flycard": 31000,
+        "summer_business_matmid": 60000,
+        "summer_business_flycard": 48000
+      }
+    },
+    "LIS": {
+      "iata": "LIS",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 21000,
+        "winter_economy_flycard": 16800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 60250,
+        "winter_business_flycard": 48200,
+        "summer_economy_matmid": 29000,
+        "summer_economy_flycard": 23200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 60250,
+        "summer_business_flycard": 48200
+      }
+    },
+    "LJU": {
+      "iata": "LJU",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "LTN": {
+      "iata": "LTN",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 22500,
+        "winter_economy_flycard": 18000,
+        "winter_premium_matmid": 34000,
+        "winter_premium_flycard": 27200,
+        "winter_business_matmid": 60000,
+        "winter_business_flycard": 48000,
+        "summer_economy_matmid": 26500,
+        "summer_economy_flycard": 21200,
+        "summer_premium_matmid": 38750,
+        "summer_premium_flycard": 31000,
+        "summer_business_matmid": 60000,
+        "summer_business_flycard": 48000
+      }
+    },
+    "LYS": {
+      "iata": "LYS",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "MAD": {
+      "iata": "MAD",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 24500,
+        "winter_economy_flycard": 19600,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 60000,
+        "winter_business_flycard": 48000,
+        "summer_economy_matmid": 26000,
+        "summer_economy_flycard": 20800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 60000,
+        "summer_business_flycard": 48000
+      }
+    },
+    "MIA": {
+      "iata": "MIA",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 50000,
+        "winter_economy_flycard": 40000,
+        "winter_premium_matmid": 102000,
+        "winter_premium_flycard": 81600,
+        "winter_business_matmid": 175000,
+        "winter_business_flycard": 140000,
+        "summer_economy_matmid": 70000,
+        "summer_economy_flycard": 56000,
+        "summer_premium_matmid": 123750,
+        "summer_premium_flycard": 99000,
+        "summer_business_matmid": 175000,
+        "summer_business_flycard": 140000
+      }
+    },
+    "MRS": {
+      "iata": "MRS",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 42500,
+        "winter_business_flycard": 34000,
+        "summer_economy_matmid": 21000,
+        "summer_economy_flycard": 16800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 42500,
+        "summer_business_flycard": 34000
+      }
+    },
+    "MUC": {
+      "iata": "MUC",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 19000,
+        "winter_economy_flycard": 15200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 45000,
+        "winter_business_flycard": 36000,
+        "summer_economy_matmid": 21000,
+        "summer_economy_flycard": 16800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 45000,
+        "summer_business_flycard": 36000
+      }
+    },
+    "MXP": {
+      "iata": "MXP",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 64000,
+        "winter_business_flycard": 51200,
+        "summer_economy_matmid": 23750,
+        "summer_economy_flycard": 19000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 64000,
+        "summer_business_flycard": 51200
+      }
+    },
+    "NAP": {
+      "iata": "NAP",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 24000,
+        "summer_economy_flycard": 19200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "NCE": {
+      "iata": "NCE",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 45000,
+        "winter_business_flycard": 36000,
+        "summer_economy_matmid": 21000,
+        "summer_economy_flycard": 16800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 45000,
+        "summer_business_flycard": 36000
+      }
+    },
+    "NRT": {
+      "iata": "NRT",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 77500,
+        "winter_economy_flycard": 62000,
+        "winter_premium_matmid": 95000,
+        "winter_premium_flycard": 76000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 87750,
+        "summer_economy_flycard": 70200,
+        "summer_premium_matmid": 120000,
+        "summer_premium_flycard": 96000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "OPO": {
+      "iata": "OPO",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 21000,
+        "winter_economy_flycard": 16800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 60250,
+        "winter_business_flycard": 48200,
+        "summer_economy_matmid": 29000,
+        "summer_economy_flycard": 23200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 60250,
+        "summer_business_flycard": 48200
+      }
+    },
+    "OTP": {
+      "iata": "OTP",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 45000,
+        "winter_business_flycard": 36000,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 45000,
+        "summer_business_flycard": 36000
+      }
+    },
+    "PFO": {
+      "iata": "PFO",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8000,
+        "winter_economy_flycard": 6400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 11500,
+        "summer_economy_flycard": 9200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "PRG": {
+      "iata": "PRG",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 19500,
+        "summer_economy_flycard": 15600,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "PVK": {
+      "iata": "PVK",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "PZY": {
+      "iata": "PZY",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "RAK": {
+      "iata": "RAK",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 31500,
+        "winter_economy_flycard": 25200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 64000,
+        "winter_business_flycard": 51200,
+        "summer_economy_matmid": 31500,
+        "summer_economy_flycard": 25200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 64000,
+        "summer_business_flycard": 51200
+      }
+    },
+    "RHO": {
+      "iata": "RHO",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 8750,
+        "winter_economy_flycard": 7000,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 12750,
+        "summer_economy_flycard": 10200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "RMO": {
+      "iata": "RMO",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "SFO": {
+      "iata": "SFO",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 60000,
+        "winter_economy_flycard": 48000,
+        "winter_premium_matmid": 132500,
+        "winter_premium_flycard": 106000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 85000,
+        "summer_economy_flycard": 68000,
+        "summer_premium_matmid": 140000,
+        "summer_premium_flycard": 112000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "SKG": {
+      "iata": "SKG",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 11500,
+        "winter_economy_flycard": 9200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 13500,
+        "summer_economy_flycard": 10800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "SOF": {
+      "iata": "SOF",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 34500,
+        "winter_business_flycard": 27600,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 34500,
+        "summer_business_flycard": 27600
+      }
+    },
+    "SZG": {
+      "iata": "SZG",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 18000,
+        "winter_economy_flycard": 14400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "TBS": {
+      "iata": "TBS",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "TGD": {
+      "iata": "TGD",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 15250,
+        "winter_economy_flycard": 12200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "TIA": {
+      "iata": "TIA",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "TIV": {
+      "iata": "TIV",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 15250,
+        "winter_economy_flycard": 12200,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "TYO": {
+      "iata": "TYO",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 77500,
+        "winter_economy_flycard": 62000,
+        "winter_premium_matmid": 95000,
+        "winter_premium_flycard": 76000,
+        "winter_business_matmid": 200000,
+        "winter_business_flycard": 160000,
+        "summer_economy_matmid": 87750,
+        "summer_economy_flycard": 70200,
+        "summer_premium_matmid": 120000,
+        "summer_premium_flycard": 96000,
+        "summer_business_matmid": 200000,
+        "summer_business_flycard": 160000
+      }
+    },
+    "VAR": {
+      "iata": "VAR",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "VBS": {
+      "iata": "VBS",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 23750,
+        "summer_economy_flycard": 19000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "VCE": {
+      "iata": "VCE",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 47500,
+        "winter_business_flycard": 38000,
+        "summer_economy_matmid": 21000,
+        "summer_economy_flycard": 16800,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 47500,
+        "summer_business_flycard": 38000
+      }
+    },
+    "VIE": {
+      "iata": "VIE",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 15500,
+        "winter_economy_flycard": 12400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 45000,
+        "winter_business_flycard": 36000,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 45000,
+        "summer_business_flycard": 36000
+      }
+    },
+    "VRN": {
+      "iata": "VRN",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 23750,
+        "summer_economy_flycard": 19000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "WAW": {
+      "iata": "WAW",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 16000,
+        "winter_economy_flycard": 12800,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18000,
+        "summer_economy_flycard": 14400,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "ZAG": {
+      "iata": "ZAG",
+      "carrier": "SUNDOR",
+      "prices": {
+        "winter_economy_matmid": 15500,
+        "winter_economy_flycard": 12400,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 0,
+        "winter_business_flycard": 0,
+        "summer_economy_matmid": 18750,
+        "summer_economy_flycard": 15000,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 0,
+        "summer_business_flycard": 0
+      }
+    },
+    "ZRH": {
+      "iata": "ZRH",
+      "carrier": "ELAL",
+      "prices": {
+        "winter_economy_matmid": 17000,
+        "winter_economy_flycard": 13600,
+        "winter_premium_matmid": 0,
+        "winter_premium_flycard": 0,
+        "winter_business_matmid": 60250,
+        "winter_business_flycard": 48200,
+        "summer_economy_matmid": 22750,
+        "summer_economy_flycard": 18200,
+        "summer_premium_matmid": 0,
+        "summer_premium_flycard": 0,
+        "summer_business_matmid": 60250,
+        "summer_business_flycard": 48200
+      }
+    }
+  }
+}

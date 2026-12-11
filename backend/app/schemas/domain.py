@@ -165,6 +165,7 @@ SEARCH_DIRECTION_VALUES: tuple[str, ...] = (
 MAX_ONE_WAY_WINDOW_DAYS: int = 31
 DATE_WINDOW_MODE_VALUES: tuple[str, ...] = ("EXACT", "FLEXIBLE_RANGE")
 MAX_FLEXIBLE_RANGE_DAYS: int = 185
+SORT_BY_VALUES: tuple[str, ...] = ("RECOMMENDED", "POINTS_LOW_TO_HIGH")
 
 
 class VacationType(str, Enum):
@@ -603,8 +604,8 @@ class FamilyProfile(_DomainModelBase):
     profile_name: str = "המשפחה שלי"
     adults_count: int = 2
     matmid_points_balance: int = 0
-    has_flycard: bool = True
-    flycard_tier: str = "FLY_CARD_PREMIUM"
+    has_flycard: bool = False
+    flycard_tier: str = "NONE"
     flycard_companion_vouchers: int = 0
     point_valuation_usd: float = 0.016
     preferred_currency: str = "USD"
@@ -620,7 +621,7 @@ class FamilyProfile(_DomainModelBase):
         self.matmid_points_balance = int(self.matmid_points_balance)
         if self.matmid_points_balance < 0:
             raise ValueError("matmid_points_balance must be >= 0")
-        self.has_flycard = _parse_bool(self.has_flycard, True)
+        self.has_flycard = _parse_bool(self.has_flycard, False)
         if self.flycard_tier not in FLYCARD_TIERS:
             raise ValueError(f"Invalid flycard_tier: {self.flycard_tier!r}")
         self.flycard_companion_vouchers = int(self.flycard_companion_vouchers)
@@ -681,13 +682,16 @@ class FamilyProfile(_DomainModelBase):
         profile_id = str(data.get("id") or "default-family-profile")
         raw_children = data.get("children") or []
         raw_wallets = data.get("passenger_loyalty_wallets") or []
+        has_fc = _parse_bool(data.get("has_flycard", False))
+        raw_tier = data.get("flycard_tier")
+        tier_val = str(raw_tier) if raw_tier else ("FLY_CARD" if has_fc else "NONE")
         return cls(
             id=profile_id,
             profile_name=str(data.get("profile_name") or "המשפחה שלי"),
             adults_count=int(data.get("adults_count", 2)),
             matmid_points_balance=int(data.get("matmid_points_balance", 0)),
-            has_flycard=_parse_bool(data.get("has_flycard", True)),
-            flycard_tier=str(data.get("flycard_tier") or "FLY_CARD_PREMIUM"),
+            has_flycard=has_fc,
+            flycard_tier=tier_val,
             flycard_companion_vouchers=int(data.get("flycard_companion_vouchers", 0)),
             point_valuation_usd=float(data.get("point_valuation_usd", 0.016)),
             preferred_currency=str(data.get("preferred_currency") or "USD"),
@@ -830,6 +834,8 @@ class FlightSearchQuery(_DomainModelBase):
     min_weather_suitability_score: Optional[float] = None
     max_workdays_off: Optional[float] = None
     as_of_date: Optional[date] = None
+    sort_by: str = "RECOMMENDED"
+    ignore_points_budget: bool = False
     allow_hybrid_bonus_cash: bool = True
     direct_flights_only: bool = True
     created_at: Optional[str] = field(default_factory=_now_iso)
@@ -1094,6 +1100,22 @@ class FlightSearchQuery(_DomainModelBase):
 
         self.as_of_date = _parse_optional_date(self.as_of_date)
 
+        if self.sort_by is None or (
+            isinstance(self.sort_by, str) and not self.sort_by.strip()
+        ):
+            self.sort_by = "RECOMMENDED"
+        elif not isinstance(self.sort_by, str):
+            raise ValueError(f"Invalid sort_by: {self.sort_by!r}")
+        else:
+            sb_norm = self.sort_by.strip().upper()
+            if sb_norm not in SORT_BY_VALUES:
+                raise ValueError(
+                    f"Invalid sort_by: {self.sort_by!r}. Allowed: {SORT_BY_VALUES}"
+                )
+            self.sort_by = sb_norm
+
+        self.ignore_points_budget = _parse_bool(self.ignore_points_budget, False)
+
         self.allow_hybrid_bonus_cash = _parse_bool(self.allow_hybrid_bonus_cash, True)
         self.direct_flights_only = _parse_bool(self.direct_flights_only, True)
         if not self.created_at:
@@ -1142,6 +1164,8 @@ class FlightSearchQuery(_DomainModelBase):
             "min_weather_suitability_score": self.min_weather_suitability_score,
             "max_workdays_off": self.max_workdays_off,
             "as_of_date": _format_optional_date(self.as_of_date),
+            "sort_by": self.sort_by,
+            "ignore_points_budget": self.ignore_points_budget,
             "allow_hybrid_bonus_cash": self.allow_hybrid_bonus_cash,
             "direct_flights_only": self.direct_flights_only,
             "created_at": self.created_at,
@@ -1223,6 +1247,8 @@ class FlightSearchQuery(_DomainModelBase):
             min_weather_suitability_score=data.get("min_weather_suitability_score"),
             max_workdays_off=data.get("max_workdays_off"),
             as_of_date=data.get("as_of_date"),
+            sort_by=data.get("sort_by", "RECOMMENDED"),
+            ignore_points_budget=_parse_bool(data.get("ignore_points_budget", False)),
             allow_hybrid_bonus_cash=_parse_bool(data.get("allow_hybrid_bonus_cash", True)),
             direct_flights_only=_parse_bool(data.get("direct_flights_only", True)),
             created_at=data.get("created_at") or _now_iso(),
@@ -1492,6 +1518,8 @@ class FlightItinerary(_DomainModelBase):
     # Additive to the two fields above, which keep their meaning (`ROUND_TRIP` = out + in).
     # Serialized by `to_dict()`, not stored in SQLite.
     min_points_one_way: Optional[int] = None
+    # Official EL AL Matmid / FLY CARD single-ticket pricing breakdown (computed dynamically, not stored in SQLite).
+    elal_award_pricing: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         self.departure_date = _parse_optional_date(self.departure_date)
@@ -1545,6 +1573,16 @@ class FlightItinerary(_DomainModelBase):
         if self.min_points_one_way is not None:
             one_way_pts = int(self.min_points_one_way)
             self.min_points_one_way = one_way_pts if one_way_pts > 0 else None
+        if self.elal_award_pricing is not None:
+            if isinstance(self.elal_award_pricing, dict):
+                self.elal_award_pricing = dict(self.elal_award_pricing)
+            elif isinstance(self.elal_award_pricing, str):
+                parsed_pricing = _parse_json_dict(self.elal_award_pricing, {})
+                self.elal_award_pricing = parsed_pricing if parsed_pricing else None
+            else:
+                raise ValueError(
+                    f"elal_award_pricing must be a dict or None, got {type(self.elal_award_pricing).__name__}"
+                )
         self.is_elal_flight = _parse_bool(self.is_elal_flight, True)
         self.utilizes_elal_bonus = _parse_bool(self.utilizes_elal_bonus, True)
 
@@ -1662,6 +1700,11 @@ class FlightItinerary(_DomainModelBase):
             "min_points_basis": self.min_points_basis,
             "points_are_estimated": self.points_are_estimated,
             "min_points_one_way": self.min_points_one_way,
+            "elal_award_pricing": (
+                dict(self.elal_award_pricing)
+                if isinstance(self.elal_award_pricing, dict)
+                else None
+            ),
             "rbddataclients_verify_url": self.rbddataclients_verify_url,
             "booking_deep_link_url": self.booking_deep_link_url,
             "elal_google_flights_url": self.elal_google_flights_url,
@@ -1786,6 +1829,7 @@ class FlightItinerary(_DomainModelBase):
             min_points_basis=data.get("min_points_basis"),
             points_are_estimated=_parse_bool(data.get("points_are_estimated", True)),
             min_points_one_way=data.get("min_points_one_way"),
+            elal_award_pricing=data.get("elal_award_pricing"),
         )
 
 

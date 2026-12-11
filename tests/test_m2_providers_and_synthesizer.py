@@ -511,7 +511,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         self.assertEqual(alt["bonus_tickets_count"], 4)
         self.assertEqual(alt["cash_tickets_count"], 0)
         self.assertEqual(alt["primary_cabin"], "ECONOMY")
-        self.assertEqual(alt["min_points_per_bonus_ticket"], 30000)
+        self.assertEqual(alt["min_points_per_bonus_ticket"], 38400)
         self.assertEqual(alt["min_points_basis"], "ROUND_TRIP")
         self.assertFalse(alt["requires_two_plus_seat_verification"])
 
@@ -599,10 +599,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         self.assertEqual(hybrid_alts[0]["bonus_tickets_count"], 4)
         self.assertEqual(hybrid_alts[0]["cash_tickets_count"], 1)
         self.assertFalse(hybrid_alts[0]["requires_two_plus_seat_verification"])
-        self.assertEqual(
-            hybrid_alts[0]["min_points_per_bonus_ticket"],
-            fco_out.economy_points_per_pax + fco_in.economy_points_per_pax,
-        )
+        self.assertEqual(hybrid_alts[0]["min_points_per_bonus_ticket"], 38400)
         self.assertEqual(hybrid_alts[0]["min_points_basis"], "ROUND_TRIP")
 
         # Engine-level verification of full HYBRID_BONUS_PLUS_CASH seat composition
@@ -1175,7 +1172,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             self.assertNotIn(removed_key, first_itinerary)
         for new_key in RUN11_NEW_ITINERARY_KEYS:
             self.assertIn(new_key, first_itinerary)
-        self.assertIs(first_itinerary["points_are_estimated"], True)
+        self.assertIs(first_itinerary["points_are_estimated"], False)
         ics_resp = client.get(f"/api/v1/vacations/{pid}/export.ics")
         self.assertEqual(ics_resp.status_code, 404)
 
@@ -1951,8 +1948,8 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         self.assertGreater(len(full_bonus), 0)
         it4 = full_bonus[0].itinerary
         assert it4 is not None
-        # One bonus ticket = 7,500 + 7,500 = 15,000 pts for a round trip; infant (age 1) = 0 seats
-        self.assertEqual(it4.min_points_per_bonus_ticket, 15000)
+        # One official FLY CARD Summer LCA bonus ticket = 9,200 + 9,200 = 18,400 pts; infant (age 1) = 0 seats
+        self.assertEqual(it4.min_points_per_bonus_ticket, 18400)
         self.assertEqual(it4.min_points_basis, "ROUND_TRIP")
         self.assertEqual(it4.bonus_direction_coverage, "BOTH_DIRECTIONS")
         self.assertNotIn("total_matmid_points", it4.to_dict())
@@ -2021,7 +2018,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
         self.assertEqual(ow_lca.itinerary.bonus_direction_coverage, "OUTBOUND_ONLY")
         self.assertEqual(ow_lca.itinerary.outbound_bonus_seats, 2)
         self.assertIsNone(ow_lca.itinerary.inbound_bonus_seats)
-        self.assertEqual(ow_lca.itinerary.min_points_per_bonus_ticket, 7500)
+        self.assertEqual(ow_lca.itinerary.min_points_per_bonus_ticket, 9200)
         self.assertEqual(ow_lca.itinerary.min_points_basis, "ONE_WAY")
         self.assertAlmostEqual(ow_lca.flight_bonus_value_score, _seat_score(2, None, 3), places=1)
         self.assertLess(ow_lca.flight_bonus_value_score, 60.0)
@@ -2403,9 +2400,9 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
             prof_init = client.get("/api/v1/profile").json()
             self.assertEqual(len(prof_init["passenger_loyalty_wallets"]), 6)
 
-            # 5 seated passengers; one Economy round-trip bonus ticket to Rome = 30,000 pts,
-            # all five = 150,000 pts. A balance is compared with ONE ticket only (run 11, R2).
-            for bal in (0, 30000, 300000):
+            # 5 seated passengers; one official FLY CARD Economy round-trip bonus ticket to Rome (Summer) = 38,400 pts.
+            # A balance is compared with ONE ticket only (run 11, R2).
+            for bal in (0, 38400, 300000):
                 resp = client.post(
                     "/api/v1/vacations/search",
                     json={
@@ -2445,7 +2442,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                 self.assertEqual(len(proposals), 1, f"balance={bal}")
                 self.assertEqual(len(full_bonus), 1, f"balance={bal}")
                 self.assertEqual(full_bonus[0]["bonus_tickets_count"], 5)
-                self.assertEqual(full_bonus[0]["min_points_per_bonus_ticket"], 30000)
+                self.assertEqual(full_bonus[0]["min_points_per_bonus_ticket"], 38400)
                 self.assertEqual(full_bonus[0]["min_points_basis"], "ROUND_TRIP")
                 self.assertFalse(
                     any(
@@ -2455,7 +2452,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                     f"balance={bal}",
                 )
 
-            # Below 1-ticket minimum (29,999 < 30,000): CASH_AND_POINTS is promoted as sole winner
+            # Below 1-ticket minimum (38,399 < 38,400): CASH_AND_POINTS is promoted as sole winner
             resp_below = client.post(
                 "/api/v1/vacations/search",
                 json={
@@ -2466,7 +2463,7 @@ class TestM2ProvidersAndSynthesizer(unittest.TestCase):
                     "airline_selection_mode": "EL_AL_ONLY",
                     "enabled_loyalty_programs": ["ELAL_MATMID"],
                     "destination_iatas": ["FCO"],
-                    "matmid_points_balance": 29999,
+                    "matmid_points_balance": 38399,
                 },
             )
             self.assertEqual(resp_below.status_code, 200)
@@ -3383,7 +3380,10 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                         self.assertNotIn(removed_key, itin, strategy)
                     for new_key in RUN11_NEW_ITINERARY_KEYS:
                         self.assertIn(new_key, itin, strategy)
-                    self.assertIs(itin["points_are_estimated"], True)
+                    if itin.get("elal_award_pricing") is not None:
+                        self.assertIs(itin["points_are_estimated"], False)
+                    else:
+                        self.assertIsInstance(itin["points_are_estimated"], bool)
                     self._assert_cash_free_text(prop["explanation_summary_he"])
                     for alt in prop.get("alternative_strategies", []):
                         alt_strat = alt["fulfillment_strategy"]
@@ -3441,8 +3441,8 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         planner = self._seeded_planner()
         family = self._family_of_four()
 
-        # 30,000 pts = exactly one Economy round-trip bonus ticket to Rome; four cost 120,000
-        at_minimum = self._search(planner, *self.ROME, family, balance=30000)
+        # 48,000 pts = exactly one official Matmid Economy round-trip bonus ticket to Rome (Summer); four cost 192,000
+        at_minimum = self._search(planner, *self.ROME, family, balance=48000)
         full_bonus = [
             p.itinerary
             for p in at_minimum
@@ -3451,21 +3451,21 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         self.assertEqual(len(full_bonus), 1)
         self.assertEqual(full_bonus[0].seated_passengers_count, 4)
         self.assertEqual(full_bonus[0].bonus_tickets_count, 4)
-        self.assertEqual(full_bonus[0].min_points_per_bonus_ticket, 30000)
+        self.assertEqual(full_bonus[0].min_points_per_bonus_ticket, 48000)
         self.assertEqual(full_bonus[0].min_points_basis, "ROUND_TRIP")
         self.assertGreater(
             full_bonus[0].bonus_tickets_count * full_bonus[0].min_points_per_bonus_ticket,
-            30000,
+            48000,
             "the all-passenger total is above the balance, yet the result is returned",
         )
         for prop in at_minimum:
             min_pts = prop.itinerary.min_points_per_bonus_ticket
-            self.assertTrue(min_pts is None or min_pts <= 30000)
+            self.assertTrue(min_pts is None or min_pts <= 48000)
 
         # One point below that round-trip minimum on 2-direction FCO: round-trip bonus
         # strategies are left out (and same-airport 2-direction FCO never emits a spurious
         # one-way commercial strategy per Run 12 R2); CASH_AND_POINTS (no points figure) stays.
-        below_minimum = self._search(planner, *self.ROME, family, balance=29999)
+        below_minimum = self._search(planner, *self.ROME, family, balance=47999)
         below_strategies = self._strategies(below_minimum)
         self.assertNotIn("FULL_BONUS_SAME_CABIN", below_strategies)
         self.assertNotIn("SPLIT_CABIN_BONUS", below_strategies)
@@ -3508,7 +3508,7 @@ class TestRun11SeatBasedResults(unittest.TestCase):
             self.assertEqual(
                 winner.itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN"
             )
-            self.assertEqual(winner.itinerary.min_points_per_bonus_ticket, 30000)
+            self.assertEqual(winner.itinerary.min_points_per_bonus_ticket, 48000)
             alt_strats = {
                 a["fulfillment_strategy"] for a in winner.alternative_strategies
             }
@@ -3640,7 +3640,7 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         """Mixed strategies remain reachable cleanly (as alternatives or below-minimum winner) without cash figures."""
         planner = self._seeded_planner()
         family = self._family_of_four()
-        proposals = self._search(planner, *self.ROME, family, balance=30000)
+        proposals = self._search(planner, *self.ROME, family, balance=48000)
         self.assertEqual(len(proposals), 1)
         winner = proposals[0]
         self.assertEqual(winner.itinerary.fulfillment_strategy.value, "FULL_BONUS_SAME_CABIN")
@@ -3686,7 +3686,7 @@ class TestRun11SeatBasedResults(unittest.TestCase):
                 "specific_departure_date": "2027-04-11",
                 "specific_return_date": "2027-04-18",
                 "flex_days_plus_minus": 0,
-                "matmid_points_balance": 30000,
+                "matmid_points_balance": 48000,
             },
             profile=family,
             persist_results=False,
@@ -3721,7 +3721,7 @@ class TestRun11SeatBasedResults(unittest.TestCase):
         # The live one-direction case: honest one-way bonus with empty inbound_legs and no fabricated leg
         live_planner = self._live_only_planner(self._lca_rows(2, None))
         live_props = self._search(
-            live_planner, "LCA", "2027-04-20", "2027-04-28", family, balance=9000
+            live_planner, "LCA", "2027-04-20", "2027-04-28", family, balance=11500
         )
         self.assertEqual(self._strategies(live_props), {"ONE_WAY_BONUS_ONE_WAY_CASH"})
         self.assertEqual(live_props[0].itinerary.inbound_legs, [])
@@ -4094,7 +4094,7 @@ class TestRun12ConsistentBonusBadges(unittest.TestCase):
         self.assertEqual(itin.bonus_tickets_count, 4)
         self.assertEqual(itin.cash_tickets_count, 0)
         self.assertTrue(itin.requires_two_plus_seat_verification)
-        self.assertEqual(itin.min_points_per_bonus_ticket, 15000)
+        self.assertEqual(itin.min_points_per_bonus_ticket, 17500)
         self.assertEqual(itin.min_points_basis, "ROUND_TRIP")
         self.assertEqual(oj.flight_bonus_value_score, 100.0)
         assert oj.weather_metrics is not None
@@ -4132,7 +4132,7 @@ class TestRun12ConsistentBonusBadges(unittest.TestCase):
             persist_results=False,
         )
         self.assertGreaterEqual(len(bcn_props), 1)
-        self.assertEqual(bcn_props[0].itinerary.min_points_per_bonus_ticket, 18200)
+        self.assertEqual(bcn_props[0].itinerary.min_points_per_bonus_ticket, 22750)
         self.assertEqual(bcn_props[0].itinerary.min_points_basis, "ONE_WAY")
         # R1 honest one-way: BCN outbound-only on 2026-12-21 (regular school day) does NOT fabricate
         # a multi-day 2026-12-21..23 window or invent school-absence counts across children.
@@ -4807,7 +4807,7 @@ class TestRun18WorkplacePlannerAndApi(unittest.TestCase):
                     ]
                 )
                 planner_pts = BonusVacationPlannerService(repository=repo_pts)
-                p0 = FamilyProfile(adults_count=2, matmid_points_balance=100000, children=[])
+                p0 = FamilyProfile(adults_count=2, matmid_points_balance=200000, children=[])
                 q_pts = {
                     "date_selection_mode": "SPECIFIC_DATES",
                     "specific_departure_date": "2027-04-22",
@@ -5442,7 +5442,7 @@ class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
         family_4.children = family_4.children[:2]
         family_4.passenger_loyalty_wallets = []
 
-        for bal in (0, 30000):
+        for bal in (0, 38400):
             family_4.matmid_points_balance = bal
             props = self.planner.search_vacations(
                 {
@@ -5465,7 +5465,7 @@ class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
                 {a["fulfillment_strategy"] for a in props[0].alternative_strategies},
             )
 
-        # Below 1-ticket classic minimum (29,999 < 30,000): CASH_AND_POINTS wins cleanly
+        # Below 1-ticket classic minimum (38,399 < 38,400 FLY CARD FCO Summer): CASH_AND_POINTS wins cleanly
         props_low = self.planner.search_vacations(
             {
                 "date_selection_mode": "SPECIFIC_DATES",
@@ -5474,7 +5474,7 @@ class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
                 "specific_departure_date": "2027-04-11",
                 "specific_return_date": "2027-04-18",
                 "flex_days_plus_minus": 0,
-                "matmid_points_balance": 29999,
+                "matmid_points_balance": 38399,
             },
             profile=family_4,
         )
@@ -5691,7 +5691,7 @@ class TestM1ProductionR1DedupAndR3CtosClimate(unittest.TestCase):
                         tbls = conn.execute(
                             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                         ).fetchall()
-                        self.assertEqual(len(tbls), 18)
+                        self.assertEqual(len(tbls), 20)
                 finally:
                     migrated.close()
 

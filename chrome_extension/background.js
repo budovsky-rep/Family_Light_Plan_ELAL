@@ -78,6 +78,65 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === "SYNC_AWARD_CHART") {
+    const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const payload = msg.payload;
+    const sourceUrl =
+      typeof msg.sourceUrl === "string" && msg.sourceUrl.trim()
+        ? msg.sourceUrl.trim()
+        : "https://www.elal.com/heb/frequentflyer/awardtickets";
+
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      sendResponse({
+        ok: false,
+        error: "נתוני מחירון הנקודות חסרים או לא תקינים",
+        error_code: "INVALID_PAYLOAD"
+      });
+      return false;
+    }
+
+    const payloadBody = {
+      clubAirRates: payload,
+      source_url: sourceUrl,
+      ingestion_method: "browser_extension"
+    };
+
+    fetch(`${serverUrl}/api/v1/elal-award-chart/sync`, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payloadBody)
+    })
+      .then(async (resp) => {
+        const text = await resp.text();
+        let parsed = null;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch (_ignore) {
+          parsed = null;
+        }
+        if (!resp.ok) {
+          const errMsg = (parsed && parsed.error) || `HTTP ${resp.status}: ${text}`;
+          const errCode = (parsed && parsed.error_code) || "SYNC_FAILED";
+          sendResponse({ ok: false, error: errMsg, error_code: errCode });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          chart: parsed && parsed.chart ? parsed.chart : null
+        });
+      })
+      .catch((err) => {
+        sendResponse({
+          ok: false,
+          error: String(err.message || err),
+          error_code: "NETWORK_ERROR"
+        });
+      });
+
+    return true;
+  }
+
   if (msg.action !== "SYNC_ELAL_ROWS") {
     return false;
   }

@@ -36,7 +36,7 @@ import os
 import queue
 import re
 import threading
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 import urllib.parse
 import uuid
 
@@ -3126,9 +3126,18 @@ class AlertService:
 class AlertEvaluatorWorker:
     """Non-blocking background daemon thread triggered after `POST /api/v1/elal-bonus/sync`."""
 
-    def __init__(self, alert_service: AlertService, base_url: str = "https://breezyflights.com") -> None:
+    def __init__(
+        self,
+        alert_service: AlertService,
+        base_url: str = "https://breezyflights.com",
+        *,
+        award_chart_service: Optional[Any] = None,
+        on_post_sync_callback: Optional[Callable[[], None]] = None,
+    ) -> None:
         self.alert_service = alert_service
         self.base_url = base_url
+        self.award_chart_service = award_chart_service
+        self.on_post_sync_callback = on_post_sync_callback
         self._queue: queue.Queue[Optional[dict[str, Any]]] = queue.Queue(maxsize=256)
         self._thread: Optional[threading.Thread] = None
         self._started = False
@@ -3184,13 +3193,24 @@ class AlertEvaluatorWorker:
             if item is None:
                 break
             try:
-                self.alert_service.evaluate_alerts(
-                    touched_destinations=item.get("touched_destinations"),
-                    min_date=item.get("min_date"),
-                    max_date=item.get("max_date"),
-                    base_url=item.get("base_url") or self.base_url,
-                )
-            except Exception:
-                pass
+                try:
+                    self.alert_service.evaluate_alerts(
+                        touched_destinations=item.get("touched_destinations"),
+                        min_date=item.get("min_date"),
+                        max_date=item.get("max_date"),
+                        base_url=item.get("base_url") or self.base_url,
+                    )
+                except Exception:
+                    pass
+                if self.award_chart_service is not None:
+                    try:
+                        self.award_chart_service.maybe_send_expiry_reminder()
+                    except Exception:
+                        pass
+                if self.on_post_sync_callback is not None:
+                    try:
+                        self.on_post_sync_callback()
+                    except Exception:
+                        pass
             finally:
                 self._queue.task_done()

@@ -126,41 +126,41 @@ def test_t2_f1_low_points_balance_one_way_cash_and_points_boundary() -> None:
     with M7TestEnv() as env:
         clear_env_bonus_rows(env)
         sync_bkk_inbound_only(env, flight_date=SUKKOT_INBOUND_DATE, flight_number="LY084", economy_seats="2+")
-        guest = env.make_guest_client()
+        user, _ = env.make_user_client(email="ow.points.boundary@gmail.com")
 
-        # 1. Below one-way BKK bonus threshold (37,500): filtered cleanly with 0 LY_CASH fabrication
+        # 1. Below official one-way BKK Summer Matmid threshold (57,500): filtered cleanly with 0 LY_CASH fabrication
         resp_low = env.search_explicit(
-            guest,
+            user,
             ["BKK"],
             dep_date=SUKKOT_SEARCH_DEP,
             ret_date=SUKKOT_INBOUND_DATE,
-            extra={"adults_count": 2, "children": [], "matmid_points_balance": 37499},
+            extra={"adults_count": 2, "children": [], "matmid_points_balance": 57499},
         )
         assert resp_low.status_code == 200, resp_low.text
         raw_low = json.dumps(resp_low.json(), ensure_ascii=False)
         assert "LY_CASH" not in raw_low and "טיסה רגילה" not in raw_low
         assert find_proposals(resp_low.json(), dest_iata="BKK", coverage="INBOUND_ONLY") == []
 
-        # 2. Exact one-way threshold (37,500, strictly < 75,000 RT): surfaces honest INBOUND_ONLY card
+        # 2. Exact one-way threshold (57,500, strictly < 115,000 RT): surfaces honest INBOUND_ONLY card
         resp_exact = env.search_explicit(
-            guest,
+            user,
             ["BKK"],
             dep_date=SUKKOT_SEARCH_DEP,
             ret_date=SUKKOT_INBOUND_DATE,
-            extra={"adults_count": 2, "children": [], "matmid_points_balance": 37500},
+            extra={"adults_count": 2, "children": [], "matmid_points_balance": 57500},
         )
         assert resp_exact.status_code == 200, resp_exact.text
         raw_exact = json.dumps(resp_exact.json(), ensure_ascii=False)
         assert "LY_CASH" not in raw_exact and "טיסה רגילה" not in raw_exact
         props_exact = find_proposals(resp_exact.json(), dest_iata="BKK", coverage="INBOUND_ONLY")
-        assert len(props_exact) == 1, f"Expected 1 BKK INBOUND_ONLY proposal at 37500 pts, got {resp_exact.json()}"
+        assert len(props_exact) == 1, f"Expected 1 BKK INBOUND_ONLY proposal at 57500 pts, got {resp_exact.json()}"
         assert_honest_one_way_proposal(props_exact[0], "INBOUND", SUKKOT_INBOUND_DATE, context="exact 1-way points")
-        assert props_exact[0]["itinerary"]["min_points_one_way"] == 37500
+        assert props_exact[0]["itinerary"]["min_points_one_way"] == 57500
         assert props_exact[0]["itinerary"]["min_points_basis"] == "ONE_WAY"
 
         # 3. Balance == 0 ("not entered"): no points filter applied, honest INBOUND_ONLY card surfaces
         resp_zero = env.search_explicit(
-            guest,
+            user,
             ["BKK"],
             dep_date=SUKKOT_SEARCH_DEP,
             ret_date=SUKKOT_INBOUND_DATE,
@@ -1083,7 +1083,7 @@ def test_t2_f9_legacy_db_migration_preserves_existing_rows_on_repeated_init() ->
                 ).fetchall()
             ]
             assert "feedback_submissions" in tables
-            assert len(tables) == 18, f"Expected exact 18 tables after 3x init, got {len(tables)}: {sorted(tables)}"
+            assert len(tables) == 20, f"Expected exact 20 tables after 3x init, got {len(tables)}: {sorted(tables)}"
             assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM saved_proposals").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM saved_alerts").fetchone()[0] == 1

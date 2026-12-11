@@ -400,7 +400,7 @@ def test_t1_f3_one_way_google_flights_urls_and_min_points_basis() -> None:
         p_bkk = find_proposals(r_bkk.json(), dest_iata="BKK", coverage="INBOUND_ONLY")[0]
         it_bkk = p_bkk["itinerary"]
         assert it_bkk["min_points_basis"] == "ONE_WAY"
-        assert it_bkk["min_points_one_way"] == it_bkk["min_points_per_bonus_ticket"] == 37500
+        assert it_bkk["min_points_one_way"] == it_bkk["min_points_per_bonus_ticket"] == 57500
         for key in ("elal_google_flights_url", "elal_google_flights_single_adult_url"):
             dec = unquote_plus(str(it_bkk[key])).lower()
             assert "one way" in dec and "bangkok" in dec and "tel aviv" in dec and SUKKOT_INBOUND_DATE in dec
@@ -410,7 +410,7 @@ def test_t1_f3_one_way_google_flights_urls_and_min_points_basis() -> None:
         p_fco = find_proposals(r_fco.json(), dest_iata="FCO", coverage="OUTBOUND_ONLY")[0]
         it_fco = p_fco["itinerary"]
         assert it_fco["min_points_basis"] == "ONE_WAY"
-        assert it_fco["min_points_one_way"] == it_fco["min_points_per_bonus_ticket"] == 15000
+        assert it_fco["min_points_one_way"] == it_fco["min_points_per_bonus_ticket"] == 24000
         for key in ("elal_google_flights_url", "elal_google_flights_single_adult_url"):
             dec = unquote_plus(str(it_fco[key])).lower()
             assert "one way" in dec and "tel aviv" in dec and "rome" in dec and PESACH_OUTBOUND_DATE in dec
@@ -1199,7 +1199,7 @@ def test_t1_f9_two_schema_sql_files_byte_identical_and_17_tables() -> None:
         guest = env.make_guest_client()
         health = guest.get("/api/v1/health")
         assert health.status_code == 200
-        assert int(health.json().get("tables_count") or 0) == 18
+        assert int(health.json().get("tables_count") or 0) == 20
 
         # Prove live SQLite INSERT accepts all 4 match_direction values including INBOUND_ONLY
         user, _ = env.make_user_client(email="schema.check@gmail.com")
@@ -1229,14 +1229,14 @@ def test_t1_f9_legacy_pre_migration_db_upgrades_idempotently_to_17_tables() -> N
         cli1 = VacationPlannerTestClient(db_path=legacy_path)
         try:
             h1 = cli1.get("/api/v1/health")
-            assert h1.status_code == 200 and int(h1.json().get("tables_count") or 0) == 18
+            assert h1.status_code == 200 and int(h1.json().get("tables_count") or 0) == 20
         finally:
             cli1.router.repository.close()
 
         cli2 = VacationPlannerTestClient(db_path=legacy_path)
         try:
             h2 = cli2.get("/api/v1/health")
-            assert h2.status_code == 200 and int(h2.json().get("tables_count") or 0) == 18
+            assert h2.status_code == 200 and int(h2.json().get("tables_count") or 0) == 20
             conn = sqlite3.connect(str(legacy_path))
             try:
                 assert conn.execute("SELECT COUNT(*) FROM saved_proposals WHERE id = ?", (seeded["favorite_id"],)).fetchone()[0] == 1

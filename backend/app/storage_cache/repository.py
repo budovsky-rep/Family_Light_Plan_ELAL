@@ -199,6 +199,8 @@ class SQLiteRepository:
                 "alert_deliveries",
                 "elal_tuesday_deals",
                 "feedback_submissions",
+                "elal_award_chart_snapshots",
+                "elal_award_chart_expiry_notifications",
             }
             existing_indexes = {
                 str(r["name"])
@@ -227,6 +229,7 @@ class SQLiteRepository:
                 "idx_alert_deliveries_status_sent",
                 "idx_elal_tuesday_deals_scanned",
                 "idx_feedback_submissions_created",
+                "idx_elal_award_chart_snapshots_synced",
             }
             if not expected_tables.issubset(existing_tables) or not expected_indexes.issubset(
                 existing_indexes
@@ -3096,3 +3099,197 @@ class SQLiteRepository:
                 (safe_limit,),
             ).fetchall()
         return [self._row_to_feedback_submission(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Official EL AL Award Chart Snapshots & Quarterly Expiry Ledger (Tables #19 & #20)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_elal_award_chart_snapshot(row: sqlite3.Row) -> dict[str, Any]:
+        raw_records_json = str(row["records_json"] or "{}")
+        try:
+            records = json.loads(raw_records_json)
+            if not isinstance(records, dict):
+                records = {}
+        except (ValueError, TypeError):
+            records = {}
+        return {
+            "sale_end_day": str(row["sale_end_day"]),
+            "sale_start_day": str(row["sale_start_day"]),
+            "destinations_count": int(row["destinations_count"]),
+            "records": records,
+            "records_json": raw_records_json,
+            "source_url": str(row["source_url"] or "https://www.elal.com/api/bonusCal/getClubAirRates"),
+            "ingestion_method": str(row["ingestion_method"] or "browser_extension"),
+            "payload_sha256": (
+                str(row["payload_sha256"]) if row["payload_sha256"] is not None else None
+            ),
+            "synced_at": str(row["synced_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_elal_award_chart_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """Atomically insert or update an official EL AL award chart snapshot keyed by `sale_end_day`."""
+        sale_end_day = str(snapshot["sale_end_day"]).strip()[:10]
+        sale_start_day = str(snapshot["sale_start_day"]).strip()[:10]
+        records_raw = snapshot.get("records")
+        records_json_raw = snapshot.get("records_json")
+        if isinstance(records_json_raw, str) and records_json_raw.strip():
+            records_json = records_json_raw
+            if isinstance(records_raw, dict):
+                dest_count = int(snapshot.get("destinations_count") or len(records_raw))
+            else:
+                parsed = json.loads(records_json)
+                if not isinstance(parsed, dict) or not parsed:
+                    raise ValueError("records_json must encode a non-empty JSON object")
+                dest_count = int(snapshot.get("destinations_count") or len(parsed))
+        elif isinstance(records_raw, dict) and records_raw:
+            records_json = json.dumps(
+                records_raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            )
+            dest_count = int(snapshot.get("destinations_count") or len(records_raw))
+        else:
+            raise ValueError("snapshot must include a non-empty records dict or records_json")
+
+        if dest_count < 1:
+            raise ValueError("destinations_count must be >= 1")
+
+        source_url = str(
+            snapshot.get("source_url") or "https://www.elal.com/api/bonusCal/getClubAirRates"
+        ).strip()
+        ingestion_method = str(
+            snapshot.get("ingestion_method") or "browser_extension"
+        ).strip().lower()
+        payload_sha256 = snapshot.get("payload_sha256")
+        if payload_sha256 is not None:
+            payload_sha256 = str(payload_sha256).strip() or None
+        now_iso = _now_iso()
+        synced_at = str(snapshot.get("synced_at") or now_iso).strip()
+
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO elal_award_chart_snapshots (
+                    sale_end_day, sale_start_day, destinations_count, records_json,
+                    source_url, ingestion_method, payload_sha256, synced_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(sale_end_day) DO UPDATE SET
+                    sale_start_day = excluded.sale_start_day,
+                    destinations_count = excluded.destinations_count,
+                    records_json = excluded.records_json,
+                    source_url = excluded.source_url,
+                    ingestion_method = excluded.ingestion_method,
+                    payload_sha256 = excluded.payload_sha256,
+                    synced_at = excluded.synced_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    sale_end_day,
+                    sale_start_day,
+                    dest_count,
+                    records_json,
+                    source_url,
+                    ingestion_method,
+                    payload_sha256,
+                    synced_at,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM elal_award_chart_snapshots WHERE sale_end_day = ?",
+                (sale_end_day,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_elal_award_chart_snapshot(row)
+
+    def get_latest_elal_award_chart_snapshot(self) -> Optional[dict[str, Any]]:
+        """Return the latest persisted EL AL award chart snapshot ordered by `sale_end_day DESC, updated_at DESC`."""
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM elal_award_chart_snapshots
+                ORDER BY sale_end_day DESC, updated_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return self._row_to_elal_award_chart_snapshot(row) if row is not None else None
+
+    @staticmethod
+    def _row_to_award_chart_expiry_notification(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "sale_end_day": str(row["sale_end_day"]),
+            "delivery_status": str(row["delivery_status"]),
+            "recipient_email_sha256": str(row["recipient_email_sha256"] or ""),
+            "error_code": (
+                str(row["error_code"]) if row["error_code"] is not None else None
+            ),
+            "sent_at": str(row["sent_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def claim_award_chart_expiry_notification(
+        self, sale_end_day: str, recipient_email_sha256: str
+    ) -> bool:
+        """Atomically claim the exclusive one-time expiry reminder lock for `sale_end_day`."""
+        key = str(sale_end_day or "").strip()[:10]
+        if not key:
+            raise ValueError("sale_end_day is required")
+        rec_hash = str(recipient_email_sha256 or "").strip()
+        now_iso = _now_iso()
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO elal_award_chart_expiry_notifications (
+                    sale_end_day, delivery_status, recipient_email_sha256,
+                    error_code, sent_at, updated_at
+                ) VALUES (?, 'PENDING', ?, NULL, ?, ?)
+                """,
+                (key, rec_hash, now_iso, now_iso),
+            )
+            return int(cur.rowcount or 0) == 1
+
+    def finalize_award_chart_expiry_notification(
+        self,
+        sale_end_day: str,
+        delivery_status: str,
+        error_code: Optional[str] = None,
+    ) -> None:
+        """Finalize delivery outcome (`SENT`, `TEST_OUTBOX`, or `FAILED_SMTP`) for a claimed expiry reminder."""
+        key = str(sale_end_day or "").strip()[:10]
+        status_u = str(delivery_status or "").strip().upper()
+        if status_u not in ("PENDING", "SENT", "TEST_OUTBOX", "FAILED_SMTP"):
+            raise ValueError(f"Invalid delivery_status: {delivery_status!r}")
+        now_iso = _now_iso()
+        with self.connection() as conn:
+            if status_u in ("SENT", "TEST_OUTBOX"):
+                conn.execute(
+                    """
+                    UPDATE elal_award_chart_expiry_notifications
+                    SET delivery_status = ?, error_code = ?, sent_at = ?, updated_at = ?
+                    WHERE sale_end_day = ?
+                    """,
+                    (status_u, error_code, now_iso, now_iso, key),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE elal_award_chart_expiry_notifications
+                    SET delivery_status = ?, error_code = ?, updated_at = ?
+                    WHERE sale_end_day = ?
+                    """,
+                    (status_u, error_code, now_iso, key),
+                )
+
+    def get_award_chart_expiry_notification(
+        self, sale_end_day: str
+    ) -> Optional[dict[str, Any]]:
+        """Return expiry notification status record for `sale_end_day`, or `None`."""
+        key = str(sale_end_day or "").strip()[:10]
+        if not key:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM elal_award_chart_expiry_notifications WHERE sale_end_day = ?",
+                (key,),
+            ).fetchone()
+        return self._row_to_award_chart_expiry_notification(row) if row is not None else None

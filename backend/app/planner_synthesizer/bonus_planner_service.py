@@ -54,6 +54,11 @@ from backend.app.planner_synthesizer.weather_suitability_engine import (
     DestinationWeatherSuitabilityEngine,
     VACATION_TYPE_LABELS_HE,
 )
+from backend.app.pricing.elal_award_chart_service import (
+    ElAlAwardChartService,
+    compute_active_one_way_min_points,
+)
+from backend.app.tuesday_deal_service import TuesdayDealService
 from backend.app.schemas.domain import (
     AirlineSelectionMode,
     CandidateVacationWindow,
@@ -1812,6 +1817,8 @@ class BonusVacationPlannerService:
         commercial_adapter: Optional[AllAirlinesSearchAdapter] = None,
         wallet_engine: Optional[MultiClubWalletAllocationEngine] = None,
         settings: Optional[dict[str, Any] | AppSettings] = None,
+        award_chart_service: Optional[ElAlAwardChartService] = None,
+        tuesday_deal_service: Optional[TuesdayDealService] = None,
     ) -> None:
         raw_settings = (
             settings.to_dict()
@@ -1858,16 +1865,82 @@ class BonusVacationPlannerService:
         self.weather_engine: DestinationWeatherSuitabilityEngine = (
             DestinationWeatherSuitabilityEngine()
         )
-        self.last_expanded_destinations: list[str] = []
-        self.last_weather_fallback_message_he: Optional[str] = None
-        self.last_weather_fallback_message_en: Optional[str] = None
-        self.last_workdays_budget_exceeded: bool = False
-        self.last_total_proposals_before_cap: int = 0
+        self.award_chart_service: ElAlAwardChartService = (
+            award_chart_service or ElAlAwardChartService(repository=self.repository)
+        )
+        self.tuesday_deal_service: TuesdayDealService = (
+            tuesday_deal_service or TuesdayDealService(repository=self.repository)
+        )
+        self._thread_local = threading.local()
+        self.last_expanded_destinations = []
+        self.last_weather_fallback_message_he = None
+        self.last_weather_fallback_message_en = None
+        self.last_workdays_budget_exceeded = False
+        self.last_total_proposals_before_cap = 0
+        self.last_points_budget_filtered_count = 0
+        self.last_flycard_unlockable_count = 0
         # Bounded 1-hour TTL cache for ephemeral guest / unsaved-session proposals (zero SQLite writes)
         self._ephemeral_proposals: dict[
             str, tuple[VacationOptionProposal, Optional[str], float]
         ] = {}
         self._ephemeral_lock = threading.RLock()
+
+    @property
+    def last_expanded_destinations(self) -> list[str]:
+        val = getattr(self._thread_local, "last_expanded_destinations", None)
+        return list(val) if val is not None else []
+
+    @last_expanded_destinations.setter
+    def last_expanded_destinations(self, value: list[str]) -> None:
+        self._thread_local.last_expanded_destinations = list(value)
+
+    @property
+    def last_weather_fallback_message_he(self) -> Optional[str]:
+        return getattr(self._thread_local, "last_weather_fallback_message_he", None)
+
+    @last_weather_fallback_message_he.setter
+    def last_weather_fallback_message_he(self, value: Optional[str]) -> None:
+        self._thread_local.last_weather_fallback_message_he = value
+
+    @property
+    def last_weather_fallback_message_en(self) -> Optional[str]:
+        return getattr(self._thread_local, "last_weather_fallback_message_en", None)
+
+    @last_weather_fallback_message_en.setter
+    def last_weather_fallback_message_en(self, value: Optional[str]) -> None:
+        self._thread_local.last_weather_fallback_message_en = value
+
+    @property
+    def last_workdays_budget_exceeded(self) -> bool:
+        return bool(getattr(self._thread_local, "last_workdays_budget_exceeded", False))
+
+    @last_workdays_budget_exceeded.setter
+    def last_workdays_budget_exceeded(self, value: bool) -> None:
+        self._thread_local.last_workdays_budget_exceeded = bool(value)
+
+    @property
+    def last_total_proposals_before_cap(self) -> int:
+        return int(getattr(self._thread_local, "last_total_proposals_before_cap", 0) or 0)
+
+    @last_total_proposals_before_cap.setter
+    def last_total_proposals_before_cap(self, value: int) -> None:
+        self._thread_local.last_total_proposals_before_cap = int(value or 0)
+
+    @property
+    def last_points_budget_filtered_count(self) -> int:
+        return int(getattr(self._thread_local, "last_points_budget_filtered_count", 0) or 0)
+
+    @last_points_budget_filtered_count.setter
+    def last_points_budget_filtered_count(self, value: int) -> None:
+        self._thread_local.last_points_budget_filtered_count = int(value or 0)
+
+    @property
+    def last_flycard_unlockable_count(self) -> int:
+        return int(getattr(self._thread_local, "last_flycard_unlockable_count", 0) or 0)
+
+    @last_flycard_unlockable_count.setter
+    def last_flycard_unlockable_count(self, value: int) -> None:
+        self._thread_local.last_flycard_unlockable_count = int(value or 0)
 
     def _prune_ephemeral_proposals(self, now_ts: Optional[float] = None) -> None:
         now_val = time.time() if now_ts is None else now_ts
@@ -3314,6 +3387,54 @@ class BonusVacationPlannerService:
 
         return selected
 
+    def _enrich_itinerary_official_pricing(
+        self,
+        itin: FlightItinerary,
+        *,
+        has_flycard: bool,
+        active_tuesday_deal: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Apply official EL AL Matmid / FLY CARD award chart pricing onto `itin` in place."""
+        strat_str = (
+            itin.fulfillment_strategy.value
+            if isinstance(itin.fulfillment_strategy, Enum)
+            else str(itin.fulfillment_strategy or "").strip().upper()
+        )
+        if strat_str in ("CASH_AND_POINTS", "COMMERCIAL_CASH_ONLY"):
+            itin.elal_award_pricing = None
+            itin.min_points_per_bonus_ticket = None
+            itin.min_points_basis = None
+            itin.min_points_one_way = None
+            return
+
+        cov = str(itin.bonus_direction_coverage or "NONE").strip().upper()
+        if not itin.is_elal_flight or cov == "NONE":
+            itin.elal_award_pricing = None
+            return
+
+        pricing = self.award_chart_service.price_itinerary(
+            dest_iata=itin.destination_iata,
+            return_origin_iata=itin.return_origin_iata,
+            dep_date=itin.departure_date,
+            ret_date=itin.return_date,
+            cabin=itin.primary_cabin,
+            bonus_direction_coverage=cov,
+            has_flycard=bool(has_flycard),
+            tuesday_deal=active_tuesday_deal,
+        )
+        if pricing is not None:
+            itin.elal_award_pricing = pricing
+            itin.min_points_per_bonus_ticket = int(pricing["active_points"])
+            itin.min_points_basis = str(pricing["basis"])
+            itin.min_points_one_way = compute_active_one_way_min_points(pricing)
+            itin.points_are_estimated = False
+        else:
+            itin.elal_award_pricing = None
+            itin.min_points_per_bonus_ticket = None
+            itin.min_points_basis = None
+            itin.min_points_one_way = None
+            itin.points_are_estimated = False
+
     def search_vacations(
         self,
         query_data: dict[str, Any] | FlightSearchQuery,
@@ -3323,6 +3444,8 @@ class BonusVacationPlannerService:
         owner_user_id: Optional[str] = None,
     ) -> list[VacationOptionProposal]:
         """Execute end-to-end vacation search across Date Modes 1/2/3 and Airline Modes 1/2."""
+        self.last_points_budget_filtered_count = 0
+        self.last_flycard_unlockable_count = 0
         matmid_override: Optional[int] = None
         min_nights_omitted = (
             isinstance(query_data, dict) and "min_trip_nights" not in query_data
@@ -3558,6 +3681,8 @@ class BonusVacationPlannerService:
         self.last_weather_fallback_message_en = None
         self.last_workdays_budget_exceeded = False
         self.last_total_proposals_before_cap = 0
+        self.last_points_budget_filtered_count = 0
+        self.last_flycard_unlockable_count = 0
 
         has_weather_filter = bool(query.preferred_vacation_types)
         effective_tau = self.weather_engine.get_effective_threshold(
@@ -4695,9 +4820,7 @@ class BonusVacationPlannerService:
             ]
 
         # Run 11 (U4, R2, U3): a bonus search returns only results with bonus seats in at
-        # least one direction. A positive Matmid balance is compared only with the points
-        # needed for ONE bonus ticket of the result, never with an all-passenger total;
-        # a balance of 0 (or none) means "not entered" and filters nothing.
+        # least one direction.
         if airline_mode == "EL_AL_ONLY" and query.search_elal_bonus_tickets:
             raw_proposals = [
                 p
@@ -4705,19 +4828,31 @@ class BonusVacationPlannerService:
                 if p.itinerary is not None
                 and p.itinerary.bonus_direction_coverage != "NONE"
             ]
-            if effective_points_balance > 0:
-                raw_proposals = [
-                    p
-                    for p in raw_proposals
-                    if p.itinerary is not None
-                    and (
-                        p.itinerary.min_points_per_bonus_ticket is None
-                        or p.itinerary.min_points_per_bonus_ticket
-                        <= effective_points_balance
-                    )
-                ]
+
+        # Official EL AL Award Chart Pricing (Matmid / FLY CARD -20% / active Tuesday 50% stacking)
+        as_of_iso_tue = (
+            query.as_of_date.isoformat() if query.as_of_date is not None else None
+        )
+        try:
+            tue_status = self.tuesday_deal_service.get_tuesday_deal_status(
+                as_of=as_of_iso_tue
+            )
+            active_tuesday_deal = (
+                tue_status.get("deal") if tue_status.get("should_show_banner") else None
+            )
+        except Exception:
+            active_tuesday_deal = None
+
+        for p in raw_proposals:
+            if p.itinerary is not None:
+                self._enrich_itinerary_official_pricing(
+                    p.itinerary,
+                    has_flycard=bool(active_profile.has_flycard),
+                    active_tuesday_deal=active_tuesday_deal,
+                )
 
         # Defense-in-depth Ben Gurion Yom Kippur closure filter (date + timed legs + overnight arrivals)
+        # Executed BEFORE points-budget filtering so blocked dates are never counted as points-filtered.
         raw_proposals = [
             p
             for p in raw_proposals
@@ -4732,6 +4867,7 @@ class BonusVacationPlannerService:
         ]
 
         # Defense-in-depth optional max_workdays_off filter (0-children workplace mode ONLY)
+        # Executed BEFORE points-budget filtering so over-workday trips are never counted as points-filtered.
         # Flexible one-way cards have no fixed workday cost (`workplace_vacation_days_cost is None`)
         # and are never rejected by a multi-day workdays budget.
         if is_workplace_mode and query.max_workdays_off is not None:
@@ -4751,6 +4887,73 @@ class BonusVacationPlannerService:
                 self.last_workdays_budget_exceeded = True
             elif raw_proposals:
                 self.last_workdays_budget_exceeded = False
+
+        # Single-ticket points budget filtering (authenticated balance > 0 and not ignore_points_budget)
+        if (
+            airline_mode == "EL_AL_ONLY"
+            and query.search_elal_bonus_tickets
+            and effective_points_balance > 0
+            and not bool(getattr(query, "ignore_points_budget", False))
+        ):
+            def _budget_trip_key(itin: FlightItinerary) -> tuple[Any, ...]:
+                return (
+                    str(itin.destination_iata or "").strip().upper(),
+                    str(itin.return_origin_iata or itin.destination_iata or "").strip().upper(),
+                    itin.departure_date.isoformat() if itin.departure_date else "",
+                    itin.return_date.isoformat() if itin.return_date else "",
+                    str(itin.primary_cabin or "").strip().upper(),
+                )
+
+            kept_proposals: list[VacationOptionProposal] = []
+            over_budget_proposals: list[VacationOptionProposal] = []
+            for p in raw_proposals:
+                itin = p.itinerary
+                if itin is None:
+                    continue
+                if (
+                    itin.min_points_per_bonus_ticket is not None
+                    and itin.min_points_per_bonus_ticket > effective_points_balance
+                ):
+                    over_budget_proposals.append(p)
+                else:
+                    kept_proposals.append(p)
+
+            kept_trip_keys = {
+                _budget_trip_key(p.itinerary)
+                for p in kept_proposals
+                if p.itinerary is not None
+                and p.itinerary.min_points_per_bonus_ticket is not None
+            }
+            filtered_trip_keys: set[tuple[Any, ...]] = set()
+            flycard_unlockable_keys: set[tuple[Any, ...]] = set()
+            for p in over_budget_proposals:
+                itin = p.itinerary
+                if itin is None:
+                    continue
+                tkey = _budget_trip_key(itin)
+                if tkey in kept_trip_keys:
+                    continue
+                filtered_trip_keys.add(tkey)
+                if not active_profile.has_flycard and isinstance(itin.elal_award_pricing, dict):
+                    fc_target = (
+                        itin.elal_award_pricing.get("tuesday_flycard_points")
+                        if (
+                            itin.elal_award_pricing.get("tuesday_deal_applied")
+                            and itin.elal_award_pricing.get("tuesday_flycard_points")
+                        )
+                        else itin.elal_award_pricing.get("flycard_points")
+                    )
+                    if (
+                        isinstance(fc_target, int)
+                        and not isinstance(fc_target, bool)
+                        and fc_target > 0
+                        and fc_target <= effective_points_balance
+                    ):
+                        flycard_unlockable_keys.add(tkey)
+
+            self.last_points_budget_filtered_count = len(filtered_trip_keys)
+            self.last_flycard_unlockable_count = len(flycard_unlockable_keys)
+            raw_proposals = kept_proposals
 
         if not raw_proposals:
             if persist_results:
@@ -5181,126 +5384,145 @@ class BonusVacationPlannerService:
         else:
             raw_proposals = _suppress_paired_one_way(raw_proposals)
 
-        # Best first
-        raw_proposals.sort(key=_proposal_sort_key)
-        self.last_total_proposals_before_cap = len(raw_proposals)
-
-        # Keep top proposals while ensuring strategy, destination, and canonical benchmark diversity
-        selected_proposals: list[VacationOptionProposal] = []
-        selected_ids: set[str] = set()
-        seen_strategies: set[str] = set()
-        seen_destinations: set[str] = set()
-        seen_holiday_sigs: set[tuple[str, ...]] = set()
-        seen_dest_months: set[tuple[str, str]] = set()
-        seen_weekend_weeks: set[tuple[int, int]] = set()
-        is_best_year_div = (
-            date_mode_cur == DateSelectionMode.HOLIDAY_DIRECT_INTENT
-            and str(query.direct_holiday_code or "").strip().upper()
-            == "BEST_YEAR_MAXIMIZER"
+        sort_by_mode = (
+            str(getattr(query, "sort_by", "RECOMMENDED") or "RECOMMENDED")
+            .strip()
+            .upper()
         )
 
-        # Pass 1: Ensure canonical flagship proposals (when unfiltered) and strategy/destination/holiday diversity
-        for p in raw_proposals:
-            if p.itinerary is None:
-                continue
-            st = (
-                p.itinerary.fulfillment_strategy.value
-                if isinstance(p.itinerary.fulfillment_strategy, Enum)
-                else str(p.itinerary.fulfillment_strategy)
+        def _effective_sort_key(p: VacationOptionProposal) -> tuple[Any, ...]:
+            base_key = _proposal_sort_key(p)
+            if sort_by_mode == "POINTS_LOW_TO_HIGH":
+                itin = p.itinerary
+                pts = itin.min_points_per_bonus_ticket if itin is not None else None
+                if pts is not None and int(pts) > 0:
+                    return (0, int(pts), base_key)
+                return (1, 0, base_key)
+            return base_key
+
+        # Best first
+        raw_proposals.sort(key=_effective_sort_key)
+        self.last_total_proposals_before_cap = len(raw_proposals)
+
+        if sort_by_mode == "POINTS_LOW_TO_HIGH":
+            selected_proposals = list(raw_proposals[:36])
+        else:
+            # Keep top proposals while ensuring strategy, destination, and canonical benchmark diversity
+            selected_proposals = []
+            selected_ids: set[str] = set()
+            seen_strategies: set[str] = set()
+            seen_destinations: set[str] = set()
+            seen_holiday_sigs: set[tuple[str, ...]] = set()
+            seen_dest_months: set[tuple[str, str]] = set()
+            seen_weekend_weeks: set[tuple[int, int]] = set()
+            is_best_year_div = (
+                date_mode_cur == DateSelectionMode.HOLIDAY_DIRECT_INTENT
+                and str(query.direct_holiday_code or "").strip().upper()
+                == "BEST_YEAR_MAXIMIZER"
             )
-            is_open_jaw_p = (
-                not p.itinerary.is_one_way
-                and p.itinerary.destination_iata != p.itinerary.return_origin_iata
-            )
-            is_canonical_window = (
-                not is_workplace_mode
-                and not has_weather_filter
-                and p.itinerary.departure_date is not None
-                and p.itinerary.return_date is not None
-                and (
-                    p.itinerary.departure_date,
-                    p.itinerary.return_date,
+
+            # Pass 1: Ensure canonical flagship proposals (when unfiltered) and strategy/destination/holiday diversity
+            for p in raw_proposals:
+                if p.itinerary is None:
+                    continue
+                st = (
+                    p.itinerary.fulfillment_strategy.value
+                    if isinstance(p.itinerary.fulfillment_strategy, Enum)
+                    else str(p.itinerary.fulfillment_strategy)
                 )
-                in {
-                    (date(2027, 4, 11), date(2027, 4, 18)),
-                    (date(2026, 12, 6), date(2026, 12, 11)),
-                    (date(2027, 6, 21), date(2027, 6, 28)),
-                }
-            )
-            h_sig = (
-                (
-                    tuple(str(m.get("code") or "") for m in (p.merged_holidays or []))
-                    if is_workplace_mode
-                    else tuple(str(h) for h in (p.associated_holiday_codes or []))
+                is_open_jaw_p = (
+                    not p.itinerary.is_one_way
+                    and p.itinerary.destination_iata != p.itinerary.return_origin_iata
                 )
-                if is_best_year_div
-                else ()
-            )
-            is_new_holiday_sig = bool(is_best_year_div and h_sig and h_sig not in seen_holiday_sigs)
-            dest_ym_sig: Optional[tuple[str, str]] = None
-            if is_flexible_range:
-                ref_d_p = p.itinerary.departure_date or p.itinerary.return_date
-                if ref_d_p is not None:
-                    dest_ym_sig = (p.itinerary.destination_iata, ref_d_p.isoformat()[:7])
-            is_new_dest_month = bool(
-                is_flexible_range
-                and dest_ym_sig is not None
-                and dest_ym_sig not in seen_dest_months
-            )
-            wk_anchor_sig: Optional[tuple[int, int]] = None
-            if is_weekend_mode:
-                if (
-                    p.itinerary.departure_date is not None
+                is_canonical_window = (
+                    not is_workplace_mode
+                    and not has_weather_filter
+                    and p.itinerary.departure_date is not None
                     and p.itinerary.return_date is not None
-                ):
-                    thu_p = (
-                        weekend_anchor_thursday(
-                            p.itinerary.departure_date,
-                            p.itinerary.return_date,
-                            weekend_flex_cur,
-                        )
-                        or p.itinerary.departure_date
+                    and (
+                        p.itinerary.departure_date,
+                        p.itinerary.return_date,
                     )
-                else:
-                    thu_p = p.itinerary.departure_date or p.itinerary.return_date
-                if thu_p is not None:
-                    iso_y_p, iso_w_p, _ = thu_p.isocalendar()
-                    wk_anchor_sig = (iso_y_p, iso_w_p)
-            is_new_weekend_week = bool(
-                is_weekend_mode
-                and wk_anchor_sig is not None
-                and wk_anchor_sig not in seen_weekend_weeks
-            )
-            if (
-                is_open_jaw_p
-                or is_canonical_window
-                or is_new_holiday_sig
-                or is_new_dest_month
-                or is_new_weekend_week
-                or st not in seen_strategies
-                or p.itinerary.destination_iata not in seen_destinations
-            ):
-                selected_proposals.append(p)
-                selected_ids.add(p.id)
-                seen_strategies.add(st)
-                seen_destinations.add(p.itinerary.destination_iata)
-                if h_sig:
-                    seen_holiday_sigs.add(h_sig)
-                if dest_ym_sig is not None:
-                    seen_dest_months.add(dest_ym_sig)
-                if wk_anchor_sig is not None:
-                    seen_weekend_weeks.add(wk_anchor_sig)
+                    in {
+                        (date(2027, 4, 11), date(2027, 4, 18)),
+                        (date(2026, 12, 6), date(2026, 12, 11)),
+                        (date(2027, 6, 21), date(2027, 6, 28)),
+                    }
+                )
+                h_sig = (
+                    (
+                        tuple(str(m.get("code") or "") for m in (p.merged_holidays or []))
+                        if is_workplace_mode
+                        else tuple(str(h) for h in (p.associated_holiday_codes or []))
+                    )
+                    if is_best_year_div
+                    else ()
+                )
+                is_new_holiday_sig = bool(is_best_year_div and h_sig and h_sig not in seen_holiday_sigs)
+                dest_ym_sig: Optional[tuple[str, str]] = None
+                if is_flexible_range:
+                    ref_d_p = p.itinerary.departure_date or p.itinerary.return_date
+                    if ref_d_p is not None:
+                        dest_ym_sig = (p.itinerary.destination_iata, ref_d_p.isoformat()[:7])
+                is_new_dest_month = bool(
+                    is_flexible_range
+                    and dest_ym_sig is not None
+                    and dest_ym_sig not in seen_dest_months
+                )
+                wk_anchor_sig: Optional[tuple[int, int]] = None
+                if is_weekend_mode:
+                    if (
+                        p.itinerary.departure_date is not None
+                        and p.itinerary.return_date is not None
+                    ):
+                        thu_p = (
+                            weekend_anchor_thursday(
+                                p.itinerary.departure_date,
+                                p.itinerary.return_date,
+                                weekend_flex_cur,
+                            )
+                            or p.itinerary.departure_date
+                        )
+                    else:
+                        thu_p = p.itinerary.departure_date or p.itinerary.return_date
+                    if thu_p is not None:
+                        iso_y_p, iso_w_p, _ = thu_p.isocalendar()
+                        wk_anchor_sig = (iso_y_p, iso_w_p)
+                is_new_weekend_week = bool(
+                    is_weekend_mode
+                    and wk_anchor_sig is not None
+                    and wk_anchor_sig not in seen_weekend_weeks
+                )
+                if (
+                    is_open_jaw_p
+                    or is_canonical_window
+                    or is_new_holiday_sig
+                    or is_new_dest_month
+                    or is_new_weekend_week
+                    or st not in seen_strategies
+                    or p.itinerary.destination_iata not in seen_destinations
+                ):
+                    selected_proposals.append(p)
+                    selected_ids.add(p.id)
+                    seen_strategies.add(st)
+                    seen_destinations.add(p.itinerary.destination_iata)
+                    if h_sig:
+                        seen_holiday_sigs.add(h_sig)
+                    if dest_ym_sig is not None:
+                        seen_dest_months.add(dest_ym_sig)
+                    if wk_anchor_sig is not None:
+                        seen_weekend_weeks.add(wk_anchor_sig)
 
-        # Pass 2: Fill up to 36 proposals sorted by _proposal_sort_key descending
-        for p in raw_proposals:
-            if len(selected_proposals) >= 36:
-                break
-            if p.id not in selected_ids:
-                selected_proposals.append(p)
-                selected_ids.add(p.id)
+            # Pass 2: Fill up to 36 proposals sorted by _proposal_sort_key descending
+            for p in raw_proposals:
+                if len(selected_proposals) >= 36:
+                    break
+                if p.id not in selected_ids:
+                    selected_proposals.append(p)
+                    selected_ids.add(p.id)
 
-        selected_proposals.sort(key=_proposal_sort_key)
-        selected_proposals = selected_proposals[:36]
+            selected_proposals.sort(key=_proposal_sort_key)
+            selected_proposals = selected_proposals[:36]
 
         if persist_results:
             saved_proposals = self.repository.save_search_results(query, selected_proposals)

@@ -16,6 +16,7 @@ Provides:
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from enum import Enum
 import hashlib
 import json
 import re
@@ -37,6 +38,11 @@ from backend.app.planner_synthesizer.bonus_planner_service import (
     _min_one_way_points,
     build_elal_google_flights_url,
 )
+from backend.app.pricing.elal_award_chart_service import (
+    ElAlAwardChartService,
+    compute_active_one_way_min_points,
+)
+from backend.app.tuesday_deal_service import TuesdayDealService
 from backend.app.schemas.domain import (
     AirlineSelectionMode,
     DateSelectionMode,
@@ -669,6 +675,7 @@ def _enforce_unavailable_iron_rule(
         it["min_points_per_bonus_ticket"] = None
         it["min_points_basis"] = None
         it["min_points_one_way"] = None
+        it["elal_award_pricing"] = None
         it["booking_deep_link_url"] = None
         it["elal_google_flights_url"] = None
         it["elal_google_flights_single_adult_url"] = None
@@ -805,6 +812,8 @@ class ShortlistService:
         repository: SQLiteRepository,
         planner_service: Optional[BonusVacationPlannerService] = None,
         analytics_service: Optional[AnalyticsService] = None,
+        award_chart_service: Optional[ElAlAwardChartService] = None,
+        tuesday_deal_service: Optional[TuesdayDealService] = None,
     ) -> None:
         self.repository = repository
         self.planner_service = (
@@ -813,6 +822,72 @@ class ShortlistService:
             else BonusVacationPlannerService(repository=self.repository)
         )
         self.analytics_service = analytics_service
+        self.award_chart_service: ElAlAwardChartService = (
+            award_chart_service
+            or getattr(self.planner_service, "award_chart_service", None)
+            or ElAlAwardChartService(repository=self.repository)
+        )
+        self.tuesday_deal_service: TuesdayDealService = (
+            tuesday_deal_service
+            or getattr(self.planner_service, "tuesday_deal_service", None)
+            or TuesdayDealService(repository=self.repository)
+        )
+
+    def _resolve_active_tuesday_deal(self) -> Optional[dict[str, Any]]:
+        try:
+            tue_status = self.tuesday_deal_service.get_tuesday_deal_status()
+            return (
+                tue_status.get("deal")
+                if tue_status.get("should_show_banner")
+                else None
+            )
+        except Exception:
+            return None
+
+    def _apply_official_pricing(
+        self,
+        itinerary: FlightItinerary,
+        *,
+        profile: FamilyProfile,
+        active_tuesday_deal: Optional[dict[str, Any]] = None,
+    ) -> None:
+        strat_str = (
+            itinerary.fulfillment_strategy.value
+            if isinstance(itinerary.fulfillment_strategy, Enum)
+            else str(itinerary.fulfillment_strategy or "").strip().upper()
+        )
+        if strat_str in ("CASH_AND_POINTS", "COMMERCIAL_CASH_ONLY"):
+            itinerary.elal_award_pricing = None
+            itinerary.min_points_per_bonus_ticket = None
+            itinerary.min_points_basis = None
+            itinerary.min_points_one_way = None
+            return
+        cov = str(itinerary.bonus_direction_coverage or "NONE").strip().upper()
+        if not itinerary.is_elal_flight or cov == "NONE":
+            itinerary.elal_award_pricing = None
+            return
+        pricing = self.award_chart_service.price_itinerary(
+            dest_iata=itinerary.destination_iata,
+            return_origin_iata=itinerary.return_origin_iata,
+            dep_date=itinerary.departure_date,
+            ret_date=itinerary.return_date,
+            cabin=itinerary.primary_cabin,
+            bonus_direction_coverage=cov,
+            has_flycard=bool(profile.has_flycard),
+            tuesday_deal=active_tuesday_deal,
+        )
+        if pricing is not None:
+            itinerary.elal_award_pricing = pricing
+            itinerary.min_points_per_bonus_ticket = int(pricing["active_points"])
+            itinerary.min_points_basis = str(pricing["basis"])
+            itinerary.min_points_one_way = compute_active_one_way_min_points(pricing)
+            itinerary.points_are_estimated = False
+        else:
+            itinerary.elal_award_pricing = None
+            itinerary.min_points_per_bonus_ticket = None
+            itinerary.min_points_basis = None
+            itinerary.min_points_one_way = None
+            itinerary.points_are_estimated = False
 
     def _get_user_profile(self, user_id: str) -> FamilyProfile:
         prof = self.repository.get_profile_for_user(user_id)
@@ -1389,6 +1464,8 @@ class ShortlistService:
         now_iso: str,
         has_any_live_row: bool,
         backfill_null_baselines: bool = False,
+        active_tuesday_deal: Optional[dict[str, Any]] = None,
+        tuesday_deal_resolved: bool = False,
     ) -> dict[str, Any]:
         """Always-live full-card rehydration for one `saved_proposals` row."""
         row_dict = dict(row)
@@ -1683,6 +1760,16 @@ class ShortlistService:
                 live_coverage=live_coverage,
                 saved_is_one_way=saved_is_one_way,
             )
+            eff_tuesday_deal = (
+                active_tuesday_deal
+                if tuesday_deal_resolved
+                else self._resolve_active_tuesday_deal()
+            )
+            self._apply_official_pricing(
+                itinerary,
+                profile=profile,
+                active_tuesday_deal=eff_tuesday_deal,
+            )
             proposal = self.planner_service._make_proposal_from_itinerary(
                 query=synth_query,
                 window=window,
@@ -1902,6 +1989,7 @@ class ShortlistService:
                 ).fetchall()
 
             has_any_live_row = self._has_any_live_row(conn, now_iso)
+            active_tuesday_deal = self._resolve_active_tuesday_deal()
             items = [
                 self._rehydrate_row(
                     conn,
@@ -1910,6 +1998,8 @@ class ShortlistService:
                     today_il=today_il,
                     now_iso=now_iso,
                     has_any_live_row=has_any_live_row,
+                    active_tuesday_deal=active_tuesday_deal,
+                    tuesday_deal_resolved=True,
                 )
                 for r in rows
             ]

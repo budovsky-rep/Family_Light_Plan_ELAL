@@ -212,7 +212,10 @@ def _assert_run11_itinerary_contract(tc: unittest.TestCase, itinerary: Any) -> d
     strategy = data.get("fulfillment_strategy")
     if strategy in ("CASH_AND_POINTS", "COMMERCIAL_CASH_ONLY") or coverage == "NONE":
         tc.assertIsNone(min_points, f"{strategy} / {coverage} carries no points figure")
-    tc.assertIs(data["points_are_estimated"], True)
+    if data.get("elal_award_pricing") is not None:
+        tc.assertIs(data["points_are_estimated"], False)
+    else:
+        tc.assertIsInstance(data["points_are_estimated"], bool)
     return data
 
 
@@ -2861,7 +2864,7 @@ class TestTier1F22StrategyFullBonusSameCabin(Tier1BaseTestCase):
         planner = self.get_planner()
         family_four = FamilyProfile(
             adults_count=2,
-            matmid_points_balance=30000,
+            matmid_points_balance=48000,
             children=[
                 ChildFramework(child_age_years=6, framework_type="ELEMENTARY_1_3"),
                 ChildFramework(child_age_years=9, framework_type="ELEMENTARY_4_6"),
@@ -2876,9 +2879,9 @@ class TestTier1F22StrategyFullBonusSameCabin(Tier1BaseTestCase):
             "flex_days_plus_minus": 0,
             "destination_iatas": ["FCO"],
         }
-        # 30,000 pts covers 1 round-trip bonus ticket (far below 4 * 30,000 = 120,000): kept
+        # 48,000 pts covers 1 official Matmid round-trip bonus ticket to FCO (Summer) (far below 4 * 48,000 = 192,000): kept
         at_min = planner.search_vacations(
-            {**base_query, "matmid_points_balance": 30000},
+            {**base_query, "matmid_points_balance": 48000},
             profile=family_four,
             persist_results=False,
         )
@@ -2889,12 +2892,12 @@ class TestTier1F22StrategyFullBonusSameCabin(Tier1BaseTestCase):
         itin = _assert_run11_proposal_contract(self, full_at_min[0])
         self.assertEqual(itin["seated_passengers_count"], 4)
         self.assertEqual(itin["bonus_tickets_count"], 4)
-        self.assertEqual(itin["min_points_per_bonus_ticket"], 30000)
+        self.assertEqual(itin["min_points_per_bonus_ticket"], 48000)
         self.assertEqual(itin["min_points_basis"], "ROUND_TRIP")
 
-        # 29,999 pts is 1 point short of 1 round-trip ticket on 2-direction FCO: round-trip dropped
+        # 47,999 pts is 1 point short of 1 round-trip ticket on 2-direction FCO: round-trip dropped
         below_min = planner.search_vacations(
-            {**base_query, "matmid_points_balance": 29999},
+            {**base_query, "matmid_points_balance": 47999},
             profile=family_four,
             persist_results=False,
         )
@@ -3296,7 +3299,7 @@ class TestTier1F25StrategyOneWayAndOpenJaw(Tier1BaseTestCase):
         for it in fco_itins:
             self.assertEqual(it["bonus_direction_coverage"], "BOTH_DIRECTIONS")
 
-        # Below 1-ticket classic minimum (29,999 < 30,000): CASH_AND_POINTS wins cleanly
+        # Below 1-ticket classic minimum (38,399 < 38,400 FLY CARD FCO Summer): CASH_AND_POINTS wins cleanly
         fco_low_resp = client.post(
             "/api/v1/vacations/search",
             json={
@@ -3306,7 +3309,7 @@ class TestTier1F25StrategyOneWayAndOpenJaw(Tier1BaseTestCase):
                 "specific_return_date": "2027-04-18",
                 "flex_days_plus_minus": 0,
                 "destination_iatas": ["FCO"],
-                "matmid_points_balance": 29999,
+                "matmid_points_balance": 38399,
             },
         )
         self.assertEqual(fco_low_resp.status_code, 200)
@@ -4021,7 +4024,7 @@ class TestTier1F29RestApiEndpoints(Tier1BaseTestCase):
         h_json = h_resp.json()
         self.assertEqual(h_json["status"], "ok")
         self.assertTrue(bool(h_json["wal_mode"]))
-        self.assertEqual(h_json["tables_count"], 18)
+        self.assertEqual(h_json["tables_count"], 20)
 
         # Unauthenticated profile access is strictly rejected (401) and never leaks shared profiles
         unauth_get = client.get("/api/v1/profile")
@@ -4427,7 +4430,11 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertIn("display: none", c_hol.get("style") or "")
         for manual_id in ("input-dep-date", "input-ret-date", "input-flex-days"):
             self.assertIsNotNone(soup.find(id=manual_id), f"Missing #{manual_id}")
-        self.assertIsNone(soup.find(id="prof-matmid-points"), "Removed #prof-matmid-points must not exist")
+        self.assertIsNotNone(soup.find(id="profile-matmid-guest-lock"), "Option B guest lock card must exist in #zone-profile")
+        self.assertIsNotNone(soup.find(id="prof-matmid-points"), "Authenticated #prof-matmid-points control must exist")
+        controls_wrap = soup.find(id="profile-matmid-controls")
+        self.assertIsNotNone(controls_wrap)
+        self.assertTrue(controls_wrap.has_attr("hidden"), "#profile-matmid-controls must start hidden for guests")
         self.assertIsNone(soup.find(id="profile-matmid-details"), "Removed #profile-matmid-details must not exist")
 
         holiday_sel = soup.find("select", id="select-direct-holiday")

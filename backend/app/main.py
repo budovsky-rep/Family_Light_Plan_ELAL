@@ -38,6 +38,7 @@ _LARGE_SYNC_BODY_PATHS = frozenset(
     {
         "/api/v1/elal-bonus/sync",
         "/api/v1/elal-tuesday-deal/sync",
+        "/api/v1/elal-award-chart/sync",
     }
 )
 
