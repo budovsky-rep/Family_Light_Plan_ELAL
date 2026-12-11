@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
 // @namespace    https://breezyflights.com/
-// @version      2.5.2
-// @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date) & Tuesday 50% Weekly Points deals from iPhone Safari and syncs directly to breezyflights.com.
+// @version      2.6.0
+// @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date), Tuesday 50% Weekly Points deals, and Quarterly Award Chart (awardtickets) from iPhone Safari and syncs directly to breezyflights.com.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
 // @match        https://www.elal.com/heb/frequentflyer/point_party*
+// @match        https://www.elal.com/heb/frequentflyer/awardtickets*
+// @match        https://www.elal.com/eng/frequentflyer/awardtickets*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
@@ -1766,6 +1768,287 @@
     applyCollapseState();
   }
 
+  // ============================================================================
+  // EL AL QUARTERLY AWARD CHART SCANNER (awardtickets -> getClubAirRates)
+  // ============================================================================
+  const AWARD_CHART_URL_RE =
+    /elal\.com\/(?:heb|eng)\/frequentflyer\/awardtickets/i;
+  const ELAL_AWARD_CHART_API_PATH = "/api/bonusCal/getClubAirRates";
+  const AWARD_CHART_PILL_ID = "fvp-ios-award-chart-pill";
+
+  let awardChartSyncInFlight = false;
+  let awardChartWidgetCollapsed = false;
+  let awardChartWidgetClosedByUser = false;
+
+  function formatAwardIsoDateDmy(isoStr) {
+    const raw = String(isoStr || "").trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+    if (!m) return raw;
+    return `${m[3]}.${m[2]}.${m[1]}`;
+  }
+
+  function validateClubAirRatesPayload(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return {
+        ok: false,
+        error: "תשובת אל על אינה בפורמט JSON תקין. נסו לרענן את העמוד ולנסות שוב."
+      };
+    }
+    if (data.errorCode !== 0) {
+      return {
+        ok: false,
+        error: `שרת אל על החזיר שגיאה (errorCode=${String(data.errorCode)}). נסו לרענן את העמוד.`
+      };
+    }
+    const currentPrices = data.currentPrices;
+    if (!Array.isArray(currentPrices) || currentPrices.length === 0) {
+      return {
+        ok: false,
+        error: "לא נמצאו תקופות תוקף (currentPrices) במחירון הנקודות של אל על."
+      };
+    }
+    const primaryGroup = currentPrices[0];
+    if (
+      !primaryGroup ||
+      typeof primaryGroup !== "object" ||
+      !Array.isArray(primaryGroup.records) ||
+      primaryGroup.records.length === 0
+    ) {
+      return {
+        ok: false,
+        error: "רשימת היעדים במחירון הנקודות (currentPrices[0].records) ריקה."
+      };
+    }
+    return {
+      ok: true,
+      destinationsCount: primaryGroup.records.length,
+      saleStartDay: String(primaryGroup.saleStartDay || "").slice(0, 10),
+      saleEndDay: String(primaryGroup.saleEndDay || "").slice(0, 10)
+    };
+  }
+
+  async function sendAwardChartToServer(payload) {
+    const sourceUrl =
+      (typeof window !== "undefined" && window.location && window.location.href) ||
+      "https://www.elal.com/heb/frequentflyer/awardtickets";
+    const endpointUrl = `${SERVER_URL}/api/v1/elal-award-chart/sync`;
+    const payloadStr = JSON.stringify({
+      source_url: sourceUrl,
+      ingestion_method: "browser_extension",
+      payload
+    });
+
+    const gmRes = await postJsonWithGmXhr(endpointUrl, payloadStr);
+    if (gmRes && gmRes.ok) {
+      const data = gmRes.data || {};
+      return { ok: true, chart: data.chart || null };
+    }
+    if (gmRes && !gmRes.fallbackAllowed) {
+      return { ok: false, error: gmRes.error };
+    }
+
+    try {
+      const resp = await fetch(endpointUrl, {
+        method: "POST",
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+        body: payloadStr
+      });
+      const txt = await resp.text();
+      const parsed = parseJsonIfNeeded(txt) || {};
+      if (!resp.ok) {
+        return {
+          ok: false,
+          error: parsed.error || `HTTP ${resp.status}: ${txt.slice(0, 200)}`,
+          error_code: parsed.error_code || "SYNC_FAILED"
+        };
+      }
+      return { ok: true, chart: parsed.chart || null };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  }
+
+  function setAwardChartPillStatus(text, tone) {
+    const statusEl = document.getElementById("fvp-ios-award-chart-status");
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.style.color =
+      tone === "ok" ? "#34d399" : tone === "err" ? "#fca5a5" : "#cbd5e1";
+  }
+
+  function setAwardChartButtonBusy(busy) {
+    const btn = document.getElementById("fvp-ios-award-chart-sync-btn");
+    if (!btn) return;
+    btn.disabled = Boolean(busy);
+    btn.style.opacity = busy ? "0.7" : "1";
+  }
+
+  async function fetchAndSyncAwardChart() {
+    if (awardChartSyncInFlight) return { ok: false, skipped: true };
+
+    awardChartSyncInFlight = true;
+    setAwardChartButtonBusy(true);
+    setAwardChartPillStatus("שואב את מחירון הנקודות הרשמי מאל על...", "info");
+
+    try {
+      const response = await fetch(ELAL_AWARD_CHART_API_PATH, {
+        credentials: "include",
+        headers: { Accept: "application/json" }
+      });
+
+      if (!response.ok) {
+        const errMsg = `שגיאה בקריאת מחירון אל על (HTTP ${response.status}). ודאו שהעמוד נטען במלואו ונסו שוב.`;
+        setAwardChartPillStatus(errMsg, "err");
+        return { ok: false, error: errMsg, error_code: "ELAL_HTTP_ERROR" };
+      }
+
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (_parseErr) {
+        const errMsg = "תשובת אל על לא ניתנת לפענוח כ-JSON. רעננו את העמוד ונסו שוב.";
+        setAwardChartPillStatus(errMsg, "err");
+        return { ok: false, error: errMsg, error_code: "ELAL_JSON_ERROR" };
+      }
+
+      const validation = validateClubAirRatesPayload(data);
+      if (!validation.ok) {
+        setAwardChartPillStatus(validation.error, "err");
+        return { ok: false, error: validation.error, error_code: "INVALID_ELAL_PAYLOAD" };
+      }
+
+      const previewEl = document.getElementById("fvp-ios-award-chart-preview");
+      if (previewEl) {
+        const validUntilPreview = validation.saleEndDay
+          ? ` · בתוקף עד ${formatAwardIsoDateDmy(validation.saleEndDay)}`
+          : "";
+        previewEl.textContent = `נמצאו ${validation.destinationsCount} יעדים במחירון אל על${validUntilPreview}`;
+      }
+      setAwardChartPillStatus("מסנכרן את מחירון הנקודות ל-BreezyFlights...", "info");
+
+      const resp = await sendAwardChartToServer(data);
+      if (resp && resp.ok) {
+        const chart = resp.chart && typeof resp.chart === "object" ? resp.chart : null;
+        const count =
+          (chart && Number(chart.destinations_count)) || validation.destinationsCount;
+        const endDayRaw = (chart && chart.sale_end_day) || validation.saleEndDay;
+        const endDayText = endDayRaw ? ` (בתוקף עד ${formatAwardIsoDateDmy(endDayRaw)})` : "";
+        setAwardChartPillStatus(`✅ סונכרנו ${count} יעדים${endDayText}`, "ok");
+        return { ok: true, chart };
+      }
+
+      const syncErr = `⚠️ שגיאה בסנכרון לשרת: ${(resp && resp.error) || "נסו שוב בעוד רגע"}`;
+      setAwardChartPillStatus(syncErr, "err");
+      return { ok: false, error: syncErr, error_code: (resp && resp.error_code) || "SYNC_FAILED" };
+    } catch (err) {
+      const netErr = `⚠️ שגיאת רשת בשאיבת המחירון: ${String((err && err.message) || err)}`;
+      setAwardChartPillStatus(netErr, "err");
+      return { ok: false, error: netErr, error_code: "NETWORK_ERROR" };
+    } finally {
+      awardChartSyncInFlight = false;
+      setAwardChartButtonBusy(false);
+    }
+  }
+
+  function applyAwardChartCollapseState() {
+    const bodyEl = document.getElementById("fvp-ios-award-chart-body");
+    const toggleBtn = document.getElementById("fvp-ios-award-chart-collapse");
+    if (bodyEl) {
+      bodyEl.style.display = awardChartWidgetCollapsed ? "none" : "flex";
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = awardChartWidgetCollapsed ? "פתח ▾" : "מזער ▴";
+    }
+  }
+
+  function mountAwardChartWidget() {
+    if (!document.body || document.getElementById(AWARD_CHART_PILL_ID)) {
+      return document.getElementById(AWARD_CHART_PILL_ID);
+    }
+
+    const box = document.createElement("aside");
+    box.id = AWARD_CHART_PILL_ID;
+    box.dir = "rtl";
+    box.style.cssText = [
+      "position: fixed",
+      "bottom: calc(12px + env(safe-area-inset-bottom, 0px))",
+      "left: 10px",
+      "right: 10px",
+      "margin: 0 auto",
+      "max-width: 410px",
+      "box-sizing: border-box",
+      "z-index: 999999",
+      "background: #0f172a",
+      "color: #ffffff",
+      "padding: 12px 14px",
+      "border-radius: 14px",
+      "box-shadow: 0 10px 25px rgba(15,23,42,0.45)",
+      "font-family: -apple-system, BlinkMacSystemFont, sans-serif",
+      "font-size: 13px",
+      "display: flex",
+      "flex-direction: column",
+      "gap: 8px",
+      "border: 1px solid rgba(56,189,248,0.45)"
+    ].join(";");
+
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:7px;background:#0284c7;color:#fff;font-weight:800;font-size:11.5px;">נק׳</span>
+          <strong style="font-size:13.5px;">BreezyFlights · מחירון נקודות</strong>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="fvp-ios-award-chart-collapse" type="button" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:3px 8px;font-size:11.5px;cursor:pointer;">מזער ▴</button>
+          <button id="fvp-ios-award-chart-close" type="button" aria-label="סגירה" style="background:transparent;color:#94a3b8;border:0;font-size:16px;cursor:pointer;padding:2px 6px;">✕</button>
+        </div>
+      </div>
+      <div id="fvp-ios-award-chart-body" style="display:flex;flex-direction:column;gap:8px;">
+        <div id="fvp-ios-award-chart-preview" style="font-size:12.5px;color:#bae6fd;line-height:1.4;">מוכן לסנכרון רבעוני של מחירון נקודות אל על הרשמי.</div>
+        <button id="fvp-ios-award-chart-sync-btn" type="button" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14px;width:100%;">
+          🔄 סנכרן מחירון נקודות אל על ל-BreezyFlights
+        </button>
+        <div id="fvp-ios-award-chart-status" style="font-size:12px;font-weight:600;color:#cbd5e1;line-height:1.45;"></div>
+      </div>
+    `;
+    document.body.appendChild(box);
+
+    const collapseBtn = document.getElementById("fvp-ios-award-chart-collapse");
+    if (collapseBtn) {
+      collapseBtn.addEventListener("click", () => {
+        awardChartWidgetCollapsed = !awardChartWidgetCollapsed;
+        applyAwardChartCollapseState();
+      });
+    }
+    const closeBtn = document.getElementById("fvp-ios-award-chart-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        awardChartWidgetClosedByUser = true;
+        box.remove();
+      });
+    }
+    const syncBtn = document.getElementById("fvp-ios-award-chart-sync-btn");
+    if (syncBtn) {
+      syncBtn.addEventListener("click", () => {
+        fetchAndSyncAwardChart();
+      });
+    }
+    applyAwardChartCollapseState();
+    return box;
+  }
+
+  function runAwardChartPageMode() {
+    mountAwardChartWidget();
+    if (typeof MutationObserver !== "undefined" && document.documentElement) {
+      const obs = new MutationObserver(() => {
+        if (!awardChartWidgetClosedByUser && !document.getElementById(AWARD_CHART_PILL_ID)) {
+          mountAwardChartWidget();
+        }
+      });
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+    }
+  }
+
   window.__FVP_IOS_TUESDAY_SCANNER__ = {
     isIsraelTuesdayNow,
     extractTuesdayPreviewFromText,
@@ -1777,8 +2060,22 @@
     trySyncTuesdayDealFromRbdPage
   };
 
-  if (TUESDAY_URL_RE.test(String((window.location && window.location.href) || ""))) {
+  window.__FVP_IOS_AWARD_CHART_SCANNER__ = {
+    AWARD_CHART_URL_RE,
+    ELAL_AWARD_CHART_API_PATH,
+    AWARD_CHART_PILL_ID,
+    formatAwardIsoDateDmy,
+    validateClubAirRatesPayload,
+    sendAwardChartToServer,
+    fetchAndSyncAwardChart,
+    mountAwardChartWidget
+  };
+
+  const currentPageHref = String((window.location && window.location.href) || "");
+  if (TUESDAY_URL_RE.test(currentPageHref)) {
     runTuesdayDealPageMode();
+  } else if (AWARD_CHART_URL_RE.test(currentPageHref)) {
+    runAwardChartPageMode();
   } else {
     installPassiveXhrHook();
     createFloatingBadge();
