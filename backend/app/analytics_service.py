@@ -24,6 +24,7 @@ import hmac
 import io
 import ipaddress
 import json
+import math
 import re
 import secrets
 import threading
@@ -35,6 +36,7 @@ from zoneinfo import ZoneInfo
 from backend.app.auth_service import GoogleOAuthService, sha256_hex
 from backend.app.providers.elal_rbd_client import METRO_IATA_EXPANSION
 from backend.app.storage_cache.repository import SQLiteRepository
+from backend.app.storage_cache.seed_data import DESTINATION_CATALOG
 
 
 def _utc_now() -> datetime:
@@ -2427,6 +2429,47 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
+            v3_start_row = conn.execute(
+                """
+                SELECT MIN(event_date) AS tracking_start_date
+                FROM usage_events
+                WHERE event_date IS NOT NULL
+                  AND length(event_date) >= 10
+                  AND (
+                      event_type = 'alert_opened'
+                      OR referrer_host IS NOT NULL
+                      OR ua_family IS NOT NULL
+                      OR (
+                          json_valid(metadata_json)
+                          AND json_extract(metadata_json, '$.alert_entry_source') IS NOT NULL
+                      )
+                  )
+                """
+            ).fetchone()
+            raw_tracking_start = (
+                str(v3_start_row["tracking_start_date"] or "").strip()[:10]
+                if v3_start_row is not None
+                else ""
+            )
+            tracking_start_date: Optional[str] = (
+                raw_tracking_start if _ISO_DATE_RE.match(raw_tracking_start) else None
+            )
+            if tracking_start_date is not None:
+                measured_row = conn.execute(
+                    f"""
+                    SELECT COUNT(*) AS c
+                    FROM alert_deliveries
+                    WHERE delivery_status = 'SENT'
+                      AND substr(sent_at, 1, 10) >= :tracking_start_date
+                      {deliv_date_sql}
+                      {adm_sql}
+                    """,
+                    {**q_args, "tracking_start_date": tracking_start_date},
+                ).fetchone()
+                emails_sent_measured = int((measured_row["c"] if measured_row else 0) or 0)
+            else:
+                emails_sent_measured = 0
+
         deliveries_in_range = _delivery_summary(deliv_range_row)
         deliveries_all_time = _delivery_summary(deliv_all_row)
 
@@ -2448,6 +2491,11 @@ class AnalyticsService:
 
         email_open_rate_pct = (
             round(100.0 * email_opens / emails_sent, 1) if emails_sent > 0 else None
+        )
+        measured_open_rate_pct = (
+            round(100.0 * email_opens / emails_sent_measured, 1)
+            if emails_sent_measured > 0
+            else None
         )
         click_through_from_opens_pct = (
             round(100.0 * clicks_from_email / email_opens, 1) if email_opens > 0 else None
@@ -2485,6 +2533,7 @@ class AnalyticsService:
                     (attr_row["alerts_triggered_events"] if attr_row else 0) or 0
                 ),
                 "emails_sent": emails_sent,
+                "emails_sent_measured": emails_sent_measured,
                 "email_opens": email_opens,
                 "email_opens_unique_visitors": email_opens_unique,
                 "elal_clicks_from_alerts_total": elal_clicks_total,
@@ -2494,6 +2543,7 @@ class AnalyticsService:
                     "legacy_hunter": clicks_legacy_hunter,
                 },
                 "email_open_rate_pct": email_open_rate_pct,
+                "measured_open_rate_pct": measured_open_rate_pct,
                 "click_through_from_opens_pct": click_through_from_opens_pct,
                 "alert_to_elal_rate_pct": alert_to_elal_rate_pct,
                 "has_legacy_unattributed_data": has_legacy_unattributed_data,
@@ -3197,3 +3247,1032 @@ class AnalyticsService:
         else:
             filename = f"breezyflights-analytics-{dataset}-{range_info['days']}d.csv"
         return filename, "\ufeff" + buf.getvalue()
+
+    def get_briefing(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        """Compute deterministic bilingual diagnostic briefing signals from the 5 analytics datasets."""
+        params = dict(query_params or {})
+        # Validate date-range & admin-filter parameters upfront (raises AnalyticsError 422 on invalid input).
+        self.parse_exclude_admin(params)
+        self.parse_date_range(params)
+
+        summary = self.get_summary(params)
+        funnel = self.get_funnel(params)
+        zero_results = self.get_zero_results({**params, "limit": "25"})
+        alerts = self.get_alerts_analytics(params)
+        audience = self.get_audience_analytics(params)
+        return build_analytics_briefing(summary, funnel, zero_results, alerts, audience)
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Bilingual Analytics Briefing Engine (12 Diagnostic Rules)
+# ---------------------------------------------------------------------------
+
+_BRIEFING_SEVERITY_RANK: dict[str, int] = {
+    "critical": 0,
+    "warning": 1,
+    "positive": 2,
+    "opportunity": 3,
+}
+
+_METRO_DISPLAY_LABELS: dict[str, tuple[str, str]] = {
+    "ROM": ("רומא", "Rome"),
+    "LON": ("לונדון", "London"),
+    "PAR": ("פריז", "Paris"),
+    "NYC": ("ניו יורק", "New York"),
+    "MIL": ("מילאנו", "Milan"),
+    "TYO": ("טוקיו", "Tokyo"),
+    "MIA_AREA": ("מיאמי והסביבה", "Miami Area"),
+    "KIV": ("קישינב", "Chisinau"),
+    "ANYWHERE": ("כל יעד", "Anywhere"),
+}
+
+_HOLIDAY_DISPLAY_LABELS: dict[str, tuple[str, str]] = {
+    "BEST_YEAR_MAXIMIZER": ("החופשה הכי משתלמת בשנה הקרובה", "Best value vacation this year"),
+    "WEEKEND_GETAWAY": ("סופ״שים (ה׳–ש׳)", "Weekends (Thu–Sat)"),
+    "PESACH": ("פסח", "Passover"),
+    "SUKKOT": ("סוכות", "Sukkot"),
+    "HANUKKAH": ("חנוכה", "Hanukkah"),
+    "ROSH_HASHANAH": ("ראש השנה", "Rosh Hashanah"),
+    "SHAVUOT": ("שבועות", "Shavuot"),
+    "PURIM": ("פורים", "Purim"),
+    "YOM_HAATZMAUT": ("יום העצמאות", "Independence Day"),
+    "LAG_BAOMER": ("ל״ג בעומר", "Lag BaOmer"),
+    "SUMMER_JUNE_20_30": ("תחילת החופש הגדול (20–30 יונ׳)", "Early summer break (Jun 20–30)"),
+    "SUMMER_JULY": ("יולי (חופש גדול)", "Summer break — July"),
+    "SUMMER_AUGUST": ("אוגוסט (חופש גדול)", "Summer break — August"),
+    "YOM_KIPPUR_SUKKOT": ("יום כיפור וסוכות", "Yom Kippur & Sukkot"),
+    "YOM_KIPPUR_SUKKOT_BRIDGE": ("גשר כיפור–סוכות", "Yom Kippur–Sukkot bridge"),
+    "ROSH_HASHANAH_KIPPUR_BRIDGE": ("גשר ראש השנה–כיפור", "Rosh Hashanah–Yom Kippur bridge"),
+    "FULL_TISHREI": ("חגי תשרי", "All Tishrei holidays"),
+    "SPECIFIC_DATES": ("תאריכים ספציפיים", "Specific dates"),
+}
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> list[Any]:
+    return val if isinstance(val, list) else []
+
+
+def _as_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val) if math.isfinite(val) else default
+    try:
+        return int(val)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            f = float(val)
+            return int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+
+def _as_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+        return out if math.isfinite(out) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _fmt_num(val: float | int) -> str:
+    """Format a numeric metric to at most 1 decimal place (integer when whole)."""
+    try:
+        f = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return "0"
+    if not math.isfinite(f):
+        return "0"
+    rounded = round(f, 1)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return str(int(round(rounded)))
+    return f"{rounded:.1f}"
+
+
+def _format_destination_labels(code: Any) -> tuple[str, str]:
+    """Resolve an airport or metro IATA code into bilingual `(he, en)` display strings."""
+    norm = str(code or "").strip().upper()
+    if not norm:
+        return ("יעד לא מוגדר", "Unspecified destination")
+    if norm == "ANYWHERE":
+        return _METRO_DISPLAY_LABELS["ANYWHERE"]
+    if norm in _METRO_DISPLAY_LABELS:
+        he_name, en_name = _METRO_DISPLAY_LABELS[norm]
+        return (f"{he_name} ({norm})", f"{en_name} ({norm})")
+    cat_entry = DESTINATION_CATALOG.get(norm)
+    if isinstance(cat_entry, dict):
+        he_name = str(cat_entry.get("city_he") or norm).strip()
+        en_name = str(cat_entry.get("city_en") or norm).strip()
+        return (f"{he_name} ({norm})", f"{en_name} ({norm})")
+    return (norm, norm)
+
+
+def _format_holiday_labels(
+    holiday_code: Any,
+    travel_month: Optional[str] = None,
+) -> tuple[str, str]:
+    """Resolve a holiday enum code (plus optional `YYYY-MM` month) into bilingual `(he, en)` labels."""
+    norm = str(holiday_code or "").strip().upper()
+    month_raw = str(travel_month or "").strip()
+    has_month = bool(_ISO_MONTH_RE.match(month_raw))
+
+    if not norm or norm == "SPECIFIC_DATES":
+        if has_month:
+            return (f"חודש {month_raw}", f"month {month_raw}")
+        return _HOLIDAY_DISPLAY_LABELS["SPECIFIC_DATES"]
+
+    mapped = _HOLIDAY_DISPLAY_LABELS.get(norm)
+    if mapped is not None:
+        return mapped
+
+    # Graceful fallback so raw UPPER_SNAKE enum tokens never leak into copy.
+    human = norm.replace("_", " ").strip().capitalize()
+    return (human, human)
+
+
+def build_analytics_briefing(
+    summary: Optional[dict[str, Any]],
+    funnel: Optional[dict[str, Any]],
+    zero_results: Optional[dict[str, Any]],
+    alerts: Optional[dict[str, Any]],
+    audience: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    """Pure, deterministic diagnostic briefing engine across all 5 admin analytics payloads.
+
+    Produces prioritized bilingual (HE + EN) briefing items across 12 rules:
+    - Problems (`stale_inventory`, `smtp_failures`, `funnel_bottleneck`, `high_zero_bonus`,
+      `large_party_friction`, `low_alert_engagement`, `bug_reports_received`)
+    - Strengths (`top_converting_dest`, `hunter_driving_bookings`, `tuesday_deal_lift`,
+      `strong_engagement_or_loyalty`)
+    - Opportunities (`growth_opportunities` — up to 2 prioritized sub-opportunities)
+    """
+    summary_d = _as_dict(summary)
+    funnel_d = _as_dict(funnel)
+    zero_d = _as_dict(zero_results)
+    alerts_d = _as_dict(alerts)
+    audience_d = _as_dict(audience)
+
+    kpis = _as_dict(summary_d.get("kpis"))
+    deliv_in_range = _as_dict(alerts_d.get("deliveries_in_range"))
+    alerts_inv = _as_dict(alerts_d.get("alerts_inventory"))
+    attr_funnel = _as_dict(alerts_d.get("attribution_funnel"))
+    users_d = _as_dict(audience_d.get("users"))
+    pwa_d = _as_dict(audience_d.get("pwa_split"))
+    search_prof = _as_dict(audience_d.get("search_profile"))
+    israel_time = _as_dict(audience_d.get("activity_israel_time"))
+    sys_health = _as_dict(audience_d.get("system_health"))
+    feedback_d = _as_dict(sys_health.get("feedback"))
+
+    visitors = max(
+        0,
+        _as_int(kpis.get("unique_organic_visitors"), 0),
+        _as_int(kpis.get("unique_visitor_days"), 0),
+    )
+    searches = max(0, _as_int(kpis.get("total_searches"), 0))
+    has_sufficient_data = not (visitors < 5 and searches < 5)
+
+    items: list[dict[str, Any]] = []
+
+    # ------------------------------------------------------------------
+    # Operational / Critical Rules (ALWAYS run, even on low volume)
+    # ------------------------------------------------------------------
+
+    # Rule 1: stale_inventory (critical, priority 100)
+    if sys_health.get("is_inventory_stale") is True:
+        age_hours = _as_float(sys_health.get("last_sync_age_hours"))
+        if age_hours is not None:
+            age_str = _fmt_num(age_hours)
+            metric_badge = f"{age_str}h stale"
+            body_he = (
+                f"מלאי מושבי הבונוס של אל על לא עודכן כבר {age_str} שעות, "
+                "ולכן תוצאות החיפוש עלולות להיות חלקיות או מיושנות."
+            )
+            body_en = (
+                f"Live El Al bonus-seat inventory has not synced for {age_str} hours, "
+                "so search results may be stale or incomplete."
+            )
+        else:
+            metric_badge = "No sync"
+            body_he = (
+                "טרם הושלם סנכרון מלאי חי מול אל על, ולכן המשתמשים רואים זמינות שאינה מעודכנת."
+            )
+            body_en = (
+                "No live El Al inventory sync has completed yet, so travelers are not seeing fresh bonus availability."
+            )
+        items.append(
+            {
+                "id": "stale_inventory",
+                "rule": "stale_inventory",
+                "category": "problem",
+                "severity": "critical",
+                "priority": 100,
+                "title_he": "מלאי מושבי הבונוס מיושן",
+                "title_en": "Bonus-seat inventory is stale",
+                "body_he": body_he,
+                "body_en": body_en,
+                "action_he": "הריצו סנכרון מלאי חי ובדקו את תקינות מתזמן הסנכרון בשרת.",
+                "action_en": "Run a live inventory sync and check the background sync scheduler.",
+                "metric_badge": metric_badge,
+                "target_tab": "audience",
+                "target_element_id": "atc-system-health-panel",
+            }
+        )
+
+    # Rule 2: smtp_failures (critical or warning, priority 110 / 205)
+    failed_smtp = _as_int(deliv_in_range.get("failed_smtp"), 0)
+    smtp_attempted = _as_int(deliv_in_range.get("smtp_attempted"), 0)
+    smtp_rate = _as_float(deliv_in_range.get("smtp_success_rate_pct"))
+    if failed_smtp > 0 or (smtp_attempted > 0 and smtp_rate is not None and smtp_rate < 95.0):
+        is_crit = failed_smtp >= 3 or (smtp_rate is not None and smtp_rate < 85.0)
+        sev = "critical" if is_crit else "warning"
+        prio = 110 if is_crit else 205
+        rate_str = _fmt_num(smtp_rate) if smtp_rate is not None else "0"
+        if failed_smtp > 0:
+            badge = f"{failed_smtp} failed"
+            body_he = (
+                f"נרשמו {failed_smtp} כשלי שליחת מייל ב-SMTP בטווח הנבחר "
+                f"(שיעור הצלחה {rate_str}% מתוך {smtp_attempted} ניסיונות)."
+                if smtp_attempted > 0 and smtp_rate is not None
+                else f"נרשמו {failed_smtp} כשלי שליחת מייל ב-SMTP בטווח הנבחר."
+            )
+            body_en = (
+                f"{failed_smtp} SMTP alert emails failed to deliver in this range "
+                f"({rate_str}% success across {smtp_attempted} attempts)."
+                if smtp_attempted > 0 and smtp_rate is not None
+                else f"{failed_smtp} SMTP alert emails failed to deliver in this range."
+            )
+        else:
+            badge = f"{rate_str}% SMTP"
+            body_he = (
+                f"שיעור ההצלחה של שליחות ה-SMTP ירד ל-{rate_str}% מתוך {smtp_attempted} ניסיונות (מתחת ליעד של 95%)."
+            )
+            body_en = (
+                f"SMTP delivery success dropped to {rate_str}% across {smtp_attempted} attempts (below the 95% target)."
+            )
+        items.append(
+            {
+                "id": "smtp_failures",
+                "rule": "smtp_failures",
+                "category": "problem",
+                "severity": sev,
+                "priority": prio,
+                "title_he": "כשלי מסירה במיילי התראות SMTP",
+                "title_en": "SMTP email delivery failures",
+                "body_he": body_he,
+                "body_en": body_en,
+                "action_he": "בדקו פרטי התחברות לשרת ה-SMTP, מכסות שליחה ולוגי שגיאות כדי שהתראות צייד הבונוסים יגיעו בזמן.",
+                "action_en": "Check SMTP credentials, sender quotas, and mail logs so Bonus Hunter alerts reach users on time.",
+                "metric_badge": badge,
+                "target_tab": "alerts",
+                "target_element_id": "atc-alerts-smtp-panel",
+            }
+        )
+
+    # Rule 7: bug_reports_received (warning, priority 250 — runs even on low volume)
+    fb_by_cat = _as_dict(feedback_d.get("by_category"))
+    bug_count = _as_int(fb_by_cat.get("bug"), 0)
+    fb_failed = _as_int(feedback_d.get("failed_deliveries"), 0)
+    if bug_count > 0 or fb_failed > 0:
+        if bug_count > 0 and fb_failed > 0:
+            badge = f"{bug_count} bugs"
+            body_he = (
+                f"התקבלו {bug_count} דיווחי תקלות ממשתמשים ונרשמו {fb_failed} כשלי שליחת מייל פידבק "
+                "לתיבת support@breezyflights.com."
+            )
+            body_en = (
+                f"{bug_count} user bug reports were submitted and {fb_failed} feedback emails failed delivery "
+                "to support@breezyflights.com."
+            )
+        elif bug_count > 0:
+            badge = f"{bug_count} bugs"
+            body_he = (
+                f"התקבלו {bug_count} דיווחי תקלות ממשתמשים בטווח הנבחר ונשלחו אל support@breezyflights.com."
+            )
+            body_en = (
+                f"{bug_count} user bug reports were received in this range and routed to support@breezyflights.com."
+            )
+        else:
+            badge = f"{fb_failed} mail err"
+            body_he = (
+                f"נרשמו {fb_failed} כשלי מסירה של פניות פידבק לתיבת support@breezyflights.com."
+            )
+            body_en = (
+                f"{fb_failed} feedback submissions failed email delivery to support@breezyflights.com."
+            )
+        items.append(
+            {
+                "id": "bug_reports_received",
+                "rule": "bug_reports_received",
+                "category": "problem",
+                "severity": "warning",
+                "priority": 250,
+                "title_he": "דיווחי תקלות או כשלי פידבק",
+                "title_en": "Bug reports or feedback mail errors",
+                "body_he": body_he,
+                "body_en": body_en,
+                "action_he": "עברו על הפניות בתיבת support@breezyflights.com וטפלו בתקלות חוזרות לפני שמשתמשים נוספים נפגעים.",
+                "action_en": "Review support@breezyflights.com and fix recurring issues before more travelers hit them.",
+                "metric_badge": badge,
+                "target_tab": "audience",
+                "target_element_id": "atc-system-health-panel",
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Trend / Statistical Rules (guarded by Low-Volume Guard)
+    # ------------------------------------------------------------------
+    if has_sufficient_data:
+        # Rule 3: funnel_bottleneck (warning, priority 210)
+        steps_by_event: dict[str, dict[str, Any]] = {}
+        for st in _as_list(funnel_d.get("ordered_steps")):
+            st_d = _as_dict(st)
+            ev_key = str(st_d.get("event_type") or "").strip()
+            if ev_key:
+                steps_by_event[ev_key] = st_d
+
+        s1 = steps_by_event.get("page_visit", {})
+        s2 = steps_by_event.get("search_executed", {})
+        s3 = steps_by_event.get("open_proposal", {})
+        s5 = steps_by_event.get("outbound_booking_click", {})
+
+        bottleneck_candidates: list[tuple[float, int, str, float, int]] = []
+        # (a) page_visit -> search_executed
+        s1_cnt = _as_int(s1.get("count"), 0)
+        s2_conv = _as_float(s2.get("step_conversion_pct"))
+        if s1_cnt >= 15 and s2_conv is not None and s2_conv < 35.0:
+            s2_drop = _as_float(s2.get("drop_off_pct"))
+            if s2_drop is None:
+                s2_drop = round(100.0 - s2_conv, 1)
+            bottleneck_candidates.append((s2_drop, 0, "visit_to_search", s2_conv, s1_cnt))
+        # (b) search_executed -> open_proposal
+        s2_cnt = _as_int(s2.get("count"), 0)
+        s3_conv = _as_float(s3.get("step_conversion_pct"))
+        if s2_cnt >= 15 and s3_conv is not None and s3_conv < 30.0:
+            s3_drop = _as_float(s3.get("drop_off_pct"))
+            if s3_drop is None:
+                s3_drop = round(100.0 - s3_conv, 1)
+            bottleneck_candidates.append((s3_drop, 1, "search_to_open", s3_conv, s2_cnt))
+        # (c) open_proposal -> outbound_booking_click
+        s3_cnt = _as_int(s3.get("count"), 0)
+        s5_conv = _as_float(s5.get("step_conversion_pct"))
+        if s3_cnt >= 10 and s5_conv is not None and s5_conv < 20.0:
+            s5_drop = _as_float(s5.get("drop_off_pct"))
+            if s5_drop is None:
+                s5_drop = round(100.0 - s5_conv, 1)
+            bottleneck_candidates.append((s5_drop, 2, "open_to_elal", s5_conv, s3_cnt))
+
+        if bottleneck_candidates:
+            # Highest drop-off wins; tie-break by earlier stage.
+            bottleneck_candidates.sort(key=lambda c: (-c[0], c[1]))
+            top_drop, _stage_idx, stage_key, stage_conv, base_cnt = bottleneck_candidates[0]
+            drop_str = _fmt_num(top_drop)
+            conv_str = _fmt_num(stage_conv)
+            if stage_key == "visit_to_search":
+                title_he = "צוואר בקבוק בין ביקור לחיפוש"
+                title_en = "Drop-off from visit to search"
+                body_he = (
+                    f"רק {conv_str}% מתוך {base_cnt} המבקרים המשיכו לחיפוש יזום (נשירה של {drop_str}% כבר במסך הפתיחה)."
+                )
+                body_en = (
+                    f"Only {conv_str}% of {base_cnt} visitors started a search ({drop_str}% dropped off on the landing view)."
+                )
+                action_he = "חדדו את כפתור החיפוש ואת קיצורי החגים הפופולריים בחלק העליון של הדף."
+                action_en = "Make the primary search bar and popular holiday presets clearer above the fold."
+            elif stage_key == "search_to_open":
+                title_he = "צוואר בקבוק בין חיפוש לפתיחת הצעה"
+                title_en = "Drop-off from search to opening a deal"
+                body_he = (
+                    f"רק {conv_str}% מתוך {base_cnt} המחפשים פתחו כרטיס הצעה (נשירה של {drop_str}% במסך התוצאות)."
+                )
+                body_en = (
+                    f"Only {conv_str}% of {base_cnt} searchers opened a flight proposal ({drop_str}% dropped off on results)."
+                )
+                action_he = "בדקו האם התוצאות הראשונות מציגות זמינות בונוס ומחיר נקודות ברור כבר בתצוגת הכרטיס."
+                action_en = "Check whether top results highlight bonus-seat availability and points cost clearly on each card."
+            else:
+                title_he = "צוואר בקבוק בין פתיחת הצעה למעבר לאל על"
+                title_en = "Drop-off from opening a deal to El Al"
+                body_he = (
+                    f"רק {conv_str}% מתוך {base_cnt} פותחי הצעות לחצו להזמנה באל על (נשירה של {drop_str}% במסך הפירוט)."
+                )
+                body_en = (
+                    f"Only {conv_str}% of {base_cnt} users who opened a proposal clicked through to El Al ({drop_str}% drop-off)."
+                )
+                action_he = "וודאו שכפתור המעבר לאל על בולט במסך הפירוט ושמיסים, נקודות והסבר הזמינות ברורים."
+                action_en = "Ensure the El Al booking CTA stands out in the proposal drawer and taxes/points breakdown is clear."
+            items.append(
+                {
+                    "id": "funnel_bottleneck",
+                    "rule": "funnel_bottleneck",
+                    "category": "problem",
+                    "severity": "warning",
+                    "priority": 210,
+                    "title_he": title_he,
+                    "title_en": title_en,
+                    "body_he": body_he,
+                    "body_en": body_en,
+                    "action_he": action_he,
+                    "action_en": action_en,
+                    "metric_badge": f"-{drop_str}% drop",
+                    "target_tab": "overview",
+                    "target_element_id": "atc-funnel-panel",
+                }
+            )
+
+        # Rule 4: high_zero_bonus (warning, priority 220)
+        zb_rate = _as_float(kpis.get("zero_bonus_rate_pct"))
+        if searches >= 10 and zb_rate is not None and zb_rate >= 45.0:
+            zb_str = _fmt_num(zb_rate)
+            zr_items = [_as_dict(x) for x in _as_list(zero_d.get("items")) if isinstance(x, dict)]
+            hotspot: Optional[dict[str, Any]] = None
+            for cand in zr_items:
+                if str(cand.get("destination_iata") or "").strip().upper() != "ANYWHERE":
+                    hotspot = cand
+                    break
+            if hotspot is None and zr_items:
+                hotspot = zr_items[0]
+
+            if hotspot is not None:
+                dest_he, dest_en = _format_destination_labels(hotspot.get("destination_iata"))
+                hol_he, hol_en = _format_holiday_labels(
+                    hotspot.get("holiday_code"),
+                    hotspot.get("travel_month"),
+                )
+                hs_cnt = _as_int(
+                    hotspot.get("zero_searches_count"),
+                    _as_int(hotspot.get("zero_bonus_seats_count"), 0),
+                )
+                hol_phrase_he = f"בחלון {hol_he}" if hol_he.startswith("ה") else f"ב{hol_he}"
+                body_he = (
+                    f"{zb_str}% מהחיפושים חזרו ללא מושבי בונוס. "
+                    f"המוקד הבולט ביותר: {dest_he} {hol_phrase_he} ({hs_cnt} חיפושים ללא תוצאות)."
+                    if hs_cnt > 0
+                    else f"{zb_str}% מהחיפושים חזרו ללא מושבי בונוס. המוקד הבולט ביותר: {dest_he} {hol_phrase_he}."
+                )
+                body_en = (
+                    f"{zb_str}% of searches returned zero bonus seats. "
+                    f"Top hotspot: {dest_en} during {hol_en} ({hs_cnt} zero-bonus searches)."
+                    if hs_cnt > 0
+                    else f"{zb_str}% of searches returned zero bonus seats. Top hotspot: {dest_en} during {hol_en}."
+                )
+            else:
+                body_he = (
+                    f"{zb_str}% מהחיפושים בטווח הנבחר חזרו ללא מושבי בונוס זמינים. "
+                    "בדקו את טבלת החיפושים ללא תוצאות לזיהוי הביקוש שלא נענה."
+                )
+                body_en = (
+                    f"{zb_str}% of searches in this range returned zero bonus seats. "
+                    "Review the zero-results table to inspect unmet route demand."
+                )
+            items.append(
+                {
+                    "id": "high_zero_bonus",
+                    "rule": "high_zero_bonus",
+                    "category": "problem",
+                    "severity": "warning",
+                    "priority": 220,
+                    "title_he": "שיעור גבוה של חיפושים ללא מושבי בונוס",
+                    "title_en": "High zero-bonus search rate",
+                    "body_he": body_he,
+                    "body_en": body_en,
+                    "action_he": "תעדפו סנכרון מלאי למוקדים אלו וודאו שהצעת פתיחת מעקב בצייד הבונוסים בולטת למשתמשים.",
+                    "action_en": "Prioritize inventory sync for these routes and make the Bonus Hunter follow-up prompt stand out.",
+                    "metric_badge": f"{zb_str}% 0-bonus",
+                    "target_tab": "overview",
+                    "target_element_id": "atc-zero-results-panel",
+                }
+            )
+
+        # Rule 5: large_party_friction (warning, priority 230)
+        party_rows = [_as_dict(p) for p in _as_list(search_prof.get("party_size_split")) if isinstance(p, dict)]
+        total_p = sum(max(0, _as_int(p.get("search_count"), 0)) for p in party_rows)
+        large_searches = 0
+        large_zb_weighted = 0.0
+        small_searches = 0
+        small_zb_weighted = 0.0
+        for p in party_rows:
+            bucket = str(p.get("bucket") or "").strip()
+            s_cnt = _as_int(p.get("search_count"), 0)
+            p_zb = _as_float(p.get("zero_bonus_rate_pct"), 0.0) or 0.0
+            if s_cnt <= 0:
+                continue
+            if bucket in ("3", "4+"):
+                large_searches += s_cnt
+                large_zb_weighted += s_cnt * p_zb
+            elif bucket in ("1", "2"):
+                small_searches += s_cnt
+                small_zb_weighted += s_cnt * p_zb
+
+        if total_p >= 10 and large_searches >= 2 and small_searches >= 1:
+            large_share_pct = round(100.0 * large_searches / total_p, 1)
+            large_zb_pct = round(large_zb_weighted / large_searches, 1)
+            small_zb_pct = round(small_zb_weighted / small_searches, 1)
+            if (large_searches * 100.0 >= 20.0 * total_p) and (large_zb_pct - small_zb_pct >= 15.0 - 1e-9):
+                large_zb_str = _fmt_num(large_zb_pct)
+                small_zb_str = _fmt_num(small_zb_pct)
+                share_str = _fmt_num(large_share_pct)
+                items.append(
+                    {
+                        "id": "large_party_friction",
+                        "rule": "large_party_friction",
+                        "category": "problem",
+                        "severity": "warning",
+                        "priority": 230,
+                        "title_he": "קושי מוגבר למשפחות של 3–4+ נוסעים",
+                        "title_en": "Higher zero-bonus friction for 3–4+ travelers",
+                        "body_he": (
+                            f"משפחות של 3–4+ נוסעים מהוות {share_str}% מהחיפושים וסובלות מ-{large_zb_str}% "
+                            f"אפס-בונוס לעומת {small_zb_str}% לזוגות ויחידים — בין היתר בגלל מגבלת 2+ מושבים של אל על."
+                        ),
+                        "body_en": (
+                            f"Parties of 3–4+ represent {share_str}% of searches and hit {large_zb_str}% zero-bonus "
+                            f"vs {small_zb_str}% for 1–2 travelers, amplified by El Al's 2+ seat visibility cap."
+                        ),
+                        "action_he": "הבליטו הסבר על מגבלת ה-2+ ואפשרות פיצול הזמנה או אימות מושבים ישיר באתר אל על.",
+                        "action_en": "Highlight El Al's 2+ cap guidance alongside split-booking or direct seat verification options.",
+                        "metric_badge": f"{large_zb_str}% vs {small_zb_str}%",
+                        "target_tab": "audience",
+                        "target_element_id": "atc-search-profile-panel",
+                    }
+                )
+
+        # Rule 6: low_alert_engagement (warning, priority 240)
+        email_opens = _as_int(attr_funnel.get("email_opens"), 0)
+        clicks_from_alerts_total = _as_int(attr_funnel.get("elal_clicks_from_alerts_total"), 0)
+        clicks_bd = _as_dict(attr_funnel.get("elal_clicks_breakdown"))
+        clicks_legacy_hunter = _as_int(clicks_bd.get("legacy_hunter"), 0)
+
+        if "emails_sent_measured" in attr_funnel and attr_funnel.get("emails_sent_measured") is not None:
+            measured_sent = _as_int(attr_funnel.get("emails_sent_measured"), 0)
+            open_rate = _as_float(attr_funnel.get("measured_open_rate_pct"))
+            if open_rate is None and measured_sent > 0:
+                open_rate = round(100.0 * email_opens / measured_sent, 1)
+        else:
+            raw_sent = _as_int(attr_funnel.get("emails_sent"), 0)
+            has_legacy = bool(attr_funnel.get("has_legacy_unattributed_data"))
+            if clicks_legacy_hunter > 0 or (has_legacy and email_opens == 0):
+                measured_sent = 0
+                open_rate = None
+            else:
+                measured_sent = raw_sent
+                open_rate = _as_float(attr_funnel.get("email_open_rate_pct"))
+                if open_rate is None and measured_sent > 0:
+                    open_rate = round(100.0 * email_opens / measured_sent, 1)
+
+        low_open = open_rate is not None and open_rate < 15.0
+        zero_clicks = clicks_from_alerts_total == 0
+        if measured_sent >= 5 and (low_open or zero_clicks):
+            if low_open:
+                open_str = _fmt_num(open_rate)
+                badge = f"{open_str}% opens"
+                body_he = (
+                    f"נשלחו {measured_sent} מיילי צייד בונוסים מדודים אך שיעור הכניסה מהמייל עומד על {open_str}% בלבד"
+                    + (" וללא מעברים לאל על." if zero_clicks else f" ({clicks_from_alerts_total} מעברים לאל על).")
+                )
+                body_en = (
+                    f"{measured_sent} measured Bonus Hunter emails were sent, with only a {open_str}% email-entry rate"
+                    + (" and 0 clicks to El Al." if zero_clicks else f" ({clicks_from_alerts_total} El Al clicks).")
+                )
+            else:
+                open_str = _fmt_num(open_rate) if open_rate is not None else "0"
+                badge = "0 clicks"
+                body_he = (
+                    f"נשלחו {measured_sent} מיילי צייד בונוסים מדודים ({open_str}% כניסות), אך לא נרשמו מעברים להזמנה באל על."
+                )
+                body_en = (
+                    f"{measured_sent} measured Bonus Hunter emails were sent ({open_str}% entries), "
+                    "but zero users clicked through to El Al."
+                )
+            items.append(
+                {
+                    "id": "low_alert_engagement",
+                    "rule": "low_alert_engagement",
+                    "category": "problem",
+                    "severity": "warning",
+                    "priority": 240,
+                    "title_he": "מעורבות נמוכה במיילי צייד הבונוסים",
+                    "title_en": "Low Bonus Hunter email engagement",
+                    "body_he": body_he,
+                    "body_en": body_en,
+                    "action_he": "חדדו את שורת הנושא של המייל (יעד, חג ונקודות) וודאו שהקישור נוחת ישירות בטיסה התואמת.",
+                    "action_en": "Sharpen alert email subjects (destination, holiday, points) and verify links land directly on the matched flight.",
+                    "metric_badge": badge,
+                    "target_tab": "alerts",
+                    "target_element_id": "atc-alerts-attribution-panel",
+                }
+            )
+
+        # Rule 8: top_converting_dest (positive, priority 310)
+        pop_dests = [_as_dict(d) for d in _as_list(summary_d.get("popular_destinations")) if isinstance(d, dict)]
+        specific_dests = [
+            d
+            for d in pop_dests
+            if _as_int(d.get("is_anywhere_bucket"), 0) != 1
+            and str(d.get("destination_iata") or "").strip().upper() not in ("", "ANYWHERE")
+        ]
+        spec_searches_sum = sum(max(0, _as_int(d.get("search_count"), 0)) for d in specific_dests)
+        spec_clicks_sum = sum(max(0, _as_int(d.get("outbound_clicks"), 0)) for d in specific_dests)
+        if spec_searches_sum > 0:
+            avg_conv = 100.0 * spec_clicks_sum / spec_searches_sum
+        elif searches > 0:
+            avg_conv = 100.0 * max(0, _as_int(kpis.get("elal_clicks_total"), 0)) / searches
+        else:
+            avg_conv = 0.0
+
+        dest_candidates: list[tuple[float, int, int, str]] = []
+        for d in specific_dests:
+            d_code = str(d.get("destination_iata") or "").strip().upper()
+            d_searches = _as_int(d.get("search_count"), 0)
+            d_clicks = _as_int(d.get("outbound_clicks"), 0)
+            d_conv = _as_float(d.get("booking_conversion_pct"))
+            if d_conv is None and d_searches > 0:
+                d_conv = round(100.0 * d_clicks / d_searches, 1)
+            if (
+                d_searches >= 5
+                and d_clicks >= 1
+                and d_conv is not None
+                and (d_conv >= 15.0 or (avg_conv > 0.0 and d_conv >= avg_conv * 1.5))
+            ):
+                dest_candidates.append((d_conv, d_clicks, d_searches, d_code))
+
+        if dest_candidates:
+            dest_candidates.sort(key=lambda t: (-t[0], -t[1], -t[2], t[3]))
+            best_conv, best_clicks, best_searches, best_code = dest_candidates[0]
+            dest_he, dest_en = _format_destination_labels(best_code)
+            conv_str = _fmt_num(best_conv)
+            avg_str = _fmt_num(avg_conv)
+            items.append(
+                {
+                    "id": "top_converting_dest",
+                    "rule": "top_converting_dest",
+                    "category": "strength",
+                    "severity": "positive",
+                    "priority": 310,
+                    "title_he": f"יעד מצטיין בהמרה לאל על: {dest_he}",
+                    "title_en": f"Top converting destination: {dest_en}",
+                    "body_he": (
+                        f"{dest_he} מוביל עם {conv_str}% המרה להזמנה באל על ({best_clicks} מעברים מתוך {best_searches} חיפושים"
+                        + (f", לעומת ממוצע של {avg_str}%)." if avg_conv > 0 else ").")
+                    ),
+                    "body_en": (
+                        f"{dest_en} leads with {conv_str}% booking conversion ({best_clicks} El Al clicks from {best_searches} searches"
+                        + (f", vs {avg_str}% average)." if avg_conv > 0 else ").")
+                    ),
+                    "action_he": "שמרו על סנכרון תכוף ביעד זה והבליטו אותו כדוגמה מובילה במציאת טיסות בונוס.",
+                    "action_en": "Keep inventory sync fresh on this route and feature it as a high-value bonus example.",
+                    "metric_badge": f"{conv_str}% conv",
+                    "target_tab": "overview",
+                    "target_element_id": "atc-popular-destinations-panel",
+                }
+            )
+
+        # Rule 9: hunter_driving_bookings (positive, priority 320)
+        hunter_clicks = max(
+            clicks_from_alerts_total,
+            _as_int(kpis.get("elal_clicks_from_alerts"), 0),
+        )
+        rescue_pct = _as_float(alerts_inv.get("zero_bonus_rescue_rate_pct"))
+        created_from_zb = _as_int(alerts_inv.get("created_from_zero_bonus_in_range"), 0)
+        rescue_hit = rescue_pct is not None and rescue_pct >= 10.0 and created_from_zb > 0
+        if hunter_clicks > 0 or rescue_hit:
+            if hunter_clicks > 0:
+                badge = f"{hunter_clicks} clicks"
+                target_el = "atc-alerts-attribution-panel"
+                rescue_he = (
+                    f" בנוסף, { _fmt_num(rescue_pct) }% מחיפושי אפס-בונוס הומרו למעקב חדש בצייד."
+                    if rescue_hit and rescue_pct is not None
+                    else ""
+                )
+                rescue_en = (
+                    f" In addition, {_fmt_num(rescue_pct)}% of zero-bonus searches were rescued into new alerts."
+                    if rescue_hit and rescue_pct is not None
+                    else ""
+                )
+                body_he = f"צייד הבונוסים ייצר {hunter_clicks} מעברים ישירים להזמנה באל על בטווח הנבחר.{rescue_he}"
+                body_en = f"Bonus Hunter generated {hunter_clicks} direct clicks to El Al in this range.{rescue_en}"
+            else:
+                rescue_str = _fmt_num(rescue_pct or 0.0)
+                badge = f"{rescue_str}% rescue"
+                target_el = "atc-alerts-inventory-panel"
+                body_he = (
+                    f"{rescue_str}% מחיפושי אפס-בונוס הוצלו ע״י פתיחת מעקב חדש בצייד הבונוסים ({created_from_zb} צידים חדשים)."
+                )
+                body_en = (
+                    f"{rescue_str}% of zero-bonus searches were rescued into new Bonus Hunter alerts ({created_from_zb} created)."
+                )
+            items.append(
+                {
+                    "id": "hunter_driving_bookings",
+                    "rule": "hunter_driving_bookings",
+                    "category": "strength",
+                    "severity": "positive",
+                    "priority": 320,
+                    "title_he": "צייד הבונוסים מייצר תוצאות אמיתיות",
+                    "title_en": "Bonus Hunter is driving real value",
+                    "body_he": body_he,
+                    "body_en": body_en,
+                    "action_he": "המשיכו לעקוב אחר אחוז הפתיחה והמעברים כדי למקסם המרות מכל התאמת מלאי.",
+                    "action_en": "Keep tracking alert open and click-through rates to compound bookings from every match.",
+                    "metric_badge": badge,
+                    "target_tab": "alerts",
+                    "target_element_id": target_el,
+                }
+            )
+
+        # Rule 10: tuesday_deal_lift (positive, priority 330)
+        tue_comp = _as_dict(israel_time.get("tuesday_comparison"))
+        tue_searches = _as_int(tue_comp.get("tuesday_searches"), 0)
+        tue_lift = _as_float(tue_comp.get("tuesday_lift_pct"))
+        if tue_searches >= 10 and tue_lift is not None and tue_lift >= 20.0:
+            lift_str = _fmt_num(tue_lift)
+            non_tue_avg = _as_float(tue_comp.get("non_tuesday_avg_searches"))
+            avg_clause_he = (
+                f" (מול ממוצע של {_fmt_num(non_tue_avg)} בשאר ימי השבוע)."
+                if non_tue_avg is not None and non_tue_avg > 0
+                else "."
+            )
+            avg_clause_en = (
+                f" (vs {_fmt_num(non_tue_avg)} average on other weekdays)."
+                if non_tue_avg is not None and non_tue_avg > 0
+                else "."
+            )
+            items.append(
+                {
+                    "id": "tuesday_deal_lift",
+                    "rule": "tuesday_deal_lift",
+                    "category": "strength",
+                    "severity": "positive",
+                    "priority": 330,
+                    "title_he": "זינוק ביקוש במבצע יום ג׳ (50%)",
+                    "title_en": "Strong Tuesday 50% deal lift",
+                    "body_he": (
+                        f"ביום שלישי נרשמו {tue_searches} חיפושים — עלייה של {lift_str}% ביחס לשאר השבוע{avg_clause_he}"
+                    ),
+                    "body_en": (
+                        f"Tuesdays logged {tue_searches} searches — a +{lift_str}% lift over the rest of the week{avg_clause_en}"
+                    ),
+                    "action_he": "וודאו סנכרון מלאי טרי מוקדם בבוקר יום שלישי כדי לתפוס את שיא תנועת המבצע.",
+                    "action_en": "Ensure fresh inventory sync early Tuesday morning to capture peak 50% deal traffic.",
+                    "metric_badge": f"+{lift_str}% Tue",
+                    "target_tab": "audience",
+                    "target_element_id": "atc-israel-time-panel",
+                }
+            )
+
+        # Rule 11: strong_engagement_or_loyalty (positive, priority 340)
+        if "unique_organic_visitors" in kpis and kpis.get("unique_organic_visitors") is not None:
+            engaged_base = max(0, _as_int(kpis.get("unique_organic_visitors"), 0))
+        else:
+            engaged_base = visitors
+        engaged_rate = _as_float(kpis.get("engaged_rate_pct"))
+        sig_engaged = engaged_base >= 10 and engaged_rate is not None and engaged_rate >= 55.0
+
+        total_registered = _as_int(users_d.get("total_registered"), 0)
+        opt_in_pct = _as_float(users_d.get("notifications_opt_in_pct"))
+        sig_opt_in = total_registered >= 5 and opt_in_pct is not None and opt_in_pct >= 40.0
+
+        pwa_tracked = _as_int(pwa_d.get("tracked_visits"), 0)
+        pwa_share = _as_float(pwa_d.get("pwa_share_pct"))
+        sig_pwa = pwa_tracked >= 10 and pwa_share is not None and pwa_share >= 15.0
+
+        if sig_engaged or sig_opt_in or sig_pwa:
+            parts_he: list[str] = []
+            parts_en: list[str] = []
+            if sig_engaged and engaged_rate is not None:
+                parts_he.append(f"{_fmt_num(engaged_rate)}% מהמבקרים ביצעו פעולה אקטיבית")
+                parts_en.append(f"{_fmt_num(engaged_rate)}% of visitors actively engaged")
+            if sig_opt_in and opt_in_pct is not None:
+                parts_he.append(f"{_fmt_num(opt_in_pct)}% מהרשומים אישרו התראות מייל")
+                parts_en.append(f"{_fmt_num(opt_in_pct)}% of registered users opted into alert emails")
+            if sig_pwa and pwa_share is not None:
+                parts_he.append(f"{_fmt_num(pwa_share)}% מהביקורים המדודים נפתחו מאפליקציית PWA מותקנת")
+                parts_en.append(f"{_fmt_num(pwa_share)}% of measured visits opened via installed PWA")
+
+            if sig_engaged and engaged_rate is not None:
+                badge = f"{_fmt_num(engaged_rate)}% engaged"
+                target_tab = "overview"
+                target_el = "atc-kpi-engaged-users"
+            elif sig_opt_in and opt_in_pct is not None:
+                badge = f"{_fmt_num(opt_in_pct)}% opt-in"
+                target_tab = "audience"
+                target_el = "atc-kpi-users-optin"
+            else:
+                badge = f"{_fmt_num(pwa_share or 0.0)}% PWA"
+                target_tab = "audience"
+                target_el = "atc-browsers-pwa-panel"
+
+            items.append(
+                {
+                    "id": "strong_engagement_or_loyalty",
+                    "rule": "strong_engagement_or_loyalty",
+                    "category": "strength",
+                    "severity": "positive",
+                    "priority": 340,
+                    "title_he": "מעורבות ונאמנות קהל חזקות",
+                    "title_en": "Strong user engagement and loyalty",
+                    "body_he": " · ".join(parts_he) + ".",
+                    "body_en": " · ".join(parts_en) + ".",
+                    "action_he": "שמרו על חוויית חיפוש מהירה והמשיכו להציע שמירת מועדפים והתקנה למסך הבית למשתמשים חוזרים.",
+                    "action_en": "Keep search fast and continue nudging returning travelers toward favorites and PWA install.",
+                    "metric_badge": badge,
+                    "target_tab": target_tab,
+                    "target_element_id": target_el,
+                }
+            )
+
+        # Rule 12: growth_opportunities (opportunity, up to 2 items, priority 410..430)
+        growth_items: list[dict[str, Any]] = []
+
+        # 12(a): growth_guest_conversion (priority 410)
+        guest_share = _as_float(kpis.get("guest_share_pct"))
+        if searches >= 20 and guest_share is not None and guest_share >= 75.0:
+            gs_str = _fmt_num(guest_share)
+            growth_items.append(
+                {
+                    "id": "growth_guest_conversion",
+                    "rule": "growth_opportunities",
+                    "category": "opportunity",
+                    "severity": "opportunity",
+                    "priority": 410,
+                    "title_he": "פוטנציאל גבוה להמרת אורחים לחשבון רשום",
+                    "title_en": "High opportunity to convert guest searchers",
+                    "body_he": (
+                        f"{gs_str}% מתוך {searches} החיפושים בוצעו ע״י אורחים ללא התחברות — "
+                        "קהל גדול שעוד לא נהנה משמירת מועדפים או צייד הבונוסים."
+                    ),
+                    "body_en": (
+                        f"{gs_str}% of {searches} searches came from signed-out guests — "
+                        "a large audience not yet using favorites or Bonus Hunter alerts."
+                    ),
+                    "action_he": "הציעו התחברות מהירה ב-Google ברגעי ערך (אחרי חיפוש ללא בונוס או פתיחת הצעה מעניינת).",
+                    "action_en": "Prompt one-click Google sign-in at high-intent moments such as zero-bonus searches or opened deals.",
+                    "metric_badge": f"{gs_str}% guests",
+                    "target_tab": "overview",
+                    "target_element_id": "atc-kpi-total-searches",
+                }
+            )
+
+        # 12(b): growth_email_opt_in (priority 420)
+        email_enabled_cnt = max(0, _as_int(alerts_inv.get("email_enabled_count"), 0))
+        in_app_only_cnt = max(0, _as_int(alerts_inv.get("in_app_only_count"), 0))
+        live_alerts_cnt = email_enabled_cnt + in_app_only_cnt
+        cond_in_app = live_alerts_cnt >= 3 and in_app_only_cnt > email_enabled_cnt
+        cond_low_optin = total_registered >= 5 and opt_in_pct is not None and opt_in_pct < 30.0
+        if cond_in_app or cond_low_optin:
+            if cond_in_app:
+                in_app_pct = round(100.0 * in_app_only_cnt / live_alerts_cnt, 1)
+                ia_str = _fmt_num(in_app_pct)
+                badge = f"{ia_str}% in-app"
+                target_tab = "alerts"
+                target_el = "atc-alerts-inventory-panel"
+                body_he = (
+                    f"{ia_str}% מהצידים החיים ({in_app_only_cnt} מתוך {live_alerts_cnt}) מוגדרים "
+                    "כהתראה באתר בלבד ללא מייל — מה שמקטין את הסיכוי לתפוס מושבי בונוס לפני שייחטפו."
+                )
+                body_en = (
+                    f"{ia_str}% of live alerts ({in_app_only_cnt} of {live_alerts_cnt}) are set to in-app only — "
+                    "reducing the chance travelers catch scarce bonus seats in time."
+                )
+            else:
+                opt_str = _fmt_num(opt_in_pct or 0.0)
+                badge = f"{opt_str}% opt-in"
+                target_tab = "audience"
+                target_el = "atc-kpi-users-optin"
+                body_he = (
+                    f"רק {opt_str}% מתוך {total_registered} המשתמשים הרשומים אישרו התראות מייל — "
+                    "רוב המשתמשים לא יקבלו עדכון מיידי כשייפתח מושב בונוס."
+                )
+                body_en = (
+                    f"Only {opt_str}% of {total_registered} registered users opted into email alerts — "
+                    "most won't get notified immediately when bonus seats open."
+                )
+            growth_items.append(
+                {
+                    "id": "growth_email_opt_in",
+                    "rule": "growth_opportunities",
+                    "category": "opportunity",
+                    "severity": "opportunity",
+                    "priority": 420,
+                    "title_he": "הגדלת אחוז ההצטרפות להתראות מייל",
+                    "title_en": "Grow email alert opt-in rate",
+                    "body_he": body_he,
+                    "body_en": body_en,
+                    "action_he": "הסבירו בעת יצירת ציד שמייל מיידי מונע פספוס מושבי בונוס והציעו הפעלה בקליק אחד.",
+                    "action_en": "Highlight during alert creation that instant emails prevent missing scarce seats and offer one-click opt-in.",
+                    "metric_badge": badge,
+                    "target_tab": target_tab,
+                    "target_element_id": target_el,
+                }
+            )
+
+        # 12(c): growth_sync_timing (priority 430)
+        hour_candidates: list[tuple[int, int]] = []
+        for h_row in _as_list(israel_time.get("by_hour")):
+            h_d = _as_dict(h_row)
+            hr = _as_int(h_d.get("hour"), -1)
+            h_searches = _as_int(h_d.get("searches"), 0)
+            if 0 <= hr <= 23 and h_searches >= 5:
+                hour_candidates.append((hr, h_searches))
+
+        if hour_candidates:
+            # Max searches; tie-break by earlier hour.
+            hour_candidates.sort(key=lambda pair: (-pair[1], pair[0]))
+            peak_hr, peak_searches = hour_candidates[0]
+            sync_hr = (peak_hr - 1) % 24
+            top_tracked = [
+                _as_dict(t)
+                for t in _as_list(alerts_d.get("top_tracked_destinations"))
+                if isinstance(t, dict) and str(t.get("destination_iata") or "").strip()
+            ]
+            if top_tracked:
+                top_dest_he, top_dest_en = _format_destination_labels(top_tracked[0].get("destination_iata"))
+                top_alerts_cnt = _as_int(top_tracked[0].get("alerts_count"), 0)
+                dest_clause_he = (
+                    f" היעד המבוקש ביותר בצייד הוא {top_dest_he} ({top_alerts_cnt} מעקבים)."
+                    if top_alerts_cnt > 0
+                    else f" היעד המבוקש ביותר בצייד הוא {top_dest_he}."
+                )
+                dest_clause_en = (
+                    f" Most tracked Hunter route: {top_dest_en} ({top_alerts_cnt} alerts)."
+                    if top_alerts_cnt > 0
+                    else f" Most tracked Hunter route: {top_dest_en}."
+                )
+            else:
+                dest_clause_he = ""
+                dest_clause_en = ""
+
+            growth_items.append(
+                {
+                    "id": "growth_sync_timing",
+                    "rule": "growth_opportunities",
+                    "category": "opportunity",
+                    "severity": "opportunity",
+                    "priority": 430,
+                    "title_he": f"תזמון סנכרון חכם לפני שעת השיא ({peak_hr:02d}:00)",
+                    "title_en": f"Time inventory sync ahead of {peak_hr:02d}:00 peak",
+                    "body_he": (
+                        f"שעת השיא בחיפושים לפי שעון ישראל היא {peak_hr:02d}:00 ({peak_searches} חיפושים)."
+                        f"{dest_clause_he}"
+                    ),
+                    "body_en": (
+                        f"Peak search hour in Israel time is {peak_hr:02d}:00 ({peak_searches} searches)."
+                        f"{dest_clause_en}"
+                    ),
+                    "action_he": f"תזמנו סנכרון מלאי ובדיקת צייד בונוסים סביב {sync_hr:02d}:00 שעון ישראל כדי להקדים את גל הגולשים.",
+                    "action_en": f"Schedule an inventory sync and Bonus Hunter run around {sync_hr:02d}:00 Israel time ahead of peak demand.",
+                    "metric_badge": f"Peak {peak_hr:02d}:00",
+                    "target_tab": "audience",
+                    "target_element_id": "atc-israel-time-panel",
+                }
+            )
+
+        items.extend(growth_items[:2])
+
+    # Deterministic sorting: critical -> warning -> positive -> opportunity, then priority, then id
+    items.sort(
+        key=lambda it: (
+            _BRIEFING_SEVERITY_RANK.get(str(it.get("severity") or ""), 99),
+            _as_int(it.get("priority"), 999),
+            str(it.get("id") or ""),
+        )
+    )
+
+    counts = {
+        "total": len(items),
+        "problem": sum(1 for it in items if it.get("category") == "problem"),
+        "strength": sum(1 for it in items if it.get("category") == "strength"),
+        "opportunity": sum(1 for it in items if it.get("category") == "opportunity"),
+        "critical": sum(1 for it in items if it.get("severity") == "critical"),
+    }
+
+    range_out: dict[str, Any] = {}
+    filters_out: dict[str, Any] = {"exclude_admin": True}
+    found_filters = False
+    for src_d in (summary_d, funnel_d, alerts_d, audience_d, zero_d):
+        if not range_out and isinstance(src_d.get("range"), dict) and src_d["range"]:
+            range_out = dict(src_d["range"])
+        if not found_filters and isinstance(src_d.get("filters"), dict) and "exclude_admin" in src_d["filters"]:
+            filters_out = dict(src_d["filters"])
+            found_filters = True
+        if range_out and found_filters:
+            break
+
+    return {
+        "range": range_out,
+        "filters": filters_out,
+        "has_sufficient_data": has_sufficient_data,
+        "sample_stats": {
+            "visitors": visitors,
+            "searches": searches,
+        },
+        "counts": counts,
+        "items": items,
+    }

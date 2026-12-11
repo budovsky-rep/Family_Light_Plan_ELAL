@@ -98,6 +98,7 @@
     },
     adminRange: '1d',
     adminTab: 'overview',
+    adminBriefingFilter: 'all',
     adminDataCache: null,
     adminExcludeAdmin: true,
     adminResetPanelOpen: false,
@@ -5564,10 +5565,948 @@
     return Array.from(map.values()).sort((a, b) => String(a.event_date).localeCompare(String(b.event_date)));
   }
 
+  // ========================================================================
+  // ATC Night-Deck Desktop Metric Glossary (41 keys, HE + EN) & Floating Tooltip
+  // ========================================================================
+  const ATC_FUNNEL_STEP_TIP_KEYS = {
+    page_visit: 'funnel_step_visit',
+    search_executed: 'funnel_step_search',
+    open_proposal: 'funnel_step_open',
+    gmail_signin: 'funnel_step_signin',
+    outbound_booking_click: 'funnel_step_outbound'
+  };
+
+  const ATC_METRIC_GLOSSARY = {
+    // --- Tab 1: Overview (18 keys) ---
+    kpi_organic_visits: {
+      he: {
+        title: 'ביקורים אורגניים',
+        what: 'כניסות אנושיות מאומתות לאתר בטווח הנבחר, בלי בוטים ובלי טעינות רקע.',
+        how: 'מזהה מבקר מקומי (ללא עוגיות) עם דה-דופליקציה של 30 דקות וסינון prefetch ובוטים.',
+        good: 'עלייה עקבית בביקורים ובמבקרים ייחודיים מעידה על חשיפה אורגנית בריאה.'
+      },
+      en: {
+        title: 'Organic visits',
+        what: 'Verified human visits in the selected range, excluding bots and prefetch traffic.',
+        how: 'Cookie-free visitor key with 30-minute deduplication and bot/prefetch filtering.',
+        good: 'Steady growth in both visits and unique organic visitors signals healthy discovery.'
+      }
+    },
+    kpi_engaged_users: {
+      he: {
+        title: 'משתמשים מעורבים',
+        what: 'מבקרים ייחודיים שעשו לפחות פעולה ממשית אחת באתר ולא רק צפו בדף.',
+        how: 'ספירת מבקרים שביצעו חיפוש יזום, פתיחת הצעה, שמירה למועדפים או יצירת התראה, חלקי מבקרים אורגניים.',
+        good: 'שיעור מעורבות של 55% ומעלה נחשב חזק במיוחד.'
+      },
+      en: {
+        title: 'Engaged users',
+        what: 'Unique visitors who took at least one active step instead of bouncing immediately.',
+        how: 'Visitors who ran a manual search, opened a proposal, saved a favorite, or created an alert divided by organic visitors.',
+        good: 'An engagement rate of 55% or higher indicates strong product fit.'
+      }
+    },
+    kpi_total_searches: {
+      he: {
+        title: 'סה״כ חיפושים',
+        what: 'מספר החיפושים היזומים שהמשתמשים הריצו בפועל, כולל פיצול בין אורחים למחוברי Google.',
+        how: 'סופר רק אירועי search_executed יזומים ומוציא טעינות אוטומטיות (autoload) בעליית הדף.',
+        good: 'מעקב אחר ממוצע חיפושים למחפש ויחס אורחים עוזר להבין עומק מחקר ופוטנציאל הרשמה.'
+      },
+      en: {
+        title: 'Total searches',
+        what: 'User-initiated searches executed in the selected range, split between guests and signed-in users.',
+        how: 'Counts explicit search_executed events only, excluding automatic initial page autoloads.',
+        good: 'Watch searches per searcher and guest share to spot engagement depth and sign-up upside.'
+      }
+    },
+    kpi_elal_clicks: {
+      he: {
+        title: 'מעברים לאל על',
+        what: 'לחיצות יציאה ישירות לאתר אל על להזמנה או לאימות מושבים — המדד הקרוב ביותר להזמנה.',
+        how: 'כולל לחיצות ELAL_BOOKING ו-ELAL_RBD_VERIFY (בלי Google Flights), ומפריד כמה מהן הגיעו מצייד הבונוסים.',
+        good: 'כל מעבר לאל על מייצג כוונת הזמנה גבוהה — צייד הבונוסים אמור להגדיל נתח זה לאורך זמן.'
+      },
+      en: {
+        title: 'EL AL booking clicks',
+        what: 'Direct outbound clicks to EL AL for booking or seat verification — the closest proxy to bookings.',
+        how: 'Includes ELAL_BOOKING and ELAL_RBD_VERIFY clicks (excluding Google Flights), plus the Bonus Hunter share.',
+        good: 'Higher volume and a growing Bonus Hunter share indicate strong booking intent.'
+      }
+    },
+    kpi_alerts_sent: {
+      he: {
+        title: 'התראות מייל שנשלחו',
+        what: 'מיילים שנמסרו בפועל ב-SMTP למשתמשים בעקבות התאמת מושבי בונוס.',
+        how: 'סופר רשומות alert_deliveries בסטטוס SENT בטווח הנבחר, לצד הספירה המצטברת מכל הזמנים.',
+        good: 'השוו בין כמות המיילים שנשלחו לבין כניסות ממייל ומעברים לאל על בלשונית הצייד.'
+      },
+      en: {
+        title: 'Alert emails sent',
+        what: 'Bonus Hunter alert emails actually delivered over SMTP after a live seat match.',
+        how: 'Counts alert_deliveries rows with status SENT in the selected range alongside the all-time total.',
+        good: 'Compare sent volume against email opens and EL AL clicks in the Bonus Hunter tab.'
+      }
+    },
+    kpi_zero_bonus: {
+      he: {
+        title: 'שיעור אפס מושבי בונוס',
+        what: 'אחוז החיפושים היזומים שבהם לא נמצא אף מושב בונוס זמין.',
+        how: 'מספר חיפושי האפס-בונוס חלקי סך החיפושים היזומים בטווח.',
+        good: 'מתחת ל-35% נחשב בריא; מעל 45% כדאי לתעדף סנכרון מלאי ולהבליט את פתיחת צייד הבונוסים.'
+      },
+      en: {
+        title: 'Zero-bonus rate',
+        what: 'Share of manual searches that returned zero available EL AL bonus seats.',
+        how: 'Zero-bonus searches divided by total user-initiated searches in the range.',
+        good: 'Below 35% is healthy; at 45% or above, prioritize inventory sync and Bonus Hunter follow-ups.'
+      }
+    },
+    funnel_cohort_vs_raw: {
+      he: {
+        title: 'קוהורט יומי מדורג מול סה״כ גולמי',
+        what: '״קוהורט יומי מדורג״ סופר רק מבקר שהתקדם שלב אחר שלב בסדר הנכון באותו יום; ״גולמי״ סופר כל מבקר שביצע את הפעולה גם אם דילג על שלב קודם.',
+        how: 'שלב 5 (מעבר לאל על) מתפצל ישירות משלב 3 (פתיחת הצעה) ולא משלב 4 — כי כניסת Gmail היא אופציונלית ורוב הגולשים עוברים לאל על גם כאורחים.',
+        good: 'השתמשו בקוהורט כדי לזהות היכן יש נפילה אמיתית במסע המשתמש, ובגולמי כדי לראות נפח פעילות כולל.'
+      },
+      en: {
+        title: 'Ordered daily cohort vs. raw totals',
+        what: 'Ordered cohort counts only visitors who progressed step by step in sequence on the same day; raw counts every visitor who performed the action regardless of prior steps.',
+        how: 'Step 5 (EL AL click) branches directly from step 3 (proposal open) because Gmail sign-in in step 4 is optional for booking.',
+        good: 'Use ordered cohort numbers to locate real drop-offs and raw counts to gauge total activity.'
+      }
+    },
+    funnel_step_visit: {
+      he: {
+        title: 'תחנה 1 · ביקור',
+        what: 'נקודת הכניסה והבסיס (100%) של משפך ההמרה.',
+        how: 'ימי-מבקר ייחודיים שנרשם להם אירוע page_visit אורגני בטווח.',
+        good: 'משמש כבסיס לכל אחוזי ההמשך במשפך.'
+      },
+      en: {
+        title: 'Step 1 · Visit',
+        what: 'Entry point and 100% baseline of the conversion funnel.',
+        how: 'Unique visitor-days that recorded an organic page_visit event in the selected range.',
+        good: 'Sets the denominator for all downstream funnel percentages.'
+      }
+    },
+    funnel_step_search: {
+      he: {
+        title: 'תחנה 2 · חיפוש',
+        what: 'מבקרים שלאחר הכניסה לאתר ביצעו לפחות חיפוש יזום אחד.',
+        how: 'ימי-מבקר עם page_visit ואחריו search_executed באותו יום.',
+        good: 'מעבר של 35% ומעלה מביקור לחיפוש מעיד שטופס החיפוש ברור ומזמין.'
+      },
+      en: {
+        title: 'Step 2 · Search',
+        what: 'Visitors who ran at least one manual search after landing on the site.',
+        how: 'Visitor-days with page_visit followed by search_executed on the same day.',
+        good: 'At least 35% visit-to-search conversion indicates clear initial search affordance.'
+      }
+    },
+    funnel_step_open: {
+      he: {
+        title: 'תחנה 3 · פתיחת הצעה',
+        what: 'מחפשים שלחצו על הצעת טיסה כדי לבחון שעות, נקודות ומיסים.',
+        how: 'ימי-מבקר שהתקדמו מחיפוש ל-open_proposal באותו יום.',
+        good: 'מעבר של 30% ומעלה מעיד שהתוצאות רלוונטיות וכוללות מושבי בונוס.'
+      },
+      en: {
+        title: 'Step 3 · Open proposal',
+        what: 'Searchers who opened a flight proposal card to inspect schedules, points, and taxes.',
+        how: 'Visitor-days progressing from search_executed to open_proposal on the same day.',
+        good: '30% or higher indicates relevant results with available bonus inventory.'
+      }
+    },
+    funnel_step_signin: {
+      he: {
+        title: 'תחנה 4 · כניסת Gmail (אופציונלי)',
+        what: 'שלב אופציונלי — התחברות לחשבון Google לשמירת מועדפים או הפעלת צייד הבונוסים.',
+        how: 'ימי-מבקר שהשלימו gmail_signin לאחר פתיחת הצעה. אינו חובה כדי לעבור לשלב 5.',
+        good: 'אחוז נמוך כאן אינו תקלה — אורחים יכולים להזמין באל על גם בלי להתחבר.'
+      },
+      en: {
+        title: 'Step 4 · Gmail sign-in (optional)',
+        what: 'Optional step — signing in with Google to save favorites or activate Bonus Hunter alerts.',
+        how: 'Visitor-days completing gmail_signin after opening a proposal; not required to reach step 5.',
+        good: 'A modest rate here is normal since guests can click through to EL AL without signing in.'
+      }
+    },
+    funnel_step_outbound: {
+      he: {
+        title: 'תחנה 5 · מעבר לאל על',
+        what: 'משתמשים שלחצו להמשך הזמנה או אימות מושבים באתר אל על.',
+        how: 'מחושב כאחוז מתוך שלב 3 (פתיחת הצעה), כי גם אורחים שלא עברו בשלב 4 מגיעים לכאן.',
+        good: 'שיעור של 20% ומעלה מפתיחת הצעה למעבר לאל על נחשב חזק.'
+      },
+      en: {
+        title: 'Step 5 · EL AL click',
+        what: 'Visitors who clicked through to book or verify bonus seats on EL AL.',
+        how: 'Measured as a percentage of step 3 (proposal open), since guests bypass optional step 4.',
+        good: '20% or higher from opened proposals to EL AL clicks indicates strong offer clarity.'
+      }
+    },
+    outbound_targets: {
+      he: {
+        title: 'יעדי מעבר (Outbound targets)',
+        what: 'מראה לאיזה אתר חיצוני לחצו המשתמשים מתוך ההצעות.',
+        how: 'מפצל את כלל לחיצות היציאה להזמנה באל על, אימות מושבים (RBD) או השוואת מחיר כסף ב-Google Flights.',
+        good: 'רוב גבוה ללחיצות אל על מאשר שהמשתמשים מתמקדים במימוש נקודות.'
+      },
+      en: {
+        title: 'Outbound targets',
+        what: 'Shows which external destination users clicked from proposal cards.',
+        how: 'Splits outbound clicks across EL AL booking, EL AL seat verification (RBD), and Google Flights cash comparison.',
+        good: 'A strong EL AL majority confirms high points-redemption intent.'
+      }
+    },
+    outbound_sources: {
+      he: {
+        title: 'מקורות מעבר (Outbound sources)',
+        what: 'מראה מאיזה מסך באתר יצאה לחיצת ההזמנה.',
+        how: 'מייחס כל לחיצת יציאה לחיפוש הרגיל, לצייד הבונוסים או למסך המועדפים.',
+        good: 'נתח גדל מצייד הבונוסים והמועדפים מוכיח ערך מתמשך מעבר לחיפוש חד-פעמי.'
+      },
+      en: {
+        title: 'Outbound sources',
+        what: 'Shows which screen in the app generated each outbound booking click.',
+        how: 'Attributes outbound clicks to regular search, Bonus Hunter alerts, or saved favorites.',
+        good: 'Growing shares from Bonus Hunter and favorites signal strong repeat value.'
+      }
+    },
+    daily_searches_chart: {
+      he: {
+        title: 'גרף חיפושים יומיים',
+        what: 'עוקב אחר נפח החיפושים לאורך זמן ומפריד בין אורחים (תכלת) למחוברים (זהב).',
+        how: 'סוכם חיפושים יזומים לכל יום (או שבוע בטווח ארוך) לפי תאריך UTC.',
+        good: 'עוזר לזהות ימי שיא, קפיצות מבצע יום שלישי ומגמות עונתיות.'
+      },
+      en: {
+        title: 'Daily searches chart',
+        what: 'Tracks search volume over time, stacked by guests (cyan) and signed-in users (gold).',
+        how: 'Aggregates manual searches per day (or week for long ranges) by UTC date.',
+        good: 'Highlights traffic spikes, Tuesday promo lifts, and seasonal demand waves.'
+      }
+    },
+    weekly_buckets: {
+      he: {
+        title: 'קיבוץ שבועי',
+        what: 'מאחד ימים בודדים לעמודות שבועיות כשהטווח ארוך מ-90 ימים.',
+        how: 'כל עמודה מתחילה ביום ראשון ומסכמת את כל 7 הימים שלאחריו.',
+        good: 'שומר על גרף קריא וברור גם בטווח ״כל הזמן״ בלי עומס עמודות.'
+      },
+      en: {
+        title: 'Weekly buckets',
+        what: 'Groups daily counts into weekly bars whenever the range spans more than 90 days.',
+        how: 'Each bar starts on Sunday and sums all 7 days in that week.',
+        good: 'Keeps long-range trends legible without cramped bars.'
+      }
+    },
+    dest_booking_conv: {
+      he: {
+        title: 'יעדים מבוקשים (% המרה לאל על)',
+        what: 'מדרג יעדים לפי נפח חיפושים ומציג בתג הירוק (↗) איזה אחוז מהם המשיך לאל על.',
+        how: 'שדות תעופה באותה עיר מאוחדים אוטומטית למטרו (למשל FCO→ROM, LHR/LTN→LON); ההמרה היא מעברים לאל על חלקי חיפושים ליעד.',
+        good: 'יעד עם 15%+ המרה עובד מצוין; יעד מבוקש עם המרה נמוכה לרוב סובל ממחסור במושבי בונוס.'
+      },
+      en: {
+        title: 'Popular destinations & booking conversion',
+        what: 'Ranks top destinations by search volume and shows the share clicking through to EL AL (↗).',
+        how: 'Airports in the same metro roll up together (e.g., FCO→ROM, LHR/LTN→LON); conversion equals outbound clicks divided by destination searches.',
+        good: '15%+ conversion is strong; high demand with low conversion usually points to low bonus seat supply.'
+      }
+    },
+    zero_results_table: {
+      he: {
+        title: 'חיפושים ללא תוצאות / אפס בונוס',
+        what: 'רשימת צמדי יעד וחג שהחזירו אפס מושבי בונוס — מסודרת לפי הכאב הגבוה ביותר.',
+        how: 'מקבץ חיפושי אפס-בונוס לפי יעד, חג, חודש ולוח חופשות. לחיצה על שורה מדגישה את היעד והחג בגרפים שמעל.',
+        good: 'השתמשו בטבלה הזו כדי לבחור אילו קווים לסנכרן קודם ולבדוק אם כדאי להוסיף יעד מבוקש.'
+      },
+      en: {
+        title: 'Zero-result & zero-bonus table',
+        what: 'Ranks destination and holiday pairs that returned zero bonus seats by unmet demand.',
+        how: 'Groups zero-bonus searches by destination, holiday, month, and calendar mode. Click a row to cross-highlight charts above.',
+        good: 'Use top rows to prioritize live inventory syncs and spot high-demand supply gaps.'
+      }
+    },
+
+    // --- Tab 2: Bonus Hunter & Alerts (13 keys) ---
+    hunter_strip_overview: {
+      he: {
+        title: 'מסלול ייחוס צייד הבונוסים',
+        what: 'עוקב אחרי המסע מהתאמת מושב במלאי, דרך שליחת המייל, ועד למעבר להזמנה באל על.',
+        how: 'מדידה נקייה ללא פיקסלי מעקב או עוגיות — נספרת רק כניסה אמיתית מהקישור במייל ומעבר להזמנה בסשן.',
+        good: 'מראה בפועל עד כמה צייד הבונוסים מייצר הזמנות אמיתיות ולא רק מיילים.'
+      },
+      en: {
+        title: 'Bonus Hunter attribution strip',
+        what: 'Tracks the path from a live seat match to email dispatch, landing, and EL AL click-through.',
+        how: 'Cookie-free and pixel-free measurement based on verified email link landings and session handoff.',
+        good: 'Proves whether alerts turn into real booking clicks rather than passive emails.'
+      }
+    },
+    hunter_stn_triggered: {
+      he: {
+        title: 'תחנה 01 · צידים שהותאמו',
+        what: 'כמה פעמים הסנכרון מצא מושבי בונוס שמתאימים להגדרות של ציד פעיל.',
+        how: 'ספירת אירועי alert_triggered בטווח הנבחר.',
+        good: 'ערך גבוה מעיד שמנוע הסנכרון מזהה הזדמנויות חדשות עבור צידים קיימים.'
+      },
+      en: {
+        title: 'Station 01 · Alerts triggered',
+        what: 'How many times inventory sync detected bonus seats matching an active hunt.',
+        how: 'Counts alert_triggered events recorded in the selected date range.',
+        good: 'Consistent triggers confirm that sync coverage matches what users are tracking.'
+      }
+    },
+    hunter_stn_sent: {
+      he: {
+        title: 'תחנה 02 · מיילים שנשלחו',
+        what: 'מספר מיילי ההתראה שנמסרו בפועל ב-SMTP בטווח הנבחר.',
+        how: 'כולל רשומות SENT בלבד — לא כולל דילוגי צינון, ביטול מייל או תיבת בדיקה.',
+        good: 'פער גדול מתחנה 01 נובע לרוב מצידים במצב ״אתר בלבד״ או מחלון צינון.'
+      },
+      en: {
+        title: 'Station 02 · Emails sent',
+        what: 'Alert emails actually delivered via SMTP in the selected range.',
+        how: 'Counts SENT deliveries only, excluding cooldown skips, opt-outs, and test outbox entries.',
+        good: 'A large gap from station 01 usually reflects in-app-only alerts or cooldown protection.'
+      }
+    },
+    hunter_stn_opens: {
+      he: {
+        title: 'תחנה 03 · כניסות ממייל',
+        what: 'כניסות מאומתות של משתמשים שלחצו על הקישור מתוך מייל ההתראה.',
+        how: 'אירוע alert_opened עם דה-דופליקציה של 30 דקות לכל ציד ומבקר.',
+        good: 'שיעור פתיחה (קליק מהמייל) של 20%+ נחשב מצוין; מתחת ל-15% כדאי לחדד את כותרת המייל.'
+      },
+      en: {
+        title: 'Station 03 · Email opens',
+        what: 'Verified landings from users clicking the link inside a Bonus Hunter alert email.',
+        how: 'Counts alert_opened events with 30-minute deduplication per alert and visitor.',
+        good: '20%+ verified landing rate is strong; below 15%, review email subject clarity and timing.'
+      }
+    },
+    hunter_stn_clicks: {
+      he: {
+        title: 'תחנה 04 · מעברים לאל על',
+        what: 'לחיצות יציאה לאל על שיוחסו לצייד הבונוסים.',
+        how: 'מאחד לחיצות שהגיעו ישירות ממייל, מתוך מסך הצייד באתר, ורשומות היסטוריות לפני השדרוג.',
+        good: 'כל לחיצה כאן היא המרה ישירה שמייצרת ערך ברור מצייד הבונוסים.'
+      },
+      en: {
+        title: 'Station 04 · EL AL clicks',
+        what: 'Outbound EL AL booking clicks attributed to Bonus Hunter alerts.',
+        how: 'Combines direct email landings, in-app hunter clicks, and pre-upgrade historical records.',
+        good: 'Every click here is direct booking intent rescued by automated monitoring.'
+      }
+    },
+    smtp_success_rate: {
+      he: {
+        title: 'הצלחת SMTP',
+        what: 'אחוז המיילים שנמסרו בהצלחה מתוך כלל ניסיונות השליחה האמיתיים.',
+        how: 'SENT חלקי (SENT + FAILED_SMTP). לא מושפע מדילוגי צינון, ביטול מייל או תיבת בדיקה.',
+        good: 'יעד בריא הוא 95% ומעלה; מתחת לכך בדקו הגדרות שרת דואר, אימות או מכסות.'
+      },
+      en: {
+        title: 'SMTP success rate',
+        what: 'Percentage of actual SMTP dispatch attempts delivered without error.',
+        how: 'SENT divided by (SENT + FAILED_SMTP); excludes cooldown skips, opt-outs, and test outbox.',
+        good: '95%+ is healthy; lower rates warrant checking SMTP credentials, limits, or provider status.'
+      }
+    },
+    smtp_status_sent: {
+      he: {
+        title: 'סטטוס SENT',
+        what: 'מייל התראה שנמסר בהצלחה לשרת הדואר של הנמען.',
+        how: 'מוצג בטווח הנבחר לצד הספירה המצטברת מכל הזמנים.',
+        good: 'זהו הסטטוס התקין עבור כל התראה שאושרה לשליחה במייל.'
+      },
+      en: {
+        title: 'SENT status',
+        what: 'Alert email successfully handed off to the SMTP mail server.',
+        how: 'Shown for the selected date range alongside the all-time cumulative count.',
+        good: 'Expected healthy outcome for all email-enabled alert dispatches.'
+      }
+    },
+    smtp_status_failed: {
+      he: {
+        title: 'סטטוס FAILED_SMTP',
+        what: 'ניסיון שליחת מייל שנכשל טכנית מול שרת הדואר.',
+        how: 'נרשם בעת שגיאת חיבור, אימות, סירוב שרת או חריגת מכסה.',
+        good: 'היעד הוא 0 כשלים — כל כשל דורש בדיקת לוגי השרת והגדרות SMTP.'
+      },
+      en: {
+        title: 'FAILED_SMTP status',
+        what: 'Email delivery attempt that failed due to a technical SMTP error.',
+        how: 'Logged on connection failure, authentication error, server rejection, or quota limit.',
+        good: 'Target is 0 failures; inspect mail server logs and credentials whenever non-zero.'
+      }
+    },
+    smtp_status_cooldown: {
+      he: {
+        title: 'סטטוס SKIPPED_COOLDOWN',
+        what: 'מייל שדולג בכוונה כדי לא להציף את המשתמש באותה התאמה בתוך חלון הצינון.',
+        how: 'נחסם אוטומטית עד תום הצינון, למעט שדרוג אמיתי לזמינות 2+ הלוך-חזור.',
+        good: 'ערך חיובי כאן מעיד שמנגנון מניעת הספאם עובד כמתוכנן.'
+      },
+      en: {
+        title: 'SKIPPED_COOLDOWN status',
+        what: 'Delivery intentionally skipped to avoid repeating the same match during cooldown.',
+        how: 'Suppressed automatically until cooldown expires, except on a true upgrade to 2+ round-trip seats.',
+        good: 'Non-zero counts here are normal and show anti-spam throttling is working.'
+      }
+    },
+    smtp_status_opt_out: {
+      he: {
+        title: 'סטטוס SKIPPED_OPT_OUT',
+        what: 'מייל שלא נשלח כי המשתמש ביטל אישור התראות מייל או הגדיר התראה באתר בלבד.',
+        how: 'בודק את העדפת המשתמש והגדרת הערוץ בציד לפני כל שליחה.',
+        good: 'אם המספר גבוה, שקלו להבהיר למשתמשים את היתרון בקבלת התראה מיידית למייל.'
+      },
+      en: {
+        title: 'SKIPPED_OPT_OUT status',
+        what: 'Delivery skipped because the user opted out of emails or chose in-app-only alerts.',
+        how: 'Checked against account notification consent and per-alert channel settings before dispatch.',
+        good: 'High counts suggest an opportunity to explain the value of instant email alerts.'
+      }
+    },
+    smtp_status_test_outbox: {
+      he: {
+        title: 'סטטוס TEST_OUTBOX',
+        what: 'הודעה שנכתבה לתיבת בדיקה מקומית בלבד בלי שליחה אמיתית ב-SMTP.',
+        how: 'מופיע רק בסביבות בדיקה/פיתוח ואינו נכלל בחישוב אחוז הצלחת ה-SMTP.',
+        good: 'בייצור ערך זה צריך להישאר 0.'
+      },
+      en: {
+        title: 'TEST_OUTBOX status',
+        what: 'Message written to a local test outbox without real SMTP transmission.',
+        how: 'Appears only in test or local environments and is excluded from SMTP success rate.',
+        good: 'In production environments this should remain 0.'
+      }
+    },
+    alerts_inventory_statuses: {
+      he: {
+        title: 'מצב צידים וערוץ עדכון',
+        what: 'תמונת מצב של כל הצידים השמורים: פעילים (ממתינים), עם התאמה (יש כעת מושבים), מושהים ופגי תוקף.',
+        how: 'פס הערוץ משווה בין צידים חיים עם מייל+אתר לבין צידים באתר בלבד.',
+        good: 'שיעור גבוה של ״מייל + אתר״ מגדיל משמעותית את מהירות התגובה כשמושבים נפתחים.'
+      },
+      en: {
+        title: 'Alerts inventory & channel split',
+        what: 'Breakdown of all saved hunts: active (watching), triggered (seats found), paused, and expired.',
+        how: 'The channel bar splits live alerts (active + triggered) between email+in-app and in-app-only.',
+        good: 'A high email+in-app share helps users act faster when bonus seats appear.'
+      }
+    },
+    zero_bonus_rescue_rate: {
+      he: {
+        title: 'שיעור הצלת חיפושי אפס-בונוס',
+        what: 'אחוז החיפושים ללא מושבי בונוס שמהם המשתמש פתח ציד בונוסים במקום לעזוב את האתר.',
+        how: 'צידים שנפתחו מתוך חיפושי אפס-בונוס בטווח חלקי סך חיפושי האפס-בונוס בטווח.',
+        good: 'שיעור של 10% ומעלה מראה שכרטיס ההצלה ממיר ביקוש לא ממומש למשתמשים חוזרים.'
+      },
+      en: {
+        title: 'Zero-bonus rescue rate',
+        what: 'Share of zero-bonus searches that converted into a new Bonus Hunter alert instead of a bounce.',
+        how: 'Alerts created from zero-bonus searches divided by total zero-bonus searches in the range.',
+        good: '10% or higher shows the empty-results follow-up card is capturing unmet demand.'
+      }
+    },
+
+    // --- Tab 3: Audience, Sources & Operations (10 keys) ---
+    users_returning: {
+      he: {
+        title: 'משתמשים פעילים וחוזרים',
+        what: 'משתמשים מחוברים שהיו פעילים בטווח, וכמה מתוכם חזרו לאתר יותר מפעם אחת.',
+        how: 'משתמש נחשב ״חוזר״ אם התחבר שוב ביום מאוחר מיום ההרשמה או פעל בלפחות 2 ימים שונים.',
+        good: 'יחס חוזרים גבוה מעיד שהמתכנן משמש כלי עבודה מתמשך לתכנון החופשה.'
+      },
+      en: {
+        title: 'Active & returning users',
+        what: 'Signed-in users active in the range and how many came back across multiple days.',
+        how: 'A user counts as returning if they signed in after their signup day or were active on 2+ distinct days.',
+        good: 'A rising returning ratio reflects ongoing trip-planning retention.'
+      }
+    },
+    users_email_optin: {
+      he: {
+        title: 'אישור התראות מייל',
+        what: 'אחוז המשתמשים הרשומים שאישרו קבלת מיילים מצייד הבונוסים.',
+        how: 'משתמשים עם התראות מייל מאופשרות חלקי כלל הרשומים (ללא מנהלים כשהסינון פעיל).',
+        good: '40%+ נחשב חזק; מתחת ל-30% כדאי לשפר את מסך ההסכמה לקבלת התראות.'
+      },
+      en: {
+        title: 'Email alerts opt-in',
+        what: 'Share of registered accounts that consented to receive Bonus Hunter email alerts.',
+        how: 'Users with email notifications enabled divided by total registered users (excluding admins when filtered).',
+        good: '40%+ is strong; below 30%, review the email consent prompt copy and placement.'
+      }
+    },
+    referrer_sources: {
+      he: {
+        title: 'מקורות הגעה (Referrer host)',
+        what: 'הדומיין שממנו הגיע המבקר לאתר.',
+        how: 'דומיינים ניידים ומקוצרים (כגון m.facebook.com או t.co) מאוחדים לדומיין הראשי; ״כניסה ישירה״ כוללת סימניות, הקלדה ישירה ואפליקציות שמסתירות מפנה.',
+        good: 'מזהה אילו קהילות, קבוצות או ערוצי תוכן מביאים את התנועה האיכותית ביותר.'
+      },
+      en: {
+        title: 'Traffic sources (referrer host)',
+        what: 'Normalized referring domain that sent visitors to the site.',
+        how: 'Mobile and shortener hosts (like m.facebook.com or t.co) roll up to their main domain; direct includes bookmarks and privacy-stripping apps.',
+        good: 'Helps spot which communities or channels drive qualified visitors.'
+      }
+    },
+    calendar_mode_split: {
+      he: {
+        title: 'לוח חופשות (עבודה מול בתי ספר)',
+        what: 'איזה לוח חופשות המשתמשים בחרו בחיפוש — חיסכון בימי עבודה או חופשות מערכת החינוך.',
+        how: 'מפצל חיפושים יזומים בין מצב WORKPLACE (ימי עבודה) למצב MOE (משרד החינוך).',
+        good: 'עוזר להבין האם הקהל הנוכחי הוא בעיקר משפחות עם ילדים או זוגות/עובדים.'
+      },
+      en: {
+        title: 'Calendar mode split',
+        what: 'Compares searches using workplace PTO optimization vs. Israeli school holiday dates.',
+        how: 'Splits manual searches between WORKPLACE and MOE (Ministry of Education) modes.',
+        good: 'Shows whether demand skews toward school-age families or flexible work-leave travelers.'
+      }
+    },
+    party_size_zb: {
+      he: {
+        title: 'הרכב נוסעים ושיעור אפס-בונוס',
+        what: 'התפלגות גודל המשפחה בחיפושים ותג ״אפס %״ שמראה באיזה שיעור לא נמצאו מושבי בונוס.',
+        how: 'אל על מציגה במלאי 2+ מושבים כחסם עליון, ולכן לקבוצות של 3–4+ נוסעים יש לעיתים שיעור אפס גבוה יותר או צורך באימות.',
+        good: 'פער של 15%+ לרעת משפחות גדולות מסמן שכדאי להדגיש פתרונות פיצול או צייד בונוסים.'
+      },
+      en: {
+        title: 'Party size & zero-bonus rate',
+        what: 'Distribution of traveler counts with the zero-bonus percentage for each group size.',
+        how: 'EL AL inventory caps displayed availability at 2+ seats, so parties of 3–4+ often see higher zero-bonus rates.',
+        good: 'A 15%+ gap for larger families highlights the need for split-booking tips or alert tracking.'
+      }
+    },
+    pwa_display_mode: {
+      he: {
+        title: 'אופן פתיחה (PWA מול דפדפן)',
+        what: 'מודד כמה ביקורים נפתחו כאפליקציה מותקנת ממסך הבית (standalone PWA) לעומת דפדפן רגיל.',
+        how: 'מבוסס על שדה display_mode הנשלח מהדפדפן בעת הכניסה.',
+        good: 'נתח של 15% ומעלה ב-PWA הוא סימן חזק במיוחד לחזרתיות ונאמנות.'
+      },
+      en: {
+        title: 'Display mode (PWA vs. browser)',
+        what: 'Measures visits opened from an installed home-screen app (standalone PWA) vs. a regular browser tab.',
+        how: 'Derived from the browser display_mode telemetry field captured on visit.',
+        good: '15%+ standalone PWA share is a strong loyalty and repeat-usage signal.'
+      }
+    },
+    inventory_freshness: {
+      he: {
+        title: 'בריאות סנכרון מלאי אל על',
+        what: 'מציג כמה טיסות בונוס חיות יש במלאי ומתי בוצע הסנכרון האחרון.',
+        how: 'סטטוס ״מלאי מיושן״ נדלק כשגיל הסנכרון חורג מחלון הטריות המוגדר במערכת.',
+        good: 'שמרו על סטטוס ״מלאי מעודכן״ כדי שחיפושים והתראות יתבססו על זמינות אמיתית.'
+      },
+      en: {
+        title: 'EL AL inventory freshness',
+        what: 'Shows total live bonus flights cached and when the last live inventory sync completed.',
+        how: 'Switches to stale status once sync age exceeds the configured freshness window.',
+        good: 'Keep inventory fresh so searches and Bonus Hunter alerts reflect real seat availability.'
+      }
+    },
+    tuesday_lift_badge: {
+      he: {
+        title: 'אפקט יום ג׳ (מבצע 50%)',
+        what: 'משווה את היקף החיפושים ביום שלישי (יום מבצע 50% נקודות של אל על) לממוצע 6 יתר ימי השבוע.',
+        how: 'אחוז השינוי של חיפושי יום שלישי לעומת הממוצע היומי של ימי א׳, ב׳, ד׳, ה׳, ו׳ וש׳ לפי שעון ישראל.',
+        good: 'עלייה של 20%+ מוכיחה שהבאנר והמבצע מושכים ביקוש מרוכז ביום ג׳.'
+      },
+      en: {
+        title: 'Tuesday 50% deal lift',
+        what: 'Compares Tuesday search volume (EL AL 50% points deal day) against the 6-day average.',
+        how: 'Percentage lift of Israel-time Tuesday searches vs. the daily average across the other 6 weekdays.',
+        good: 'A +20% or higher lift confirms strong Tuesday promo pull.'
+      }
+    },
+    weekday_clicks_arrow: {
+      he: {
+        title: 'דופק פעילות שבועי ומספרי ↗',
+        what: 'מציג כמה חיפושים בוצעו בכל יום בשבוע, ובשורה התחתונה (↗) כמה מעברים לאל על נרשמו באותו יום.',
+        how: 'כל האירועים מומרים לשעון ישראל (Asia/Jerusalem) כדי לשקף את סדר השבוע המקומי (א׳–ש׳).',
+        good: 'עוזר לזהות ימים עם הרבה חיפושים ומעט מעברים ולהתאים תזמון סנכרונים ומבצעים.'
+      },
+      en: {
+        title: 'Weekday activity pulse & ↗ clicks',
+        what: 'Shows daily search bars across the week plus outbound EL AL clicks (↗) below each weekday.',
+        how: 'Events are converted to Israel local time (Asia/Jerusalem) aligned to the Sun–Sat week.',
+        good: 'Spot days with high searches and strong booking conversion to plan sync timing.'
+      }
+    },
+    hourly_heat_strip: {
+      he: {
+        title: 'פס חום שעתי (00–23)',
+        what: 'עוצמת החיפושים בכל שעה ביממה לפי שעון ישראל (Asia/Jerusalem).',
+        how: 'צובע כל שעה לפי יחס החיפושים לשעת השיא — ככל שהצבע בהיר/מוזהב יותר כך הביקוש גבוה יותר.',
+        good: 'מומלץ לתזמן סנכרון מלאי שעה לפני שעת השיא כדי שהגולשים יפגשו נתונים טריים.'
+      },
+      en: {
+        title: '24-hour demand heat strip',
+        what: 'Search intensity for every hour of the day in Israel time (Asia/Jerusalem).',
+        how: 'Shades each hour relative to the peak hour — brighter cyan and gold indicate peak demand.',
+        good: 'Schedule inventory syncs roughly one hour before peak traffic for freshest availability.'
+      }
+    }
+  };
+
+  let atcTooltipEl = null;
+  let atcTooltipActiveBtn = null;
+  let atcTooltipHideTimer = null;
+  let atcTooltipGlobalsBound = false;
+
+  function isAtcDesktopHoverEnabled() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+        window.innerWidth > 768 &&
+        window.matchMedia &&
+        window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    );
+  }
+
+  function renderAtcTipBtn(tipKey, he) {
+    const entry = ATC_METRIC_GLOSSARY[tipKey];
+    const loc = entry ? (he ? entry.he : entry.en) : null;
+    const label = loc && loc.title
+      ? (he ? `הסבר על ${loc.title}` : `About ${loc.title}`)
+      : (he ? 'הסבר על המדד' : 'Metric explanation');
+    return `<button type="button" class="atc-tip-btn" data-atc-tip="${esc(tipKey)}" aria-label="${esc(label)}">ⓘ</button>`;
+  }
+
+  function ensureAtcFloatingTooltip() {
+    if (atcTooltipEl && document.body.contains(atcTooltipEl)) {
+      return atcTooltipEl;
+    }
+    let existing = document.getElementById('atc-floating-tooltip');
+    if (!existing) {
+      existing = document.createElement('div');
+      existing.id = 'atc-floating-tooltip';
+      existing.className = 'atc-floating-tooltip';
+      existing.setAttribute('role', 'tooltip');
+      existing.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(existing);
+    }
+    if (!existing._atcBoundSelfHover) {
+      existing._atcBoundSelfHover = true;
+      existing.addEventListener('mouseenter', () => {
+        if (atcTooltipHideTimer) {
+          clearTimeout(atcTooltipHideTimer);
+          atcTooltipHideTimer = null;
+        }
+      });
+      existing.addEventListener('mouseleave', (ev) => {
+        const rel = ev.relatedTarget;
+        if (rel && atcTooltipActiveBtn && (rel === atcTooltipActiveBtn || atcTooltipActiveBtn.contains(rel))) {
+          return;
+        }
+        scheduleAtcTooltipHide();
+      });
+    }
+    atcTooltipEl = existing;
+    return atcTooltipEl;
+  }
+
+  function hideAtcTooltipImmediate() {
+    if (atcTooltipHideTimer) {
+      clearTimeout(atcTooltipHideTimer);
+      atcTooltipHideTimer = null;
+    }
+    if (atcTooltipActiveBtn) {
+      if (atcTooltipActiveBtn.getAttribute('aria-describedby') === 'atc-floating-tooltip') {
+        atcTooltipActiveBtn.removeAttribute('aria-describedby');
+      }
+      atcTooltipActiveBtn = null;
+    }
+    if (atcTooltipEl) {
+      atcTooltipEl.classList.remove('is-open');
+      atcTooltipEl.setAttribute('aria-hidden', 'true');
+      atcTooltipEl.style.visibility = '';
+    }
+  }
+
+  function scheduleAtcTooltipHide() {
+    if (atcTooltipHideTimer) clearTimeout(atcTooltipHideTimer);
+    atcTooltipHideTimer = setTimeout(() => {
+      atcTooltipHideTimer = null;
+      hideAtcTooltipImmediate();
+    }, 130);
+  }
+
+  function positionAtcTooltip(triggerBtn, tipEl) {
+    if (!triggerBtn || !tipEl) return;
+    const rect = triggerBtn.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const margin = 12;
+    const gap = 8;
+
+    const tipRect = tipEl.getBoundingClientRect();
+    const tipW = Math.min(tipRect.width || 320, Math.max(200, vw - margin * 2));
+    const tipH = tipRect.height || 140;
+
+    let top = rect.bottom + gap;
+    let placement = 'bottom';
+    if (top + tipH > vh - margin && rect.top - gap - tipH >= margin) {
+      top = rect.top - gap - tipH;
+      placement = 'top';
+    } else if (top + tipH > vh - margin) {
+      top = Math.max(margin, vh - margin - tipH);
+    }
+
+    const rtl = isHe();
+    let left = rtl ? rect.right - tipW : rect.left;
+    const centeredLeft = rect.left + rect.width / 2 - tipW / 2;
+    if (centeredLeft >= margin && centeredLeft + tipW <= vw - margin) {
+      left = centeredLeft;
+    } else {
+      const maxLeft = Math.max(margin, vw - tipW - margin);
+      left = Math.min(Math.max(margin, left), maxLeft);
+    }
+
+    tipEl.style.top = `${Math.round(top)}px`;
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.setAttribute('data-placement', placement);
+  }
+
+  function showAtcTooltip(triggerBtn) {
+    if (!triggerBtn || !isAtcDesktopHoverEnabled()) return;
+    const tipKey = triggerBtn.getAttribute('data-atc-tip');
+    if (!tipKey) return;
+    const entry = ATC_METRIC_GLOSSARY[tipKey];
+    if (!entry) return;
+    const he = isHe();
+    const copy = he ? entry.he : entry.en;
+    if (!copy) return;
+
+    if (atcTooltipHideTimer) {
+      clearTimeout(atcTooltipHideTimer);
+      atcTooltipHideTimer = null;
+    }
+
+    const tipEl = ensureAtcFloatingTooltip();
+    if (atcTooltipActiveBtn && atcTooltipActiveBtn !== triggerBtn) {
+      if (atcTooltipActiveBtn.getAttribute('aria-describedby') === 'atc-floating-tooltip') {
+        atcTooltipActiveBtn.removeAttribute('aria-describedby');
+      }
+    }
+    atcTooltipActiveBtn = triggerBtn;
+    triggerBtn.setAttribute('aria-describedby', 'atc-floating-tooltip');
+
+    tipEl.setAttribute('dir', he ? 'rtl' : 'ltr');
+    tipEl.innerHTML = `
+      <div class="atc-tip-title">${esc(copy.title)}</div>
+      <div class="atc-tip-section atc-tip-what">
+        <span class="atc-tip-label">${he ? 'מה זה אומר' : 'What it means'}</span>
+        <p>${esc(copy.what)}</p>
+      </div>
+      <div class="atc-tip-section atc-tip-how">
+        <span class="atc-tip-label">${he ? 'איך מחושב' : 'How it is calculated'}</span>
+        <p>${esc(copy.how)}</p>
+      </div>
+      ${
+        copy.good
+          ? `<div class="atc-tip-section atc-tip-good"><span class="atc-tip-label">${he ? 'מה תקין / טיפ' : 'Benchmark / tip'}</span><p>${esc(copy.good)}</p></div>`
+          : ''
+      }
+    `;
+
+    tipEl.style.visibility = 'hidden';
+    tipEl.classList.add('is-open');
+    tipEl.setAttribute('aria-hidden', 'false');
+    positionAtcTooltip(triggerBtn, tipEl);
+    tipEl.style.visibility = 'visible';
+  }
+
+  function bindAtcTooltipGlobalsOnce() {
+    if (atcTooltipGlobalsBound) return;
+    atcTooltipGlobalsBound = true;
+
+    window.addEventListener('scroll', hideAtcTooltipImmediate, { capture: true, passive: true });
+    window.addEventListener('resize', hideAtcTooltipImmediate);
+
+    const viewHost = document.getElementById('m6-dedicated-view') || document;
+    viewHost.addEventListener('mouseover', (ev) => {
+      if (m6State.dedicatedView !== 'admin_analytics' || !isAtcDesktopHoverEnabled()) return;
+      const btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.atc-tip-btn') : null;
+      if (!btn) return;
+      if (btn === atcTooltipActiveBtn && atcTooltipEl && atcTooltipEl.classList.contains('is-open')) {
+        if (atcTooltipHideTimer) {
+          clearTimeout(atcTooltipHideTimer);
+          atcTooltipHideTimer = null;
+        }
+        return;
+      }
+      showAtcTooltip(btn);
+    });
+
+    viewHost.addEventListener('mouseout', (ev) => {
+      const btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.atc-tip-btn') : null;
+      if (!btn) return;
+      const rel = ev.relatedTarget;
+      if (rel && btn.contains(rel)) return;
+      if (rel && atcTooltipEl && (rel === atcTooltipEl || atcTooltipEl.contains(rel))) {
+        if (atcTooltipHideTimer) {
+          clearTimeout(atcTooltipHideTimer);
+          atcTooltipHideTimer = null;
+        }
+        return;
+      }
+      scheduleAtcTooltipHide();
+    });
+
+    viewHost.addEventListener('focusin', (ev) => {
+      if (m6State.dedicatedView !== 'admin_analytics' || !isAtcDesktopHoverEnabled()) return;
+      const btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.atc-tip-btn') : null;
+      if (!btn) return;
+      showAtcTooltip(btn);
+    });
+
+    viewHost.addEventListener('focusout', (ev) => {
+      const btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.atc-tip-btn') : null;
+      if (!btn) return;
+      const rel = ev.relatedTarget;
+      if (rel && atcTooltipEl && atcTooltipEl.contains(rel)) return;
+      hideAtcTooltipImmediate();
+    });
+
+    viewHost.addEventListener('click', (ev) => {
+      const btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.atc-tip-btn') : null;
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (isAtcDesktopHoverEnabled()) {
+        showAtcTooltip(btn);
+      }
+    });
+  }
+
+  function renderAdminBriefingCardsHtml(briefingSafe, filterKey, he) {
+    const allowedTabs = ['overview', 'alerts', 'audience'];
+    const allItems = Array.isArray(briefingSafe.items) ? briefingSafe.items : [];
+    const totalCount = allItems.length;
+    const hasSufficient = briefingSafe.has_sufficient_data !== false;
+    const activeFilter = ['all', 'problem', 'strength', 'opportunity'].includes(filterKey) ? filterKey : 'all';
+    const filtered = activeFilter === 'all'
+      ? allItems
+      : allItems.filter((item) => item && item.category === activeFilter);
+
+    if (!filtered.length) {
+      let emptyIcon = '✅';
+      let emptyTitle = he ? 'הכול תקין בטווח זה!' : 'All clear in this range';
+      let emptyDesc = he
+        ? 'לא זוהו בעיות או חריגות בטווח הנבחר.'
+        : 'No issues or anomalies were detected in the selected range.';
+      if (activeFilter === 'problem') {
+        emptyIcon = '✅';
+        emptyTitle = he ? 'הכול תקין בטווח זה!' : 'No issues detected in this range';
+        emptyDesc = he
+          ? 'לא זוהו בעיות תפעוליות או דליפות במשפך בטווח הנבחר.'
+          : 'No operational failures or funnel leaks were flagged in this period.';
+      } else if (activeFilter === 'strength') {
+        emptyIcon = '🚀';
+        emptyTitle = he ? 'אין כרגע חוזקות בולטות בטווח זה' : 'No standout strengths flagged yet';
+        emptyDesc = he
+          ? 'כאשר יבלטו יעדים ממירים, קפיצת יום שלישי או מעורבות גבוהה, הם יופיעו כאן.'
+          : 'Top-converting routes, Tuesday deal lifts, and loyalty signals will appear here as volume grows.';
+      } else if (activeFilter === 'opportunity') {
+        emptyIcon = '💡';
+        emptyTitle = he ? 'אין הזדמנויות פתוחות כרגע' : 'No open growth opportunities right now';
+        emptyDesc = he
+          ? 'לא זוהו פערי צמיחה בולטים בטווח הנבחר.'
+          : 'No major untapped growth signals were flagged for this range.';
+      } else if (!hasSufficient) {
+        emptyIcon = '🧭';
+        emptyTitle = he ? 'אין התראות תפעוליות קריטיות' : 'No critical operational alerts';
+        emptyDesc = he
+          ? 'המערכת תקינה וממתינה לנפח ביקורים וחיפושים נוסף לפני הצגת מגמות.'
+          : 'Operational health looks good while waiting for more traffic before flagging trends.';
+      } else {
+        emptyIcon = '🧭';
+        emptyTitle = he ? 'המדדים מאוזנים בטווח שנבחר' : 'Metrics look balanced in this range';
+        emptyDesc = he
+          ? 'לא נרשמו ממצאים חריגים בטווח זה — נסו לבחון טווח רחב יותר לראייה ארוכת טווח.'
+          : 'No notable anomalies were flagged — try a wider range for longer-term patterns.';
+      }
+      const showAllBtn = activeFilter !== 'all' && totalCount > 0
+        ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-filter="all">${he ? 'הצג הכל' : 'Show all'}</button>`
+        : '';
+      return `
+        <div class="atc-briefing-empty" role="status">
+          <div class="atc-briefing-empty-icon" aria-hidden="true">${emptyIcon}</div>
+          <div class="atc-briefing-empty-copy">
+            <strong>${esc(emptyTitle)}</strong>
+            <p>${esc(emptyDesc)}</p>
+          </div>
+          ${showAllBtn}
+        </div>
+      `;
+    }
+
+    const sevMeta = {
+      critical: { cls: 'is-critical', he: 'קריטי', en: 'Critical', icon: '🚨' },
+      warning: { cls: 'is-warning', he: 'דורש בדיקה', en: 'Needs attention', icon: '⚠️' },
+      positive: { cls: 'is-positive', he: 'עובד מצוין', en: 'Working well', icon: '🚀' },
+      opportunity: { cls: 'is-opportunity', he: 'הזדמנות', en: 'Opportunity', icon: '💡' }
+    };
+
+    return `
+      <div class="atc-briefing-list">
+        ${filtered
+          .map((item) => {
+            const sevKey = sevMeta[item.severity] ? item.severity : 'opportunity';
+            const meta = sevMeta[sevKey];
+            const titleText = he ? item.title_he || item.title_en : item.title_en || item.title_he;
+            const bodyText = he ? item.body_he || item.body_en : item.body_en || item.body_he;
+            const actionText = he ? item.action_he || item.action_en : item.action_en || item.action_he;
+            const badgeText = item.metric_badge ? String(item.metric_badge) : '';
+            const canJump =
+              allowedTabs.includes(String(item.target_tab || '')) &&
+              Boolean(item.target_element_id);
+            return `
+              <article class="atc-briefing-card ${meta.cls}" data-briefing-rule="${esc(item.rule || item.id || '')}">
+                <div class="atc-briefing-card-head">
+                  <div class="atc-briefing-head-main">
+                    <span class="atc-briefing-sev-pill ${meta.cls}">${meta.icon} ${esc(he ? meta.he : meta.en)}</span>
+                    <h4 class="atc-briefing-title">${esc(titleText)}</h4>
+                  </div>
+                  ${badgeText ? `<span class="atc-briefing-badge m6-num" dir="ltr">${esc(badgeText)}</span>` : ''}
+                </div>
+                <p class="atc-briefing-body">${esc(bodyText)}</p>
+                <div class="atc-briefing-footer">
+                  <div class="atc-briefing-action">
+                    <span class="atc-briefing-action-label">${he ? 'פעולה מומלצת:' : 'Recommended action:'}</span>
+                    <span>${esc(actionText)}</span>
+                  </div>
+                  ${
+                    canJump
+                      ? `<button type="button" class="atc-btn atc-btn-sm atc-briefing-jump-btn" data-briefing-jump-tab="${esc(item.target_tab)}" data-briefing-jump-el="${esc(item.target_element_id)}">${he ? 'הצג נתונים ←' : 'View data →'}</button>`
+                      : ''
+                  }
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
   async function renderAdminAnalyticsView(opts) {
     const viewEl = document.getElementById('m6-dedicated-view');
     if (!viewEl) return;
+    hideAtcTooltipImmediate();
     const forceFetch = Boolean(opts && opts.forceFetch === true);
+    if (forceFetch) {
+      m6State.adminBriefingFilter = 'all';
+    }
     m6State.adminRenderSeq = (m6State.adminRenderSeq || 0) + 1;
     const mySeq = m6State.adminRenderSeq;
     const he = isHe();
@@ -5599,19 +6538,21 @@
       let zr;
       let alertsData;
       let audienceData;
+      let briefingData;
       let tuesdayFeat;
       let updatedTimeStr;
 
       if (canUseCache) {
-        ({ summary, funnel, zr, alertsData, audienceData, tuesdayFeat, updatedTimeStr } = m6State.adminDataCache);
+        ({ summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat, updatedTimeStr } = m6State.adminDataCache);
       } else {
-        // Never swallow 401/403 on the 5 core analytics endpoints; only tuesday-deal-feature is optional
-        [summary, funnel, zr, alertsData, audienceData, tuesdayFeat] = await Promise.all([
+        // Never swallow 401/403 on the 6 core analytics endpoints; only tuesday-deal-feature is optional
+        [summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat] = await Promise.all([
           apiReq('GET', `/api/v1/admin/analytics/summary?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/funnel?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}&limit=25`),
           apiReq('GET', `/api/v1/admin/analytics/alerts?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/audience?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
+          apiReq('GET', `/api/v1/admin/analytics/briefing?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/tuesday-deal-feature${tueQs}`).catch(() => null)
         ]);
         if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
@@ -5634,13 +6575,14 @@
           zr,
           alertsData,
           audienceData,
+          briefingData,
           tuesdayFeat,
           updatedTimeStr
         };
       }
       if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
 
-      const activeTab = ['overview', 'alerts', 'audience'].includes(m6State.adminTab) ? m6State.adminTab : 'overview';
+      const activeTab = ['overview', 'alerts', 'audience', 'briefing'].includes(m6State.adminTab) ? m6State.adminTab : 'overview';
       m6State.adminTab = activeTab;
 
       const tuesdayFeatureEnabled = !(tuesdayFeat && tuesdayFeat.feature_enabled === false);
@@ -5768,6 +6710,7 @@
         .map((s, idx) => {
           const isOptionalStep = s.event_type === 'gmail_signin';
           const isBranchFromStep3 = s.event_type === 'outbound_booking_click';
+          const stepTipKey = ATC_FUNNEL_STEP_TIP_KEYS[s.event_type];
           const drop =
             idx > 0
               ? `<div class="atc-gate-dropoff"><span class="m6-num" dir="ltr">${s.step_conversion_pct}%</span><span class="m6-num" dir="ltr">(-${s.drop_off_pct}%)</span>${
@@ -5781,7 +6724,7 @@
             <div class="atc-gate-node${isOptionalStep ? ' is-optional' : ''}">
               <span class="atc-gate-step">${s.step}. ${esc(he ? s.label_he : s.label_en)}${
                 isOptionalStep ? ` <span class="atc-gate-badge">${he ? 'אופציונלי' : 'Optional'}</span>` : ''
-              }</span>
+              }${stepTipKey ? renderAtcTipBtn(stepTipKey, he) : ''}</span>
               <span class="atc-gate-count"><span class="m6-num" dir="ltr">${Number(s.count || 0).toLocaleString()}</span></span>
               <span class="atc-gate-meta"><span class="m6-num" dir="ltr">${s.pct_of_visits}%</span> · ${he ? 'גולמי:' : 'raw:'} <span class="m6-num" dir="ltr">${s.raw_count}</span></span>
             </div>
@@ -5799,7 +6742,7 @@
           ? `
             <div class="atc-funnel-meta-grid">
               <div class="atc-funnel-meta-box">
-                <div class="atc-split-subhead">${he ? 'יעדי מעבר (Outbound Targets)' : 'Outbound Targets'}</div>
+                <div class="atc-split-subhead">${he ? 'יעדי מעבר (Outbound Targets)' : 'Outbound Targets'}${renderAtcTipBtn('outbound_targets', he)}</div>
                 <div class="atc-chip-row">
                   ${
                     outboundTargets.length
@@ -5816,7 +6759,7 @@
                 </div>
               </div>
               <div class="atc-funnel-meta-box">
-                <div class="atc-split-subhead">${he ? 'מקורות מעבר (Outbound Sources)' : 'Outbound Sources'}</div>
+                <div class="atc-split-subhead">${he ? 'מקורות מעבר (Outbound Sources)' : 'Outbound Sources'}${renderAtcTipBtn('outbound_sources', he)}</div>
                 <div class="atc-chip-row">
                   ${
                     totalOutboundSources > 0
@@ -6097,7 +7040,7 @@
         <section class="atc-panel atc-flight-strip-panel" id="atc-alerts-attribution-panel">
           <div class="atc-panel-header-row">
             <div>
-              <h3 class="atc-panel-title">🎯 ${he ? 'מסלול ייחוס צייד הבונוסים — מהתאמה ועד מעבר לאל על' : 'Bonus Hunter Signal-to-Booking Flight Strip'}</h3>
+              <h3 class="atc-panel-title">🎯 ${he ? 'מסלול ייחוס צייד הבונוסים — מהתאמה ועד מעבר לאל על' : 'Bonus Hunter Signal-to-Booking Flight Strip'}${renderAtcTipBtn('hunter_strip_overview', he)}</h3>
               <p class="atc-panel-sub" style="margin-bottom:0;">${he ? 'מדידת אפקטיביות התראות ללא פיקסלי מעקב — מבוססת כניסה מאומתת מהמייל וייחוס צד-לקוח בסשן.' : 'Cookie-free, pixel-free alert attribution — verified email landings and session handoff.'}</p>
             </div>
             <a class="atc-btn atc-btn-sm" id="atc-export-alerts-csv-link" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=alerts&exclude_admin=${exAdm}">${he ? 'ייצוא התראות CSV ⬇' : 'Alerts CSV ⬇'}</a>
@@ -6110,7 +7053,7 @@
                 <div class="atc-flight-strip" role="list" aria-label="${he ? 'משפך ייחוס התראות' : 'Alert attribution track'}">
                   <div class="atc-flight-station" role="listitem">
                     <span class="atc-station-tag">${he ? 'תחנה 01 · זיהוי' : 'STN 01 · MATCH'}</span>
-                    <span class="atc-station-label">${he ? 'צידים שהותאמו' : 'Alerts Triggered'}</span>
+                    <span class="atc-station-label">${he ? 'צידים שהותאמו' : 'Alerts Triggered'}${renderAtcTipBtn('hunter_stn_triggered', he)}</span>
                     <span class="atc-station-val"><span class="m6-num" dir="ltr">${alertsTriggeredEv.toLocaleString()}</span></span>
                     <span class="atc-station-meta">${he ? 'אירועי התאמה במלאי' : 'live match triggers'}</span>
                   </div>
@@ -6120,7 +7063,7 @@
                   </div>
                   <div class="atc-flight-station" role="listitem">
                     <span class="atc-station-tag">${he ? 'תחנה 02 · דיוור' : 'STN 02 · DISPATCH'}</span>
-                    <span class="atc-station-label">${he ? 'מיילים שנשלחו' : 'Emails Sent'}</span>
+                    <span class="atc-station-label">${he ? 'מיילים שנשלחו' : 'Emails Sent'}${renderAtcTipBtn('hunter_stn_sent', he)}</span>
                     <span class="atc-station-val"><span class="m6-num" dir="ltr">${emailsSentCnt.toLocaleString()}</span></span>
                     <span class="atc-station-meta">${he ? 'כל הזמן:' : 'All-Time:'} <span class="m6-num" dir="ltr">${Number(dAllTime.sent || 0).toLocaleString()}</span></span>
                   </div>
@@ -6131,7 +7074,7 @@
                   </div>
                   <div class="atc-flight-station is-cyan" role="listitem">
                     <span class="atc-station-tag">${he ? 'תחנה 03 · נחיתה' : 'STN 03 · LANDING'}</span>
-                    <span class="atc-station-label">${he ? 'כניסות ממייל' : 'Email Opens'}</span>
+                    <span class="atc-station-label">${he ? 'כניסות ממייל' : 'Email Opens'}${renderAtcTipBtn('hunter_stn_opens', he)}</span>
                     <span class="atc-station-val"><span class="m6-num" dir="ltr">${emailOpensCnt.toLocaleString()}</span></span>
                     <span class="atc-station-meta">${he ? 'מבקרים ייחודיים:' : 'Unique:'} <span class="m6-num" dir="ltr">${emailOpensUniq.toLocaleString()}</span></span>
                   </div>
@@ -6142,7 +7085,7 @@
                   </div>
                   <div class="atc-flight-station is-signal" role="listitem">
                     <span class="atc-station-tag">${he ? 'תחנה 04 · המראה' : 'STN 04 · BOOKING'}</span>
-                    <span class="atc-station-label">${he ? 'מעברים לאל על' : 'EL AL Clicks'}</span>
+                    <span class="atc-station-label">${he ? 'מעברים לאל על' : 'EL AL Clicks'}${renderAtcTipBtn('hunter_stn_clicks', he)}</span>
                     <span class="atc-station-val"><span class="m6-num" dir="ltr">${alertElalTotal.toLocaleString()}</span></span>
                     <span class="atc-station-meta">${he ? 'יחס כולל ממיילים:' : 'Alert→EL AL:'} <span class="m6-num" dir="ltr">${esc(formatPctOrDash(attrFunnel.alert_to_elal_rate_pct))}</span></span>
                   </div>
@@ -6181,10 +7124,10 @@
         </section>
 
         <section class="atc-grid-equal">
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-alerts-smtp-panel">
             <div class="atc-panel-header-row">
               <h3 class="atc-panel-title">📨 ${he ? 'שליחות מייל SMTP (בטווח מול כל הזמן)' : 'SMTP Email Deliveries (Range vs. All-Time)'}</h3>
-              <span class="atc-telemetry-pill ${smtpRateTone}">${he ? 'הצלחת SMTP:' : 'SMTP:'} <strong class="m6-num" dir="ltr">${esc(formatPctOrDash(smtpRateVal))}</strong></span>
+              <span class="atc-telemetry-pill ${smtpRateTone}">${he ? 'הצלחת SMTP:' : 'SMTP:'} <strong class="m6-num" dir="ltr">${esc(formatPctOrDash(smtpRateVal))}</strong>${renderAtcTipBtn('smtp_success_rate', he)}</span>
             </div>
             <div class="atc-mini-metric-grid">
               <div class="atc-mini-metric">
@@ -6197,21 +7140,21 @@
               </div>
             </div>
             <div class="atc-split-list" style="margin-top:0.75rem;">
-              <div class="atc-split-row"><span>✅ ${he ? 'נשלחו בהצלחה (SENT)' : 'Sent (SENT)'}</span><span class="m6-num" dir="ltr">${Number(dInRange.sent || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.sent || 0)}</span></div>
-              <div class="atc-split-row"><span>❌ ${he ? 'כשלי SMTP (FAILED_SMTP)' : 'SMTP Failed'}</span><span class="m6-num ${Number(dInRange.failed_smtp || 0) > 0 ? 'is-coral-text' : ''}" dir="ltr">${Number(dInRange.failed_smtp || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.failed_smtp || 0)}</span></div>
-              <div class="atc-split-row"><span>⏳ ${he ? 'דילוג צינון (Cooldown)' : 'Skipped Cooldown'}</span><span class="m6-num" dir="ltr">${Number(dInRange.skipped_cooldown || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.skipped_cooldown || 0)}</span></div>
-              <div class="atc-split-row"><span>🔕 ${he ? 'דילוג ביטול מייל (Opt-out)' : 'Skipped Opt-Out'}</span><span class="m6-num" dir="ltr">${Number(dInRange.skipped_opt_out || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.skipped_opt_out || 0)}</span></div>
+              <div class="atc-split-row"><span>✅ ${he ? 'נשלחו בהצלחה (SENT)' : 'Sent (SENT)'}${renderAtcTipBtn('smtp_status_sent', he)}</span><span class="m6-num" dir="ltr">${Number(dInRange.sent || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.sent || 0)}</span></div>
+              <div class="atc-split-row"><span>❌ ${he ? 'כשלי SMTP (FAILED_SMTP)' : 'SMTP Failed'}${renderAtcTipBtn('smtp_status_failed', he)}</span><span class="m6-num ${Number(dInRange.failed_smtp || 0) > 0 ? 'is-coral-text' : ''}" dir="ltr">${Number(dInRange.failed_smtp || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.failed_smtp || 0)}</span></div>
+              <div class="atc-split-row"><span>⏳ ${he ? 'דילוג צינון (Cooldown)' : 'Skipped Cooldown'}${renderAtcTipBtn('smtp_status_cooldown', he)}</span><span class="m6-num" dir="ltr">${Number(dInRange.skipped_cooldown || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.skipped_cooldown || 0)}</span></div>
+              <div class="atc-split-row"><span>🔕 ${he ? 'דילוג ביטול מייל (Opt-out)' : 'Skipped Opt-Out'}${renderAtcTipBtn('smtp_status_opt_out', he)}</span><span class="m6-num" dir="ltr">${Number(dInRange.skipped_opt_out || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.skipped_opt_out || 0)}</span></div>
               ${
                 Number(dInRange.test_outbox || 0) > 0 || Number(dAllTime.test_outbox || 0) > 0
-                  ? `<div class="atc-split-row"><span>🧪 ${he ? 'תיבת בדיקה (TEST_OUTBOX)' : 'Test Outbox'}</span><span class="m6-num" dir="ltr">${Number(dInRange.test_outbox || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.test_outbox || 0)}</span></div>`
+                  ? `<div class="atc-split-row"><span>🧪 ${he ? 'תיבת בדיקה (TEST_OUTBOX)' : 'Test Outbox'}${renderAtcTipBtn('smtp_status_test_outbox', he)}</span><span class="m6-num" dir="ltr">${Number(dInRange.test_outbox || 0)} · ${he ? 'סה״כ' : 'all'} ${Number(dAllTime.test_outbox || 0)}</span></div>`
                   : ''
               }
             </div>
           </div>
 
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-alerts-inventory-panel">
             <div class="atc-panel-header-row">
-              <h3 class="atc-panel-title">🛡️ ${he ? 'מצב צידים והצלת אפס-בונוס' : 'Alerts Inventory & Zero-Bonus Rescue'}</h3>
+              <h3 class="atc-panel-title">🛡️ ${he ? 'מצב צידים והצלת אפס-בונוס' : 'Alerts Inventory & Zero-Bonus Rescue'}${renderAtcTipBtn('alerts_inventory_statuses', he)}</h3>
               <span class="atc-telemetry-pill">${he ? 'סה״כ צידים:' : 'Total:'} <strong class="m6-num" dir="ltr">${Number(alInv.total || 0).toLocaleString()}</strong></span>
             </div>
             <div class="atc-chip-row" style="margin-bottom:0.8rem;">
@@ -6238,7 +7181,7 @@
             <div class="atc-panel-divider"></div>
             <div class="atc-rescue-box">
               <div>
-                <div class="atc-split-subhead" style="margin-bottom:0.15rem;">${he ? 'שיעור הצלת חיפושי אפס-בונוס' : 'Zero-Bonus Rescue Rate'}</div>
+                <div class="atc-split-subhead" style="margin-bottom:0.15rem;">${he ? 'שיעור הצלת חיפושי אפס-בונוס' : 'Zero-Bonus Rescue Rate'}${renderAtcTipBtn('zero_bonus_rescue_rate', he)}</div>
                 <div class="atc-kpi-sub" style="margin-top:0;">
                   ${
                     he
@@ -6253,11 +7196,11 @@
         </section>
 
         <section class="atc-grid-equal">
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-alerts-tracked-dests-panel">
             <h3 class="atc-panel-title">📍 ${he ? 'יעדים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Destinations'}</h3>
             <div class="atc-rank-list">${trackedDestsHtml}</div>
           </div>
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-alerts-tracked-holidays-panel">
             <h3 class="atc-panel-title">🗓️ ${he ? 'חגים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Holidays'}</h3>
             <div class="atc-rank-list">${trackedHolsHtml}</div>
           </div>
@@ -6316,12 +7259,13 @@
       );
 
       const tuesdayLiftBadgeHtml = (() => {
+        const tipBtn = renderAtcTipBtn('tuesday_lift_badge', he);
         if (tueComp.tuesday_lift_pct != null) {
           const lift = Number(tueComp.tuesday_lift_pct);
           const sign = lift >= 0 ? '+' : '';
-          return `<span class="atc-telemetry-pill ${lift >= 0 ? 'is-brass' : ''}">🏷️ ${he ? 'יום ג׳ (50%):' : 'Tue (50%):'} <strong class="m6-num" dir="ltr">${sign}${lift}%</strong> ${he ? 'מול ממוצע יתר הימים' : 'vs. other days avg'}</span>`;
+          return `<span class="atc-telemetry-pill ${lift >= 0 ? 'is-brass' : ''}">🏷️ ${he ? 'יום ג׳ (50%):' : 'Tue (50%):'} <strong class="m6-num" dir="ltr">${sign}${lift}%</strong> ${he ? 'מול ממוצע יתר הימים' : 'vs. other days avg'}${tipBtn}</span>`;
         }
-        return `<span class="atc-telemetry-pill is-brass">🏷️ ${he ? 'חיפושי יום ג׳:' : 'Tuesday searches:'} <strong class="m6-num" dir="ltr">${Number(tueComp.tuesday_searches || 0)}</strong></span>`;
+        return `<span class="atc-telemetry-pill is-brass">🏷️ ${he ? 'חיפושי יום ג׳:' : 'Tuesday searches:'} <strong class="m6-num" dir="ltr">${Number(tueComp.tuesday_searches || 0)}</strong>${tipBtn}</span>`;
       })();
 
       const syncIsStale = Boolean(audHealth.is_inventory_stale);
@@ -6350,21 +7294,21 @@
             <div class="atc-kpi-sub">${he ? 'הצטרפות דרך כניסת Gmail' : 'Joined via Gmail sign-in'}</div>
           </div>
           <div class="atc-kpi-card" id="atc-kpi-users-active">
-            <div class="atc-kpi-label">${he ? 'משתמשים פעילים וחוזרים' : 'Active & Returning Users'}</div>
+            <div class="atc-kpi-label">${he ? 'משתמשים פעילים וחוזרים' : 'Active & Returning Users'}${renderAtcTipBtn('users_returning', he)}</div>
             <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${Number(audUsers.active_in_range || 0).toLocaleString()}</span></div>
             <div class="atc-kpi-sub">${he ? 'חוזרים (2+ ימים / התחברות חוזרת):' : 'Returning:'} <span class="m6-num" dir="ltr">${Number(audUsers.returning_in_range || 0).toLocaleString()}</span></div>
           </div>
           <div class="atc-kpi-card is-engaged" id="atc-kpi-users-optin">
-            <div class="atc-kpi-label">${he ? 'אישור התראות מייל' : 'Email Alerts Opt-In'}</div>
+            <div class="atc-kpi-label">${he ? 'אישור התראות מייל' : 'Email Alerts Opt-In'}${renderAtcTipBtn('users_email_optin', he)}</div>
             <div class="atc-kpi-val" style="color:var(--m6-atc-signal-green);"><span class="m6-num" dir="ltr">${Number(audUsers.notifications_opt_in_pct || 0)}%</span></div>
             <div class="atc-kpi-sub"><span class="m6-num" dir="ltr">${Number(audUsers.notifications_enabled_count || 0).toLocaleString()}</span> ${he ? 'מתוך' : 'of'} <span class="m6-num" dir="ltr">${Number(audUsers.total_registered || 0).toLocaleString()}</span> ${he ? 'משתמשים' : 'users'}</div>
           </div>
         </section>
 
         <section class="atc-grid-equal">
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-referrers-panel">
             <div class="atc-panel-header-row">
-              <h3 class="atc-panel-title">🌐 ${he ? 'מקורות הגעה (Referrer Host)' : 'Traffic Sources (Referrer Host)'}</h3>
+              <h3 class="atc-panel-title">🌐 ${he ? 'מקורות הגעה (Referrer Host)' : 'Traffic Sources (Referrer Host)'}${renderAtcTipBtn('referrer_sources', he)}</h3>
               <span class="atc-telemetry-pill">${he ? 'ביקורים מדודים:' : 'Tracked:'} <strong class="m6-num" dir="ltr">${Number(audRef.tracked_visits || 0).toLocaleString()}</strong></span>
             </div>
             <div class="atc-rank-list">${refHtml}</div>
@@ -6375,7 +7319,7 @@
             }
           </div>
 
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-search-profile-panel">
             <div class="atc-panel-header-row">
               <h3 class="atc-panel-title">🧭 ${he ? 'פרופיל חיפושים — לוח חופשות והרכב נוסעים' : 'Search Profile — Calendar & Party Size'}</h3>
               <span class="atc-telemetry-pill">${he ? 'חיפושים:' : 'Searches:'} <strong class="m6-num" dir="ltr">${Number(audSearchProf.total_searches || 0).toLocaleString()}</strong></span>
@@ -6383,7 +7327,7 @@
             ${
               Number(audSearchProf.total_searches || 0) > 0
                 ? `
-                  <div class="atc-split-subhead">${he ? 'לוח חופשות (עבודה מול בתי ספר)' : 'Calendar mode (Workplace vs. School)'}</div>
+                  <div class="atc-split-subhead">${he ? 'לוח חופשות (עבודה מול בתי ספר)' : 'Calendar mode (Workplace vs. School)'}${renderAtcTipBtn('calendar_mode_split', he)}</div>
                   <div class="atc-mode-bar">
                     <div class="atc-mode-seg-elal" style="width:${wpCal.share_pct || 0}%"></div>
                     <div class="atc-mode-seg-all" style="width:${moeCal.share_pct || 0}%"></div>
@@ -6393,7 +7337,7 @@
                     <div class="atc-split-row"><span><span class="atc-dot atc-dot-brass"></span>${he ? 'חופשות בתי ספר (MOE)' : 'School (MoE)'}</span><span class="m6-num" dir="ltr">${moeCal.search_count || 0} (${moeCal.share_pct || 0}%)</span></div>
                   </div>
                   <div class="atc-panel-divider"></div>
-                  <div class="atc-split-subhead">${he ? 'הרכב נוסעים ושיעור אפס-בונוס' : 'Party size & zero-bonus rate'}</div>
+                  <div class="atc-split-subhead">${he ? 'הרכב נוסעים ושיעור אפס-בונוס' : 'Party size & zero-bonus rate'}${renderAtcTipBtn('party_size_zb', he)}</div>
                   <div class="atc-rank-list">
                     ${partySplit
                       .map((p) => {
@@ -6420,7 +7364,7 @@
         </section>
 
         <section class="atc-grid-equal">
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-browsers-pwa-panel">
             <h3 class="atc-panel-title">💻 ${he ? 'דפדפנים ושימוש באפליקציה (PWA)' : 'Browsers & Installed PWA Usage'}</h3>
             <div class="atc-split-subhead">${he ? 'התפלגות דפדפנים' : 'Browser family split'}</div>
             ${
@@ -6445,7 +7389,7 @@
                 : `<div class="atc-panel-empty">${he ? 'טרם נמדדו דפדפנים בטווח זה.' : 'No browser telemetry in this range yet.'}</div>`
             }
             <div class="atc-panel-divider"></div>
-            <div class="atc-split-subhead">${he ? 'אופן פתיחה (PWA מותקן מול דפדפן)' : 'Display mode (Installed PWA vs. Browser)'}</div>
+            <div class="atc-split-subhead">${he ? 'אופן פתיחה (PWA מותקן מול דפדפן)' : 'Display mode (Installed PWA vs. Browser)'}${renderAtcTipBtn('pwa_display_mode', he)}</div>
             ${
               Number(audPwa.tracked_visits || 0) > 0
                 ? `
@@ -6467,9 +7411,9 @@
             }
           </div>
 
-          <div class="atc-panel">
+          <div class="atc-panel" id="atc-system-health-panel">
             <div class="atc-panel-header-row">
-              <h3 class="atc-panel-title">🩺 ${he ? 'בריאות סנכרון מלאי אל על ופידבקים' : 'EL AL Inventory Sync & Feedback'}</h3>
+              <h3 class="atc-panel-title">🩺 ${he ? 'בריאות סנכרון מלאי אל על ופידבקים' : 'EL AL Inventory Sync & Feedback'}${renderAtcTipBtn('inventory_freshness', he)}</h3>
               <span class="atc-telemetry-pill ${syncIsStale ? 'is-coral' : 'is-signal'}">
                 <span class="atc-status-dot ${syncIsStale ? 'is-stale' : 'is-fresh'}"></span>
                 ${syncIsStale ? (he ? 'מלאי מיושן' : 'Stale Inventory') : (he ? 'מלאי מעודכן' : 'Inventory Fresh')}
@@ -6511,7 +7455,7 @@
         <section class="atc-panel" id="atc-israel-time-panel">
           <div class="atc-panel-header-row">
             <div>
-              <h3 class="atc-panel-title">🇮🇱 ${he ? 'דופק פעילות לפי יום ושעה — שעון ישראל (Asia/Jerusalem)' : 'Israel Time Activity Pulse (Asia/Jerusalem)'}</h3>
+              <h3 class="atc-panel-title">🇮🇱 ${he ? 'דופק פעילות לפי יום ושעה — שעון ישראל (Asia/Jerusalem)' : 'Israel Time Activity Pulse (Asia/Jerusalem)'}${renderAtcTipBtn('weekday_clicks_arrow', he)}</h3>
               <p class="atc-panel-sub" style="margin-bottom:0;">${he ? 'חיפושים ומעברים לאל על לפי שעון ישראל — לזיהוי עומסי מבצע יום שלישי (50%) ותזמון סנכרון מלאי.' : 'Searches & outbound clicks in Israel local time — track Tuesday 50% lift and peak sync windows.'}</p>
             </div>
             ${tuesdayLiftBadgeHtml}
@@ -6542,7 +7486,7 @@
                 </div>
                 <div class="atc-panel-divider"></div>
                 <div class="atc-hour-strip-head">
-                  <span class="atc-split-subhead" style="margin:0;">${he ? 'פס חום שעתי (00–23 שעון ישראל)' : '24-Hour Demand Strip (00–23 Israel Time)'}</span>
+                  <span class="atc-split-subhead" style="margin:0;">${he ? 'פס חום שעתי (00–23 שעון ישראל)' : '24-Hour Demand Strip (00–23 Israel Time)'}${renderAtcTipBtn('hourly_heat_strip', he)}</span>
                   <span class="atc-hour-peak">${he ? 'שעת שיא:' : 'Peak hour:'} <strong class="m6-num" dir="ltr">${String(peakHourObj.hour || 0).padStart(2, '0')}:00</strong> (<span class="m6-num" dir="ltr">${Number(peakHourObj.searches || 0)}</span>)</span>
                 </div>
                 <div class="atc-hour-strip" dir="ltr" role="list" aria-label="${he ? 'חיפושים לפי שעה ביממה' : 'Searches by hour'}">
@@ -6670,6 +7614,107 @@
       const proposalsEmailedVal = Number(k.proposals_emailed || 0);
       const hasCrossFilter = Boolean(m6State.adminCrossFilter && (m6State.adminCrossFilter.dest || m6State.adminCrossFilter.holiday));
 
+      // --- Tab 4: Briefing & Signals Data Preparation ---
+      const briefingSafe = briefingData && typeof briefingData === 'object' ? briefingData : {};
+      const briefingItemsAll = Array.isArray(briefingSafe.items) ? briefingSafe.items : [];
+      const briefingCounts =
+        briefingSafe.counts && typeof briefingSafe.counts === 'object'
+          ? briefingSafe.counts
+          : {
+              total: briefingItemsAll.length,
+              problem: briefingItemsAll.filter((it) => it && it.category === 'problem').length,
+              strength: briefingItemsAll.filter((it) => it && it.category === 'strength').length,
+              opportunity: briefingItemsAll.filter((it) => it && it.category === 'opportunity').length,
+              critical: briefingItemsAll.filter((it) => it && it.severity === 'critical').length
+            };
+      const briefingTotal = Number(briefingCounts.total || 0);
+      const briefingProblem = Number(briefingCounts.problem || 0);
+      const briefingStrength = Number(briefingCounts.strength || 0);
+      const briefingOpportunity = Number(briefingCounts.opportunity || 0);
+      const briefingCritical = Number(briefingCounts.critical || 0);
+      const briefingHasSufficient = briefingSafe.has_sufficient_data !== false;
+      const briefingSample =
+        briefingSafe.sample_stats && typeof briefingSafe.sample_stats === 'object'
+          ? briefingSafe.sample_stats
+          : { visitors: uniqueOrganicVal, searches: totalSearchesVal };
+      const briefingBadgeTone =
+        briefingCritical > 0 || briefingProblem > 0
+          ? 'is-alert'
+          : briefingTotal > 0
+            ? 'is-positive'
+            : 'is-muted';
+      const activeBriefingFilter = ['all', 'problem', 'strength', 'opportunity'].includes(m6State.adminBriefingFilter)
+        ? m6State.adminBriefingFilter
+        : 'all';
+      m6State.adminBriefingFilter = activeBriefingFilter;
+
+      const briefingSummaryLine = he
+        ? `${briefingProblem} בעיות · ${briefingStrength} חוזקות · ${briefingOpportunity} הזדמנויות בטווח הנבחר`
+        : `${briefingProblem} issues · ${briefingStrength} strengths · ${briefingOpportunity} opportunities in range`;
+
+      const showSwitch30d = r !== '30d' && r !== '90d' && !isAllTimeRange;
+      const showSwitchAll = !isAllTimeRange;
+      const briefingLowVolHtml = !briefingHasSufficient
+        ? `
+          <section class="atc-briefing-lowvol" id="atc-briefing-lowvol-banner" role="status">
+            <div class="atc-briefing-lowvol-copy">
+              <strong>🧭 ${
+                isAllTimeRange
+                  ? (he ? 'המערכת עדיין אוספת נתונים ראשוניים' : 'Still collecting initial activity data')
+                  : (he ? 'נפח נתונים נמוך בטווח הנבחר' : 'Low traffic volume in this range')
+              }</strong>
+              <p>${
+                isAllTimeRange
+                  ? (he
+                      ? `נמדדו עד כה <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> מבקרים ו-<span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> חיפושים — מגמות סטטיסטיות יוצגו אוטומטית עם הצטברות פעילות. התראות תפעוליות קריטיות (מלאי מיושן, כשלי SMTP ודיווחי באג) ממשיכות להופיע כאן.`
+                      : `Recorded <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> visitors and <span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> searches so far — trend rules unlock automatically as volume grows. Critical operational alerts still appear here.`)
+                  : (he
+                      ? `בטווח זה נרשמו <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> מבקרים ו-<span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> חיפושים — מעט מדי לניתוח מגמות מהימן (התראות תפעוליות קריטיות עדיין מוצגות).`
+                      : `Only <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> visitors and <span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> searches in this window — too small for reliable trend signals (critical operational alerts remain active).`)
+              }</p>
+            </div>
+            ${
+              showSwitch30d || showSwitchAll
+                ? `
+                  <div class="atc-briefing-lowvol-actions">
+                    ${showSwitch30d ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-switch-range="30d">${he ? 'עבור ל-30 ימים' : 'Switch to 30 days'}</button>` : ''}
+                    ${showSwitchAll ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-switch-range="all">${he ? 'עבור לכל הזמן' : 'Switch to all time'}</button>` : ''}
+                  </div>
+                `
+                : ''
+            }
+          </section>
+        `
+        : '';
+
+      const briefingFiltersSpec = [
+        ['all', he ? 'הכל' : 'All', briefingTotal],
+        ['problem', he ? '⚠️ בעיות' : '⚠️ Issues', briefingProblem],
+        ['strength', he ? '🚀 עובד טוב' : '🚀 Working well', briefingStrength],
+        ['opportunity', he ? '💡 הזדמנויות' : '💡 Opportunities', briefingOpportunity]
+      ];
+
+      const briefingTabHtml = `
+        <section class="atc-panel atc-briefing-header" id="atc-briefing-header">
+          <div class="atc-briefing-header-copy">
+            <h3 class="atc-panel-title" style="margin:0;">💡 ${he ? 'תובנות והמלצות אוטומטיות' : 'Automated briefing & signals'}</h3>
+            <p class="atc-briefing-sub">${esc(briefingSummaryLine)}</p>
+          </div>
+          <div class="atc-briefing-filters" role="group" aria-label="${he ? 'סינון לפי קטגוריה' : 'Filter by category'}">
+            ${briefingFiltersSpec
+              .map(([fk, flabel, fcnt]) => {
+                const isOn = activeBriefingFilter === fk;
+                return `<button type="button" class="atc-briefing-filter-btn ${isOn ? 'is-active' : ''}" data-briefing-filter="${fk}" aria-pressed="${isOn ? 'true' : 'false'}">${esc(flabel)} <span class="atc-briefing-filter-cnt m6-num" dir="ltr">(${fcnt})</span></button>`;
+              })
+              .join('')}
+          </div>
+        </section>
+        ${briefingLowVolHtml}
+        <div id="atc-briefing-list-wrap">
+          ${renderAdminBriefingCardsHtml(briefingSafe, activeBriefingFilter, he)}
+        </div>
+      `;
+
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-view">
           <div class="atc-container">
@@ -6787,22 +7832,35 @@
               >
                 <span>👥 ${he ? 'קהל, מקורות ותפעול' : 'Audience, Sources & Ops'}</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                class="atc-tab-btn ${activeTab === 'briefing' ? 'is-active' : ''}"
+                id="atc-tab-briefing"
+                data-atc-tab="briefing"
+                aria-selected="${activeTab === 'briefing' ? 'true' : 'false'}"
+                aria-controls="atc-tabpanel-briefing"
+                tabindex="${activeTab === 'briefing' ? '0' : '-1'}"
+              >
+                <span>💡 ${he ? 'תובנות והמלצות' : 'Briefing & signals'}</span>
+                <span class="atc-tab-count ${briefingBadgeTone} m6-num" dir="ltr" id="atc-tab-briefing-count">${briefingTotal.toLocaleString()}</span>
+              </button>
             </nav>
 
             <div class="atc-tab-panel" id="atc-tabpanel-overview" role="tabpanel" aria-labelledby="atc-tab-overview" ${activeTab !== 'overview' ? 'hidden' : ''}>
               <section class="atc-kpi-strip atc-kpi-strip-6">
                 <div class="atc-kpi-card" id="atc-kpi-organic-visits">
-                  <div class="atc-kpi-label">${he ? 'ביקורים אורגניים' : 'Organic Visits'}</div>
+                  <div class="atc-kpi-label">${he ? 'ביקורים אורגניים' : 'Organic Visits'}${renderAtcTipBtn('kpi_organic_visits', he)}</div>
                   <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${organicVisitsVal.toLocaleString()}</span></div>
                   <div class="atc-kpi-sub">${he ? 'מבקרים אורגניים ייחודיים:' : 'Unique organic visitors:'} <span class="m6-num" dir="ltr">${uniqueOrganicVal.toLocaleString()}</span></div>
                 </div>
                 <div class="atc-kpi-card is-engaged" id="atc-kpi-engaged-users">
-                  <div class="atc-kpi-label">${he ? 'משתמשים מעורבים' : 'Engaged Users'}</div>
+                  <div class="atc-kpi-label">${he ? 'משתמשים מעורבים' : 'Engaged Users'}${renderAtcTipBtn('kpi_engaged_users', he)}</div>
                   <div class="atc-kpi-val" style="color:var(--m6-guest-cyan);"><span class="m6-num" dir="ltr">${engagedUsersVal.toLocaleString()}</span></div>
                   <div class="atc-kpi-sub">${he ? 'שיעור מעורבות:' : 'Engagement:'} <span class="m6-num" dir="ltr">${engagedRateVal}%</span> · ${he ? 'מועדפים:' : 'Saved:'} <span class="m6-num" dir="ltr">${k.proposals_saved || 0}</span> · ${he ? 'התראות:' : 'Alerts:'} <span class="m6-num" dir="ltr">${k.alerts_created || 0}</span></div>
                 </div>
                 <div class="atc-kpi-card" id="atc-kpi-total-searches">
-                  <div class="atc-kpi-label">${he ? 'סה״כ חיפושים' : 'Total Searches'}</div>
+                  <div class="atc-kpi-label">${he ? 'סה״כ חיפושים' : 'Total Searches'}${renderAtcTipBtn('kpi_total_searches', he)}</div>
                   <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${totalSearchesVal.toLocaleString()}</span></div>
                   <div class="atc-kpi-sub">${
                     uniqueSearchersVal > 0
@@ -6818,7 +7876,7 @@
                   </div>
                 </div>
                 <div class="atc-kpi-card is-signal" id="atc-kpi-elal-clicks">
-                  <div class="atc-kpi-label">${he ? 'מעברים לאל על' : 'EL AL Booking Clicks'}</div>
+                  <div class="atc-kpi-label">${he ? 'מעברים לאל על' : 'EL AL Booking Clicks'}${renderAtcTipBtn('kpi_elal_clicks', he)}</div>
                   <div class="atc-kpi-val" style="color:var(--m6-atc-signal-green);"><span class="m6-num" dir="ltr">${elalClicksVal.toLocaleString()}</span></div>
                   <div class="atc-kpi-sub">${
                     he
@@ -6827,7 +7885,7 @@
                   }</div>
                 </div>
                 <div class="atc-kpi-card is-brass" id="atc-kpi-alerts-sent">
-                  <div class="atc-kpi-label">${he ? 'התראות מייל שנשלחו' : 'Alert Emails Sent'}</div>
+                  <div class="atc-kpi-label">${he ? 'התראות מייל שנשלחו' : 'Alert Emails Sent'}${renderAtcTipBtn('kpi_alerts_sent', he)}</div>
                   <div class="atc-kpi-val" style="color:var(--m6-brass-sun);"><span class="m6-num" dir="ltr">${alertsSentVal.toLocaleString()}</span></div>
                   <div class="atc-kpi-sub">${
                     he
@@ -6836,7 +7894,7 @@
                   }</div>
                 </div>
                 <div class="atc-kpi-card" id="atc-kpi-zero-bonus">
-                  <div class="atc-kpi-label">${he ? 'שיעור אפס מושבי בונוס' : 'Zero-Bonus Rate'}</div>
+                  <div class="atc-kpi-label">${he ? 'שיעור אפס מושבי בונוס' : 'Zero-Bonus Rate'}${renderAtcTipBtn('kpi_zero_bonus', he)}</div>
                   <div class="atc-kpi-val" style="color:var(--m6-coral-scarcity);"><span class="m6-num" dir="ltr">${k.zero_bonus_rate_pct || 0}%</span></div>
                   <div class="atc-kpi-sub">${
                     he
@@ -6846,17 +7904,17 @@
                 </div>
               </section>
 
-              <section class="atc-panel">
-                <h3 class="atc-panel-title">★ ${he ? 'משפך המרה — 5 תחנות יציאה (קוהורט יומי מדורג + סה״כ גולמי)' : '5-Gate Departure Conversion Funnel'}</h3>
+              <section class="atc-panel" id="atc-funnel-panel">
+                <h3 class="atc-panel-title">★ ${he ? 'משפך המרה — 5 תחנות יציאה (קוהורט יומי מדורג + סה״כ גולמי)' : '5-Gate Departure Conversion Funnel'}${renderAtcTipBtn('funnel_cohort_vs_raw', he)}</h3>
                 <div class="atc-gate-pipeline">${funnelHtml}</div>
                 ${outboundMetaStripHtml}
               </section>
 
               <section class="atc-grid-2">
-                <div class="atc-panel">
+                <div class="atc-panel" id="atc-daily-searches-panel">
                   <div class="atc-panel-header-row">
-                    <h3 class="atc-panel-title">${he ? 'חיפושים יומיים — אורחים מול משתמשים מחוברים' : 'Daily Searches — Guests vs. Signed-In'}</h3>
-                    ${isWeeklyBucketed ? `<span class="atc-telemetry-pill is-brass">${he ? 'קיבוץ שבועי' : 'Weekly buckets'}</span>` : ''}
+                    <h3 class="atc-panel-title">${he ? 'חיפושים יומיים — אורחים מול משתמשים מחוברים' : 'Daily Searches — Guests vs. Signed-In'}${renderAtcTipBtn('daily_searches_chart', he)}</h3>
+                    ${isWeeklyBucketed ? `<span class="atc-telemetry-pill is-brass">${he ? 'קיבוץ שבועי' : 'Weekly buckets'}${renderAtcTipBtn('weekly_buckets', he)}</span>` : ''}
                   </div>
                   ${chartHtml}
                   <div class="atc-chart-legend">
@@ -6914,25 +7972,25 @@
               </section>
 
               <section class="atc-grid-equal">
-                <div class="atc-panel">
+                <div class="atc-panel" id="atc-popular-holidays-panel">
                   <div class="atc-panel-header-row">
                     <h3 class="atc-panel-title">${he ? 'חגים מבוקשים' : 'Popular Holidays'}</h3>
                     ${hasCrossFilter ? `<button type="button" class="atc-btn atc-btn-sm atc-clear-filter-btn" data-atc-clear-filter="1">${he ? 'נקה הדגשה ×' : 'Clear highlight ×'}</button>` : ''}
                   </div>
                   <div class="atc-rank-list">${holHtml}</div>
                 </div>
-                <div class="atc-panel">
+                <div class="atc-panel" id="atc-popular-destinations-panel">
                   <div class="atc-panel-header-row">
-                    <h3 class="atc-panel-title">${he ? 'יעדים מבוקשים (% המרה לאל על)' : 'Popular Destinations (Booking Conv.)'}</h3>
+                    <h3 class="atc-panel-title">${he ? 'יעדים מבוקשים (% המרה לאל על)' : 'Popular Destinations (Booking Conv.)'}${renderAtcTipBtn('dest_booking_conv', he)}</h3>
                     ${hasCrossFilter ? `<button type="button" class="atc-btn atc-btn-sm atc-clear-filter-btn" data-atc-clear-filter="1">${he ? 'נקה הדגשה ×' : 'Clear highlight ×'}</button>` : ''}
                   </div>
                   <div class="atc-rank-list">${destHtml || `<div class="atc-panel-empty">${he ? 'אין נתונים בטווח זה.' : 'No data in range.'}</div>`}</div>
                 </div>
               </section>
 
-              <section class="atc-panel">
+              <section class="atc-panel" id="atc-zero-results-panel">
                 <div class="atc-panel-header-row">
-                  <h3 class="atc-panel-title">⚠️ ${he ? 'חיפושים ללא תוצאות / אפס מושבי בונוס (לתעדוף סנכרון)' : 'Zero-Result & Zero-Bonus Searches (Sync Priority)'}</h3>
+                  <h3 class="atc-panel-title">⚠️ ${he ? 'חיפושים ללא תוצאות / אפס מושבי בונוס (לתעדוף סנכרון)' : 'Zero-Result & Zero-Bonus Searches (Sync Priority)'}${renderAtcTipBtn('zero_results_table', he)}</h3>
                   <a class="atc-btn atc-btn-sm" id="atc-export-zr-csv-link" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=zero_results&exclude_admin=${exAdm}">CSV ⬇</a>
                 </div>
                 <p class="atc-panel-sub">${he ? 'יעדים ומועדים שבהם גולשים חיפשו ולא נמצאו מושבי בונוס זמינים (לחיצה על שורה מדגישה את היעד והחג למעלה; לחיצה חוזרת מבטלת).' : 'Destinations and dates where visitors found no available bonus seats (click a row to highlight above; click again to clear).'}</p>
@@ -6961,15 +8019,20 @@
             <div class="atc-tab-panel" id="atc-tabpanel-audience" role="tabpanel" aria-labelledby="atc-tab-audience" ${activeTab !== 'audience' ? 'hidden' : ''}>
               ${audienceTabHtml}
             </div>
+
+            <div class="atc-tab-panel" id="atc-tabpanel-briefing" role="tabpanel" aria-labelledby="atc-tab-briefing" ${activeTab !== 'briefing' ? 'hidden' : ''}>
+              ${briefingTabHtml}
+            </div>
           </div>
         </div>
       `;
 
       // Instant client-side tab switching with full RTL keyboard navigation (zero network requests)
-      const tabOrder = ['overview', 'alerts', 'audience'];
+      const tabOrder = ['overview', 'alerts', 'audience', 'briefing'];
       const tabBtns = Array.from(viewEl.querySelectorAll('[data-atc-tab]'));
       const switchAdminTab = (nextTab, moveFocus) => {
         if (!tabOrder.includes(nextTab)) return;
+        hideAtcTooltipImmediate();
         m6State.adminTab = nextTab;
         tabBtns.forEach((btn) => {
           const isSel = btn.getAttribute('data-atc-tab') === nextTab;
@@ -6989,6 +8052,73 @@
           }
         });
       };
+
+      const jumpToAdminPanel = (targetTab, targetElId) => {
+        if (!['overview', 'alerts', 'audience'].includes(targetTab)) return;
+        switchAdminTab(targetTab, false);
+        const targetEl = targetElId ? document.getElementById(targetElId) : null;
+        if (!targetEl) return;
+        const reducedMotion = Boolean(
+          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        );
+        if (typeof targetEl.scrollIntoView === 'function') {
+          targetEl.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+        }
+        if (targetEl._atcPulseTimer) {
+          clearTimeout(targetEl._atcPulseTimer);
+          targetEl._atcPulseTimer = null;
+        }
+        targetEl.classList.remove('atc-panel-pulse');
+        void targetEl.offsetWidth;
+        targetEl.classList.add('atc-panel-pulse');
+        targetEl._atcPulseTimer = setTimeout(() => {
+          targetEl.classList.remove('atc-panel-pulse');
+          targetEl._atcPulseTimer = null;
+        }, 1800);
+      };
+
+      const briefingPanelEl = viewEl.querySelector('#atc-tabpanel-briefing');
+      if (briefingPanelEl) {
+        briefingPanelEl.addEventListener('click', (ev) => {
+          const target = ev.target;
+          if (!target || typeof target.closest !== 'function') return;
+
+          const filterBtn = target.closest('[data-briefing-filter]');
+          if (filterBtn) {
+            const nextFilter = filterBtn.getAttribute('data-briefing-filter') || 'all';
+            if (!['all', 'problem', 'strength', 'opportunity'].includes(nextFilter)) return;
+            m6State.adminBriefingFilter = nextFilter;
+            briefingPanelEl.querySelectorAll('.atc-briefing-filter-btn[data-briefing-filter]').forEach((fbEl) => {
+              const isOn = fbEl.getAttribute('data-briefing-filter') === nextFilter;
+              fbEl.classList.toggle('is-active', isOn);
+              fbEl.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+            });
+            const listWrap = briefingPanelEl.querySelector('#atc-briefing-list-wrap');
+            if (listWrap) {
+              listWrap.innerHTML = renderAdminBriefingCardsHtml(briefingSafe, nextFilter, he);
+            }
+            return;
+          }
+
+          const switchRangeBtn = target.closest('[data-briefing-switch-range]');
+          if (switchRangeBtn) {
+            const nextRange = switchRangeBtn.getAttribute('data-briefing-switch-range');
+            if (nextRange === '30d' || nextRange === 'all') {
+              m6State.adminRange = nextRange;
+              m6State.adminTab = 'briefing';
+              renderAdminAnalyticsView({ forceFetch: true });
+            }
+            return;
+          }
+
+          const jumpBtn = target.closest('[data-briefing-jump-tab][data-briefing-jump-el]');
+          if (jumpBtn) {
+            const jTab = jumpBtn.getAttribute('data-briefing-jump-tab');
+            const jEl = jumpBtn.getAttribute('data-briefing-jump-el');
+            jumpToAdminPanel(jTab, jEl);
+          }
+        });
+      }
 
       tabBtns.forEach((tabBtn) => {
         tabBtn.addEventListener('click', () => {
@@ -8170,6 +9300,7 @@
   // 8. SPA Routing (`pathname + search`, `popstate`, Workspace Entry Points)
   // ------------------------------------------------------------------------
   function hideDedicatedView() {
+    hideAtcTooltipImmediate();
     document.body.classList.remove('m6-dedicated-active');
     const viewEl = document.getElementById('m6-dedicated-view');
     if (viewEl) {
@@ -8198,6 +9329,7 @@
       return true;
     }
     if (m6State.dedicatedView === 'admin_analytics') {
+      hideAtcTooltipImmediate();
       m6State.adminDataCache = null;
     }
     const params = new URLSearchParams(window.location.search || '');
@@ -8326,6 +9458,7 @@
   }
 
   function bindGlobalUi() {
+    bindAtcTooltipGlobalsOnce();
     document.addEventListener('click', (ev) => {
       const target = ev.target;
       if (!target || typeof target.closest !== 'function') return;
@@ -8517,6 +9650,10 @@
         return;
       }
       if (ev.key === 'Escape') {
+        if (atcTooltipEl && atcTooltipEl.classList.contains('is-open')) {
+          hideAtcTooltipImmediate();
+          return;
+        }
         const ov = document.getElementById('m6-overlay-root');
         if (ov && ov.innerHTML) {
           closeOverlay();

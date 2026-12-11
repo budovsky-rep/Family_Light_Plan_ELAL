@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -2636,6 +2637,1143 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
         self.assertIn("onOutboundBookingClick(propH, outboundTarget, ctaVariant)", app_js)
         self.assertIn("preserveHunterAttribution", app_js)
+
+
+def _extract_js_brace_block(source: str, anchor_pattern: str) -> str:
+    """Extract a brace-balanced `{ ... }` JS literal immediately following `anchor_pattern`."""
+    m = re.search(anchor_pattern, source)
+    if not m:
+        raise AssertionError(f"Could not locate JS anchor matching {anchor_pattern!r}")
+    start_idx = source.find("{", m.end() - 1)
+    if start_idx < 0:
+        raise AssertionError(f"Missing opening '{{' after {anchor_pattern!r}")
+    depth = 0
+    in_str: str | None = None
+    in_line_comment = False
+    in_block_comment = False
+    i = start_idx
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch in ("'", '"', "`"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start_idx : i + 1]
+        i += 1
+    raise AssertionError(f"Unclosed JS object block for {anchor_pattern!r}")
+
+
+def _extract_top_level_js_object_entries(obj_block: str) -> dict[str, str]:
+    """Return `{key: raw_value_slice}` for top-level entries inside a `{ ... }` JS object."""
+    assert obj_block.startswith("{") and obj_block.endswith("}")
+    inner = obj_block[1:-1]
+    entries: dict[str, str] = {}
+    i = 0
+    n = len(inner)
+    while i < n:
+        # Skip whitespace, commas, comments
+        while i < n:
+            if inner[i] in " \t\r\n,":
+                i += 1
+            elif inner[i : i + 2] == "//":
+                nl = inner.find("\n", i)
+                i = n if nl < 0 else nl + 1
+            elif inner[i : i + 2] == "/*":
+                end_c = inner.find("*/", i + 2)
+                i = n if end_c < 0 else end_c + 2
+            else:
+                break
+        if i >= n:
+            break
+
+        # Read key (quoted or bare identifier)
+        if inner[i] in ("'", '"'):
+            q = inner[i]
+            j = i + 1
+            while j < n and inner[j] != q:
+                if inner[j] == "\\":
+                    j += 2
+                else:
+                    j += 1
+            key = inner[i + 1 : j]
+            i = j + 1
+        else:
+            km = re.match(r"[A-Za-z0-9_$]+", inner[i:])
+            if not km:
+                break
+            key = km.group(0)
+            i += len(key)
+
+        # Skip whitespace up to ':'
+        while i < n and inner[i] in " \t\r\n":
+            i += 1
+        if i >= n or inner[i] != ":":
+            break
+        i += 1
+        while i < n and inner[i] in " \t\r\n":
+            i += 1
+
+        # Scan balanced value until top-level ',' or end
+        val_start = i
+        depth = 0
+        in_str: str | None = None
+        while i < n:
+            ch = inner[i]
+            nxt = inner[i + 1] if i + 1 < n else ""
+            if in_str is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch == "/" and nxt == "/":
+                nl = inner.find("\n", i)
+                i = n if nl < 0 else nl + 1
+                continue
+            if ch == "/" and nxt == "*":
+                end_c = inner.find("*/", i + 2)
+                i = n if end_c < 0 else end_c + 2
+                continue
+            if ch in ("'", '"', "`"):
+                in_str = ch
+                i += 1
+                continue
+            if ch in "{[(":
+                depth += 1
+            elif ch in "}])":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                break
+            i += 1
+        entries[key] = inner[val_start:i].strip()
+        if i < n and inner[i] == ",":
+            i += 1
+    return entries
+
+
+class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
+    """Acceptance, unit, integration, and static tests for Analytics Briefing & Desktop Hover Tooltips."""
+
+    _VALID_CATEGORIES = {"problem", "strength", "opportunity"}
+    _VALID_SEVERITIES = {"critical", "warning", "positive", "opportunity"}
+    _VALID_TABS = {"overview", "alerts", "audience"}
+    _SEVERITY_RANK = {"critical": 0, "warning": 1, "positive": 2, "opportunity": 3}
+
+    def _login_user(self, client: VacationPlannerTestClient, email: str) -> dict:
+        with _EnvCtx({"VACATION_PLANNER_AUTH_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+            resp = client.post(
+                "/api/v1/auth/test-login",
+                json={"email": email, "display_name": email.split("@", 1)[0]},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            sess = client.get("/api/v1/auth/session")
+            self.assertEqual(sess.status_code, 200)
+            return sess.json()
+
+    def _base_inputs(self) -> tuple[dict, dict, dict, dict, dict]:
+        """Return a clean baseline (has_sufficient_data=True) that triggers zero rules."""
+        summary = {
+            "range": {
+                "start_date": "2026-11-12",
+                "end_date": "2026-12-11",
+                "days": 30,
+                "key": "30d",
+                "is_all_time": False,
+            },
+            "filters": {"exclude_admin": True},
+            "kpis": {
+                "unique_organic_visitors": 20,
+                "unique_visitor_days": 20,
+                "engaged_rate_pct": 40.0,
+                "total_searches": 15,
+                "guest_share_pct": 50.0,
+                "zero_bonus_rate_pct": 20.0,
+                "elal_clicks_total": 2,
+                "elal_clicks_from_alerts": 0,
+            },
+            "popular_destinations": [],
+        }
+        funnel = {
+            "ordered_steps": [
+                {"event_type": "page_visit", "count": 20, "step_conversion_pct": 100.0, "drop_off_pct": 0.0},
+                {"event_type": "search_executed", "count": 15, "step_conversion_pct": 75.0, "drop_off_pct": 25.0},
+                {"event_type": "open_proposal", "count": 10, "step_conversion_pct": 66.7, "drop_off_pct": 33.3},
+                {"event_type": "gmail_signin", "count": 5, "step_conversion_pct": 50.0, "drop_off_pct": 50.0},
+                {"event_type": "outbound_booking_click", "count": 4, "step_conversion_pct": 40.0, "drop_off_pct": 60.0},
+            ]
+        }
+        zero_results = {"items": [], "count": 0}
+        alerts = {
+            "deliveries_in_range": {
+                "sent": 0,
+                "failed_smtp": 0,
+                "smtp_attempted": 0,
+                "smtp_success_rate_pct": None,
+            },
+            "alerts_inventory": {
+                "active": 1,
+                "triggered": 0,
+                "email_enabled_count": 1,
+                "in_app_only_count": 0,
+                "created_from_zero_bonus_in_range": 0,
+                "zero_bonus_rescue_rate_pct": 0.0,
+            },
+            "attribution_funnel": {
+                "emails_sent": 0,
+                "emails_sent_measured": 0,
+                "email_opens": 0,
+                "email_open_rate_pct": None,
+                "measured_open_rate_pct": None,
+                "elal_clicks_from_alerts_total": 0,
+                "elal_clicks_breakdown": {"from_email": 0, "from_in_app": 0, "legacy_hunter": 0},
+                "has_legacy_unattributed_data": False,
+            },
+            "top_tracked_destinations": [],
+        }
+        audience = {
+            "users": {
+                "total_registered": 4,
+                "notifications_opt_in_pct": 35.0,
+            },
+            "pwa_split": {
+                "tracked_visits": 5,
+                "pwa_share_pct": 0.0,
+            },
+            "search_profile": {
+                "total_searches": 15,
+                "party_size_split": [
+                    {"bucket": "1", "search_count": 5, "zero_bonus_rate_pct": 20.0},
+                    {"bucket": "2", "search_count": 10, "zero_bonus_rate_pct": 20.0},
+                    {"bucket": "3", "search_count": 0, "zero_bonus_rate_pct": 0.0},
+                    {"bucket": "4+", "search_count": 0, "zero_bonus_rate_pct": 0.0},
+                ],
+            },
+            "activity_israel_time": {
+                "by_hour": [{"hour": h, "searches": 1} for h in range(24)],
+                "tuesday_comparison": {
+                    "tuesday_searches": 3,
+                    "non_tuesday_avg_searches": 2.0,
+                    "tuesday_lift_pct": 50.0,
+                },
+            },
+            "system_health": {
+                "is_inventory_stale": False,
+                "last_sync_age_hours": 1.0,
+                "feedback": {
+                    "total_in_range": 0,
+                    "by_category": {"bug": 0, "idea": 0, "general": 0},
+                    "failed_deliveries": 0,
+                },
+            },
+        }
+        return summary, funnel, zero_results, alerts, audience
+
+    def _assert_briefing_schema_and_invariants(self, payload: dict) -> None:
+        """Validate full briefing contract, counts consistency, deterministic sort, and zero 'insights'."""
+        for key in ("range", "filters", "has_sufficient_data", "sample_stats", "counts", "items"):
+            self.assertIn(key, payload, f"Missing top-level key {key!r}")
+        self.assertIsInstance(payload["has_sufficient_data"], bool)
+        self.assertIn("visitors", payload["sample_stats"])
+        self.assertIn("searches", payload["sample_stats"])
+
+        items = payload["items"]
+        self.assertIsInstance(items, list)
+        counts = payload["counts"]
+        self.assertEqual(counts["total"], len(items))
+        self.assertEqual(counts["problem"], sum(1 for it in items if it["category"] == "problem"))
+        self.assertEqual(counts["strength"], sum(1 for it in items if it["category"] == "strength"))
+        self.assertEqual(counts["opportunity"], sum(1 for it in items if it["category"] == "opportunity"))
+        self.assertEqual(counts["critical"], sum(1 for it in items if it["severity"] == "critical"))
+
+        sort_keys = []
+        for it in items:
+            for field in (
+                "id",
+                "rule",
+                "category",
+                "severity",
+                "priority",
+                "title_he",
+                "title_en",
+                "body_he",
+                "body_en",
+                "action_he",
+                "action_en",
+                "metric_badge",
+                "target_tab",
+                "target_element_id",
+            ):
+                self.assertIn(field, it, f"Item {it.get('id')} missing {field!r}")
+                if field != "priority":
+                    self.assertTrue(str(it[field]).strip(), f"Item {it.get('id')} has empty {field!r}")
+            self.assertIn(it["category"], self._VALID_CATEGORIES)
+            self.assertIn(it["severity"], self._VALID_SEVERITIES)
+            self.assertIn(it["target_tab"], self._VALID_TABS)
+            sort_keys.append((self._SEVERITY_RANK[it["severity"]], int(it["priority"]), str(it["id"])))
+
+        self.assertEqual(sort_keys, sorted(sort_keys), f"Items not sorted deterministically: {sort_keys}")
+        self.assertNotIn("insights", json.dumps(payload, ensure_ascii=False).lower())
+
+    def test_admin_analytics_briefing_endpoint_permissions_filters_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "briefing_endpoint.db"
+            owner_email = "owner-briefing@gmail.com"
+            reg_email = "regular-briefing@gmail.com"
+            today_iso = datetime.now(UTC).date().isoformat()
+            old_iso = (datetime.now(UTC).date() - timedelta(days=45)).isoformat()
+
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                guest = VacationPlannerTestClient(db_path=db_path)
+                regular = VacationPlannerTestClient(db_path=db_path)
+                owner = VacationPlannerTestClient(db_path=db_path)
+
+                self._login_user(regular, reg_email)
+                owner_sess = self._login_user(owner, owner_email)
+                admin_uid = owner_sess["user"]["id"]
+
+                # 1. Permissions: anonymous -> 401, non-admin -> 403
+                self.assertEqual(guest.get("/api/v1/admin/analytics/briefing").status_code, 401)
+                self.assertEqual(regular.get("/api/v1/admin/analytics/briefing").status_code, 403)
+
+                # Seed 6 admin searches today + 6 non-admin searches 45 days ago
+                with owner.router.repository.connection() as conn:
+                    reg_uid = conn.execute(
+                        "SELECT id FROM users WHERE email = ?", (reg_email,)
+                    ).fetchone()["id"]
+                    for i in range(6):
+                        conn.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, user_id,
+                                destination_iata, destinations_json, holiday_code,
+                                is_zero_bonus_seats, metadata_json, created_at
+                            ) VALUES ('search_executed', ?, ?, ?, 'ROM', '["ROM"]', 'PESACH', 1, '{"trigger":"user"}', ?)
+                            """,
+                            (today_iso, f"{i:032d}", admin_uid, f"{today_iso}T10:0{i}:00Z"),
+                        )
+                    for i in range(6):
+                        conn.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash, user_id,
+                                destination_iata, destinations_json, holiday_code,
+                                is_zero_bonus_seats, metadata_json, created_at
+                            ) VALUES ('search_executed', ?, ?, ?, 'ATH', '["ATH"]', 'SUKKOT', 0, '{"trigger":"user"}', ?)
+                            """,
+                            (old_iso, f"a{i:031d}", reg_uid, f"{old_iso}T11:0{i}:00Z"),
+                        )
+
+                # 2. Admin 200 + private_json_headers + range=7d with exclude_admin=1 (low-volume)
+                r_7d_exc = owner.get("/api/v1/admin/analytics/briefing?range=7d&exclude_admin=1")
+                self.assertEqual(r_7d_exc.status_code, 200, r_7d_exc.text)
+                self.assertIn("no-store", r_7d_exc.headers.get("Cache-Control", ""))
+                self.assertIn("private", r_7d_exc.headers.get("Cache-Control", ""))
+                self.assertIn("Cookie", r_7d_exc.headers.get("Vary", ""))
+                self.assertIn("application/json", r_7d_exc.headers.get("Content-Type", ""))
+                d_7d_exc = r_7d_exc.json()
+                self._assert_briefing_schema_and_invariants(d_7d_exc)
+                self.assertTrue(d_7d_exc["filters"]["exclude_admin"])
+                self.assertEqual(d_7d_exc["range"]["key"], "7d")
+                self.assertFalse(d_7d_exc["has_sufficient_data"])
+                self.assertEqual(d_7d_exc["sample_stats"]["searches"], 0)
+
+                # 3. exclude_admin=0 includes the 6 admin searches -> has_sufficient_data=True
+                r_7d_inc = owner.get("/api/v1/admin/analytics/briefing?range=7d&exclude_admin=0")
+                self.assertEqual(r_7d_inc.status_code, 200)
+                d_7d_inc = r_7d_inc.json()
+                self._assert_briefing_schema_and_invariants(d_7d_inc)
+                self.assertFalse(d_7d_inc["filters"]["exclude_admin"])
+                self.assertTrue(d_7d_inc["has_sufficient_data"])
+                self.assertEqual(d_7d_inc["sample_stats"]["searches"], 6)
+
+                # 4. range=all with exclude_admin=1 picks up the 6 non-admin searches from 45d ago
+                r_all = owner.get("/api/v1/admin/analytics/briefing?range=all&exclude_admin=1")
+                self.assertEqual(r_all.status_code, 200)
+                d_all = r_all.json()
+                self._assert_briefing_schema_and_invariants(d_all)
+                self.assertTrue(d_all["range"]["is_all_time"])
+                self.assertEqual(d_all["range"]["key"], "all")
+                self.assertTrue(d_all["has_sufficient_data"])
+                self.assertEqual(d_all["sample_stats"]["searches"], 6)
+
+                # 5. Invalid range & invalid dates -> 422
+                for bad_qs in (
+                    "range=999d",
+                    "range=invalid",
+                    "start_date=not-a-date&end_date=2026-12-01",
+                    "start_date=2026-12-10&end_date=2026-12-01",
+                ):
+                    r_bad = owner.get(f"/api/v1/admin/analytics/briefing?{bad_qs}")
+                    self.assertEqual(r_bad.status_code, 422, f"Expected 422 for {bad_qs!r}, got {r_bad.status_code}")
+
+    def test_briefing_low_volume_guard_sorting_and_none_resilience(self) -> None:
+        from backend.app.analytics_service import build_analytics_briefing
+
+        # 1. None & empty dict resilience
+        for args in (
+            (None, None, None, None, None),
+            ({}, {}, {}, {}, {}),
+        ):
+            res = build_analytics_briefing(*args)
+            self._assert_briefing_schema_and_invariants(res)
+            self.assertFalse(res["has_sufficient_data"])
+            self.assertEqual(res["items"], [])
+            self.assertEqual(res["counts"], {"total": 0, "problem": 0, "strength": 0, "opportunity": 0, "critical": 0})
+
+        # 2. Low-volume guard (visitors=4, searches=4 -> False):
+        #    suppresses trend rules (3-6, 8-12) while keeping operational rules (1, 2, 7)
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"].update(
+            {
+                "unique_organic_visitors": 4,
+                "unique_visitor_days": 4,
+                "total_searches": 4,
+                "zero_bonus_rate_pct": 80.0,
+                "guest_share_pct": 95.0,
+                "engaged_rate_pct": 90.0,
+                "elal_clicks_from_alerts": 3,
+            }
+        )
+        au["system_health"]["is_inventory_stale"] = True
+        au["system_health"]["last_sync_age_hours"] = 30.0
+        au["system_health"]["feedback"]["by_category"]["bug"] = 2
+        al["deliveries_in_range"].update({"sent": 5, "failed_smtp": 1, "smtp_attempted": 6, "smtp_success_rate_pct": 83.3})
+        al["attribution_funnel"]["elal_clicks_from_alerts_total"] = 3
+        au["activity_israel_time"]["tuesday_comparison"].update({"tuesday_searches": 15, "tuesday_lift_pct": 80.0})
+
+        res_lv = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(res_lv)
+        self.assertFalse(res_lv["has_sufficient_data"])
+        lv_rules = [it["rule"] for it in res_lv["items"]]
+        self.assertEqual(lv_rules, ["stale_inventory", "smtp_failures", "bug_reports_received"])
+        self.assertEqual(res_lv["counts"]["critical"], 2)
+
+        # 3. Sufficient data boundary: visitors=5, searches=0 -> True; visitors=0, searches=5 -> True
+        for vis, srch in ((5, 0), (0, 5)):
+            s2, f2, z2, al2, au2 = self._base_inputs()
+            s2["kpis"]["unique_organic_visitors"] = vis
+            s2["kpis"]["unique_visitor_days"] = vis
+            s2["kpis"]["total_searches"] = srch
+            res_ok = build_analytics_briefing(s2, f2, z2, al2, au2)
+            self.assertTrue(res_ok["has_sufficient_data"], f"Expected sufficient data for ({vis}, {srch})")
+
+        # 4. Baseline triggers 0 rules
+        res_clean = build_analytics_briefing(*self._base_inputs())
+        self._assert_briefing_schema_and_invariants(res_clean)
+        self.assertTrue(res_clean["has_sufficient_data"])
+        self.assertEqual(res_clean["items"], [])
+
+    def test_briefing_rules_1_through_7_problems_and_boundaries(self) -> None:
+        from backend.app.analytics_service import build_analytics_briefing
+
+        # --- Rule 1: stale_inventory (with age & with None sync age & missing system_health) ---
+        s, f, z, al, au = self._base_inputs()
+        au["system_health"]["is_inventory_stale"] = True
+        au["system_health"]["last_sync_age_hours"] = 27.4
+        r1 = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r1)
+        self.assertEqual([i["rule"] for i in r1["items"]], ["stale_inventory"])
+        self.assertEqual(r1["items"][0]["severity"], "critical")
+        self.assertEqual(r1["items"][0]["target_tab"], "audience")
+        self.assertEqual(r1["items"][0]["target_element_id"], "atc-system-health-panel")
+        self.assertIn("27.4", r1["items"][0]["metric_badge"])
+
+        au["system_health"]["last_sync_age_hours"] = None
+        r1_none = build_analytics_briefing(s, f, z, al, au)
+        self.assertEqual(r1_none["items"][0]["metric_badge"], "No sync")
+
+        au.pop("system_health")
+        self.assertEqual(build_analytics_briefing(s, f, z, al, au)["items"], [])
+
+        # --- Rule 2: smtp_failures (warning, critical by count, critical by rate, non-trigger boundary) ---
+        smtp_cases = [
+            # (failed, attempted, rate, expected_sev)
+            (1, 20, 95.0, "warning"),       # failed > 0 -> warning
+            (0, 20, 94.9, "warning"),       # rate < 95 -> warning
+            (3, 100, 97.0, "critical"),     # failed >= 3 -> critical
+            (1, 5, 80.0, "critical"),       # rate < 85 -> critical
+            (0, 20, 95.0, None),            # healthy boundary -> no trigger
+            (0, 0, None, None),             # zero attempts -> no trigger
+        ]
+        for failed, att, rate, exp_sev in smtp_cases:
+            s, f, z, al, au = self._base_inputs()
+            al["deliveries_in_range"].update(
+                {"sent": max(0, att - failed), "failed_smtp": failed, "smtp_attempted": att, "smtp_success_rate_pct": rate}
+            )
+            res = build_analytics_briefing(s, f, z, al, au)
+            self._assert_briefing_schema_and_invariants(res)
+            smtp_items = [i for i in res["items"] if i["rule"] == "smtp_failures"]
+            if exp_sev is None:
+                self.assertEqual(smtp_items, [], f"Unexpected smtp_failures for {(failed, att, rate)}")
+            else:
+                self.assertEqual(len(smtp_items), 1)
+                self.assertEqual(smtp_items[0]["severity"], exp_sev)
+                self.assertEqual(smtp_items[0]["target_tab"], "alerts")
+                self.assertEqual(smtp_items[0]["target_element_id"], "atc-alerts-smtp-panel")
+
+        # --- Rule 3: funnel_bottleneck (all 3 steps, worst drop wins, drop_off_pct omission fallback, non-trigger) ---
+        # Step 1->2 triggers (drop 70%) AND step 2->3 triggers (drop 80%) -> step 2->3 wins!
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"] = [
+            {"event_type": "page_visit", "count": 100, "step_conversion_pct": 100.0},
+            {"event_type": "search_executed", "count": 30, "step_conversion_pct": 30.0},  # drop 70% (omitted drop_off_pct!)
+            {"event_type": "open_proposal", "count": 6, "step_conversion_pct": 20.0},     # drop 80% (omitted drop_off_pct!)
+            {"event_type": "gmail_signin", "count": 2, "step_conversion_pct": 33.3},
+            {"event_type": "outbound_booking_click", "count": 1, "step_conversion_pct": 16.7},  # s3.count=6 < 10 -> ineligible
+        ]
+        r3 = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r3)
+        fb_items = [i for i in r3["items"] if i["rule"] == "funnel_bottleneck"]
+        self.assertEqual(len(fb_items), 1)
+        self.assertEqual(fb_items[0]["target_tab"], "overview")
+        self.assertEqual(fb_items[0]["target_element_id"], "atc-funnel-panel")
+        self.assertIn("80", fb_items[0]["metric_badge"])
+
+        # Step 3->5 triggers when s3.count >= 10 and s5.step_conversion_pct < 20
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"][2]["count"] = 12
+        f["ordered_steps"][4] = {"event_type": "outbound_booking_click", "count": 1, "step_conversion_pct": 8.3}
+        r3_s5 = build_analytics_briefing(s, f, z, al, au)
+        fb_s5 = [i for i in r3_s5["items"] if i["rule"] == "funnel_bottleneck"]
+        self.assertEqual(len(fb_s5), 1)
+        self.assertIn("91.7", fb_s5[0]["metric_badge"])
+
+        # Non-trigger boundary: s1.count == 14 (< 15), s2.step_conversion == 35.0
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"][0]["count"] = 14
+        f["ordered_steps"][1] = {"event_type": "search_executed", "count": 2, "step_conversion_pct": 14.3, "drop_off_pct": 85.7}
+        self.assertEqual([i for i in build_analytics_briefing(s, f, z, al, au)["items"] if i["rule"] == "funnel_bottleneck"], [])
+
+        # --- Rule 4: high_zero_bonus (formatted hotspot with NO raw enum codes, ANYWHERE skip, empty items fallback) ---
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"]["total_searches"] = 10
+        s["kpis"]["zero_bonus_rate_pct"] = 45.0
+        z["items"] = [
+            {"destination_iata": "ANYWHERE", "holiday_code": "PESACH", "zero_searches_count": 9},
+            {"destination_iata": "ROM", "holiday_code": "SUMMER_JUNE_20_30", "zero_searches_count": 6},
+        ]
+        r4 = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r4)
+        zb_items = [i for i in r4["items"] if i["rule"] == "high_zero_bonus"]
+        self.assertEqual(len(zb_items), 1)
+        self.assertEqual(zb_items[0]["target_tab"], "overview")
+        self.assertEqual(zb_items[0]["target_element_id"], "atc-zero-results-panel")
+        self.assertIn("ROM", zb_items[0]["body_he"])
+        self.assertNotIn("SUMMER_JUNE_20_30", zb_items[0]["body_he"])
+        self.assertNotIn("SUMMER_JUNE_20_30", zb_items[0]["body_en"])
+        self.assertNotIn("PESACH", zb_items[0]["body_he"])
+
+        # Empty zero_results.items fallback
+        z["items"] = []
+        r4_empty = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r4_empty)
+        self.assertEqual(len([i for i in r4_empty["items"] if i["rule"] == "high_zero_bonus"]), 1)
+
+        # Non-trigger boundary: total_searches=9 or zero_bonus_rate_pct=44.9
+        for tot, pct in ((9, 60.0), (15, 44.9)):
+            s2, f2, z2, al2, au2 = self._base_inputs()
+            s2["kpis"]["total_searches"] = tot
+            s2["kpis"]["zero_bonus_rate_pct"] = pct
+            self.assertEqual([i for i in build_analytics_briefing(s2, f2, z2, al2, au2)["items"] if i["rule"] == "high_zero_bonus"], [])
+
+        # --- Rule 5: large_party_friction (exact boundary large_searches=2 at total=10 & gap=15%) ---
+        s, f, z, al, au = self._base_inputs()
+        au["search_profile"]["party_size_split"] = [
+            {"bucket": "1", "search_count": 3, "zero_bonus_rate_pct": 20.0},
+            {"bucket": "2", "search_count": 5, "zero_bonus_rate_pct": 20.0},
+            {"bucket": "3", "search_count": 1, "zero_bonus_rate_pct": 30.0},
+            {"bucket": "4+", "search_count": 1, "zero_bonus_rate_pct": 40.0},  # weighted large = 35.0% vs small = 20.0% (gap 15.0%)
+        ]
+        r5 = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r5)
+        lp_items = [i for i in r5["items"] if i["rule"] == "large_party_friction"]
+        self.assertEqual(len(lp_items), 1)
+        self.assertEqual(lp_items[0]["target_tab"], "audience")
+        self.assertEqual(lp_items[0]["target_element_id"], "atc-search-profile-panel")
+        self.assertIn("2+", lp_items[0]["body_he"] + lp_items[0]["body_en"])
+
+        # Non-trigger boundaries: total=9, gap=14.9, large_share < 20%
+        au["search_profile"]["party_size_split"][3]["zero_bonus_rate_pct"] = 39.0  # weighted large 34.5 -> gap 14.5 < 15
+        self.assertEqual([i for i in build_analytics_briefing(s, f, z, al, au)["items"] if i["rule"] == "large_party_friction"], [])
+
+        # --- Rule 6: low_alert_engagement (measured v3 vs legacy historical suppression) ---
+        alert_cases = [
+            # (attribution_funnel overrides, should_trigger)
+            ({"emails_sent": 5, "emails_sent_measured": 5, "email_opens": 0, "measured_open_rate_pct": 0.0, "elal_clicks_from_alerts_total": 0, "has_legacy_unattributed_data": True}, True),
+            ({"emails_sent": 10, "emails_sent_measured": 10, "email_opens": 1, "measured_open_rate_pct": 10.0, "elal_clicks_from_alerts_total": 2}, True),
+            ({"emails_sent": 10, "emails_sent_measured": 10, "email_opens": 5, "measured_open_rate_pct": 50.0, "elal_clicks_from_alerts_total": 0}, True),
+            ({"emails_sent": 10, "emails_sent_measured": 10, "email_opens": 2, "measured_open_rate_pct": 20.0, "elal_clicks_from_alerts_total": 1}, False),
+            ({"emails_sent": 20, "emails_sent_measured": 0, "email_opens": 0, "measured_open_rate_pct": None, "elal_clicks_from_alerts_total": 0, "has_legacy_unattributed_data": True}, False),
+            ({"emails_sent": 4, "emails_sent_measured": 4, "email_opens": 0, "measured_open_rate_pct": 0.0, "elal_clicks_from_alerts_total": 0}, False),
+        ]
+        for af_upd, should_fire in alert_cases:
+            s, f, z, al, au = self._base_inputs()
+            al["attribution_funnel"].update(af_upd)
+            res = build_analytics_briefing(s, f, z, al, au)
+            self._assert_briefing_schema_and_invariants(res)
+            lae = [i for i in res["items"] if i["rule"] == "low_alert_engagement"]
+            self.assertEqual(len(lae), 1 if should_fire else 0, f"Mismatch for {af_upd}")
+            if should_fire:
+                self.assertEqual(lae[0]["target_tab"], "alerts")
+                self.assertEqual(lae[0]["target_element_id"], "atc-alerts-attribution-panel")
+
+        # Synthetic fallback (without emails_sent_measured key) respects legacy flag
+        s, f, z, al, au = self._base_inputs()
+        al["attribution_funnel"] = {
+            "emails_sent": 12,
+            "email_opens": 0,
+            "email_open_rate_pct": 0.0,
+            "elal_clicks_from_alerts_total": 0,
+            "elal_clicks_breakdown": {"from_email": 0, "from_in_app": 0, "legacy_hunter": 0},
+            "has_legacy_unattributed_data": True,
+        }
+        self.assertEqual([i for i in build_analytics_briefing(s, f, z, al, au)["items"] if i["rule"] == "low_alert_engagement"], [])
+
+        # --- Rule 7: bug_reports_received (bug > 0 OR failed_deliveries > 0; ideas/general alone do not fire) ---
+        for bug_c, idea_c, fail_c, exp in ((1, 0, 0, True), (0, 0, 1, True), (0, 5, 0, False)):
+            s, f, z, al, au = self._base_inputs()
+            au["system_health"]["feedback"] = {
+                "total_in_range": bug_c + idea_c,
+                "by_category": {"bug": bug_c, "idea": idea_c, "general": 0},
+                "failed_deliveries": fail_c,
+            }
+            res = build_analytics_briefing(s, f, z, al, au)
+            self._assert_briefing_schema_and_invariants(res)
+            bugs = [i for i in res["items"] if i["rule"] == "bug_reports_received"]
+            self.assertEqual(len(bugs), 1 if exp else 0)
+            if exp:
+                self.assertEqual(bugs[0]["target_tab"], "audience")
+                self.assertEqual(bugs[0]["target_element_id"], "atc-system-health-panel")
+
+    def test_briefing_rules_8_through_12_strengths_and_opportunities(self) -> None:
+        from backend.app.analytics_service import build_analytics_briefing
+
+        # --- Rule 8: top_converting_dest (excludes ANYWHERE; >=15% OR >=1.5x avg; respects >=5 searches) ---
+        s, f, z, al, au = self._base_inputs()
+        s["popular_destinations"] = [
+            {"destination_iata": "ANYWHERE", "is_anywhere_bucket": 1, "search_count": 30, "outbound_clicks": 20, "booking_conversion_pct": 66.7},
+            {"destination_iata": "PAR", "is_anywhere_bucket": 0, "search_count": 4, "outbound_clicks": 4, "booking_conversion_pct": 100.0},  # <5 searches
+            {"destination_iata": "ATH", "is_anywhere_bucket": 0, "search_count": 10, "outbound_clicks": 2, "booking_conversion_pct": 20.0},
+            {"destination_iata": "ROM", "is_anywhere_bucket": 0, "search_count": 20, "outbound_clicks": 1, "booking_conversion_pct": 5.0},
+        ]
+        r8 = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r8)
+        tcd = [i for i in r8["items"] if i["rule"] == "top_converting_dest"]
+        self.assertEqual(len(tcd), 1)
+        self.assertEqual(tcd[0]["category"], "strength")
+        self.assertEqual(tcd[0]["target_tab"], "overview")
+        self.assertEqual(tcd[0]["target_element_id"], "atc-popular-destinations-panel")
+        self.assertIn("ATH", tcd[0]["body_he"] + tcd[0]["body_en"])
+
+        # Test <15% but >=1.5x average (avg = 4/100 = 4%, LON = 10% >= 6%)
+        s, f, z, al, au = self._base_inputs()
+        s["popular_destinations"] = [
+            {"destination_iata": "LON", "is_anywhere_bucket": 0, "search_count": 20, "outbound_clicks": 2, "booking_conversion_pct": 10.0},
+            {"destination_iata": "ROM", "is_anywhere_bucket": 0, "search_count": 80, "outbound_clicks": 2, "booking_conversion_pct": 2.5},
+        ]
+        r8_rel = build_analytics_briefing(s, f, z, al, au)
+        self.assertEqual(len([i for i in r8_rel["items"] if i["rule"] == "top_converting_dest"]), 1)
+
+        # --- Rule 9: hunter_driving_bookings (clicks -> attribution panel; rescue-only -> inventory panel) ---
+        s, f, z, al, au = self._base_inputs()
+        al["attribution_funnel"]["elal_clicks_from_alerts_total"] = 3
+        r9_clk = build_analytics_briefing(s, f, z, al, au)
+        h9 = [i for i in r9_clk["items"] if i["rule"] == "hunter_driving_bookings"]
+        self.assertEqual(len(h9), 1)
+        self.assertEqual(h9[0]["target_tab"], "alerts")
+        self.assertEqual(h9[0]["target_element_id"], "atc-alerts-attribution-panel")
+
+        s, f, z, al, au = self._base_inputs()
+        al["alerts_inventory"].update({"zero_bonus_rescue_rate_pct": 12.5, "created_from_zero_bonus_in_range": 2})
+        r9_resc = build_analytics_briefing(s, f, z, al, au)
+        h9r = [i for i in r9_resc["items"] if i["rule"] == "hunter_driving_bookings"]
+        self.assertEqual(len(h9r), 1)
+        self.assertEqual(h9r[0]["target_tab"], "alerts")
+        self.assertEqual(h9r[0]["target_element_id"], "atc-alerts-inventory-panel")
+
+        # --- Rule 10: tuesday_deal_lift (>=10 searches & >=20% lift) ---
+        for tue_s, lift, exp in ((10, 20.0, True), (9, 50.0, False), (15, 19.9, False), (15, None, False)):
+            s, f, z, al, au = self._base_inputs()
+            au["activity_israel_time"]["tuesday_comparison"].update({"tuesday_searches": tue_s, "tuesday_lift_pct": lift})
+            res = build_analytics_briefing(s, f, z, al, au)
+            tdl = [i for i in res["items"] if i["rule"] == "tuesday_deal_lift"]
+            self.assertEqual(len(tdl), 1 if exp else 0, f"Mismatch for tue=({tue_s}, {lift})")
+            if exp:
+                self.assertEqual(tdl[0]["target_tab"], "audience")
+                self.assertEqual(tdl[0]["target_element_id"], "atc-israel-time-panel")
+
+        # --- Rule 11: strong_engagement_or_loyalty (3 independent signals + exact organic denominator) ---
+        # (a) Engaged rate with unique_organic_visitors=9 and visitor_days=20 must NOT fire
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"].update({"unique_organic_visitors": 9, "unique_visitor_days": 20, "engaged_rate_pct": 80.0})
+        self.assertEqual([i for i in build_analytics_briefing(s, f, z, al, au)["items"] if i["rule"] == "strong_engagement_or_loyalty"], [])
+
+        # (a) Engaged rate >= 55% with unique_organic_visitors >= 10 -> overview / atc-kpi-engaged-users
+        s["kpis"]["unique_organic_visitors"] = 10
+        r11_a = build_analytics_briefing(s, f, z, al, au)
+        sig_a = [i for i in r11_a["items"] if i["rule"] == "strong_engagement_or_loyalty"]
+        self.assertEqual(len(sig_a), 1)
+        self.assertEqual((sig_a[0]["target_tab"], sig_a[0]["target_element_id"]), ("overview", "atc-kpi-engaged-users"))
+
+        # (b) Opt-in >= 40% with registered >= 5 -> audience / atc-kpi-users-optin
+        s, f, z, al, au = self._base_inputs()
+        au["users"] = {"total_registered": 5, "notifications_opt_in_pct": 40.0}
+        r11_b = build_analytics_briefing(s, f, z, al, au)
+        sig_b = [i for i in r11_b["items"] if i["rule"] == "strong_engagement_or_loyalty"]
+        self.assertEqual(len(sig_b), 1)
+        self.assertEqual((sig_b[0]["target_tab"], sig_b[0]["target_element_id"]), ("audience", "atc-kpi-users-optin"))
+
+        # (c) PWA >= 15% with tracked_visits >= 10 -> audience / atc-browsers-pwa-panel
+        s, f, z, al, au = self._base_inputs()
+        au["pwa_split"] = {"tracked_visits": 10, "pwa_share_pct": 15.0}
+        r11_c = build_analytics_briefing(s, f, z, al, au)
+        sig_c = [i for i in r11_c["items"] if i["rule"] == "strong_engagement_or_loyalty"]
+        self.assertEqual(len(sig_c), 1)
+        self.assertEqual((sig_c[0]["target_tab"], sig_c[0]["target_element_id"]), ("audience", "atc-browsers-pwa-panel"))
+
+        # --- Rule 12: growth_opportunities (each sub-opportunity + max-2 cap + midnight wrap) ---
+        # (a) guest_share >= 75% with total_searches >= 20
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"].update({"total_searches": 20, "guest_share_pct": 75.0})
+        r12_a = build_analytics_briefing(s, f, z, al, au)
+        g_a = [i for i in r12_a["items"] if i["rule"] == "growth_opportunities"]
+        self.assertEqual([i["id"] for i in g_a], ["growth_guest_conversion"])
+        self.assertEqual((g_a[0]["target_tab"], g_a[0]["target_element_id"]), ("overview", "atc-kpi-total-searches"))
+
+        # (b1) in-app > email_enabled with live_alerts >= 3 -> alerts / atc-alerts-inventory-panel
+        s, f, z, al, au = self._base_inputs()
+        al["alerts_inventory"].update({"active": 2, "triggered": 1, "in_app_only_count": 2, "email_enabled_count": 1})
+        r12_b1 = build_analytics_briefing(s, f, z, al, au)
+        g_b1 = [i for i in r12_b1["items"] if i["rule"] == "growth_opportunities"]
+        self.assertEqual([i["id"] for i in g_b1], ["growth_email_opt_in"])
+        self.assertEqual((g_b1[0]["target_tab"], g_b1[0]["target_element_id"]), ("alerts", "atc-alerts-inventory-panel"))
+
+        # (b2) low opt-in (< 30%) with registered >= 5 -> audience / atc-kpi-users-optin
+        s, f, z, al, au = self._base_inputs()
+        au["users"] = {"total_registered": 5, "notifications_opt_in_pct": 20.0}
+        r12_b2 = build_analytics_briefing(s, f, z, al, au)
+        g_b2 = [i for i in r12_b2["items"] if i["rule"] == "growth_opportunities"]
+        self.assertEqual([i["id"] for i in g_b2], ["growth_email_opt_in"])
+        self.assertEqual((g_b2[0]["target_tab"], g_b2[0]["target_element_id"]), ("audience", "atc-kpi-users-optin"))
+
+        # (c) peak hour sync (test hour 0 wrap -> 23:00 + top tracked destination)
+        s, f, z, al, au = self._base_inputs()
+        au["activity_israel_time"]["by_hour"][0]["searches"] = 8
+        al["top_tracked_destinations"] = [{"destination_iata": "ROM", "alerts_count": 5}]
+        r12_c = build_analytics_briefing(s, f, z, al, au)
+        g_c = [i for i in r12_c["items"] if i["rule"] == "growth_opportunities"]
+        self.assertEqual([i["id"] for i in g_c], ["growth_sync_timing"])
+        self.assertEqual((g_c[0]["target_tab"], g_c[0]["target_element_id"]), ("audience", "atc-israel-time-panel"))
+        self.assertIn("23:00", g_c[0]["action_he"] + g_c[0]["body_he"])
+        self.assertIn("ROM", g_c[0]["body_he"] + g_c[0]["action_he"])
+
+        # All 3 opportunities qualifying simultaneously -> strictly capped at 2 by priority!
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"].update({"total_searches": 25, "guest_share_pct": 85.0})
+        au["users"] = {"total_registered": 10, "notifications_opt_in_pct": 10.0}
+        au["activity_israel_time"]["by_hour"][20]["searches"] = 12
+        r12_cap = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(r12_cap)
+        g_cap = [i for i in r12_cap["items"] if i["rule"] == "growth_opportunities"]
+        self.assertEqual(len(g_cap), 2)
+        self.assertEqual([i["id"] for i in g_cap], ["growth_guest_conversion", "growth_email_opt_in"])
+
+    def test_alerts_analytics_measured_open_rate_v3_vs_legacy_cohort(self) -> None:
+        """Verify emails_sent_measured & measured_open_rate_pct avoid legacy distortion while catching real 0%-open v3 cohorts."""
+        owner_email = "owner-measured@gmail.com"
+        today_d = datetime.now(UTC).date()
+        today_iso = today_d.isoformat()
+        legacy_iso = (today_d - timedelta(days=20)).isoformat()
+
+        def _seed_user_and_alert(conn: sqlite3.Connection, uid: str = "u-meas") -> None:
+            conn.execute(
+                "INSERT INTO users (id, google_sub, email, display_name, notification_email) VALUES (?, ?, ?, 'UM', ?)",
+                (uid, f"sub-{uid}", f"{uid}@example.com", f"{uid}@example.com"),
+            )
+            conn.execute(
+                """
+                INSERT INTO saved_alerts (
+                    id, user_id, destination_iatas_json, expanded_airport_iatas_json,
+                    date_selection_mode, window_start_date, window_end_date,
+                    unsubscribe_token_sha256, status, notify_email, created_at
+                ) VALUES ('al-1', ?, '["ROM"]', '["FCO"]', 'SPECIFIC_DATES', '2027-04-01', '2027-04-15', ?, 'ACTIVE', 1, ?)
+                """,
+                (uid, "9" * 64, f"{legacy_iso}T08:00:00Z"),
+            )
+
+        def _seed_searches(conn: sqlite3.Connection, count: int, ev_date: str) -> None:
+            for i in range(count):
+                conn.execute(
+                    """
+                    INSERT INTO usage_events (
+                        event_type, event_date, visitor_day_hash, user_id,
+                        destination_iata, destinations_json, is_zero_bonus_seats, metadata_json, created_at
+                    ) VALUES ('search_executed', ?, ?, 'u-meas', 'ROM', '["ROM"]', 0, '{"trigger":"user"}', ?)
+                    """,
+                    (ev_date, f"s{i:031d}", f"{ev_date}T09:0{i % 10}:00Z"),
+                )
+
+        # Case A: Pure legacy DB (6 SENT deliveries, zero v3 markers) -> emails_sent_measured=0, NO low_alert_engagement
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            {"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}
+        ):
+            owner = VacationPlannerTestClient(db_path=Path(tmpdir) / "legacy_cohort.db")
+            self._login_user(owner, owner_email)
+            with owner.router.repository.connection() as conn:
+                _seed_user_and_alert(conn)
+                _seed_searches(conn, 6, legacy_iso)
+                for i in range(6):
+                    conn.execute(
+                        """
+                        INSERT INTO alert_deliveries (id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at)
+                        VALUES (?, 'al-1', 'u-meas', ?, '[]', 'SENT', ?)
+                        """,
+                        (f"d-leg-{i}", f"fp-leg-{i}", f"{legacy_iso}T10:0{i}:00Z"),
+                    )
+            al_a = owner.get("/api/v1/admin/analytics/alerts?range=30d&exclude_admin=1").json()
+            af_a = al_a["attribution_funnel"]
+            self.assertEqual(af_a["emails_sent"], 6)
+            self.assertEqual(af_a["emails_sent_measured"], 0)
+            self.assertIsNone(af_a["measured_open_rate_pct"])
+            br_a = owner.get("/api/v1/admin/analytics/briefing?range=30d&exclude_admin=1").json()
+            self.assertNotIn("low_alert_engagement", [i["rule"] for i in br_a["items"]])
+
+        # Case B: Live v3 0%-open cohort (5 SENT today + v3 referrer_host marker today + 0 opens) -> DOES trigger low_alert_engagement!
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            {"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}
+        ):
+            owner = VacationPlannerTestClient(db_path=Path(tmpdir) / "v3_zero_open.db")
+            self._login_user(owner, owner_email)
+            with owner.router.repository.connection() as conn:
+                _seed_user_and_alert(conn)
+                _seed_searches(conn, 6, today_iso)
+                conn.execute(
+                    """
+                    INSERT INTO usage_events (event_type, event_date, visitor_day_hash, user_id, referrer_host, ua_family, metadata_json, created_at)
+                    VALUES ('page_visit', ?, ?, 'u-meas', 'google.com', 'chrome', '{}', ?)
+                    """,
+                    (today_iso, "v" * 32, f"{today_iso}T08:00:00Z"),
+                )
+                for i in range(5):
+                    conn.execute(
+                        """
+                        INSERT INTO alert_deliveries (id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at)
+                        VALUES (?, 'al-1', 'u-meas', ?, '[]', 'SENT', ?)
+                        """,
+                        (f"d-v3-{i}", f"fp-v3-{i}", f"{today_iso}T10:0{i}:00Z"),
+                    )
+            al_b = owner.get("/api/v1/admin/analytics/alerts?range=30d&exclude_admin=1").json()
+            af_b = al_b["attribution_funnel"]
+            self.assertEqual(af_b["emails_sent_measured"], 5)
+            self.assertEqual(af_b["measured_open_rate_pct"], 0.0)
+            br_b = owner.get("/api/v1/admin/analytics/briefing?range=30d&exclude_admin=1").json()
+            self.assertIn("low_alert_engagement", [i["rule"] for i in br_b["items"]])
+
+        # Case C: Mixed legacy (10 old) + live v3 (5 today, 2 opens, 1 click) -> raw open rate 13.3% (<15%),
+        #         but measured_open_rate_pct == 40.0% -> must NOT falsely fire low_alert_engagement!
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            {"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}
+        ):
+            owner = VacationPlannerTestClient(db_path=Path(tmpdir) / "mixed_cohort.db")
+            self._login_user(owner, owner_email)
+            with owner.router.repository.connection() as conn:
+                _seed_user_and_alert(conn)
+                _seed_searches(conn, 6, today_iso)
+                for i in range(10):
+                    conn.execute(
+                        """
+                        INSERT INTO alert_deliveries (id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at)
+                        VALUES (?, 'al-1', 'u-meas', ?, '[]', 'SENT', ?)
+                        """,
+                        (f"d-old-{i}", f"fp-old-{i}", f"{legacy_iso}T10:{i:02d}:00Z"),
+                    )
+                for i in range(5):
+                    conn.execute(
+                        """
+                        INSERT INTO alert_deliveries (id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at)
+                        VALUES (?, 'al-1', 'u-meas', ?, '[]', 'SENT', ?)
+                        """,
+                        (f"d-new-{i}", f"fp-new-{i}", f"{today_iso}T10:{i:02d}:00Z"),
+                    )
+                for i in range(2):
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (event_type, event_date, visitor_day_hash, user_id, metadata_json, created_at)
+                        VALUES ('alert_opened', ?, ?, 'u-meas', '{"alert_id":"al-1","src":"email"}', ?)
+                        """,
+                        (today_iso, f"o{i:031d}", f"{today_iso}T11:0{i}:00Z"),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO usage_events (event_type, event_date, visitor_day_hash, user_id, proposal_id, outbound_target, metadata_json, created_at)
+                    VALUES ('outbound_booking_click', ?, ?, 'u-meas', 'hunter-al-1', 'ELAL_BOOKING', '{"source":"hunter_alert","alert_entry_source":"email"}', ?)
+                    """,
+                    (today_iso, "c" * 32, f"{today_iso}T11:10:00Z"),
+                )
+            al_c = owner.get("/api/v1/admin/analytics/alerts?range=30d&exclude_admin=1").json()
+            af_c = al_c["attribution_funnel"]
+            self.assertEqual(af_c["emails_sent"], 15)
+            self.assertEqual(af_c["emails_sent_measured"], 5)
+            self.assertEqual(af_c["email_open_rate_pct"], 13.3)
+            self.assertEqual(af_c["measured_open_rate_pct"], 40.0)
+            br_c = owner.get("/api/v1/admin/analytics/briefing?range=30d&exclude_admin=1").json()
+            self.assertNotIn("low_alert_engagement", [i["rule"] for i in br_c["items"]])
+
+    def test_briefing_and_tooltip_glossary_static_invariants(self) -> None:
+        """Bi-directional glossary check, briefing target_element_id DOM coverage, desktop-only CSS, and zero 'insights'."""
+        from backend.app.analytics_service import build_analytics_briefing
+
+        repo_root = Path(__file__).resolve().parents[1]
+        index_html = (repo_root / "frontend/index.html").read_text(encoding="utf-8")
+        m6_js = (repo_root / "frontend/src/m6_features.js").read_text(encoding="utf-8")
+        m6_css = (repo_root / "frontend/src/styles/m6_features.css").read_text(encoding="utf-8")
+
+        # 1. Hard regression constraint: zero occurrences of 'insights' (case-insensitive)
+        for name, content in (
+            ("frontend/index.html", index_html),
+            ("frontend/src/m6_features.js", m6_js),
+            ("frontend/src/styles/m6_features.css", m6_css),
+        ):
+            self.assertNotIn("insights", content.lower(), f"Forbidden 'insights' string found in {name}")
+
+        # 2. Required briefing & tooltip tokens in JS
+        for tok in (
+            "/api/v1/admin/analytics/briefing",
+            "atc-tab-briefing",
+            "atc-tabpanel-briefing",
+            "atc-floating-tooltip",
+            "ATC_METRIC_GLOSSARY",
+            "ATC_FUNNEL_STEP_TIP_KEYS",
+        ):
+            self.assertIn(tok, m6_js, f"Missing required token {tok!r} in frontend/src/m6_features.js")
+
+        # 3. Parse ATC_METRIC_GLOSSARY & verify non-empty HE + EN fields for every key
+        glossary_block = _extract_js_brace_block(m6_js, r"(?:const|let|var)\s+ATC_METRIC_GLOSSARY\s*=\s*\{")
+        glossary_entries = _extract_top_level_js_object_entries(glossary_block)
+        glossary_keys = set(glossary_entries.keys())
+        self.assertGreaterEqual(len(glossary_keys), 35, f"Expected >=35 glossary entries, got {len(glossary_keys)}")
+
+        for gkey, raw_entry in glossary_entries.items():
+            lang_blocks = _extract_top_level_js_object_entries(raw_entry)
+            for lang in ("he", "en"):
+                self.assertIn(lang, lang_blocks, f"Glossary key {gkey!r} missing {lang!r} block")
+                fields = _extract_top_level_js_object_entries(lang_blocks[lang])
+                for req_f in ("title", "what", "how"):
+                    self.assertIn(req_f, fields, f"Glossary key {gkey!r}.{lang} missing {req_f!r}")
+                    val_clean = fields[req_f].strip().strip("'\"`").strip()
+                    self.assertTrue(val_clean, f"Glossary key {gkey!r}.{lang}.{req_f} must be non-empty")
+
+        # 4. Bi-directional check: every used tooltip key is in ATC_METRIC_GLOSSARY AND zero orphan glossary keys
+        funnel_map_block = _extract_js_brace_block(m6_js, r"(?:const|let|var)\s+ATC_FUNNEL_STEP_TIP_KEYS\s*=\s*\{")
+        funnel_map_entries = _extract_top_level_js_object_entries(funnel_map_block)
+        funnel_tip_keys = {v.strip().strip("'\"") for v in funnel_map_entries.values()}
+
+        attr_tip_keys = {
+            k for k in re.findall(r"""data-atc-tip=["']([A-Za-z0-9_]+)["']""", m6_js)
+        }
+        fn_tip_keys = {
+            k for k in re.findall(r"""renderAtcTipBtn\(\s*["']([A-Za-z0-9_]+)["']""", m6_js)
+        }
+        used_keys = funnel_tip_keys | attr_tip_keys | fn_tip_keys
+
+        missing_from_glossary = sorted(used_keys - glossary_keys)
+        orphan_in_glossary = sorted(glossary_keys - used_keys)
+        self.assertEqual(
+            missing_from_glossary,
+            [],
+            f"Tooltip keys used in m6_features.js but missing from ATC_METRIC_GLOSSARY: {missing_from_glossary}",
+        )
+        self.assertEqual(
+            orphan_in_glossary,
+            [],
+            f"Orphan keys in ATC_METRIC_GLOSSARY never referenced in m6_features.js: {orphan_in_glossary}",
+        )
+
+        # 5. Every target_element_id emitted across all 12 rules (+ sub-branches) exists in m6_features.js
+        emitted_ids: set[str] = set()
+        # Scenario 1: rules 1,2,3,4,5,6,7,8,9(clicks),10,11(engaged),12(guest+in_app)
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"].update({"total_searches": 30, "zero_bonus_rate_pct": 60.0, "guest_share_pct": 85.0, "engaged_rate_pct": 70.0})
+        s["popular_destinations"] = [{"destination_iata": "ATH", "is_anywhere_bucket": 0, "search_count": 10, "outbound_clicks": 3, "booking_conversion_pct": 30.0}]
+        f["ordered_steps"][1]["step_conversion_pct"] = 20.0
+        f["ordered_steps"][1]["drop_off_pct"] = 80.0
+        z["items"] = [{"destination_iata": "ROM", "holiday_code": "PESACH", "zero_searches_count": 10}]
+        al["deliveries_in_range"].update({"sent": 5, "failed_smtp": 2, "smtp_attempted": 7, "smtp_success_rate_pct": 71.4})
+        al["alerts_inventory"].update({"active": 3, "in_app_only_count": 3, "email_enabled_count": 0})
+        al["attribution_funnel"].update({"emails_sent": 10, "emails_sent_measured": 10, "email_opens": 1, "measured_open_rate_pct": 10.0, "elal_clicks_from_alerts_total": 1})
+        au["search_profile"]["party_size_split"] = [
+            {"bucket": "2", "search_count": 6, "zero_bonus_rate_pct": 10.0},
+            {"bucket": "4+", "search_count": 4, "zero_bonus_rate_pct": 75.0},
+        ]
+        au["activity_israel_time"]["tuesday_comparison"].update({"tuesday_searches": 15, "tuesday_lift_pct": 40.0})
+        au["system_health"]["is_inventory_stale"] = True
+        au["system_health"]["feedback"]["by_category"]["bug"] = 1
+        for it in build_analytics_briefing(s, f, z, al, au)["items"]:
+            emitted_ids.add(it["target_element_id"])
+
+        # Scenario 2: sub-branches 9(rescue), 11(opt-in), 12(sync_timing)
+        s2, f2, z2, al2, au2 = self._base_inputs()
+        al2["alerts_inventory"].update({"zero_bonus_rescue_rate_pct": 25.0, "created_from_zero_bonus_in_range": 2})
+        au2["users"] = {"total_registered": 10, "notifications_opt_in_pct": 60.0}
+        au2["activity_israel_time"]["by_hour"][20]["searches"] = 10
+        for it in build_analytics_briefing(s2, f2, z2, al2, au2)["items"]:
+            emitted_ids.add(it["target_element_id"])
+
+        # Scenario 3: sub-branch 11(pwa) + 12(low opt-in)
+        s3, f3, z3, al3, au3 = self._base_inputs()
+        au3["users"] = {"total_registered": 10, "notifications_opt_in_pct": 10.0}
+        au3["pwa_split"] = {"tracked_visits": 12, "pwa_share_pct": 25.0}
+        for it in build_analytics_briefing(s3, f3, z3, al3, au3)["items"]:
+            emitted_ids.add(it["target_element_id"])
+
+        self.assertGreaterEqual(len(emitted_ids), 11)
+        for target_id in sorted(emitted_ids):
+            has_id = (f'id="{target_id}"' in m6_js) or (f"id='{target_id}'" in m6_js)
+            self.assertTrue(has_id, f"Briefing target_element_id {target_id!r} not found as id=... in m6_features.js")
+
+        # 6. Desktop-only tooltip media query check in m6_features.css
+        found_desktop_only_hide = False
+        for m_hdr in re.finditer(r"@media\s+([^{]+)\{", m6_css):
+            cond = re.sub(r"\s+", " ", m_hdr.group(1)).lower()
+            if "(hover: none)" in cond and "(pointer: coarse)" in cond and "(max-width: 768px)" in cond:
+                block = _extract_js_brace_block(m6_css[m_hdr.start() :], r"@media\s+[^{]+\{")
+                if ".atc-tip-btn" in block and ".atc-floating-tooltip" in block and "display: none" in block.lower():
+                    found_desktop_only_hide = True
+                    break
+        self.assertTrue(
+            found_desktop_only_hide,
+            "Missing desktop-only tooltip hiding @media (hover: none), (pointer: coarse), (max-width: 768px) rule in m6_features.css",
+        )
+        self.assertIn(".atc-panel-pulse", m6_css)
+        self.assertIn("prefers-reduced-motion", m6_css)
+
+    def test_briefing_defensive_numeric_sanitization_and_gate2_regressions(self) -> None:
+        """Gate 2 regressions: NaN/Inf/bool/negative numeric safety, CSS border-color order, and 90d low-volume guard."""
+        from backend.app.analytics_service import build_analytics_briefing
+
+        # 1. NaN / +/-Inf / "NaN" / "inf" in numeric fields never crash and always emit strict JSON (allow_nan=False)
+        for bad_val in (float("nan"), float("inf"), float("-inf"), "NaN", "inf", "-inf"):
+            s, f, z, al, au = self._base_inputs()
+            s["kpis"]["total_searches"] = bad_val
+            s["kpis"]["zero_bonus_rate_pct"] = bad_val
+            f["ordered_steps"][1]["drop_off_pct"] = bad_val
+            f["ordered_steps"][1]["step_conversion_pct"] = 20.0
+            au["system_health"]["is_inventory_stale"] = True
+            au["system_health"]["last_sync_age_hours"] = bad_val
+
+            res = build_analytics_briefing(s, f, z, al, au)
+            self._assert_briefing_schema_and_invariants(res)
+            serialized = json.dumps(res, ensure_ascii=False, allow_nan=False)
+            self.assertNotIn("nan", serialized.lower())
+            self.assertNotIn("infinity", serialized.lower())
+            stale_items = [i for i in res["items"] if i["rule"] == "stale_inventory"]
+            self.assertEqual(len(stale_items), 1)
+            self.assertEqual(stale_items[0]["metric_badge"], "No sync")
+
+        # 2. bool values (e.g. {"hour": True, "searches": 10}) must NOT be coerced into int 1/0
+        s, f, z, al, au = self._base_inputs()
+        au["activity_israel_time"]["by_hour"] = [
+            {"hour": True, "searches": 10},
+            {"hour": False, "searches": 12},
+            {"hour": 14, "searches": True},
+        ]
+        res_bool = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(res_bool)
+        sync_items = [i for i in res_bool["items"] if i["id"] == "growth_sync_timing"]
+        self.assertEqual(sync_items, [], f"bool hour/searches must not emit growth_sync_timing: {sync_items}")
+
+        # 3. Negative search_count in party_size_split does not distort total_p or produce shares > 100%
+        s, f, z, al, au = self._base_inputs()
+        au["search_profile"]["party_size_split"] = [
+            {"bucket": "1", "search_count": -10, "zero_bonus_rate_pct": 10.0},
+            {"bucket": "2", "search_count": 8, "zero_bonus_rate_pct": 10.0},
+            {"bucket": "3", "search_count": 5, "zero_bonus_rate_pct": 70.0},
+            {"bucket": "4+", "search_count": 5, "zero_bonus_rate_pct": 80.0},
+        ]
+        res_neg_p = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(res_neg_p)
+        lp_items = [i for i in res_neg_p["items"] if i["rule"] == "large_party_friction"]
+        self.assertEqual(len(lp_items), 1)
+        # Valid positive counts: small=8, large=10, total=18 -> large_share = 55.6% (never >100% from -10!)
+        self.assertNotIn("125%", lp_items[0]["body_he"])
+        self.assertNotIn("125%", lp_items[0]["body_en"])
+        self.assertIn("55.6%", lp_items[0]["body_he"])
+
+        # 4. Negative visitors/searches clamp cleanly to 0 in sample_stats
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"]["unique_organic_visitors"] = -7
+        s["kpis"]["unique_visitor_days"] = -3
+        s["kpis"]["total_searches"] = -12
+        res_neg_s = build_analytics_briefing(s, f, z, al, au)
+        self._assert_briefing_schema_and_invariants(res_neg_s)
+        self.assertFalse(res_neg_s["has_sufficient_data"])
+        self.assertEqual(res_neg_s["sample_stats"]["visitors"], 0)
+        self.assertEqual(res_neg_s["sample_stats"]["searches"], 0)
+
+        # 5. Frontend CSS regression: border-color precedes border-inline-start-color on all 4 severity cards
+        repo_root = Path(__file__).resolve().parents[1]
+        m6_css = (repo_root / "frontend/src/styles/m6_features.css").read_text(encoding="utf-8")
+        for sev in ("critical", "warning", "positive", "opportunity"):
+            block = _extract_js_brace_block(
+                m6_css, rf"\.atc-briefing-card\.is-{sev}\s*\{{"
+            )
+            self.assertIn("border-color:", block, f".atc-briefing-card.is-{sev} missing border-color")
+            self.assertIn(
+                "border-inline-start-color:",
+                block,
+                f".atc-briefing-card.is-{sev} missing border-inline-start-color",
+            )
+            self.assertLess(
+                block.index("border-color:"),
+                block.index("border-inline-start-color:"),
+                f".atc-briefing-card.is-{sev} must declare border-color BEFORE border-inline-start-color",
+            )
+
+        # 6. Frontend JS regression: low-volume showSwitch30d guard excludes '90d', '30d', and isAllTimeRange
+        m6_js = (repo_root / "frontend/src/m6_features.js").read_text(encoding="utf-8")
+        m_sw = re.search(r"const\s+showSwitch30d\s*=\s*([^;]+);", m6_js)
+        self.assertIsNotNone(m_sw, "Missing showSwitch30d declaration in frontend/src/m6_features.js")
+        expr = m_sw.group(1)
+        self.assertIn("'30d'", expr)
+        self.assertIn("'90d'", expr)
+        self.assertIn("isAllTimeRange", expr)
 
 
 if __name__ == "__main__":
