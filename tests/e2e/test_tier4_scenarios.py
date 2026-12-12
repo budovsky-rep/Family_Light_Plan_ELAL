@@ -2391,7 +2391,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertNotIn("rbddataclients", guest_draft_state["infoFullText"].lower())
             for cash_tok in ("הערכת מחיר", "הערכות מחיר", "במזומן", "חיסכון משוער", "¢", "~$", "Est. Cash"):
                 self.assertNotIn(cash_tok, guest_draft_state["infoFullText"])
-            self.assertIn("התחברות עם Gmail", guest_draft_state["btnTextBefore"])
+            self.assertIn("התחברות עם Google", guest_draft_state["btnTextBefore"])
             self.assertTrue(
                 str(guest_draft_state["assignedUrl"]).startswith(
                     "/api/v1/auth/google/login"

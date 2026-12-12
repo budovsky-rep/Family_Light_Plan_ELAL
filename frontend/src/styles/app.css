@@ -5193,7 +5193,57 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   color: #78350F;
 }
 
-/* Gmail Sign-In, Private Account Popover & Clean Header Controls */
+/* Google Sign-In, Quick Locale Toggle, Private Account Popover & Clean Header Controls */
+.btn-header-locale {
+  min-height: var(--control-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding-block: 4px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+  color: #EAF5F7;
+  font-family: var(--font-mono);
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.btn-header-locale .header-locale-icon {
+  flex-shrink: 0;
+  opacity: 0.86;
+  transition: color 0.16s ease, opacity 0.16s ease;
+}
+
+.btn-header-locale:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(245, 184, 65, 0.72);
+  color: #FFFFFF;
+}
+
+.btn-header-locale:hover .header-locale-icon {
+  color: var(--thai-marigold-sun);
+  opacity: 1;
+}
+
+.btn-header-locale:focus-visible {
+  outline: 2px solid var(--thai-marigold-sun);
+  outline-offset: 2px;
+}
+
+html[lang="en"] .btn-header-locale .header-locale-code {
+  font-family: var(--font-body);
+  letter-spacing: 0;
+}
+
 .btn-header-auth {
   min-height: var(--control-h);
   display: inline-flex;
@@ -10126,6 +10176,11 @@ body.is-keyboard-open .profile-sheet-footer {
     letter-spacing: -0.015em;
   }
 
+  .btn-header-locale {
+    padding-inline: 9px;
+    font-size: var(--fs-tag);
+  }
+
   .btn-header-auth {
     padding-inline: 10px;
     font-size: var(--fs-label);
@@ -10899,6 +10954,11 @@ body.is-keyboard-open .profile-sheet-footer {
     font-size: 0.68rem;
   }
 
+  .btn-header-locale {
+    padding-inline: 7px;
+    font-size: 0.72rem;
+  }
+
   .btn-header-auth {
     padding-inline: 8px;
     font-size: 0.72rem;
@@ -11235,6 +11295,11 @@ body.is-keyboard-open .profile-sheet-footer {
     padding-inline: 0.32rem;
     margin-inline-start: 0.2rem;
     font-size: 0.72rem;
+  }
+
+  .btn-header-locale {
+    padding-inline: 9px;
+    font-size: var(--fs-tag);
   }
 
   .btn-header-auth {

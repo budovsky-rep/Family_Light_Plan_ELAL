@@ -8663,8 +8663,8 @@
           <p class="share-plan-guest-copy">
             ${
               isHe
-                ? 'התחברו בחשבון ה-Gmail שלכם כדי לשלוח את תוכנית החופשה המלאה אוטומטית במייל או לשתף אותה בוואטסאפ בלחיצה אחת. הנתונים שהזנתם יישמרו אוטומטית.'
-                : 'Sign in with your Gmail account to email this complete vacation plan automatically or share it to WhatsApp in one click. Your current inputs will be preserved.'
+                ? 'התחברו עם חשבון ה-Google שלכם כדי לשלוח את תוכנית החופשה המלאה אוטומטית במייל או לשתף אותה בוואטסאפ בלחיצה אחת. הנתונים שהזנתם יישמרו אוטומטית.'
+                : 'Sign in with your Google account to email this complete vacation plan automatically or share it to WhatsApp in one click. Your current inputs will be preserved.'
             }
           </p>
           <button type="button" class="btn-share-google-signin" id="btn-share-google-signin">
@@ -8744,8 +8744,8 @@
           <span class="share-email-hint">
             ${
               isHe
-                ? 'ברירת מחדל: ה-Gmail שלך. אפשר להחליף או להוסיף כתובות (למשל של בן/בת זוג) מופרדות בפסיק.'
-                : 'Defaults to your Gmail address. You can replace it or add comma-separated emails.'
+                ? 'ברירת מחדל: המייל של חשבון ה-Google שלך. אפשר להחליף או להוסיף כתובות (למשל של בן/בת זוג) מופרדות בפסיק.'
+                : 'Defaults to your Google account email. You can replace it or add comma-separated emails.'
             }
           </span>
         </div>
@@ -11334,8 +11334,8 @@
               ? `למחזיקי FLY CARD: <span class="num" dir="ltr">${targetFmt}</span> נק׳`
               : `FLY CARD holders: <span class="num" dir="ltr">${targetFmt}</span> pts`);
       const nudgeTitle = isHe
-        ? 'התחברות עם Gmail להצגת תעריפי FLY CARD'
-        : 'Sign in with Gmail to show FLY CARD rates';
+        ? 'התחברות עם Google להצגת תעריפי FLY CARD'
+        : 'Sign in with Google to show FLY CARD rates';
       stripHtml = `
                     <button type="button" class="points-flycard-subtle-note" data-guest-flycard-cta="true" data-flycard-points="${targetFlycardPts}" title="${escapeHtml(nudgeTitle)}">${nudgeLabelHtml}</button>`;
     } else {
@@ -12270,9 +12270,9 @@
       ? 'התאם את התוצאות אליך —'
       : 'Personalize your results —';
     const bodyTxt = isHe
-      ? 'התחברות עם Gmail שומרת את הרכב הנוסעים, מסננת לפי יתרת הנקודות שלך, מתאימה תעריף למחזיקי FLY CARD ומאפשרת לשמור מועדפים והתראות.'
-      : 'sign in with Gmail to save travelers, filter by points balance, match FLY CARD rates, and save favorites and alerts.';
-    const ctaTxt = isHe ? 'כניסה עם Gmail' : 'Sign in with Gmail';
+      ? 'התחברות עם Google שומרת את הרכב הנוסעים, מסננת לפי יתרת הנקודות שלך, מתאימה תעריף למחזיקי FLY CARD ומאפשרת לשמור מועדפים והתראות.'
+      : 'sign in with Google to save travelers, filter by points balance, match FLY CARD rates, and save favorites and alerts.';
+    const ctaTxt = isHe ? 'כניסה עם Google' : 'Sign in with Google';
     const dismissAria = isHe ? 'סגור הצעה' : 'Dismiss suggestion';
     el.innerHTML = `
       <p class="guest-personalize-copy">
@@ -13155,6 +13155,11 @@
       brandEl.setAttribute('title', isHe ? 'breezyflights — חזרה לדף הבית' : 'breezyflights — Return to Home');
     }
 
+    const headerLocaleBtn = document.getElementById('btn-header-locale');
+    if (headerLocaleBtn) {
+      headerLocaleBtn.setAttribute('title', isHe ? 'Switch to English' : 'החלפה לעברית');
+    }
+
     syncPlanningModeUi();
     populateHolidaySelector(state.upcomingHolidays, {
       preserveSelection: true,
@@ -13439,9 +13444,9 @@
     );
     if (!canSignIn) {
       state.authNoticeHe =
-        'התחברות Gmail טרם הוגדרה בשרת זה (נדרשת הגדרת GOOGLE_OAUTH_CLIENT_ID בקובץ auth.env). ניתן להמשיך לחפש חופשות כאורחים.';
+        'התחברות Google טרם הוגדרה בשרת זה (נדרשת הגדרת GOOGLE_OAUTH_CLIENT_ID בקובץ auth.env). ניתן להמשיך לחפש חופשות כאורחים.';
       state.authNoticeEn =
-        'Gmail OAuth 2.0 is not configured on this server yet (set GOOGLE_OAUTH_CLIENT_ID in auth.env). You can continue searching as a guest.';
+        'Google OAuth 2.0 is not configured on this server yet (set GOOGLE_OAUTH_CLIENT_ID in auth.env). You can continue searching as a guest.';
       renderAuthControls();
       setAuthPopoverOpen(true);
       return;
@@ -15049,6 +15054,13 @@
       setDesktopMenuOpen(false);
       setMobileMoreOpen(false);
       applyLocaleStrings();
+    }
+
+    const btnHeaderLocale = document.getElementById('btn-header-locale');
+    if (btnHeaderLocale) {
+      btnHeaderLocale.addEventListener('click', () => {
+        toggleAppLocale();
+      });
     }
 
     const btnToggleLocale = document.getElementById('btn-toggle-locale');

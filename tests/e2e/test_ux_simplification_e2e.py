@@ -958,7 +958,7 @@ def _assert_zero_hebrew_in_visible_text(
             (() => {{
               const root = document.querySelector({json.dumps(selector)});
               if (!root) return '';
-              const skipIds = new Set(['btn-toggle-locale', 'btn-mobile-more-locale']);
+              const skipIds = new Set(['btn-toggle-locale', 'btn-mobile-more-locale', 'btn-header-locale']);
               const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
               const out = [];
               let node;

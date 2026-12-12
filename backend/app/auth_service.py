@@ -496,7 +496,7 @@ class GoogleOAuthService:
     ) -> dict[str, Any]:
         session = self.resolve_session(request_headers)
         if session is None:
-            raise AuthError(401, "Authentication required. Please sign in with Gmail.")
+            raise AuthError(401, "Authentication required. Please sign in with Google.")
         return session
 
     def verify_csrf(
@@ -723,9 +723,9 @@ class GoogleOAuthService:
         # Render minimal local-only offline account chooser HTML for Headless Chrome verification
         dir_attr = "ltr" if lang == "en" else "rtl"
         title_txt = (
-            "Sign in with Gmail (Local Test Mode)"
+            "Sign in with Google (Local Test Mode)"
             if lang == "en"
-            else "התחברות עם Gmail (מצב בדיקה מקומי)"
+            else "התחברות עם Google (מצב בדיקה מקומי)"
         )
         btn_txt = "Continue" if lang == "en" else "המשך לחשבון"
         disclaimer_txt = (

@@ -96,6 +96,14 @@
       </div>
     </nav>
     <div class="header-summary-pills">
+      <button type="button" class="btn-header-locale" id="btn-header-locale" title="Switch to English" aria-label="Switch to English — החלפה לאנגלית" data-aria-he="Switch to English — החלפה לאנגלית" data-aria-en="החלפה לעברית — Switch to Hebrew">
+        <svg class="header-locale-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.25" />
+          <path d="M1.95 8h12.1" />
+          <path d="M8 1.75c1.75 1.8 2.65 3.95 2.65 6.25S9.75 12.45 8 14.25C6.25 12.45 5.35 10.3 5.35 8S6.25 3.55 8 1.75Z" />
+        </svg>
+        <span class="header-locale-code" id="header-locale-code" data-he="EN" data-en="עב">EN</span>
+      </button>
       <div class="header-auth-wrap" id="header-auth-wrap">
         <button type="button" class="btn-header-auth" id="btn-header-auth">
           <svg class="google-mark-svg header-auth-mark" viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
@@ -125,7 +133,7 @@
                   <path fill="#FBBC05" d="M3.97 10.72A5.41 5.41 0 0 1 3.69 9c0-.6.1-1.18.28-1.72V4.95H.96A9 9 0 0 0 0 9c0 1.45.35 2.82.96 4.05l3.01-2.33Z" />
                   <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z" />
                 </svg>
-                <span id="btn-google-signin-label" data-he="התחברות עם Gmail לשמירת פרופיל" data-en="Sign in with Gmail to Save Profile">התחברות עם Gmail לשמירת פרופיל</span>
+                <span id="btn-google-signin-label" data-he="התחברות עם Google לשמירת פרופיל" data-en="Sign in with Google to Save Profile">התחברות עם Google לשמירת פרופיל</span>
               </button>
               <p id="auth-status-note" class="auth-status-note" hidden style="display: none;"></p>
               <p class="auth-affiliation-disclaimer" id="profile-signin-disclaimer" data-non-affiliation-disclaimer="profile-guest" data-he="הבהרה: אתר breezyflights הוא אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על, אינה מופעלת על ידה ואינה קשורה אליה רשמית." data-en="Disclaimer: breezyflights is an independent vacation planning application and is not affiliated with, endorsed by, or operated by EL AL Israel Airlines.">הבהרה: אתר breezyflights הוא אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על, אינה מופעלת על ידה ואינה קשורה אליה רשמית.</p>
@@ -778,7 +786,7 @@
               <li data-he="הצגת תעריף מדויק למחזיקי FLY CARD" data-en="Show accurate rates for FLY CARD holders">הצגת תעריף מדויק למחזיקי FLY CARD</li>
               <li data-he="שמירת הרכב הנוסעים, מועדפים והתראות לביקורים הבאים" data-en="Save travelers, favorites, and alerts for future visits">שמירת הרכב הנוסעים, מועדפים והתראות לביקורים הבאים</li>
             </ul>
-            <button type="button" class="btn-profile-gmail-unlock" id="btn-profile-gmail-unlock" data-profile-flycard-unlock="true" data-he="התחברות עם Gmail" data-en="Sign in with Gmail">התחברות עם Gmail</button>
+            <button type="button" class="btn-profile-gmail-unlock" id="btn-profile-gmail-unlock" data-profile-flycard-unlock="true" data-he="התחברות עם Google" data-en="Sign in with Google">התחברות עם Google</button>
           </div>
 
           <div class="profile-matmid-controls" id="profile-matmid-controls" data-guest-locked="false" hidden style="display: none;">

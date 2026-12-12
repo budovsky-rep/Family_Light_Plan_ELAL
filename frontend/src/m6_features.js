@@ -506,8 +506,8 @@
     }
     if (code === 'email_not_verified') {
       return he
-        ? 'יש לאמת את כתובת ה-Gmail שלך לפני הפעלת התראות מייל (ניתן להמשיך במעקב באתר בלבד).'
-        : 'Please verify your Gmail address before enabling email alerts (you can continue with in-app tracking only).';
+        ? 'יש לאמת את כתובת המייל בחשבון ה-Google שלך לפני הפעלת התראות מייל (ניתן להמשיך במעקב באתר בלבד).'
+        : 'Please verify your Google account email before enabling email alerts (you can continue with in-app tracking only).';
     }
     if (code === 'invalid_destinations') {
       return he
@@ -1118,8 +1118,8 @@
     if (!canSignIn) {
       showToast(
         isHe()
-          ? 'התחברות Gmail טרם הוגדרה בשרת זה.'
-          : 'Gmail OAuth is not configured on this server yet.',
+          ? 'התחברות Google טרם הוגדרה בשרת זה.'
+          : 'Google OAuth is not configured on this server yet.',
         true
       );
       return;
@@ -1879,7 +1879,7 @@
     const promiseText = he
       ? 'כל נתוני החיפוש, הרכב הנוסעים וההצעה שבחרת יישמרו אוטומטית וימתינו לך מיד עם החזרה.'
       : 'Your search filters, travelers, and chosen trip will be preserved automatically and ready when you return.';
-    const ctaText = he ? 'המשך עם Gmail לשמירה' : 'Continue with Gmail to Save';
+    const ctaText = he ? 'המשך עם Google לשמירה' : 'Continue with Google to Save';
     const cancelText = he ? 'המשך כאורח' : 'Continue as Guest';
 
     root.innerHTML = `
@@ -1928,12 +1928,12 @@
           <p style="margin:0;font-size:0.92rem;line-height:1.55;">
             ${
               he
-                ? 'אפשר להפעיל גם שליחת מייל לכתובת ה-Gmail שלך, או להמשיך במעקב חי בתוך האתר בלבד.'
-                : 'You can enable email alerts to your verified Gmail, or continue tracking live in-app only.'
+                ? 'אפשר להפעיל גם שליחת מייל לכתובת בחשבון ה-Google שלך, או להמשיך במעקב חי בתוך האתר בלבד.'
+                : 'You can enable email alerts to your verified Google email, or continue tracking live in-app only.'
             }
           </p>
           <div style="font-size:0.86rem;color:var(--m6-ink-secondary);">
-            ${he ? 'כתובת מייל מאומתת:' : 'Verified Gmail:'} <strong class="m6-num" dir="ltr">${esc(email)}</strong>
+            ${he ? 'כתובת מייל מאומתת:' : 'Verified Google email:'} <strong class="m6-num" dir="ltr">${esc(email)}</strong>
           </div>
           <div class="m6-modal-actions">
             <button type="button" class="m6-btn-secondary" id="m6-consent-inapp-only">📱 ${he ? 'מעקב באתר בלבד' : 'In-App Only'}</button>
@@ -2467,7 +2467,7 @@
         ? Boolean(m6State.alertsMeta.notificationsEnabled)
         : Boolean(stLive && stLive.notificationsOptIn);
       const emailHintHtml = !authedNow
-        ? `<p class="m6-form-hint">${he ? 'נבקש התחברות מהירה עם Gmail בשלב הבא לשמירת ההתראה.' : 'You will sign in with Gmail on the next step to save this alert.'}</p>`
+        ? `<p class="m6-form-hint">${he ? 'נבקש התחברות מהירה עם Google בשלב הבא לשמירת ההתראה.' : 'You will sign in with Google on the next step to save this alert.'}</p>`
         : modalState.notifyEmail && !isNotifEnabled
           ? `<p class="m6-form-hint">${he ? 'סימון זה יפעיל התראות מייל עבור חשבונך — ניתן לכבות בכל רגע.' : 'Checking this enables email alerts for your account (can be disabled anytime).'}</p>`
           : !m6State.alertsMeta.emailConfigured
@@ -2945,11 +2945,11 @@
         const detailPart = [dirPart, datePart].filter(Boolean).join(' · ');
         return useHe
           ? (isOw
-              ? `שמירת טיסת הבונוס (${cName}${detailPart ? ` · ${detailPart}` : ''}) בחשבון ה-Gmail שלך`
-              : `שמירת החופשה ל${cName}${detailPart ? ` (${detailPart})` : ''} בחשבון ה-Gmail שלך`)
+              ? `שמירת טיסת הבונוס (${cName}${detailPart ? ` · ${detailPart}` : ''}) בחשבון ה-Google שלך`
+              : `שמירת החופשה ל${cName}${detailPart ? ` (${detailPart})` : ''} בחשבון ה-Google שלך`)
           : (isOw
-              ? `Save your ${cName} bonus flight${detailPart ? ` (${detailPart})` : ''} to Gmail`
-              : `Save your ${cName} trip${detailPart ? ` (${detailPart})` : ''} to Gmail`);
+              ? `Save your ${cName} bonus flight${detailPart ? ` (${detailPart})` : ''} to your Google account`
+              : `Save your ${cName} trip${detailPart ? ` (${detailPart})` : ''} to your Google account`);
       };
       const snapshotForSave = attachFilteredCabinsToSnapshot(proposal);
       openContextualValueSheet('favorite', favTitleResolver, {
@@ -3513,14 +3513,14 @@
       return `
         <section class="m6-empty-card" id="m6-favorites-guest-state">
           <div class="m6-empty-icon" aria-hidden="true">♥</div>
-          <h2 class="m6-empty-title">${he ? 'התחברו עם Gmail לשמירת מועדפים חיים' : 'Sign in with Gmail for Live Favorites'}</h2>
+          <h2 class="m6-empty-title">${he ? 'התחברו עם Google לשמירת מועדפים חיים' : 'Sign in with Google for Live Favorites'}</h2>
           <p class="m6-empty-body">${
             he
               ? 'שמרו הצעות חופשה מהחיפוש, צפו בכרטיס המלא עם נתוני מושבים המתעדכנים בכל סנכרון אל על, ושתפו או הזמינו ישירות.'
               : 'Save trips from search, view full boarding-pass cards with live EL AL seat updates, and book or share directly.'
           }</p>
           <div class="m6-empty-actions">
-            <button type="button" class="m6-btn-primary" id="m6-fav-signin-btn">${he ? 'התחברות עם Gmail' : 'Sign in with Gmail'}</button>
+            <button type="button" class="m6-btn-primary" id="m6-fav-signin-btn">${he ? 'התחברות עם Google' : 'Sign in with Google'}</button>
             <button type="button" class="m6-btn-secondary" id="m6-fav-empty-back">${he ? '→ לחיפוש חופשות' : '← Search Trips'}</button>
           </div>
         </section>
@@ -4521,14 +4521,14 @@
         <p class="m6-workspace-lead">${esc(onboardingLead)}</p>
         <section class="m6-empty-card" id="m6-hunter-guest-state">
           <div class="m6-empty-icon" aria-hidden="true">🎯</div>
-          <h2 class="m6-empty-title">${he ? 'הפעילו מעקב אוטומטי על מושבי בונוס בחשבון ה-Gmail שלכם' : 'Track EL AL award seats with your Gmail account'}</h2>
+          <h2 class="m6-empty-title">${he ? 'הפעילו מעקב אוטומטי על מושבי בונוס עם חשבון ה-Google שלכם' : 'Track EL AL award seats with your Google account'}</h2>
           <p class="m6-empty-body">${
             he
               ? 'מערכת ההתראות על מושבי בונוס שומרת את רשימת המעקב האישית שלך, סורקת אוטומטית כל סנכרון של אל על ומציגה התאמות חיות כאן באתר (ובמייל אם תרצו).'
               : 'Bonus Seat Alerts saves your personal watchlists, scans every EL AL sync automatically, and surfaces live matches right here (and optionally by email).'
           }</p>
           <div class="m6-empty-actions">
-            <button type="button" class="m6-btn-primary" id="m6-hunter-signin-btn">${he ? 'התחברות עם Gmail להפעלת התראות על מושבי בונוס' : 'Sign in with Gmail for Bonus Seat Alerts'}</button>
+            <button type="button" class="m6-btn-primary" id="m6-hunter-signin-btn">${he ? 'התחברות עם Google להפעלת התראות על מושבי בונוס' : 'Sign in with Google for Bonus Seat Alerts'}</button>
           </div>
         </section>
       `;
@@ -8527,12 +8527,12 @@
       if (names.length) {
         const joined = names.join(', ');
         return heNow
-          ? `התחברו עם Gmail כדי להפעיל התראת מושבי בונוס ל${joined}`
-          : `Sign in with Gmail to set a bonus seat alert for ${joined}`;
+          ? `התחברו עם Google כדי להפעיל התראת מושבי בונוס ל${joined}`
+          : `Sign in with Google to set a bonus seat alert for ${joined}`;
       }
       return heNow
-        ? 'התחברו עם Gmail כדי להפעיל התראת מושבי בונוס'
-        : 'Sign in with Gmail to set a bonus seat alert';
+        ? 'התחברו עם Google כדי להפעיל התראת מושבי בונוס'
+        : 'Sign in with Google to set a bonus seat alert';
     };
     openContextualValueSheet('alert', titleResolver, {
       type: 'OPEN_HUNTER_PREFILL',
