@@ -109,6 +109,9 @@ def _handle_spa_or_static_get(
     if norm_path in ("/privacy", "/about"):
         return serve_static_asset("/privacy.html")
 
+    if norm_path == "/security.txt":
+        return serve_static_asset("/.well-known/security.txt")
+
     return serve_static_asset(raw_path)
 
 
