@@ -251,6 +251,12 @@ h3,
   color: var(--thai-marigold-sun);
 }
 
+.brand-wordmark-cap {
+  font-weight: 900;
+  font-size: 1.16em;
+  letter-spacing: -0.03em;
+}
+
 .brand-title-sep {
   display: none;
   color: rgba(255, 246, 229, 0.52);

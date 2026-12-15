@@ -131,7 +131,7 @@ class ShareEmailService:
         username = str(os.environ.get("SMTP_USERNAME", "")).strip()
         password = str(os.environ.get("SMTP_PASSWORD", "")).strip()
         from_email = str(os.environ.get("SMTP_FROM_EMAIL", "")).strip() or username
-        from_name = _clean_single_line(os.environ.get("SMTP_FROM_NAME", "breezyflights"), 80) or "breezyflights"
+        from_name = _clean_single_line(os.environ.get("SMTP_FROM_NAME", "BonusFlights"), 80) or "BonusFlights"
         use_tls_raw = str(os.environ.get("SMTP_USE_TLS", "1")).strip().lower()
         use_tls = use_tls_raw not in ("0", "false", "no", "off")
         return {
@@ -337,7 +337,7 @@ class ShareEmailService:
             "party_summary": _clean_single_line(raw_plan.get("party_summary"), 140),
             "booking_url": _safe_http_url(raw_plan.get("booking_url")),
             "single_adult_booking_url": _safe_http_url(raw_plan.get("single_adult_booking_url")),
-            "app_url": _safe_http_url(raw_plan.get("app_url")) or "https://breezyflights.com",
+            "app_url": _safe_http_url(raw_plan.get("app_url")) or "https://bonusflights.co.il",
         }
 
     @classmethod
@@ -421,30 +421,30 @@ class ShareEmailService:
         climate_summary = _clean_single_line(plan.get("climate_summary"), 160)
         booking_url = _safe_http_url(plan.get("booking_url"))
         single_adult_booking_url = _safe_http_url(plan.get("single_adult_booking_url"))
-        app_url = _safe_http_url(plan.get("app_url")) or "https://breezyflights.com"
+        app_url = _safe_http_url(plan.get("app_url")) or "https://bonusflights.co.il"
 
         if is_one_way:
             if is_he:
                 if is_inbound_only:
                     subject = (
                         f"טיסת בונוס חזור בלבד מ{plan['destination_name']} "
-                        f"({flight_date} · {route_str}) | breezyflights"
+                        f"({flight_date} · {route_str}) | BonusFlights"
                     )
                 else:
                     subject = (
                         f"טיסת בונוס הלוך בלבד אל {plan['destination_name']} "
-                        f"({flight_date} · {route_str}) | breezyflights"
+                        f"({flight_date} · {route_str}) | BonusFlights"
                     )
             else:
                 if is_inbound_only:
                     subject = (
                         f"One-Way Return Bonus Flight from {plan['destination_name']} "
-                        f"({flight_date} · {route_str}) | breezyflights"
+                        f"({flight_date} · {route_str}) | BonusFlights"
                     )
                 else:
                     subject = (
                         f"One-Way Outbound Bonus Flight to {plan['destination_name']} "
-                        f"({flight_date} · {route_str}) | breezyflights"
+                        f"({flight_date} · {route_str}) | BonusFlights"
                     )
             nights_lbl = ""
         else:
@@ -453,12 +453,12 @@ class ShareEmailService:
             if is_he:
                 subject = (
                     f"תוכנית חופשה ב{plan['destination_name']} "
-                    f"({dep_date}–{ret_date} · {nights_lbl}) | breezyflights"
+                    f"({dep_date}–{ret_date} · {nights_lbl}) | BonusFlights"
                 )
             else:
                 subject = (
                     f"Vacation Plan to {plan['destination_name']} "
-                    f"({dep_date}–{ret_date} · {nights_lbl}) | breezyflights"
+                    f"({dep_date}–{ret_date} · {nights_lbl}) | BonusFlights"
                 )
 
         # Plain-text version
@@ -511,7 +511,7 @@ class ShareEmailService:
                 lines.append(f"לבדיקה והזמנה (Google Flights / אל על): {booking_url}")
             if single_adult_booking_url and single_adult_booking_url != booking_url:
                 lines.append(f"בדיקה מהירה לנוסע 1 בלבד: {single_adult_booking_url}")
-            lines.append(f"תוכנן באמצעות breezyflights: {app_url}")
+            lines.append(f"תוכנן באמצעות BonusFlights: {app_url}")
         else:
             lines.append(f"Shared vacation plan from {s_name} ({sender_email})")
             lines.append("=" * 42)
@@ -560,7 +560,7 @@ class ShareEmailService:
                 lines.append(f"Check & book (Google Flights / EL AL): {booking_url}")
             if single_adult_booking_url and single_adult_booking_url != booking_url:
                 lines.append(f"Quick 1-adult availability check: {single_adult_booking_url}")
-            lines.append(f"Planned with breezyflights: {app_url}")
+            lines.append(f"Planned with BonusFlights: {app_url}")
 
         plain_body = "\n".join(lines)
 
@@ -670,9 +670,9 @@ class ShareEmailService:
             else f"Vacation plan shared by {esc(s_name)} ({esc(sender_email)})"
         )
         footer_note = (
-            f'נשלח דרך <a href="{esc(app_url)}" style="color:#0E7490;text-decoration:none;font-weight:700;">breezyflights</a> · אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על.'
+            f'נשלח דרך <a href="{esc(app_url)}" style="color:#0E7490;text-decoration:none;font-weight:700;">BonusFlights</a> · אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על.'
             if is_he
-            else f'Sent via <a href="{esc(app_url)}" style="color:#0E7490;text-decoration:none;font-weight:700;">breezyflights</a> · Independent vacation planner not affiliated with EL AL.'
+            else f'Sent via <a href="{esc(app_url)}" style="color:#0E7490;text-decoration:none;font-weight:700;">BonusFlights</a> · Independent vacation planner not affiliated with EL AL.'
         )
 
         if is_one_way:
@@ -699,7 +699,7 @@ class ShareEmailService:
 <body style="margin:0;padding:16px;background:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:{dir_attr};text-align:{align};">
   <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #CBD5E1;">
     <div style="background:#0B1F3A;padding:18px 22px;color:#FFFFFF;text-align:{align};">
-      <div style="font-size:13px;color:#FBBF24;font-weight:700;letter-spacing:0.03em;">breezyflights</div>
+      <div style="font-size:13px;color:#FBBF24;font-weight:700;letter-spacing:0.03em;">BonusFlights</div>
       <div style="font-size:20px;font-weight:800;margin-top:4px;">{banner_route_html}</div>
       <div style="font-size:14px;color:#CBD5E1;margin-top:4px;">{banner_sub_html}</div>
     </div>
@@ -751,8 +751,8 @@ class ShareEmailService:
             )
 
         cfg = self.get_smtp_config()
-        from_email = cfg["from_email"] or (recipients[0] if recipients else "noreply@breezyflights.com")
-        from_name = cfg["from_name"] or "breezyflights"
+        from_email = cfg["from_email"] or (recipients[0] if recipients else "noreply@bonusflights.co.il")
+        from_name = cfg["from_name"] or "BonusFlights"
 
         msg = EmailMessage()
         msg["Subject"] = _clean_single_line(subject, 240)
@@ -907,7 +907,7 @@ class ShareEmailService:
 
         cfg = self.get_smtp_config()
         from_email = cfg["from_email"] or sender_email
-        from_name = cfg["from_name"] or "breezyflights"
+        from_name = cfg["from_name"] or "BonusFlights"
 
         msg = EmailMessage()
         msg["Subject"] = subject

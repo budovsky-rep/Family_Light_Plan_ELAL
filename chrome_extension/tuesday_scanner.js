@@ -10,7 +10,8 @@
 (() => {
   "use strict";
 
-  const DEFAULT_SERVER_URL = "https://breezyflights.com";
+  const DEFAULT_SERVER_URL = "https://bonusflights.co.il";
+  const LEGACY_SERVER_URL_RE = /^https?:\/\/(www\.)?breezyflights\.com$/i;
   const STORAGE_KEY_SERVER = "fvp_tuesday_server_url";
   const PILL_ID = "fvp-tuesday-scanner-pill";
 
@@ -278,8 +279,14 @@
     try {
       if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
         chrome.storage.local.get([STORAGE_KEY_SERVER], (res) => {
-          const url = (res && res[STORAGE_KEY_SERVER]) || DEFAULT_SERVER_URL;
-          callback(String(url).replace(/\/+$/, ""));
+          const raw = (res && res[STORAGE_KEY_SERVER]) || DEFAULT_SERVER_URL;
+          const clean = String(raw).trim().replace(/\/+$/, "");
+          if (!clean || LEGACY_SERVER_URL_RE.test(clean)) {
+            saveServerUrl(DEFAULT_SERVER_URL);
+            callback(DEFAULT_SERVER_URL);
+            return;
+          }
+          callback(clean);
         });
         return;
       }
@@ -370,7 +377,7 @@
     }
 
     syncInFlight = true;
-    setStatusMessage("שולח נתוני מבצע אל BreezyFlights...", "info");
+    setStatusMessage("שולח נתוני מבצע אל BonusFlights...", "info");
 
     const serverUrl = await new Promise((resolve) => {
       const inputEl = document.getElementById("fvp-tuesday-server-input");
@@ -442,13 +449,13 @@
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-block-end:8px;">',
       '  <div style="display:flex;align-items:center;gap:8px;">',
       '    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 8px;border-radius:7px;background:#C67A12;color:#FFFFFF;font-weight:800;font-size:12px;">50%</span>',
-      '    <strong style="font-size:14px;color:#0B1F3A;">BreezyFlights · מבצע שלישי</strong>',
+      '    <strong style="font-size:14px;color:#0B1F3A;">BonusFlights · מבצע שלישי</strong>',
       "  </div>",
       '  <button type="button" id="fvp-tuesday-close" aria-label="סגירה" style="border:0;background:transparent;color:#486581;font-size:16px;cursor:pointer;padding:2px 6px;">✕</button>',
       "</div>",
       '<div id="fvp-tuesday-preview" style="font-size:12.5px;color:#243B53;margin-block-end:8px;">סורק את עמוד המבצע...</div>',
       '<div style="display:flex;gap:8px;align-items:center;margin-block-end:8px;">',
-      '  <button type="button" id="fvp-tuesday-sync-btn" style="flex:1;border:0;border-radius:9px;background:#0B1F3A;color:#FFFFFF;font-weight:700;font-size:13px;padding:8px 12px;cursor:pointer;">שלח מבצע ל-BreezyFlights</button>',
+      '  <button type="button" id="fvp-tuesday-sync-btn" style="flex:1;border:0;border-radius:9px;background:#0B1F3A;color:#FFFFFF;font-weight:700;font-size:13px;padding:8px 12px;cursor:pointer;">שלח מבצע ל-BonusFlights</button>',
       "</div>",
       '<details style="font-size:11.5px;color:#486581;">',
       '  <summary style="cursor:pointer;">הגדרות שרת יעד</summary>',

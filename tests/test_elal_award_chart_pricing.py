@@ -994,10 +994,10 @@ def test_regression_unauthenticated_as_of_spoofing_blocked_in_production_mode() 
         "SMTP_TEST_MODE": "0",
         "SMTP_HOST": "smtp.example.com",
         "SMTP_PORT": "587",
-        "SMTP_USERNAME": "mailer@breezyflights.com",
+        "SMTP_USERNAME": "mailer@bonusflights.co.il",
         "SMTP_PASSWORD": "app-secret-password",
-        "SMTP_FROM_EMAIL": "no-reply@breezyflights.com",
-        "PUBLIC_BASE_URL": "https://breezyflights.com",
+        "SMTP_FROM_EMAIL": "no-reply@bonusflights.co.il",
+        "PUBLIC_BASE_URL": "https://bonusflights.co.il",
     }
     with M7TestEnv(
         admin_email="prod.chart.admin@gmail.com",
@@ -1017,7 +1017,7 @@ def test_regression_unauthenticated_as_of_spoofing_blocked_in_production_mode() 
         # Unauthenticated spoofed future date against production Host header
         r_spoof = guest.get(
             "/api/v1/elal-award-chart/status?as_of=2099-01-01",
-            headers={"Host": "breezyflights.com"},
+            headers={"Host": "bonusflights.co.il"},
         )
         assert r_spoof.status_code == 200, r_spoof.text
         assert dispatched_emails == [], f"Spoofed as_of triggered {len(dispatched_emails)} prod emails!"

@@ -273,7 +273,7 @@ def test_f2_admin_analytics_csv_export_for_all_datasets() -> None:
             assert resp.status_code == 200, f"CSV export failed for {dataset}: {resp.status_code} {resp.text}"
             assert "text/csv" in resp.headers.get("Content-Type", "").lower()
             assert resp.text.startswith("\ufeff"), f"CSV for {dataset} must include UTF-8 BOM"
-            assert f"breezyflights-analytics-{dataset}" in resp.headers.get("Content-Disposition", "")
+            assert f"bonusflights-analytics-{dataset}" in resp.headers.get("Content-Disposition", "")
 
 
 # ===========================================================================

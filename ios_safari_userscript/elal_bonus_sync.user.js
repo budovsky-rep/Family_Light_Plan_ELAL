@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         El Al Bonus Sync -> BreezyFlights (iOS Safari)
-// @namespace    https://breezyflights.com/
-// @version      2.7.1
-// @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date), Tuesday 50% Weekly Points deals, and Quarterly Award Chart (awardtickets) from iPhone Safari or Android/Shield TV Firefox (with #autosync= scheduled & chained suite support) and syncs directly to breezyflights.com.
+// @name         El Al Bonus Sync -> BonusFlights (iOS Safari)
+// @namespace    https://bonusflights.co.il/
+// @version      2.8.0
+// @description  Safely scans El Al rbddataclients (Full Year, Holidays, Specific Date), Tuesday 50% Weekly Points deals, and Quarterly Award Chart (awardtickets) from iPhone Safari or Android/Shield TV Firefox (with #autosync= scheduled & chained suite support) and syncs directly to bonusflights.co.il.
 // @match        https://www.elal.com/rbddataclients*
 // @match        https://www.elal.com/heb/frequentflyer/deals/weeklypoints*
 // @match        https://www.elal.com/heb/frequentflyer/point_party*
@@ -12,7 +12,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
 // @grant        unsafeWindow
-// @connect      breezyflights.com
+// @connect      bonusflights.co.il
 // ==/UserScript==
 
 (function () {
@@ -21,7 +21,10 @@
   if (window.__fvpIosUserscriptLoaded) return;
   window.__fvpIosUserscriptLoaded = true;
 
-  const SERVER_URL = "https://breezyflights.com";
+  const SERVER_URL = "https://bonusflights.co.il";
+  const SCRIPT_VERSION =
+    (typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version) ||
+    "2.8.0";
   const ELAL_RBD_API_URL =
     "https://www.elal.com/generalproxy/proxy/dpel/449/GeneralRestServices-GetRbdAvailability";
 
@@ -582,7 +585,7 @@
       return { ok: false, error: gmRes.error };
     }
 
-    // 2. Fallback to CORS fetch (breezyflights.com allows Access-Control-Allow-Origin: * with credentials: "omit")
+    // 2. Fallback to CORS fetch (bonusflights.co.il allows Access-Control-Allow-Origin: * with credentials: "omit")
     try {
       const resp = await fetch(endpointUrl, {
         method: "POST",
@@ -1420,7 +1423,7 @@
       return { ok: false, error: gmRes.error };
     }
 
-    // 2. Fallback to CORS fetch (breezyflights.com allows Access-Control-Allow-Origin: * with credentials: "omit")
+    // 2. Fallback to CORS fetch (bonusflights.co.il allows Access-Control-Allow-Origin: * with credentials: "omit")
     try {
       const resp = await fetch(endpointUrl, {
         method: "POST",
@@ -1502,7 +1505,7 @@
     }
 
     tuesdaySyncInFlight = true;
-    setTuesdayPillStatus("שולח נתוני מבצע אל BreezyFlights...", "info");
+    setTuesdayPillStatus("שולח נתוני מבצע אל BonusFlights...", "info");
 
     const resp = await sendTuesdayDealToServer({
       rawText,
@@ -1583,7 +1586,8 @@
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
         <div style="display:flex;align-items:center;gap:8px;">
           <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 8px;border-radius:7px;background:#d97706;color:#fff;font-weight:800;font-size:12px;">50%</span>
-          <strong style="font-size:13.5px;">BreezyFlights · מבצע שלישי</strong>
+          <strong style="font-size:13.5px;">BonusFlights · מבצע שלישי</strong>
+          <span dir="ltr" style="font-size:10.5px;font-weight:700;color:#94a3b8;background:#1e293b;border:1px solid #334155;padding:1px 6px;border-radius:999px;white-space:nowrap;">v${SCRIPT_VERSION}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button id="fvp-ios-tuesday-collapse" type="button" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:3px 8px;font-size:11.5px;cursor:pointer;">מזער ▴</button>
@@ -1593,7 +1597,7 @@
       <div id="fvp-ios-tuesday-body" style="display:flex;flex-direction:column;gap:8px;">
         <div id="fvp-ios-tuesday-preview" style="font-size:12.5px;color:#fde68a;line-height:1.4;">סורק את עמוד המבצע...</div>
         <button id="fvp-ios-tuesday-sync-btn" type="button" style="background:#d97706;color:#fff;border:none;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14px;width:100%;">
-          🏷️ שלח מבצע ל-BreezyFlights
+          🏷️ שלח מבצע ל-BonusFlights
         </button>
         <div id="fvp-ios-tuesday-status" style="font-size:12px;font-weight:600;color:#cbd5e1;line-height:1.45;"></div>
       </div>
@@ -1757,7 +1761,10 @@
 
     box.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-        <strong style="font-size:13.5px;">🛡️ סנכרון אל על (אייפון)</strong>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+          <strong style="font-size:13.5px;">🛡️ סנכרון אל על (אייפון)</strong>
+          <span dir="ltr" style="font-size:10.5px;font-weight:700;color:#94a3b8;background:#1e293b;border:1px solid #334155;padding:1px 6px;border-radius:999px;white-space:nowrap;">v${SCRIPT_VERSION}</span>
+        </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <span id="fvp-mode-pill" style="font-size:11px;background:#0284c7;padding:2px 8px;border-radius:999px;white-space:nowrap;">25 חלונות</span>
           <button id="fvp-collapse-btn" type="button" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:3px 8px;font-size:11.5px;cursor:pointer;">מזער ▴</button>
@@ -1973,7 +1980,7 @@
           : "";
         previewEl.textContent = `נמצאו ${validation.destinationsCount} יעדים במחירון אל על${validUntilPreview}`;
       }
-      setAwardChartPillStatus("מסנכרן את מחירון הנקודות ל-BreezyFlights...", "info");
+      setAwardChartPillStatus("מסנכרן את מחירון הנקודות ל-BonusFlights...", "info");
 
       const resp = await sendAwardChartToServer(data);
       if (resp && resp.ok) {
@@ -2044,7 +2051,8 @@
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
         <div style="display:flex;align-items:center;gap:6px;">
           <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:7px;background:#0284c7;color:#fff;font-weight:800;font-size:11.5px;">נק׳</span>
-          <strong style="font-size:13.5px;">BreezyFlights · מחירון נקודות</strong>
+          <strong style="font-size:13.5px;">BonusFlights · מחירון נקודות</strong>
+          <span dir="ltr" style="font-size:10.5px;font-weight:700;color:#94a3b8;background:#1e293b;border:1px solid #334155;padding:1px 6px;border-radius:999px;white-space:nowrap;">v${SCRIPT_VERSION}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button id="fvp-ios-award-chart-collapse" type="button" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:3px 8px;font-size:11.5px;cursor:pointer;">מזער ▴</button>
@@ -2054,7 +2062,7 @@
       <div id="fvp-ios-award-chart-body" style="display:flex;flex-direction:column;gap:8px;">
         <div id="fvp-ios-award-chart-preview" style="font-size:12.5px;color:#bae6fd;line-height:1.4;">מוכן לסנכרון רבעוני של מחירון נקודות אל על הרשמי.</div>
         <button id="fvp-ios-award-chart-sync-btn" type="button" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14px;width:100%;">
-          🔄 סנכרן מחירון נקודות אל על ל-BreezyFlights
+          🔄 סנכרן מחירון נקודות אל על ל-BonusFlights
         </button>
         <div id="fvp-ios-award-chart-status" style="font-size:12px;font-weight:600;color:#cbd5e1;line-height:1.45;"></div>
       </div>

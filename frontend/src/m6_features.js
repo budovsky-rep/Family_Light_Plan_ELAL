@@ -1,5 +1,5 @@
 /* ==========================================================================
-   M6/M7 Frontend Workspace & Features Module (`breezyflights`)
+   M6/M7 Frontend Workspace & Features Module (`BonusFlights`)
    Covers:
      - First-Party Beacons (`open_proposal`, `outbound_booking_click`, `page_visit`)
      - Private Admin Analytics Console (`/admin/analytics`)

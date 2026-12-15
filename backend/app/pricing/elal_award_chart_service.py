@@ -961,7 +961,7 @@ class ElAlAwardChartService:
         2. First raw email (containing `@`, skipping SHA-256 hex hashes) in
            `VACATION_PLANNER_ADMIN_EMAILS`
         3. `FeedbackService.get_recipient_email()` (`FEEDBACK_RECIPIENT_EMAIL` or
-           default `support@breezyflights.com`).
+           default `support@bonusflights.co.il`).
         """
         explicit = str(os.environ.get("AWARD_CHART_ADMIN_EMAIL", "")).strip().lower()
         if _is_valid_email(explicit):
@@ -990,24 +990,24 @@ class ElAlAwardChartService:
         start_dmy = _format_dmy(sale_start_day)
         end_dmy = _format_dmy(sale_end_day)
         subject = (
-            f"⚠️ תזכורת רבעונית: מחירון הנקודות של אל על פג תוקף ({end_dmy}) — breezyflights"
+            f"⚠️ תזכורת רבעונית: מחירון הנקודות של אל על פג תוקף ({end_dmy}) — BonusFlights"
         )
 
         plain_body = (
             f"שלום,\n\n"
-            f"מחירון כרטיסי הבונוס הרשמי של אל על השמור ב-breezyflights פג תוקף.\n"
+            f"מחירון כרטיסי הבונוס הרשמי של אל על השמור ב-BonusFlights פג תוקף.\n"
             f"• תקופת תוקף שהסתיימה: {start_dmy} – {end_dmy} ({sale_start_day} .. {sale_end_day})\n"
             f"• מספר יעדים במחירון הנוכחי: {destinations_count}\n\n"
             f"לסנכרון מחירון הרבעון החדש (2 צעדים קצרים):\n"
-            f"1. פתחו בדפדפן Chrome (עם התוסף של breezyflights) את עמוד המחירון הרשמי של אל על:\n"
+            f"1. פתחו בדפדפן Chrome (עם התוסף של BonusFlights) את עמוד המחירון הרשמי של אל על:\n"
             f"   {sync_page_url}\n"
-            f"2. לחצו על הכפתור \"🔄 סנכרן מחירון נקודות אל על ל-breezyflights\" בבועת התוסף.\n\n"
+            f"2. לחצו על הכפתור \"🔄 סנכרן מחירון נקודות אל על ל-BonusFlights\" בבועת התוסף.\n\n"
             f"---\n"
             f"Quarterly Reminder (EN):\n"
-            f"The official EL AL Matmid award chart stored in breezyflights expired on {sale_end_day} "
+            f"The official EL AL Matmid award chart stored in BonusFlights expired on {sale_end_day} "
             f"(window: {sale_start_day} to {sale_end_day}, {destinations_count} destinations).\n"
-            f"Open {sync_page_url} in Chrome with the breezyflights extension and click "
-            f"\"Sync EL AL award chart to breezyflights\" to refresh the new quarter.\n"
+            f"Open {sync_page_url} in Chrome with the BonusFlights extension and click "
+            f"\"Sync EL AL award chart to BonusFlights\" to refresh the new quarter.\n"
         )
 
         safe_url = html.escape(sync_page_url, quote=True)
@@ -1022,7 +1022,7 @@ class ElAlAwardChartService:
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; color: #1f2937; background: #f8fafc; padding: 24px; margin: 0;">
   <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px;" dir="rtl">
     <h2 style="margin-top: 0; color: #b91c1c; font-size: 20px;">⚠️ תזכורת רבעונית: מחירון הנקודות של אל על פג תוקף ({safe_end_dmy})</h2>
-    <p style="line-height: 1.6;">מחירון כרטיסי הבונוס הרשמי של אל על השמור ב-<strong>breezyflights</strong> פג תוקף ויש לסנכרן את מחירון הרבעון החדש.</p>
+    <p style="line-height: 1.6;">מחירון כרטיסי הבונוס הרשמי של אל על השמור ב-<strong>BonusFlights</strong> פג תוקף ויש לסנכרן את מחירון הרבעון החדש.</p>
     <ul style="line-height: 1.7; padding-right: 20px;">
       <li><strong>תקופת תוקף שהסתיימה:</strong> {safe_start_dmy} – {safe_end_dmy} (<span dir="ltr">{safe_start_iso} .. {safe_end_iso}</span>)</li>
       <li><strong>יעדים במחירון הנוכחי:</strong> {int(destinations_count)}</li>
@@ -1035,15 +1035,15 @@ class ElAlAwardChartService:
     <div style="background: #f1f5f9; border-radius: 8px; padding: 14px 16px; line-height: 1.65;">
       <strong>איך מסנכרנים ב-2 צעדים עם תוסף הכרום:</strong>
       <ol style="margin: 8px 0 0; padding-right: 20px;">
-        <li>פתחו את <a href="{safe_url}">{safe_url}</a> בדפדפן Chrome עם תוסף <strong>breezyflights</strong> פעיל.</li>
-        <li>לחצו על <strong>&quot;🔄 סנכרן מחירון נקודות אל על ל-breezyflights&quot;</strong> בבועת הסנכרון הצפה.</li>
+        <li>פתחו את <a href="{safe_url}">{safe_url}</a> בדפדפן Chrome עם תוסף <strong>BonusFlights</strong> פעיל.</li>
+        <li>לחצו על <strong>&quot;🔄 סנכרן מחירון נקודות אל על ל-BonusFlights&quot;</strong> בבועת הסנכרון הצפה.</li>
       </ol>
     </div>
     <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 22px 0;" />
     <div dir="ltr" style="font-size: 13px; color: #475569; line-height: 1.55;">
       <strong>Quarterly Reminder (EN):</strong> The stored EL AL Matmid award chart expired on <strong>{safe_end_iso}</strong>
       ({int(destinations_count)} destinations, window {safe_start_iso}–{safe_end_iso}).
-      Open <a href="{safe_url}">{safe_url}</a> in Chrome with the breezyflights extension and click the sync button to refresh the quarterly rates.
+      Open <a href="{safe_url}">{safe_url}</a> in Chrome with the BonusFlights extension and click the sync button to refresh the quarterly rates.
     </div>
   </div>
 </body>

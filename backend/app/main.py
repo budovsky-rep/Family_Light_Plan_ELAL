@@ -61,7 +61,7 @@ class _PayloadTooLargeError(Exception):
 _ADMIN_FORBIDDEN_HTML = """<!DOCTYPE html>
 <html lang="he" dir="rtl">
 <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>אזור ניהול פרטי | breezyflights</title></head>
+<title>אזור ניהול פרטי | BonusFlights</title></head>
 <body style="margin:0;padding:24px;background:#F2F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:rtl;text-align:right;color:#0B1F3A;">
   <div style="max-width:460px;margin:64px auto;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:16px;padding:26px;text-align:center;">
     <div style="font-size:32px;margin-bottom:8px;">🔒</div>
@@ -417,7 +417,7 @@ def create_http_server(
 
     class VacationPlannerRequestHandler(BaseHTTPRequestHandler):
         def version_string(self) -> str:
-            return "breezyflights"
+            return "BonusFlights"
 
         def _send_response(
             self,

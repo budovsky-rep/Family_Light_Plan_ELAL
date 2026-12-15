@@ -329,7 +329,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
             {
                 "GOOGLE_OAUTH_CLIENT_ID": "prod-cid.apps.googleusercontent.com",
                 "GOOGLE_OAUTH_CLIENT_SECRET": "prod-csecret",
-                "PUBLIC_BASE_URL": "https://breezyflights.com",
+                "PUBLIC_BASE_URL": "https://bonusflights.co.il",
                 "VACATION_PLANNER_AUTH_TEST_MODE": None,
             }
         ):
@@ -341,7 +341,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
             self.assertEqual(q["client_id"], "prod-cid.apps.googleusercontent.com")
             self.assertEqual(
                 q["redirect_uri"],
-                "https://breezyflights.com/api/v1/auth/google/callback",
+                "https://bonusflights.co.il/api/v1/auth/google/callback",
             )
             self.assertEqual(q["response_type"], "code")
             self.assertEqual(q["scope"], "openid email profile")
@@ -986,7 +986,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                     gate_client.post(
                         "/api/v1/auth/test-login",
                         json={"email": "a@gmail.com"},
-                        headers={"Host": "breezyflights.com"},
+                        headers={"Host": "bonusflights.co.il"},
                     ).status_code,
                     404,
                 )
@@ -1119,7 +1119,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
             # (b) Production HTTPS PUBLIC_BASE_URL with --session-token AND with VACATION_PLANNER_SESSION_TOKEN
             with _EnvContext(
                 {
-                    "PUBLIC_BASE_URL": "https://breezyflights.com",
+                    "PUBLIC_BASE_URL": "https://bonusflights.co.il",
                     "VACATION_PLANNER_SESSION_TOKEN": None,
                 }
             ):
@@ -1142,7 +1142,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
 
             with _EnvContext(
                 {
-                    "PUBLIC_BASE_URL": "https://breezyflights.com",
+                    "PUBLIC_BASE_URL": "https://bonusflights.co.il",
                     "VACATION_PLANNER_SESSION_TOKEN": raw_tok,
                 }
             ):
@@ -1161,7 +1161,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 csrf_token="csrf-hyphen-token-test",
                 expires_at="2099-01-01T00:00:00Z",
             )
-            for pub_url in (None, "https://breezyflights.com"):
+            for pub_url in (None, "https://bonusflights.co.il"):
                 with _EnvContext(
                     {
                         "PUBLIC_BASE_URL": pub_url,
@@ -1566,7 +1566,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
 
             # Under HTTPS PUBLIC_BASE_URL: spoofed X-Forwarded-Host AND http:// Origin downgrade MUST be rejected (403)
             with _EnvContext(
-                {"PUBLIC_BASE_URL": "https://breezyflights.com"}
+                {"PUBLIC_BASE_URL": "https://bonusflights.co.il"}
             ):
                 self.assertEqual(
                     tc.put(
@@ -1589,7 +1589,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                         headers={
                             "X-CSRF-Token": csrf,
                             "X-Forwarded-Proto": "https",
-                            "Origin": "http://breezyflights.com",
+                            "Origin": "http://bonusflights.co.il",
                         },
                     ).status_code,
                     403,
@@ -1602,7 +1602,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                         headers={
                             "X-CSRF-Token": csrf,
                             "X-Forwarded-Proto": "https",
-                            "Origin": "https://breezyflights.com",
+                            "Origin": "https://bonusflights.co.il",
                         },
                     ).status_code,
                     200,
@@ -1664,7 +1664,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                 {
                     "GOOGLE_OAUTH_CLIENT_ID": "oidc-cid.apps.googleusercontent.com",
                     "GOOGLE_OAUTH_CLIENT_SECRET": "oidc-csec",
-                    "PUBLIC_BASE_URL": "https://breezyflights.com",
+                    "PUBLIC_BASE_URL": "https://bonusflights.co.il",
                     "VACATION_PLANNER_AUTH_TEST_MODE": None,
                 }
             ):
@@ -2850,7 +2850,7 @@ class TestM3AuthAndUserIsolation(unittest.TestCase):
                       window.chrome.runtime.sendMessage(
                         {
                           action: 'SYNC_ELAL_ROWS',
-                          serverUrl: 'https://breezyflights.com',
+                          serverUrl: 'https://bonusflights.co.il',
                           rows: rows,
                           reconcileSlices: [
                             { destinations: dests, start_date: '2027-01-01', end_date: '2027-06-30', cabins: ['E', 'A'] }
@@ -2913,7 +2913,7 @@ class TestShareVacationPlanEmailAPI(unittest.TestCase):
             "merged_holidays_text": "פסח",
             "party_summary": "2 מבוגרים · ללא ילדים",
             "booking_url": "https://www.google.com/travel/flights?q=Flights+to+LCA+from+TLV",
-            "app_url": "https://breezyflights.com",
+            "app_url": "https://bonusflights.co.il",
         }
 
     def test_share_email_auth_csrf_validation_unconfigured_and_rate_limit(self) -> None:

@@ -5716,8 +5716,8 @@
       ? 'באתר אל על, כרטיס בונוס מסומן בתג <span class="award-help-tag-inline">בונוס זמין</span> (ובאנגלית <span class="award-help-tag-inline" dir="ltr">Award available</span>). התג מופיע רק אחרי התחברות לחשבון המתמיד, וכשיש בחשבון מספיק נקודות עבור כיוון אחד לנוסע (במחלקה שנבחרה). בלי התג, אותה טיסה דורשת יותר נקודות.'
       : 'On EL AL’s site, a bonus ticket carries the <span class="award-help-tag-inline" dir="ltr">Award available</span> tag. It appears only after you sign in to your Matmid account, and when the account holds enough points for one direction per traveller (in the chosen cabin). Without the tag, the same flight requires more points.';
     const nonAffilText = isHe
-      ? 'אתר breezyflights הוא כלי תכנון עצמאי ואינו שייך לאל על.'
-      : 'breezyflights is an independent planning tool and is not affiliated with EL AL.';
+      ? 'אתר BonusFlights הוא כלי תכנון עצמאי ואינו שייך לאל על.'
+      : 'BonusFlights is an independent planning tool and is not affiliated with EL AL.';
 
     el.innerHTML = `
       <details class="results-info-disclosure"${wasOpen ? ' open' : ''}>
@@ -7737,7 +7737,7 @@
       window.location &&
       /^https?:\/\//i.test(String(window.location.origin || ''))
         ? window.location.origin
-        : 'https://breezyflights.com';
+        : 'https://bonusflights.co.il';
 
     const owHolHe = ow.isOneWay ? (resolveOneWaySingleDayHoliday(ow.flightDateIso, p, true) || null) : null;
     const owHolEn = ow.isOneWay ? (resolveOneWaySingleDayHoliday(ow.flightDateIso, p, false) || null) : null;
@@ -7797,11 +7797,11 @@
       if (isHe) {
         parts.push(`✈️ טיסת בונוס בכיוון אחד — ${plan.destination_name} (${routeStr}) · ${dateStr} (${dirLbl})`);
         if (note) parts.push(`💬 ${note}`);
-        parts.push('📄 מצורף קובץ ה-PDF המעוצב עם פרטי הטיסה ומדריך ההזמנה מ-breezyflights.');
+        parts.push('📄 מצורף קובץ ה-PDF המעוצב עם פרטי הטיסה ומדריך ההזמנה מ-BonusFlights.');
       } else {
         parts.push(`✈️ One-Way Bonus Flight — ${plan.destination_name} (${routeStr}) · ${dateStr} (${dirLbl})`);
         if (note) parts.push(`💬 ${note}`);
-        parts.push('📄 Attached is the styled PDF brochure with flight details & EL AL booking guide from breezyflights.');
+        parts.push('📄 Attached is the styled PDF brochure with flight details & EL AL booking guide from BonusFlights.');
       }
       return parts.join('\n');
     }
@@ -7809,11 +7809,11 @@
     if (isHe) {
       parts.push(`✈️ תוכנית חופשה ב${plan.destination_name} (${plan.origin_iata} ⇄ ${plan.destination_iata}) · ${plan.departure_date}–${plan.return_date} (${nightsLbl})`);
       if (note) parts.push(`💬 ${note}`);
-      parts.push('📄 מצורף קובץ ה-PDF המעוצב עם כל פרטי הטיסות ומדריך ההזמנה מ-breezyflights.');
+      parts.push('📄 מצורף קובץ ה-PDF המעוצב עם כל פרטי הטיסות ומדריך ההזמנה מ-BonusFlights.');
     } else {
       parts.push(`✈️ Vacation Plan to ${plan.destination_name} (${plan.origin_iata} ⇄ ${plan.destination_iata}) · ${plan.departure_date}–${plan.return_date} (${nightsLbl})`);
       if (note) parts.push(`💬 ${note}`);
-      parts.push('📄 Attached is the styled PDF brochure with full flight details & EL AL booking guide from breezyflights.');
+      parts.push('📄 Attached is the styled PDF brochure with full flight details & EL AL booking guide from BonusFlights.');
     }
     return parts.join('\n');
   }
@@ -8120,7 +8120,7 @@
     setAlignedText(true);
     ctx.fillStyle = '#FCD34D';
     ctx.font = `800 24px ${fontFamily}`;
-    ctx.fillText('breezyflights', startX, y + 26);
+    ctx.fillText('BonusFlights', startX, y + 26);
 
     setAlignedText(false);
     ctx.fillStyle = '#CBD5E1';
@@ -8464,8 +8464,8 @@
     ctx.font = `600 16px ${fontFamily}`;
     ctx.fillText(
       isHe
-        ? 'תוכנן באמצעות breezyflights.com  ·  אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על'
-        : 'Planned with breezyflights.com  ·  Independent vacation planner not affiliated with EL AL',
+        ? 'תוכנן באמצעות bonusflights.co.il  ·  אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על'
+        : 'Planned with bonusflights.co.il  ·  Independent vacation planner not affiliated with EL AL',
       W / 2,
       footerY + footerH / 2
     );
@@ -8481,7 +8481,7 @@
     const pdfBytes = buildSinglePagePdfBytes(jpegBytes, W, H, ctaRect, plan.booking_url);
     const safeDest = String(plan.destination_iata || 'TRIP').replace(/[^A-Z0-9_-]/gi, '');
     const safeDep = String(plan.flight_date || plan.departure_date || plan.return_date || 'plan').replace(/[^0-9-]/g, '');
-    const filename = `breezyflights_${safeDest}_${safeDep}.pdf`;
+    const filename = `bonusflights_${safeDest}_${safeDep}.pdf`;
     const blob = new Blob([pdfBytes], { type: 'application/pdf' });
     let file = null;
     try {
@@ -9552,8 +9552,8 @@
       ? 'נתוני המבצע של יום שלישי טרם נטענו להיום'
       : "Today's Tuesday deal has not been loaded yet";
     const step1 = isHe
-      ? 'פתחו את עמוד המבצע באתר אל על בדפדפן Chrome עם תוסף BreezyFlights — התוסף סורק ומסנכרן את המבצע אוטומטית.'
-      : 'Open the EL AL weekly points page in Chrome with the BreezyFlights extension — it scans and syncs automatically.';
+      ? 'פתחו את עמוד המבצע באתר אל על בדפדפן Chrome עם תוסף BonusFlights — התוסף סורק ומסנכרן את המבצע אוטומטית.'
+      : 'Open the EL AL weekly points page in Chrome with the BonusFlights extension — it scans and syncs automatically.';
     const step2 = isHe
       ? 'ללא התוסף (או במובייל): פתחו את העמוד, העתיקו את הטקסט (Ctrl+A, Ctrl+C) והדביקו בתיבה למטה לטעינה מיידית.'
       : 'Without the extension (or on mobile): open the page, copy its text (Ctrl+A, Ctrl+C), and paste it below to load immediately.';
@@ -12153,7 +12153,7 @@
       ? 'גיחות חמישי–שבת (או ±1 יום) עם בונוס זמין'
       : 'Thu–Sat getaways (or ±1 day) with open bonus seats';
 
-    const eyebrow = isHe ? '✈️ ברוכים הבאים ל־breezyflights' : '✈️ Welcome to breezyflights';
+    const eyebrow = isHe ? '✈️ ברוכים הבאים ל־BonusFlights' : '✈️ Welcome to BonusFlights';
     const headline = isHe ? 'לאן טסים בחופשה הבאה?' : 'Where to for your next getaway?';
     const subtitle = isHe
       ? 'בחרו חופשה בטופס או התחילו בלחיצה אחת כדי לראות איפה יש מושבי בונוס זמינים באל על.'
@@ -13047,11 +13047,11 @@
 
     document.title = isWp
       ? (isHe
-          ? 'breezyflights | מתכנן חופשות חכם לפי חגי המשק וכרטיסי בונוס אל על'
-          : 'breezyflights | Smart Workplace Holiday & EL AL Award Planner')
+          ? 'BonusFlights | מתכנן חופשות חכם לפי חגי המשק וכרטיסי בונוס אל על'
+          : 'BonusFlights | Smart Workplace Holiday & EL AL Award Planner')
       : (isHe
-          ? 'breezyflights | מתכנן חופשות משפחתיות חכם וכרטיסי בונוס אל על'
-          : 'breezyflights | Smart Family Vacation & EL AL Award Planner');
+          ? 'BonusFlights | מתכנן חופשות משפחתיות חכם וכרטיסי בונוס אל על'
+          : 'BonusFlights | Smart Family Vacation & EL AL Award Planner');
 
     const headerTitleLocal = document.getElementById('header-title-local');
     if (headerTitleLocal) {
@@ -13076,8 +13076,8 @@
       heroSection.setAttribute(
         'aria-label',
         isHe
-          ? 'פתיח breezyflights לתכנון חופשות'
-          : 'breezyflights vacation planner overview'
+          ? 'פתיח BonusFlights לתכנון חופשות'
+          : 'BonusFlights vacation planner overview'
       );
     }
     const heroEyebrow = document.getElementById('hero-eyebrow');
@@ -13152,7 +13152,7 @@
 
     const brandEl = document.getElementById('header-brand');
     if (brandEl) {
-      brandEl.setAttribute('title', isHe ? 'breezyflights — חזרה לדף הבית' : 'breezyflights — Return to Home');
+      brandEl.setAttribute('title', isHe ? 'BonusFlights — חזרה לדף הבית' : 'BonusFlights — Return to Home');
     }
 
     const headerLocaleBtn = document.getElementById('btn-header-locale');

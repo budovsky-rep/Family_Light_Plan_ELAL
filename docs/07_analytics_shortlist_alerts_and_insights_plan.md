@@ -1,7 +1,7 @@
 # ‏תוכנית טכנית ואפיון עיצוב UI/UX: אנליטיקס שימוש ראשון-צד, חופשות מועדפות שמורות, התראות מייל על מושבי בונוס ותובנות נתונים למשתמשים (`M6`)
 
 ‏**סטטוס המסמך**: ארכיטקטורה טכנית ואפיון עיצוב UI/UX מוכנים לייצור (תוצר תכנון בלבד — אפס קבצי אפליקציה קיימים שונו)  
-‏**אפליקציית היעד**: `family_vacation_planner` (`breezyflights.com`)  
+‏**אפליקציית היעד**: `family_vacation_planner` (`bonusflights.co.il`)  
 ‏**מסמכים נלווים**: `APPLICATION_PLAN.md`, `docs/01_architecture_and_tech_stack.md` – `docs/06_gmail_auth_and_privacy_architecture.md`  
 ‏**תקן עיצוב UI/UX**: מעוגן במתודולוגיית `/frontend-design` ובארגונומיית עברית RTL (`dir="rtl"`, `lang="he"`)  
 
@@ -24,7 +24,7 @@
 
 ### ‏1.1 מטרה אסטרטגית
 
-‏אבן הדרך `M6` הופכת את `family_vacation_planner` (`breezyflights.com`) מכלי חיפוש חופשות חסר-מצב (stateless) ל**מלווה תכנון מדיד, עתיר-שימור ומבוסס-חשבונות**, תוך שמירה קפדנית על **סביבת הריצה נטולת התלויות (zero-dependency)** של המאגר, על **עמדת הפרטיות תחילה (privacy-first)**, ועל הזהות החזותית של **TLV Terminal 3 Skylight & Mediterranean Flight-Deck**:
+‏אבן הדרך `M6` הופכת את `family_vacation_planner` (`bonusflights.co.il`) מכלי חיפוש חופשות חסר-מצב (stateless) ל**מלווה תכנון מדיד, עתיר-שימור ומבוסס-חשבונות**, תוך שמירה קפדנית על **סביבת הריצה נטולת התלויות (zero-dependency)** של המאגר, על **עמדת הפרטיות תחילה (privacy-first)**, ועל הזהות החזותית של **TLV Terminal 3 Skylight & Mediterranean Flight-Deck**:
 
 1. ‏**אנליטיקס שימוש ראשון-צד ודשבורד אדמין לבעלים בלבד (R2)**: טלמטריית SQLite שומרת-פרטיות בצד השרת עם גיבוב מבקר יומי מסוג HMAC המומלח במפתח CSPRNG יומי (`visitor_day_hash`), אפס אחסון של כתובות IP גולמיות, אפס סקריפטי מעקב של צד שלישי, אפס עוגיות אנליטיקס (ללא צורך בבאנר הסכמה לעוגיות), וקונסולת `/admin/analytics` פרטית הנגישה אך ורק לחשבון ה-Gmail המאומת של בעלי האתר באמצעות `GoogleOAuthService.require_admin()` הקיים.
 2. ‏**חופשות מועדפות שמורות (`Shortlist` / `saved_proposals`) והמשכיות ללא אובדן נתונים מאורח למחובר (R3 חלק א׳)**: הצעות שמורות בגישת תמונת-מצב תחילה (Snapshot-first) עם הערות מוטמעות קצרות, השוואה זה לצד זה של 2–4 חופשות, קישורי שיתוף לבני/בנות זוג הניתנים לביטול ללא צורך בהתחברות (`/share/<token>`), סיכומי מייל מרובי-הצעות (תוך שימוש חוזר ב-`ShareEmailService`), ומנגנון העברת כוונה משודרג מבוסס `sessionStorage` (`fvp_pending_oauth_intent_v2`) כך שאורחים המתחברים עם Gmail לעולם אינם מאבדים את החיפוש הפעיל או את החופשה שבחרו.
@@ -709,7 +709,7 @@ FROM raw_steps;
 ```
 2. ‏נקודת קצה **`GET /api/v1/admin/analytics/funnel?range=30d`**: מחזירה את מערכי המשפך הסדור והמשפך הגולמי בני 5 השלבים עם שיעורי המרה מחושבים מראש משלב לשלב (`step_conversion_pct`), אחוזי נשירה (`drop_off_pct`), והמרה כוללת מביקור להזמנה (`overall_conversion_pct`), בתוספת פירוט לפי `outbound_target` (`ELAL_BOOKING`, `ELAL_RBD_VERIFY`, `GOOGLE_FLIGHTS`).
 3. ‏נקודת קצה **`GET /api/v1/admin/analytics/zero-results?range=30d&limit=25`**: מחזירה שורות מדורגות של `(destination_iata, holiday_code, travel_month, calendar_mode, avg_seated_pax, zero_searches_count, strict_zero_results_count, zero_bonus_seats_count, affected_visitors, last_seen_at)` כדי שבעל האתר יראה מיד אילו קווים/חודשים יש לתעדף בתוסף הסנכרון של כרטיסי הבונוס ל-Chrome/iOS.
-4. ‏נקודת קצה **`GET /api/v1/admin/analytics/export.csv?range=30d&dataset=daily|zero_results|funnel`**: מזרימה קובץ CSV בקידוד UTF-8 עם BOM (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="breezyflights-analytics-30d.csv"`) המכיל אך ורק שורות אגרגטיביות ללא PII (כולל נטרול הזרקת נוסחאות CSV באמצעות הוספת קידומת לתווים מובילים `=`, `+`, `-`, `@`).
+4. ‏נקודת קצה **`GET /api/v1/admin/analytics/export.csv?range=30d&dataset=daily|zero_results|funnel`**: מזרימה קובץ CSV בקידוד UTF-8 עם BOM (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="BonusFlights-analytics-30d.csv"`) המכיל אך ורק שורות אגרגטיביות ללא PII (כולל נטרול הזרקת נוסחאות CSV באמצעות הוספת קידומת לתווים מובילים `=`, `+`, `-`, `@`).
 
 ---
 
@@ -741,7 +741,7 @@ proposal_fingerprint = sha256(
 | `POST /api/v1/favorites` | סשן מחובר + CSRF | גוף הבקשה: `{ "proposal_snapshot": {...}, "user_note": "מלון ליד טרסטוורה?", "source_proposal_id": "..." }`. השרת מאמת סכמה, מגביל `proposal_snapshot_json <= 32 KB`, מנקה `user_note <= 300` תווים (באמצעות `_clean_multiline`), מחשב `proposal_fingerprint`, אוכף תקרה של `50` פריטים פעילים למשתמש (`409 shortlist_limit_reached`), ומבצע upsert לפי `(user_id, proposal_fingerprint)`. פולט אירוע `proposal_saved` בהוספה חדשה. מחזיר `201` (נוצר) או `200` (קיים ועודכן). |
 | `PATCH /api/v1/favorites/{id}` | סשן מחובר + CSRF | גוף הבקשה: `{ "user_note": "...", "is_archived": false }`. תחום באמצעות `WHERE id = ? AND user_id = ?` (`404` אם אינו בבעלות המשתמש). מחזיר את הפריט המעודכן. |
 | `DELETE /api/v1/favorites/{id}` | סשן מחובר + CSRF | מוחק לצמיתות לפי `WHERE id = ? AND user_id = ?` (`404` אם אינו בבעלות המשתמש). מחזיר `200 {"deleted": true, "id": "..."}`. |
-| `POST /api/v1/favorites/share-link` | סשן מחובר + CSRF | גוף הבקשה: `{ "saved_proposal_ids": ["id1", "id2"], "title": "אופציות לפסח 2027", "personal_note": "מה עדיף לך?", "expires_in_days": 30, "locale": "he" }`. מאמת `1..5` מזהים בבעלות המשתמש, מקפיא `snapshot_payload_json` ללא PII כלל (משמיט `user_id`, מייל, יתרות ארנק מועדון ונתוני ילדים), יוצר אסימון בן 32 בתים באמצעות `secrets.token_urlsafe(32)`, שומר רק `sha256_hex(raw_token)` בטבלת `proposal_share_links`, פולט אירוע `proposal_shared`, ומחזיר `201 { "id": "...", "share_url": "https://breezyflights.com/share/<raw_token>", "expires_at": "..." }`. |
+| `POST /api/v1/favorites/share-link` | סשן מחובר + CSRF | גוף הבקשה: `{ "saved_proposal_ids": ["id1", "id2"], "title": "אופציות לפסח 2027", "personal_note": "מה עדיף לך?", "expires_in_days": 30, "locale": "he" }`. מאמת `1..5` מזהים בבעלות המשתמש, מקפיא `snapshot_payload_json` ללא PII כלל (משמיט `user_id`, מייל, יתרות ארנק מועדון ונתוני ילדים), יוצר אסימון בן 32 בתים באמצעות `secrets.token_urlsafe(32)`, שומר רק `sha256_hex(raw_token)` בטבלת `proposal_share_links`, פולט אירוע `proposal_shared`, ומחזיר `201 { "id": "...", "share_url": "https://bonusflights.co.il/share/<raw_token>", "expires_at": "..." }`. |
 | `DELETE /api/v1/favorites/share-links/{id}` | סשן מחובר + CSRF | מגדיר `revoked_at = _now_iso()` היכן ש-`id = ? AND user_id = ?`. מחזיר `200 {"revoked": true}`. |
 | `GET /api/v1/share-links/{token}` | **ציבורי (ללא התחברות)** | מחשב `sha256_hex(token)`. דוחה קישורים לא מוכרים, פגי תוקף (`expires_at < now`) או מבוטלים (`revoked_at IS NOT NULL`) עם קוד `404` אחיד (למניעת ניחוש/סריקת אסימונים). מקדם `view_count`, מעדכן `last_viewed_at`, ומחזיר `{ "title", "personal_note", "locale", "created_at", "expires_at", "items": [...] }` עם **אפס מידע מזהה (PII) של הבעלים** וכותרת `Cache-Control: no-store, private`. |
 | `GET /share/{token}` | **ציבורי (ללא התחברות)** | נתיב HTML המוגש על ידי `backend/app/main.py` (`Cache-Control: no-store, private`, נעקף על ידי `sw.js`) ומציג את לוח ההשוואה לקריאה בלבד עבור בן/בת הזוג, שנטען מתוך `GET /api/v1/share-links/{token}`. |
@@ -864,7 +864,7 @@ Guest Browser (Tab)                 Backend (main.py / auth_service / endpoints)
 3. ‏**הסרה בטוחה בלחיצה אחת לפי RFC 8058 (ללא צורך בהתחברות, מוגן מפני Prefetchers)**:
    - ‏כל שורת התראה מקבלת אסימון ייחודי באורך 32 בתים מ-`secrets.token_urlsafe(32)` שגיבוב ה-SHA-256 שלו נשמר בעמודה `saved_alerts.unsubscribe_token_sha256`.
    - ‏כל מייל התראה כולל כותרות תקניות:
-     - ‏כותרת `List-Unsubscribe: <https://breezyflights.com/api/v1/alerts/unsubscribe/<raw_token>>`
+     - ‏כותרת `List-Unsubscribe: <https://bonusflights.co.il/api/v1/alerts/unsubscribe/<raw_token>>`
      - ‏כותרת `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
    - ‏**נקודת הקצה `POST /api/v1/alerts/unsubscribe/{token}` (השהיה מיידית לפי RFC 8058)**: מטפלת בבקשות `List-Unsubscribe=One-Click` אוטומטיות מלקוחות מייל וכן בשליחת טופס האישור מהדפדפן. מגבבת את האסימון באמצעות `sha256_hex(token)`, מעדכנת `status = 'PAUSED'` בהתראה התואמת (ואם סומן שדה הטופס `scope=all_notifications`, מעדכנת גם `users.notifications_enabled = 0` ומעדכנת את `notification_consent_updated_at`), ומחזירה עמוד אישור נקי בעברית RTL (או `200 OK` עבור לקוחות מייל אוטומטיים) ללא צורך בהתחברות.
    - ‏**נקודת הקצה `GET /api/v1/alerts/unsubscribe/{token}` (עמוד אישור לקריאה בלבד באופן מוחלט)**: לעולם אינה משנה את מצב מסד הנתונים (וכך מונעת מסורקי אבטחת מייל כגון Microsoft Defender SafeLinks, Proofpoint או מציגי תצוגה מקדימה להשהות בשקט התראות פעילות בעת משיכה מקדימה של קישורים). מאמתת את גיבוב ה-SHA-256 של האסימון מול `saved_alerts.unsubscribe_token_sha256` (`404` עבור אסימון לא מוכר) ומציגה עמוד HTML מינימלי לאישור בעברית RTL ללא התחברות (`Cache-Control: no-store, private`) המכיל טופס יחיד `<form method="POST" action="/api/v1/alerts/unsubscribe/<token>">` עם כפתור שליחה **`"כן, השהה התראה זו"`** ותיבת סימון אופציונלית **`"כבה את כל התראות המייל"`** (`name="scope" value="all_notifications"`).
@@ -1026,7 +1026,7 @@ ORDER BY a.id, f.flight_date ASC;
 | מדרגת נפח | מנגנון SMTP מומלץ | תצורה ללא שינוי קוד (`/etc/family_vacation_planner/auth.env`) |
 |---|---|---|
 | **השקה / נפח נמוך (`<= 50` התראות ביום)** | ספריית התקן הטהורה `smtplib` הקיימת שחולצה מתוך `backend/app/share_email_service.py` תוך שימוש בסיסמת האפליקציה הקיימת של Gmail (`smtp.gmail.com:587` STARTTLS) | כבר מוגדר ומאומת ב-`docs/06_gmail_auth_and_privacy_architecture.md:182-190`. אפס תלויות חדשות או חשבונות ספקים נדרשים ביום הראשון. |
-| **צמיחה (`> 50` התראות ביום או מיתוג דומיין מותאם אישית)** | שרת ממסר SMTP טרנזקציוני (**Postmark**, **Brevo**, או **Resend SMTP**) השולח מהכתובת `alerts@breezyflights.com` | החלפה של `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL` בלבד בקובץ `/etc/family_vacation_planner/auth.env` + פרסום רשומות DNS מסוג `SPF`, `DKIM`, ו-`DMARC` (`p=quarantine`) בדומיין `breezyflights.com`. לא נדרשים שינויי קוד Python כלל. |
+| **צמיחה (`> 50` התראות ביום או מיתוג דומיין מותאם אישית)** | שרת ממסר SMTP טרנזקציוני (**Postmark**, **Brevo**, או **Resend SMTP**) השולח מהכתובת `alerts@bonusflights.co.il` | החלפה של `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL` בלבד בקובץ `/etc/family_vacation_planner/auth.env` + פרסום רשומות DNS מסוג `SPF`, `DKIM`, ו-`DMARC` (`p=quarantine`) בדומיין `bonusflights.co.il`. לא נדרשים שינויי קוד Python כלל. |
 
 ---
 
@@ -1526,7 +1526,7 @@ CROSS JOIN route_demand rd;
 
 ### ‏7.1 עיגון בנושא המוצר ומערכת העיצוב הוויזואלית
 
-- ‏**הנושא הקונקרטי**: מערכת **breezyflights** (`family_vacation_planner`) — מתכנן חופשות ישראלי עצמאי למשפחות ולמקומות עבודה, המצליב את לוחות החופשות של משרד החינוך / המשק הישראלי עם זמינות מושבי הבונוס של מועדון הנוסע המתמיד של אל על מנתב״ג (`TLV`).
+- ‏**הנושא הקונקרטי**: מערכת **BonusFlights** (`family_vacation_planner`) — מתכנן חופשות ישראלי עצמאי למשפחות ולמקומות עבודה, המצליב את לוחות החופשות של משרד החינוך / המשק הישראלי עם זמינות מושבי הבונוס של מועדון הנוסע המתמיד של אל על מנתב״ג (`TLV`).
 - ‏**קהל היעד והמשימה המרכזית**:
   - ‏**מטיילים (עברית RTL כברירת מחדל, עם מעבר ל-EN/LTR)**: השוואה ונעילה של חופשות משפחתיות או גשרים בעלי ערך גבוה, שיתוף רשימת מועדפים עם בן/בת הזוג, וקבלת התראה ברגע שנפתחים מושבי בונוס שקשה למצוא — מבלי לבזבז ימי עבודה ומבלי לאבד את הקשר החיפוש במהלך ההתחברות.
   - ‏**בעל האתר (ניהול פרטי)**: אבחון ביקוש, חיכוך של אפס מושבי בונוס, והמרה מביקור להזמנה בתוך פחות מ-15 שניות במחשב או בנייד.
@@ -1708,7 +1708,7 @@ Expanded Compare Matrix (`min(1180px, 94vw)` on desktop; horizontal snap-scroll 
 #### ‏תצוגת שיתוף לבן/בת זוג ללא התחברות (`/share/<token>`)
 
 - ‏נפתחת ישירות בדסקטופ או במובייל **ללא צורך בהתחברות** ו**ללא חשיפת מייל או פרטים אישיים (PII) של הבעלים**.
-- ‏מציגה כותרת ממותגת (`breezyflights`), כותרת שיתוף (`"אופציות לפסח 2027"`), הערת פתיחה לבן/בת הזוג ברצועת פתק מזוודה חמימה, מתג מעבר בין **כרטיסי חופשה** לבין **טבלת השוואה**, קישורים ישירים לאל על / Google Flights, וקריאה לפעולה בלתי פולשנית בתחתית העמוד: `"רוצים לבדוק תאריכים או יעדים נוספים? פתחו את מתכנן החופשות"`.
+- ‏מציגה כותרת ממותגת (`BonusFlights`), כותרת שיתוף (`"אופציות לפסח 2027"`), הערת פתיחה לבן/בת הזוג ברצועת פתק מזוודה חמימה, מתג מעבר בין **כרטיסי חופשה** לבין **טבלת השוואה**, קישורים ישירים לאל על / Google Flights, וקריאה לפעולה בלתי פולשנית בתחתית העמוד: `"רוצים לבדוק תאריכים או יעדים נוספים? פתחו את מתכנן החופשות"`.
 
 #### ‏גיליון ערך הקשרי — מעבר רציף ללא אובדן מידע מאורח למשתמש מחובר
 
@@ -1757,7 +1757,7 @@ Inside Dossier Drawer -> [🎯 צייד בונוס (2)] Tab:
 
 ‏**1. תבנית מייל התראת מושבי בונוס (`Bonus-Seat Alert Email`)**:
 - ‏**שורת נושא**: 🎯 נפתחו מושבי בונוס לרומא (פסח 2027) — 4 מושבים במעקב
-- ‏**גוף המייל**: באנר עליון כהה של breezyflights, כרטיס טיסה מנוקד עם מספרי טיסות (`LY385` הלוך / `LY386` חזור), תאריכים בפורמט `dir="ltr"`, סטטוס מושבים (`2+ מושבים בתיירים — מומלץ לאמת 4 מושבים בצ׳ק-אאוט של אל על`), נקודות מתמיד מינימליות לכרטיס, כפתור ראשי יחיד **"בדיקה והזמנה באתר"**, ושורת סיום עם קישורי **"ניהול התראות"** ו-**"הסרה בלחיצה אחת מהתראה זו"** (ללא צורך בהתחברות).
+- ‏**גוף המייל**: באנר עליון כהה של BonusFlights, כרטיס טיסה מנוקד עם מספרי טיסות (`LY385` הלוך / `LY386` חזור), תאריכים בפורמט `dir="ltr"`, סטטוס מושבים (`2+ מושבים בתיירים — מומלץ לאמת 4 מושבים בצ׳ק-אאוט של אל על`), נקודות מתמיד מינימליות לכרטיס, כפתור ראשי יחיד **"בדיקה והזמנה באתר"**, ושורת סיום עם קישורי **"ניהול התראות"** ו-**"הסרה בלחיצה אחת מהתראה זו"** (ללא צורך בהתחברות).
 
 ‏**2. תבנית מייל סיכום מועדפים (`Shortlist Summary Email`)**:
 - ‏**שורת נושא**: ✈️ רשימת החופשות השמורות שלך — 3 הצעות להשוואה
@@ -1884,7 +1884,7 @@ Inside Dossier Drawer -> [🎯 צייד בונוס (2)] Tab:
 ```ini
 # /etc/systemd/system/family-vacation-planner-alerts.service
 [Unit]
-Description=BreezyFlights Bonus-Seat Alert Safety Sweep & Salt Prune
+Description=BonusFlights Bonus-Seat Alert Safety Sweep & Salt Prune
 After=network-online.target
 
 [Service]
@@ -1896,7 +1896,7 @@ ExecStart=/usr/bin/python3 -m backend.app.cli.main check-alerts --prune-salts
 
 # /etc/systemd/system/family-vacation-planner-alerts.timer
 [Unit]
-Description=Run BreezyFlights bonus-seat alert sweep every 30 minutes
+Description=Run BonusFlights bonus-seat alert sweep every 30 minutes
 
 [Timer]
 OnCalendar=*:0/30
@@ -1910,7 +1910,7 @@ WantedBy=timers.target
 ```ini
 # /etc/systemd/system/family-vacation-planner-maintenance.service
 [Unit]
-Description=BreezyFlights Daily Bonus Inventory Snapshot Rollup & Maintenance
+Description=BonusFlights Daily Bonus Inventory Snapshot Rollup & Maintenance
 After=network-online.target
 
 [Service]
@@ -1922,7 +1922,7 @@ ExecStart=/usr/bin/python3 -m backend.app.cli.main rollup-insights
 
 # /etc/systemd/system/family-vacation-planner-maintenance.timer
 [Unit]
-Description=Run daily BreezyFlights bonus inventory snapshot rollup at 03:15 UTC
+Description=Run daily BonusFlights bonus inventory snapshot rollup at 03:15 UTC
 
 [Timer]
 OnCalendar=*-*-* 03:15:00 UTC

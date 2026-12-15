@@ -1494,7 +1494,7 @@ class VacationPlannerAPIRouter:
         )
         self.alert_worker = AlertEvaluatorWorker(
             self.alert_service,
-            base_url=self.auth_service.get_public_base_url() or "https://breezyflights.com",
+            base_url=self.auth_service.get_public_base_url() or "https://bonusflights.co.il",
             award_chart_service=self.award_chart_service,
         )
         self.demand_heatmap_service = DemandHeatmapService(
@@ -1529,7 +1529,7 @@ class VacationPlannerAPIRouter:
         if host:
             proto = "https" if self.auth_service.is_https_request(request_headers) else "http"
             return f"{proto}://{host}".rstrip("/")
-        return "https://breezyflights.com"
+        return "https://bonusflights.co.il"
 
     def _trigger_post_sync_alert_evaluation(
         self,

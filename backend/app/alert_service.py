@@ -2526,12 +2526,12 @@ class AlertService:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{html.escape(title)} | breezyflights</title>
+  <title>{html.escape(title)} | BonusFlights</title>
 </head>
 <body style="margin:0;padding:24px;background:#F2F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:rtl;text-align:right;color:#0B1F3A;">
   <div style="max-width:480px;margin:40px auto;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:16px;overflow:hidden;box-shadow:0 8px 24px rgba(11,31,58,0.08);">
     <div style="background:#0B1F3A;padding:18px 22px;color:#FFFFFF;">
-      <div style="font-size:12px;color:#F5B841;font-weight:700;">צייד הבונוסים · <span dir="ltr" style="unicode-bidi:isolate;">breezyflights</span></div>
+      <div style="font-size:12px;color:#F5B841;font-weight:700;">צייד הבונוסים · <span dir="ltr" style="unicode-bidi:isolate;">BonusFlights</span></div>
       <h1 style="margin:6px 0 0 0;font-size:19px;">{html.escape(title)}</h1>
     </div>
     <div style="padding:20px 22px;font-size:15px;line-height:1.55;">
@@ -2580,13 +2580,13 @@ class AlertService:
         alert_match_dir = str(alert_row.get("match_direction") or "").strip().upper()
         if alert_match_dir == "INBOUND_ONLY":
             if is_he:
-                subject = f"🎯 נפתחו מושבי בונוס חזור מ{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | breezyflights"
+                subject = f"🎯 נפתחו מושבי בונוס חזור מ{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | BonusFlights"
             else:
-                subject = f"🎯 EL AL Return Bonus Seats Opened from {dest_name} ({window_lbl}) — {req_seats} seats | breezyflights"
+                subject = f"🎯 EL AL Return Bonus Seats Opened from {dest_name} ({window_lbl}) — {req_seats} seats | BonusFlights"
         elif is_he:
-            subject = f"🎯 נפתחו מושבי בונוס ל{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | breezyflights"
+            subject = f"🎯 נפתחו מושבי בונוס ל{dest_name} ({window_lbl}) — {req_seats} מושבים במעקב | BonusFlights"
         else:
-            subject = f"🎯 EL AL Bonus Seats Opened for {dest_name} ({window_lbl}) — {req_seats} seats | breezyflights"
+            subject = f"🎯 EL AL Bonus Seats Opened for {dest_name} ({window_lbl}) — {req_seats} seats | BonusFlights"
 
         # Plain-text body
         lines: list[str] = []
@@ -2621,9 +2621,9 @@ class AlertService:
             lines.append("")
             lines.append(f"צפייה בהתאמות והזמנה באתר: {hunter_deep_link}")
             lines.append(f"הסרה בלחיצה אחת מהתראה זו: {unsubscribe_url}")
-            lines.append("אפליקציית breezyflights היא מתכנן חופשות עצמאי ואינה שייכת לאל על.")
+            lines.append("אפליקציית BonusFlights היא מתכנן חופשות עצמאי ואינה שייכת לאל על.")
         else:
-            lines.append(f"breezyflights Bonus-Seat Hunter found new availability for: {alert_row['alert_name']}")
+            lines.append(f"BonusFlights Bonus-Seat Hunter found new availability for: {alert_row['alert_name']}")
             lines.append("=" * 44)
             for idx, m in enumerate(matches[:5], start=1):
                 if m.get("match_type") == "ROUND_TRIP":
@@ -2652,7 +2652,7 @@ class AlertService:
             lines.append("")
             lines.append(f"View matches & book on site: {hunter_deep_link}")
             lines.append(f"One-click pause/unsubscribe: {unsubscribe_url}")
-            lines.append("breezyflights is an independent planner not affiliated with EL AL.")
+            lines.append("BonusFlights is an independent planner not affiliated with EL AL.")
         plain_body = "\n".join(lines)
 
         # HTML body
@@ -2739,14 +2739,14 @@ class AlertService:
         manage_lbl = "ניהול הצידים באתר" if is_he else "Manage Alerts"
         unsub_lbl = "הסרה בלחיצה אחת מהתראה זו" if is_he else "Pause / Unsubscribe from this alert"
         disclaimer = (
-            "אפליקציית breezyflights היא מתכנן חופשות עצמאי שאינה שייכת או קשורה לאל על."
+            "אפליקציית BonusFlights היא מתכנן חופשות עצמאי שאינה שייכת או קשורה לאל על."
             if is_he
-            else "breezyflights is an independent vacation planner not affiliated with EL AL."
+            else "BonusFlights is an independent vacation planner not affiliated with EL AL."
         )
         brand_header = (
-            '🎯 צייד הבונוסים · <span dir="ltr" style="unicode-bidi:isolate;">breezyflights</span>'
+            '🎯 צייד הבונוסים · <span dir="ltr" style="unicode-bidi:isolate;">BonusFlights</span>'
             if is_he
-            else "🎯 Bonus-Seat Hunter · breezyflights"
+            else "🎯 Bonus-Seat Hunter · BonusFlights"
         )
 
         html_body = f"""<!DOCTYPE html>
@@ -2780,7 +2780,7 @@ class AlertService:
         touched_destinations: Optional[list[str]] = None,
         min_date: Optional[str] = None,
         max_date: Optional[str] = None,
-        base_url: str = "https://breezyflights.com",
+        base_url: str = "https://bonusflights.co.il",
         request_headers: Optional[dict[str, str]] = None,
         override_unsubscribe_tokens: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
@@ -3129,7 +3129,7 @@ class AlertEvaluatorWorker:
     def __init__(
         self,
         alert_service: AlertService,
-        base_url: str = "https://breezyflights.com",
+        base_url: str = "https://bonusflights.co.il",
         *,
         award_chart_service: Optional[Any] = None,
         on_post_sync_callback: Optional[Callable[[], None]] = None,
@@ -3150,7 +3150,7 @@ class AlertEvaluatorWorker:
             self._started = True
             self._thread = threading.Thread(
                 target=self._run_loop,
-                name="breezyflights-alert-evaluator",
+                name="bonusflights-alert-evaluator",
                 daemon=True,
             )
             self._thread.start()

@@ -84,7 +84,7 @@ _VALID_UA_FAMILIES: frozenset[str] = frozenset(
 _VALID_DISPLAY_MODES: frozenset[str] = frozenset({"pwa", "browser"})
 
 _REFERRER_SELF_HOSTS: frozenset[str] = frozenset(
-    {"breezyflights.com", "localhost", "testserver"}
+    {"bonusflights.co.il", "www.bonusflights.co.il", "localhost", "testserver"}
 )
 
 _REFERRER_CANONICAL_MAP: dict[str, str] = {
@@ -3243,9 +3243,9 @@ class AnalyticsService:
                 )
 
         if range_info.get("is_all_time"):
-            filename = f"breezyflights-analytics-{dataset}-all.csv"
+            filename = f"bonusflights-analytics-{dataset}-all.csv"
         else:
-            filename = f"breezyflights-analytics-{dataset}-{range_info['days']}d.csv"
+            filename = f"bonusflights-analytics-{dataset}-{range_info['days']}d.csv"
         return filename, "\ufeff" + buf.getvalue()
 
     def get_briefing(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
@@ -3545,27 +3545,27 @@ def build_analytics_briefing(
             badge = f"{bug_count} bugs"
             body_he = (
                 f"התקבלו {bug_count} דיווחי תקלות ממשתמשים ונרשמו {fb_failed} כשלי שליחת מייל פידבק "
-                "לתיבת support@breezyflights.com."
+                "לתיבת support@bonusflights.co.il."
             )
             body_en = (
                 f"{bug_count} user bug reports were submitted and {fb_failed} feedback emails failed delivery "
-                "to support@breezyflights.com."
+                "to support@bonusflights.co.il."
             )
         elif bug_count > 0:
             badge = f"{bug_count} bugs"
             body_he = (
-                f"התקבלו {bug_count} דיווחי תקלות ממשתמשים בטווח הנבחר ונשלחו אל support@breezyflights.com."
+                f"התקבלו {bug_count} דיווחי תקלות ממשתמשים בטווח הנבחר ונשלחו אל support@bonusflights.co.il."
             )
             body_en = (
-                f"{bug_count} user bug reports were received in this range and routed to support@breezyflights.com."
+                f"{bug_count} user bug reports were received in this range and routed to support@bonusflights.co.il."
             )
         else:
             badge = f"{fb_failed} mail err"
             body_he = (
-                f"נרשמו {fb_failed} כשלי מסירה של פניות פידבק לתיבת support@breezyflights.com."
+                f"נרשמו {fb_failed} כשלי מסירה של פניות פידבק לתיבת support@bonusflights.co.il."
             )
             body_en = (
-                f"{fb_failed} feedback submissions failed email delivery to support@breezyflights.com."
+                f"{fb_failed} feedback submissions failed email delivery to support@bonusflights.co.il."
             )
         items.append(
             {
@@ -3578,8 +3578,8 @@ def build_analytics_briefing(
                 "title_en": "Bug reports or feedback mail errors",
                 "body_he": body_he,
                 "body_en": body_en,
-                "action_he": "עברו על הפניות בתיבת support@breezyflights.com וטפלו בתקלות חוזרות לפני שמשתמשים נוספים נפגעים.",
-                "action_en": "Review support@breezyflights.com and fix recurring issues before more travelers hit them.",
+                "action_he": "עברו על הפניות בתיבת support@bonusflights.co.il וטפלו בתקלות חוזרות לפני שמשתמשים נוספים נפגעים.",
+                "action_en": "Review support@bonusflights.co.il and fix recurring issues before more travelers hit them.",
                 "metric_badge": badge,
                 "target_tab": "audience",
                 "target_element_id": "atc-system-health-panel",

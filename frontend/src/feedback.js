@@ -9,14 +9,14 @@
   const MAX_RAW_UPLOAD_BYTES = 12 * 1024 * 1024;
   const MAX_ENCODED_DATA_URL_CHARS = 1_900_000;
   const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-  const DEFAULT_RECIPIENT = 'support@breezyflights.com';
+  const DEFAULT_RECIPIENT = 'support@bonusflights.co.il';
 
   const COPY = {
     he: {
       entryLabel: 'פידבק או דיווח תקלה',
       eyebrow: 'DISPATCH · TLV',
       dialogTitle: 'פידבק או דיווח תקלה',
-      dialogSub: 'נשלח ישירות לצוות breezyflights',
+      dialogSub: 'נשלח ישירות לצוות BonusFlights',
       closeLabel: 'סגור',
       catLabel: 'על מה הפנייה?',
       cats: {
@@ -50,7 +50,7 @@
       successBadge: 'הפנייה נשלחה לצוות',
       successTitle: 'תודה! קיבלנו את הפנייה שלך',
       successBody:
-        'ההודעה נשלחה אל support@breezyflights.com. אם השארת אימייל לחזרה, נחזור אליך בהקדם.',
+        'ההודעה נשלחה אל support@bonusflights.co.il. אם השארת אימייל לחזרה, נחזור אליך בהקדם.',
       refLabel: 'מספר פנייה',
       newNoteBtn: 'שליחת פנייה נוספת',
       errShortMsg: 'כדאי לכתוב לפחות 5 תווים כדי שנבין איך לעזור.',
@@ -70,7 +70,7 @@
       entryLabel: 'Feedback & bug report',
       eyebrow: 'DISPATCH · TLV',
       dialogTitle: 'Feedback & bug report',
-      dialogSub: 'Sent directly to the breezyflights team',
+      dialogSub: 'Sent directly to the BonusFlights team',
       closeLabel: 'Close',
       catLabel: 'What is this about?',
       cats: {
@@ -104,7 +104,7 @@
       successBadge: 'Dispatched to crew',
       successTitle: 'Thanks — your feedback was sent',
       successBody:
-        'Your note was delivered to support@breezyflights.com. If you included an email, we will reply soon.',
+        'Your note was delivered to support@bonusflights.co.il. If you included an email, we will reply soon.',
       refLabel: 'Reference',
       newNoteBtn: 'Send another note',
       errShortMsg: 'Please write at least 5 characters so we know how to help.',
@@ -277,7 +277,7 @@
   function buildClientFallbackUrls(category, message) {
     const tagMap = { bug: 'BUG', idea: 'IDEA', general: 'FEEDBACK' };
     const tag = tagMap[category] || 'FEEDBACK';
-    const subject = `[breezyflights][${tag}] Feedback`;
+    const subject = `[BonusFlights][${tag}] Feedback`;
     const body = String(message || '').slice(0, 1500);
     const gmailParams = new URLSearchParams({
       view: 'cm',

@@ -1,6 +1,6 @@
 {
-  "name": "breezyflights — מתכנן חופשות חכם",
-  "short_name": "breezyflights",
+  "name": "BonusFlights — מתכנן חופשות חכם",
+  "short_name": "BonusFlights",
   "description": "אפליקציית תכנון חופשות עצמאית לפי חגי המשק, לוח החופשות וכרטיסי בונוס",
   "start_url": "/",
   "scope": "/",

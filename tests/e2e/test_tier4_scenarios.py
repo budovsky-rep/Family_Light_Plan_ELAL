@@ -1916,7 +1916,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             env_sub = dict(os.environ)
             env_sub["PYTHONDONTWRITEBYTECODE"] = "1"
             if https_mode:
-                env_sub["PUBLIC_BASE_URL"] = "https://breezyflights.com"
+                env_sub["PUBLIC_BASE_URL"] = "https://bonusflights.co.il"
             else:
                 env_sub.pop("PUBLIC_BASE_URL", None)
             proc = subprocess.run(
@@ -2032,7 +2032,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
   Object.defineProperty(window, 'sessionStorage', {{ value: _mkStore(_ss), configurable: true }});
   Object.defineProperty(window, 'localStorage', {{ value: _mkStore(_ls), configurable: true }});
   const _cacheMap = new Map([
-    ['family-vacation-planner-v3', new Set(['https://breezyflights.com/api/v1/profile', 'https://breezyflights.com/src/app.js'])]
+    ['family-vacation-planner-v3', new Set(['https://bonusflights.co.il/api/v1/profile', 'https://bonusflights.co.il/src/app.js'])]
   ]);
   Object.defineProperty(window, 'caches', {{
     configurable: true,
@@ -2579,7 +2579,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertEqual(signout_state["ssLen"], 0)
             self.assertEqual(
                 signout_state["cachesDump"]["family-vacation-planner-v3"],
-                ["https://breezyflights.com/src/app.js"],
+                ["https://bonusflights.co.il/src/app.js"],
             )
 
     def test_scenario_22_run7_r1_r3_r4_and_mobile_thumb_dock_e2e(self) -> None:
@@ -3642,12 +3642,12 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
         self.assertEqual(desk_audit["jsErrors"], [])
-        self.assertEqual(desk_audit["hdrWordmarkTxt"], "breezyflights")
+        self.assertEqual(desk_audit["hdrWordmarkTxt"], "BonusFlights")
         self.assertTrue(desk_audit["hdrWordmarkVisible"])
         self.assertTrue(desk_audit["heroBrandRemoved"])
         self.assertTrue(desk_audit["heroCopyRemoved"])
         self.assertTrue(desk_audit["heroEyebrowTxt"])
-        self.assertNotIn("breezyflights", desk_audit["heroEyebrowTxt"].lower())
+        self.assertNotIn("bonusflights", desk_audit["heroEyebrowTxt"].lower())
         self.assertLessEqual(desk_audit["heroCardHeight"], 72.0)
         self.assertTrue(desk_audit["heroSvgVisible"])
         self.assertTrue(desk_audit["heroSvgFullWidth"])
@@ -3747,7 +3747,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
         self.assertEqual(en_check["dir"], "ltr")
-        self.assertEqual(en_check["hdrWordmark"], "breezyflights")
+        self.assertEqual(en_check["hdrWordmark"], "BonusFlights")
         self.assertIn("not affiliated with", en_check["footerDiscEn"])
         self.assertIn("not affiliated with", en_check["guestDiscEn"])
 

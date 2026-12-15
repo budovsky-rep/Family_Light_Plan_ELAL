@@ -729,9 +729,9 @@ class GoogleOAuthService:
         )
         btn_txt = "Continue" if lang == "en" else "המשך לחשבון"
         disclaimer_txt = (
-            "Disclaimer: breezyflights is an independent vacation planning application and is not affiliated with, endorsed by, or operated by EL AL Israel Airlines."
+            "Disclaimer: BonusFlights is an independent vacation planning application and is not affiliated with, endorsed by, or operated by EL AL Israel Airlines."
             if lang == "en"
-            else "הבהרה: אתר breezyflights הוא אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על, אינה מופעלת על ידה ואינה קשורה אליה רשמית."
+            else "הבהרה: אתר BonusFlights הוא אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על, אינה מופעלת על ידה ואינה קשורה אליה רשמית."
         )
         hidden_inputs = "".join(
             f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(str(q.get(k, "")))}" />'

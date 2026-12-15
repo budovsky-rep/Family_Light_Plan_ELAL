@@ -930,7 +930,7 @@ class TestOneWayShareEmail(unittest.TestCase):
                     "party_summary": "2 נוסעים",
                     "booking_url": "https://www.google.com/travel/flights?q=One+way+flights+to+Bangkok",
                     "single_adult_booking_url": "https://www.google.com/travel/flights?q=One+way+flights+to+Bangkok+1",
-                    "app_url": "https://breezyflights.com",
+                    "app_url": "https://bonusflights.co.il",
                 },
             }
 
@@ -1592,7 +1592,7 @@ class TestInboundOnlySeatHunter(unittest.TestCase):
 
             # Evaluate alerts in Hebrew (default user locale) -> sends 1 email with honest INBOUND_ONLY subject & single-date label
             eval_he = client.router.alert_service.evaluate_alerts(
-                base_url="https://breezyflights.com",
+                base_url="https://bonusflights.co.il",
             )
             self.assertEqual(eval_he["sent_alerts"], 1)
             outbox = client.router.share_email_service.get_test_outbox()
@@ -1627,7 +1627,7 @@ class TestInboundOnlySeatHunter(unittest.TestCase):
                 ]
             )
             eval_en = client.router.alert_service.evaluate_alerts(
-                base_url="https://breezyflights.com",
+                base_url="https://bonusflights.co.il",
             )
             self.assertEqual(eval_en["sent_alerts"], 1)
             msg_en = client.router.share_email_service.get_test_outbox()[-1]
@@ -1841,7 +1841,7 @@ class TestM2Iteration2Regressions(unittest.TestCase):
         self.assertNotIn("javascript:", plain.lower())
         self.assertNotIn("data:text/html", html_body.lower())
         self.assertNotIn("data:text/html", plain.lower())
-        self.assertIn("https://breezyflights.com", html_body)
+        self.assertIn("https://bonusflights.co.il", html_body)
         self.assertIn("https://mail.google.com/mail/?", gmail_url)
 
     def test_bug4_explicit_is_one_way_true_strips_stale_opposite_date_while_legacy_rt_stays_rt(self) -> None:

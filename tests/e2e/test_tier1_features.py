@@ -577,7 +577,7 @@ class Tier1BaseTestCase(unittest.TestCase):
         auth_svc.client_id = "e2e-client.apps.googleusercontent.com"
         auth_svc.client_secret = "e2e-client-secret"
         auth_svc.redirect_uri = (
-            "https://breezyflights.com/api/v1/auth/google/callback"
+            "https://bonusflights.co.il/api/v1/auth/google/callback"
         )
 
         login_resp = client.get("/api/v1/auth/google/login")
@@ -4794,7 +4794,7 @@ class TestTier1F31WebUiAndResponsiveBiDi(Tier1BaseTestCase):
         self.assertFalse((comp_root / "results" / "BonusVacationComparisonModal.tsx").exists())
         rel_paths = [
             "layout/AppShell.tsx",
-            "layout/BreezyFlightsBrandHeader.tsx",
+            "layout/BonusFlightsBrandHeader.tsx",
             "profile/FamilyProfileDrawer.tsx",
             "search/SearchControlPanel.tsx",
             "search/ElAlBonusSearchSubPanel.tsx",
@@ -6327,12 +6327,12 @@ class TestTier1F32InstallablePwaAndDocsPreservation(Tier1BaseTestCase):
         # R3: Top header breezyflights branding (single wordmark, not duplicated inside #hero-eyebrow) + scoped --thai-* custom properties
         hdr_wordmark = soup.select_one("#app-header #header-title .brand-wordmark")
         self.assertIsNotNone(hdr_wordmark)
-        self.assertEqual(hdr_wordmark.get_text(strip=True), "breezyflights")
+        self.assertEqual(hdr_wordmark.get_text(strip=True), "BonusFlights")
         hero_brand = soup.select_one("#vacation-hero #hero-eyebrow .hero-brand-inline")
         self.assertIsNone(hero_brand)
         hero_eyebrow_el = soup.select_one("#vacation-hero #hero-eyebrow")
         self.assertIsNotNone(hero_eyebrow_el)
-        self.assertNotIn("breezyflights", hero_eyebrow_el.get_text(" ", strip=True).lower())
+        self.assertNotIn("bonusflights", hero_eyebrow_el.get_text(" ", strip=True).lower())
         self.assertIsNotNone(soup.select_one("#vacation-hero svg.hero-scenic-svg"))
         hero_section = soup.find(id="vacation-hero")
         self.assertIsNotNone(hero_section)

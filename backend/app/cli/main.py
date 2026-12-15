@@ -512,7 +512,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.subcommand == "check-alerts":
-        base_url = client.router.auth_service.get_public_base_url() or "https://breezyflights.com"
+        base_url = client.router.auth_service.get_public_base_url() or "https://bonusflights.co.il"
         res = client.router.alert_service.evaluate_alerts(base_url=base_url)
         if getattr(args, "prune_salts", False):
             res["salts_pruned"] = client.router.analytics_service.prune_old_salts()

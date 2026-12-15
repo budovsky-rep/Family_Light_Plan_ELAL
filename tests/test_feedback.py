@@ -1,7 +1,7 @@
 """Unit, API, Security & SMTP-Transport Tests for Feedback & Bug Report Feature.
 
 Covers:
-- Guest submissions (with and without optional reply_email) to support@breezyflights.com
+- Guest submissions (with and without optional reply_email) to support@bonusflights.co.il
 - Authenticated submissions (auto-filled verified Gmail + strict CSRF verification)
 - Server-locked recipient enforcement (zero open-relay risk even if client supplies `to`/`recipients`)
 - Optional PNG / JPEG / WebP screenshot magic-byte validation & MIME attachment delivery
@@ -105,9 +105,9 @@ def test_guest_bug_submission_sends_to_breezyflights_planner_and_persists(
     mail = outbox[0]
     assert mail["recipients"] == [DEFAULT_FEEDBACK_RECIPIENT]
     assert mail["reply_to"] == "guest.user@example.com"
-    assert f"[breezyflights][BUG] #{data['ref_code']}" in mail["subject"]
-    assert mail["headers"]["X-Breezyflights-Feedback-Id"] == data["ref_code"]
-    assert mail["headers"]["X-Breezyflights-Feedback-Category"] == "bug"
+    assert f"[BonusFlights][BUG] #{data['ref_code']}" in mail["subject"]
+    assert mail["headers"]["X-BonusFlights-Feedback-Id"] == data["ref_code"]
+    assert mail["headers"]["X-BonusFlights-Feedback-Category"] == "bug"
     assert "ONE_WAY_SEARCH" in mail["html_body"]
     assert "MUST_BE_DROPPED" not in mail["html_body"]
     assert "MUST_BE_DROPPED" not in mail["plain_body"]
@@ -143,7 +143,7 @@ def test_guest_submission_without_email_or_context_succeeds(
     mail = outbox[0]
     assert mail["recipients"] == [DEFAULT_FEEDBACK_RECIPIENT]
     assert mail["reply_to"] == ""
-    assert "[breezyflights][IDEA]" in mail["subject"]
+    assert "[BonusFlights][IDEA]" in mail["subject"]
     assert 'dir="ltr"' in mail["html_body"]
     assert "LON" not in mail["plain_body"]
 
@@ -302,7 +302,7 @@ def test_xss_escaping_honeypot_origin_and_rate_limit(
     r_origin = feedback_client.post(
         "/api/v1/feedback",
         json={"category": "bug", "message": "Cross-origin test payload."},
-        headers={"Host": "breezyflights.com", "Origin": "https://evil.example"},
+        headers={"Host": "bonusflights.co.il", "Origin": "https://evil.example"},
     )
     assert r_origin.status_code == 403
 
@@ -340,7 +340,7 @@ def test_smtp_failure_returns_honest_error_and_fallback_urls(
     assert r_unconf.status_code == 503
     d_unconf = r_unconf.json()
     assert d_unconf["error_code"] == "email_not_configured"
-    assert "support%40breezyflights.com" in d_unconf["fallback_gmail_compose_url"]
+    assert "support%40bonusflights.co.il" in d_unconf["fallback_gmail_compose_url"]
     assert d_unconf["fallback_mailto_url"].startswith(f"mailto:{DEFAULT_FEEDBACK_RECIPIENT}?")
     saved_a = client.router.repository.get_feedback_submission_by_ref(d_unconf["ref_code"])
     assert saved_a is not None and saved_a["delivery_status"] == "NOT_CONFIGURED"
@@ -357,7 +357,7 @@ def test_smtp_failure_returns_honest_error_and_fallback_urls(
     assert r_fail.status_code == 502
     d_fail = r_fail.json()
     assert d_fail["error_code"] == "smtp_delivery_failed"
-    assert "support%40breezyflights.com" in d_fail["fallback_gmail_compose_url"]
+    assert "support%40bonusflights.co.il" in d_fail["fallback_gmail_compose_url"]
     saved_b = client.router.repository.get_feedback_submission_by_ref(d_fail["ref_code"])
     assert saved_b is not None and saved_b["delivery_status"] == "FAILED_SMTP"
 

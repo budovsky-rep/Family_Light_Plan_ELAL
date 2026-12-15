@@ -5,12 +5,13 @@
  * Fetches the official `/api/bonusCal/getClubAirRates` JSON directly from the
  * user's real Chrome session on `www.elal.com` (passing WAAP naturally), validates
  * the response, and relays it to `background.js` (`SYNC_AWARD_CHART`) for syncing
- * to BreezyFlights.
+ * to BonusFlights.
  */
 (() => {
   "use strict";
 
-  const DEFAULT_SERVER_URL = "https://breezyflights.com";
+  const DEFAULT_SERVER_URL = "https://bonusflights.co.il";
+  const LEGACY_SERVER_URL_RE = /^https?:\/\/(www\.)?breezyflights\.com$/i;
   const STORAGE_KEY_SERVER = "fvp_award_chart_server_url";
   const PILL_ID = "fvp-award-chart-scanner-pill";
   const ELAL_RATES_API_PATH = "/api/bonusCal/getClubAirRates";
@@ -71,8 +72,14 @@
     try {
       if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
         chrome.storage.local.get([STORAGE_KEY_SERVER], (res) => {
-          const url = (res && res[STORAGE_KEY_SERVER]) || DEFAULT_SERVER_URL;
-          callback(String(url).replace(/\/+$/, ""));
+          const raw = (res && res[STORAGE_KEY_SERVER]) || DEFAULT_SERVER_URL;
+          const clean = String(raw).trim().replace(/\/+$/, "");
+          if (!clean || LEGACY_SERVER_URL_RE.test(clean)) {
+            saveServerUrl(DEFAULT_SERVER_URL);
+            callback(DEFAULT_SERVER_URL);
+            return;
+          }
+          callback(clean);
         });
         return;
       }
@@ -201,7 +208,7 @@
         ? ` · בתוקף עד ${formatIsoDateDmy(validation.saleEndDay)}`
         : "";
       setPreviewMessage(`נמצאו ${validation.destinationsCount} יעדים במחירון אל על${validUntilPreview}`);
-      setStatusMessage("מסנכרן את מחירון הנקודות ל-breezyflights...", "info");
+      setStatusMessage("מסנכרן את מחירון הנקודות ל-BonusFlights...", "info");
 
       const serverUrl = await resolveActiveServerUrl();
       const resp = await sendAwardChartToBackground(data, serverUrl);
@@ -263,13 +270,13 @@
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-block-end:8px;">',
       '  <div style="display:flex;align-items:center;gap:8px;">',
       '    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 8px;border-radius:7px;background:#0B1F3A;color:#F7E3B5;font-weight:800;font-size:12px;">נק׳</span>',
-      '    <strong style="font-size:14px;color:#0B1F3A;">BreezyFlights · מחירון נקודות</strong>',
+      '    <strong style="font-size:14px;color:#0B1F3A;">BonusFlights · מחירון נקודות</strong>',
       "  </div>",
       '  <button type="button" id="fvp-award-chart-close" aria-label="סגירה" style="border:0;background:transparent;color:#486581;font-size:16px;cursor:pointer;padding:2px 6px;">✕</button>',
       "</div>",
       '<div id="fvp-award-chart-preview" style="font-size:12.5px;color:#243B53;margin-block-end:8px;">מוכן לסנכרון רבעוני של מחירון נקודות אל על הרשמי.</div>',
       '<div style="display:flex;gap:8px;align-items:center;margin-block-end:8px;">',
-      '  <button type="button" id="fvp-award-chart-sync-btn" style="flex:1;border:0;border-radius:9px;background:#0B1F3A;color:#FFFFFF;font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;">🔄 סנכרן מחירון נקודות אל על ל-breezyflights</button>',
+      '  <button type="button" id="fvp-award-chart-sync-btn" style="flex:1;border:0;border-radius:9px;background:#0B1F3A;color:#FFFFFF;font-weight:700;font-size:13px;padding:9px 12px;cursor:pointer;">🔄 סנכרן מחירון נקודות אל על ל-BonusFlights</button>',
       "</div>",
       '<details style="font-size:11.5px;color:#486581;">',
       '  <summary style="cursor:pointer;">הגדרות שרת יעד</summary>',

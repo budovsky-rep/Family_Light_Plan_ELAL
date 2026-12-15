@@ -69,7 +69,7 @@
   const COPY = {
     he: {
       entryLabel: 'מה חדש',
-      dialogTitle: 'מה חדש ב-breezyflights',
+      dialogTitle: 'מה חדש ב-BonusFlights',
       closeLabel: 'סגור',
       dotLabel: 'יש עדכון חדש',
       kindNew: 'חדש',
@@ -79,7 +79,7 @@
     },
     en: {
       entryLabel: "What's new",
-      dialogTitle: "What's new on breezyflights",
+      dialogTitle: "What's new on BonusFlights",
       closeLabel: 'Close',
       dotLabel: 'New update available',
       kindNew: 'New',

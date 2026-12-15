@@ -227,7 +227,7 @@ def test_wn_t4_returning_visitor_with_older_seen_key_and_dialog_clears_unread() 
                 }))()"""
             )
             assert opened["dialogOpen"] is True
-            assert opened["title"] == "מה חדש ב-breezyflights"
+            assert opened["title"] == "מה חדש ב-BonusFlights"
             assert opened["rowCount"] == 9
             assert opened["dotVis"] is False
             assert opened["bannerVis"] is False
@@ -620,7 +620,7 @@ def test_wn_t4_locale_switch_he_en_zero_hebrew_in_en() -> None:
                   };
                 })()"""
             )
-            assert en_dialog["title"] == "What's new on breezyflights"
+            assert en_dialog["title"] == "What's new on BonusFlights"
             assert en_dialog["closeAria"] == "Close"
             assert "New" in en_dialog["badges"]
             assert "Improved" in en_dialog["badges"]

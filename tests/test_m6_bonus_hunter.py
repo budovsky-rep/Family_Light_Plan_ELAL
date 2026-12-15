@@ -1618,11 +1618,11 @@ class TestM6BonusHunter(unittest.TestCase):
             )
             with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
                 client.router.share_email_service.clear_test_outbox()
-                ev1 = client.router.alert_service.evaluate_alerts(base_url="https://breezyflights.com")
+                ev1 = client.router.alert_service.evaluate_alerts(base_url="https://bonusflights.co.il")
                 self.assertEqual(ev1["sent_alerts"], 1)
                 outbox = client.router.share_email_service.get_test_outbox()
                 self.assertEqual(len(outbox), 1)
-                expected_deeplink = f"https://breezyflights.com/?view=hunter&alert_id={aid}"
+                expected_deeplink = f"https://bonusflights.co.il/?view=hunter&alert_id={aid}"
                 expected_deeplink_html = expected_deeplink.replace("&", "&amp;")
                 self.assertIn(expected_deeplink_html, outbox[0]["html_body"])
                 self.assertIn(expected_deeplink, outbox[0]["plain_body"])
@@ -1642,7 +1642,7 @@ class TestM6BonusHunter(unittest.TestCase):
                         )
                     ]
                 )
-                ev2 = client.router.alert_service.evaluate_alerts(base_url="https://breezyflights.com")
+                ev2 = client.router.alert_service.evaluate_alerts(base_url="https://bonusflights.co.il")
                 self.assertEqual(ev2["sent_alerts"], 0)
                 self.assertEqual(ev2["skipped_cooldown"], 1)
 
@@ -1660,7 +1660,7 @@ class TestM6BonusHunter(unittest.TestCase):
                         )
                     ]
                 )
-                ev3 = client.router.alert_service.evaluate_alerts(base_url="https://breezyflights.com")
+                ev3 = client.router.alert_service.evaluate_alerts(base_url="https://bonusflights.co.il")
                 self.assertEqual(ev3["sent_alerts"], 1)
                 outbox = client.router.share_email_service.get_test_outbox()
                 self.assertEqual(len(outbox), 2)

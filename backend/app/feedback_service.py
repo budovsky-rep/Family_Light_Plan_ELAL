@@ -2,7 +2,7 @@
 
 Routes visitor and signed-in user feedback/bug reports directly to a server-locked
 destination address (`FEEDBACK_RECIPIENT_EMAIL`, defaulting to
-`support@breezyflights.com`) using the shared pure-stdlib
+`support@bonusflights.co.il`) using the shared pure-stdlib
 `ShareEmailService.send_raw_email` transport.
 
 Security & Privacy guarantees:
@@ -46,7 +46,7 @@ from backend.app.share_email_service import (
 from backend.app.storage_cache.repository import SQLiteRepository
 
 
-DEFAULT_FEEDBACK_RECIPIENT = "support@breezyflights.com"
+DEFAULT_FEEDBACK_RECIPIENT = "support@bonusflights.co.il"
 _VALID_CATEGORIES = frozenset({"bug", "idea", "general"})
 _REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _DATA_URL_RE = re.compile(
@@ -385,7 +385,7 @@ class FeedbackService:
             excerpt = excerpt_src.rstrip() + "…"
         else:
             excerpt = excerpt_src
-        subject = f"[breezyflights][{tag}] #{ref_code} — {excerpt}"
+        subject = f"[BonusFlights][{tag}] #{ref_code} — {excerpt}"
 
         badge_meta = {
             "bug": {
@@ -425,7 +425,7 @@ class FeedbackService:
 
         # Plain-text body
         lines: list[str] = [
-            f"breezyflights — #{ref_code} [{tag}]",
+            f"BonusFlights — #{ref_code} [{tag}]",
             "=" * 46,
             f"{'סוג פנייה' if is_he else 'Category'}: {badge_text}",
             f"{'שולח' if is_he else 'Sender'}: {sender_display}",
@@ -540,7 +540,7 @@ class FeedbackService:
 <body style="margin:0;padding:16px;background:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;direction:{dir_attr};text-align:{align};">
   <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #CBD5E1;">
     <div style="background:#0B1F3A;border-bottom:3px solid #C67A12;padding:16px 20px;color:#FFFFFF;text-align:{align};">
-      <div style="font-size:12px;color:#F5B841;font-weight:700;font-family:ui-monospace,Menlo,Consolas,monospace;" dir="ltr">breezyflights · #{esc(ref_code)}</div>
+      <div style="font-size:12px;color:#F5B841;font-weight:700;font-family:ui-monospace,Menlo,Consolas,monospace;" dir="ltr">BonusFlights · #{esc(ref_code)}</div>
       <div style="font-size:18px;font-weight:800;margin-top:4px;">{esc(header_title)}</div>
       <div style="margin-top:8px;">
         <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:{badge_meta['bg']};color:{badge_meta['fg']};border:1px solid {badge_meta['border']};font-size:12px;font-weight:700;">{esc(badge_text)}</span>
@@ -718,8 +718,8 @@ class FeedbackService:
                 html_body=html_body,
                 reply_to=reply_to_hdr,
                 extra_headers={
-                    "X-Breezyflights-Feedback-Id": ref_code,
-                    "X-Breezyflights-Feedback-Category": raw_cat,
+                    "X-BonusFlights-Feedback-Id": ref_code,
+                    "X-BonusFlights-Feedback-Category": raw_cat,
                 },
                 attachments=[attachment] if attachment else None,
                 request_headers=request_headers,

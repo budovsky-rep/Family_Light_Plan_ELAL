@@ -4,7 +4,38 @@
  * and POSTs them directly to the production Family Vacation Planner server.
  */
 
-const DEFAULT_SERVER_URL = "https://breezyflights.com";
+const DEFAULT_SERVER_URL = "https://bonusflights.co.il";
+const LEGACY_SERVER_URL_RE = /^https?:\/\/(www\.)?breezyflights\.com$/i;
+
+function resolveServerUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!clean || LEGACY_SERVER_URL_RE.test(clean)) {
+    return DEFAULT_SERVER_URL;
+  }
+  return clean;
+}
+
+if (chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => {
+    try {
+      const keys = ["fvp_award_chart_server_url", "fvp_tuesday_server_url"];
+      chrome.storage.local.get(keys, (res) => {
+        if (!res) return;
+        const updates = {};
+        for (const k of keys) {
+          if (typeof res[k] === "string" && LEGACY_SERVER_URL_RE.test(res[k].trim().replace(/\/+$/, ""))) {
+            updates[k] = DEFAULT_SERVER_URL;
+          }
+        }
+        if (Object.keys(updates).length > 0) {
+          chrome.storage.local.set(updates);
+        }
+      });
+    } catch (_err) {
+      // Ignore storage migration errors
+    }
+  });
+}
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg.action !== "string") {
@@ -12,7 +43,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === "SYNC_TUESDAY_DEAL") {
-    const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const serverUrl = resolveServerUrl(msg.serverUrl);
     const rawText = typeof msg.rawText === "string" ? msg.rawText.trim() : "";
     const rawHtml = typeof msg.rawHtml === "string" ? msg.rawHtml.trim() : "";
     const sourceUrl =
@@ -79,7 +110,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === "SYNC_AWARD_CHART") {
-    const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const serverUrl = resolveServerUrl(msg.serverUrl);
     const payload = msg.payload;
     const sourceUrl =
       typeof msg.sourceUrl === "string" && msg.sourceUrl.trim()
@@ -138,7 +169,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === "SYNC_ELAL_COMPLETE") {
-    const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const serverUrl = resolveServerUrl(msg.serverUrl);
     const bodyObj = {
       sync_mode: String(msg.syncMode || "all"),
       sync_source: String(msg.syncSource || "chrome_extension"),
@@ -183,7 +214,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
-  const serverUrl = (msg.serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+  const serverUrl = resolveServerUrl(msg.serverUrl);
   const rows = Array.isArray(msg.rows) ? msg.rows : [];
   const reconcileSlices = Array.isArray(msg.reconcileSlices) ? msg.reconcileSlices : [];
 

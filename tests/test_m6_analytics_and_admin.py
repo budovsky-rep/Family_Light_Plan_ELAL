@@ -48,7 +48,7 @@ _BROWSER_UA = (
 
 
 def _same_origin_beacon_headers(
-    host: str = "breezyflights.com",
+    host: str = "bonusflights.co.il",
     *,
     scheme: str = "https",
     user_agent: str = _BROWSER_UA,
@@ -215,7 +215,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 "/api/v1/analytics/events",
                 json={"event_type": "open_proposal"},
                 headers={
-                    "Host": "breezyflights.com",
+                    "Host": "bonusflights.co.il",
                     "Origin": "https://evil.example",
                     "Sec-Fetch-Site": "same-origin",
                     "User-Agent": _BROWSER_UA,
@@ -578,8 +578,8 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 "/api/v1/analytics/events",
                 json={"event_type": "open_proposal", "proposal_id": "p-ref"},
                 headers={
-                    "Host": "breezyflights.com",
-                    "Referer": "https://breezyflights.com/?view=search",
+                    "Host": "bonusflights.co.il",
+                    "Referer": "https://bonusflights.co.il/?view=search",
                     "Sec-Fetch-Site": "same-origin",
                     "User-Agent": _BROWSER_UA,
                 },
@@ -588,14 +588,14 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             # Invalid header combinations -> 403
             bad_header_cases = [
-                ("missing_sec_fetch", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "User-Agent": _BROWSER_UA}),
-                ("cross_site_sec_fetch", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "Sec-Fetch-Site": "cross-site", "User-Agent": _BROWSER_UA}),
-                ("none_sec_fetch", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "Sec-Fetch-Site": "none", "User-Agent": _BROWSER_UA}),
-                ("missing_origin_and_referer", {"Host": "breezyflights.com", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
-                ("null_origin", {"Host": "breezyflights.com", "Origin": "null", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
-                ("mismatched_origin", {"Host": "breezyflights.com", "Origin": "https://attacker.test", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
-                ("mismatched_referer_with_valid_origin", {"Host": "breezyflights.com", "Origin": "https://breezyflights.com", "Referer": "https://attacker.test/phish", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
-                ("malformed_origin_scheme", {"Host": "breezyflights.com", "Origin": "javascript:alert(1)", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("missing_sec_fetch", {"Host": "bonusflights.co.il", "Origin": "https://bonusflights.co.il", "User-Agent": _BROWSER_UA}),
+                ("cross_site_sec_fetch", {"Host": "bonusflights.co.il", "Origin": "https://bonusflights.co.il", "Sec-Fetch-Site": "cross-site", "User-Agent": _BROWSER_UA}),
+                ("none_sec_fetch", {"Host": "bonusflights.co.il", "Origin": "https://bonusflights.co.il", "Sec-Fetch-Site": "none", "User-Agent": _BROWSER_UA}),
+                ("missing_origin_and_referer", {"Host": "bonusflights.co.il", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("null_origin", {"Host": "bonusflights.co.il", "Origin": "null", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("mismatched_origin", {"Host": "bonusflights.co.il", "Origin": "https://attacker.test", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("mismatched_referer_with_valid_origin", {"Host": "bonusflights.co.il", "Origin": "https://bonusflights.co.il", "Referer": "https://attacker.test/phish", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
+                ("malformed_origin_scheme", {"Host": "bonusflights.co.il", "Origin": "javascript:alert(1)", "Sec-Fetch-Site": "same-origin", "User-Agent": _BROWSER_UA}),
             ]
             for label, hdrs in bad_header_cases:
                 resp = client.post(
@@ -996,7 +996,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                         json={"mode": "all"},
                         headers={
                             "X-CSRF-Token": own_sess["csrf_token"],
-                            "Host": "breezyflights.com",
+                            "Host": "bonusflights.co.il",
                             "Origin": "https://evil.example",
                         },
                     ).status_code,
@@ -1119,11 +1119,11 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
     def test_r1_userinfo_bypass_and_xfh_public_base_url_trust_boundary(self) -> None:
         # 1. Direct unit checks on _parse_host_only
-        self.assertEqual(_parse_host_only("https://breezyflights.com:443@evil.com"), "")
+        self.assertEqual(_parse_host_only("https://bonusflights.co.il:443@evil.com"), "")
         self.assertEqual(_parse_host_only("https://localhost:443@evil.com/path"), "")
         self.assertEqual(_parse_host_only("localhost:443@evil.com"), "")
         self.assertEqual(_parse_host_only("https://evil.com:443"), "evil.com")
-        self.assertEqual(_parse_host_only("breezyflights.com:443"), "breezyflights.com")
+        self.assertEqual(_parse_host_only("bonusflights.co.il:443"), "bonusflights.co.il")
         self.assertEqual(_parse_host_only("[::1]:8000"), "::1")
         self.assertEqual(_parse_host_only("http://[::1]:8000/test"), "::1")
         self.assertEqual(_parse_host_only("https://[::1"), "")
@@ -1157,8 +1157,8 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                         "/api/v1/analytics/events",
                         json=payload,
                         headers={
-                            "Host": "breezyflights.com",
-                            "Referer": "https://breezyflights.com:443@evil.com/path",
+                            "Host": "bonusflights.co.il",
+                            "Referer": "https://bonusflights.co.il:443@evil.com/path",
                             "Sec-Fetch-Site": "same-origin",
                             "User-Agent": _BROWSER_UA,
                         },
@@ -1171,7 +1171,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                         "/api/v1/analytics/events",
                         json=payload,
                         headers={
-                            "Host": "breezyflights.com",
+                            "Host": "bonusflights.co.il",
                             "X-Forwarded-Host": "evil.com",
                             "Origin": "https://evil.com",
                             "Sec-Fetch-Site": "same-origin",
@@ -1182,14 +1182,14 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     self.assertEqual(r_xfh_pub.status_code, 403)
 
             # 3b & 4. With PUBLIC_BASE_URL configured, spoofed X-Forwarded-Host -> 403 from BOTH public IP and loopback
-            with _EnvCtx({"PUBLIC_BASE_URL": "https://breezyflights.com"}):
+            with _EnvCtx({"PUBLIC_BASE_URL": "https://bonusflights.co.il"}):
                 for payload in payloads:
                     for r_addr in ("203.0.113.42", "127.0.0.1"):
                         r_pub_override = client.post(
                             "/api/v1/analytics/events",
                             json=payload,
                             headers={
-                                "Host": "breezyflights.com",
+                                "Host": "bonusflights.co.il",
                                 "X-Forwarded-Host": "evil.com",
                                 "Origin": "https://evil.com",
                                 "Sec-Fetch-Site": "same-origin",
@@ -1211,16 +1211,16 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 )
 
             # 5. Legitimate reverse-proxy X-Forwarded-Host from loopback succeeds (204) both without and with PUBLIC_BASE_URL
-            for idx, pub_val in enumerate((None, "https://breezyflights.com")):
+            for idx, pub_val in enumerate((None, "https://bonusflights.co.il")):
                 with _EnvCtx({"PUBLIC_BASE_URL": pub_val}):
                     r_legit = client.post(
                         "/api/v1/analytics/events",
                         json={"event_type": "page_visit", "metadata": {"source": "client_js", "path": "/"}},
                         headers={
                             "Host": "127.0.0.1:8000",
-                            "X-Forwarded-Host": "breezyflights.com",
+                            "X-Forwarded-Host": "bonusflights.co.il",
                             "X-Forwarded-For": f"203.0.113.{10 + idx}",
-                            "Origin": "https://breezyflights.com",
+                            "Origin": "https://bonusflights.co.il",
                             "Sec-Fetch-Site": "same-origin",
                             "User-Agent": _BROWSER_UA,
                         },
@@ -1442,7 +1442,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             for priv_path in ("/privacy.html", "/privacy", "/about"):
                 r_priv = client.get(priv_path)
                 self.assertEqual(r_priv.status_code, 200, f"{priv_path} returned {r_priv.status_code}")
-                self.assertIn("breezyflights", r_priv.text)
+                self.assertIn("BonusFlights", r_priv.text)
                 self.assertIn("Privacy Policy", r_priv.text)
 
             r_home = client.get("/")
@@ -1828,14 +1828,14 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 r_csv_daily = owner.get("/api/v1/admin/analytics/export.csv?range=all&dataset=daily")
                 self.assertEqual(r_csv_daily.status_code, 200)
                 self.assertIn(
-                    "breezyflights-analytics-daily-all.csv",
+                    "bonusflights-analytics-daily-all.csv",
                     r_csv_daily.headers.get("Content-Disposition", ""),
                 )
 
                 r_csv_alerts = owner.get("/api/v1/admin/analytics/export.csv?range=all&dataset=alerts")
                 self.assertEqual(r_csv_alerts.status_code, 200)
                 self.assertIn(
-                    "breezyflights-analytics-alerts-all.csv",
+                    "bonusflights-analytics-alerts-all.csv",
                     r_csv_alerts.headers.get("Content-Disposition", ""),
                 )
                 self.assertTrue(r_csv_alerts.text.startswith("\ufeff"), "Alerts CSV must include UTF-8 BOM for Excel")
@@ -1921,7 +1921,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             ("https://www.google.co.il/search?q=elal+bonus&email=a@b.com", "google.com"),
             ("https://google.co.uk/url?sa=t", "google.com"),
             ("https://mail.google.com/mail/u/0/#inbox/123", "mail.google.com"),
-            ("https://l.facebook.com/l.php?u=https%3A%2F%2Fbreezyflights.com", "facebook.com"),
+            ("https://l.facebook.com/l.php?u=https%3A%2F%2Fbonusflights.co.il", "facebook.com"),
             ("https://m.facebook.com/groups/matmid", "facebook.com"),
             ("https://fb.com/post/1", "facebook.com"),
             ("https://t.co/abc123", "x.com"),
@@ -1937,8 +1937,8 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             ("https://lnkd.in/xyz", "linkedin.com"),
             ("https://WWW.Example-Blog.ORG.:8443/path?secret=1", "example-blog.org"),
             # Self-domains, IPs, userinfo, malformed schemes -> None
-            ("https://breezyflights.com/?view=hunter", None),
-            ("https://www.breezyflights.com/", None),
+            ("https://bonusflights.co.il/?view=hunter", None),
+            ("https://www.bonusflights.co.il/", None),
             ("http://localhost:8000/", None),
             ("http://testserver/", None),
             ("http://192.168.1.10/login", None),
@@ -2567,15 +2567,15 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
                 with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
                     reg_client.router.share_email_service.clear_test_outbox()
-                    ev_res = reg_client.router.alert_service.evaluate_alerts(base_url="https://breezyflights.com")
+                    ev_res = reg_client.router.alert_service.evaluate_alerts(base_url="https://bonusflights.co.il")
                     self.assertGreaterEqual(ev_res["sent_alerts"], 1)
                     outbox = reg_client.router.share_email_service.get_test_outbox()
                     matching_msgs = [m for m in outbox if aid in (m.get("plain_body") or "")]
                     self.assertTrue(matching_msgs, "Expected test outbox email for created alert")
                     msg = matching_msgs[0]
-                    self.assertIn(f"https://breezyflights.com/?view=hunter&alert_id={aid}&src=email", msg["plain_body"])
-                    self.assertIn(f"https://breezyflights.com/?view=hunter&amp;alert_id={aid}&amp;src=email", msg["html_body"])
-                    self.assertIn(f"https://breezyflights.com/?view=hunter&amp;alert_id={aid}&amp;src=email_footer", msg["html_body"])
+                    self.assertIn(f"https://bonusflights.co.il/?view=hunter&alert_id={aid}&src=email", msg["plain_body"])
+                    self.assertIn(f"https://bonusflights.co.il/?view=hunter&amp;alert_id={aid}&amp;src=email", msg["html_body"])
+                    self.assertIn(f"https://bonusflights.co.il/?view=hunter&amp;alert_id={aid}&amp;src=email_footer", msg["html_body"])
 
                 with owner.router.repository.connection() as conn:
                     trig_rows = conn.execute(

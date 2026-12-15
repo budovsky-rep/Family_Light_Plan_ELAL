@@ -562,7 +562,7 @@
         chrome.runtime.sendMessage(
           {
             action: "SYNC_ELAL_COMPLETE",
-            serverUrl: "https://breezyflights.com",
+            serverUrl: "https://bonusflights.co.il",
             syncMode: (opts && opts.syncMode) || "all",
             syncSource: "chrome_extension",
             windowsTotal: Number((opts && opts.windowsTotal) || 0),
@@ -609,7 +609,7 @@
         chrome.runtime.sendMessage(
           {
             action: "SYNC_ELAL_ROWS",
-            serverUrl: "https://breezyflights.com",
+            serverUrl: "https://bonusflights.co.il",
             rows: hasRows ? rows : [],
             reconcileSlices: hasSlices ? reconcileSlices : []
           },

@@ -115,7 +115,7 @@ class Tier2BoundaryTestBase(unittest.TestCase):
         auth_svc.client_id = "t2-client.apps.googleusercontent.com"
         auth_svc.client_secret = "t2-client-secret"
         auth_svc.redirect_uri = (
-            "https://breezyflights.com/api/v1/auth/google/callback"
+            "https://bonusflights.co.il/api/v1/auth/google/callback"
         )
         login_resp = client.get("/api/v1/auth/google/login")
         self.assertEqual(login_resp.status_code, 302)
@@ -3533,7 +3533,7 @@ class TestTier2F32PwaAndPackagingBoundaries(Tier2BoundaryTestBase):
         self.assertFalse((comp_root / "results" / "BonusVacationComparisonModal.tsx").exists())
         for rel in (
             "layout/AppShell.tsx",
-            "layout/BreezyFlightsBrandHeader.tsx",
+            "layout/BonusFlightsBrandHeader.tsx",
             "profile/FamilyProfileDrawer.tsx",
             "search/SearchControlPanel.tsx",
             "search/ElAlBonusSearchSubPanel.tsx",
