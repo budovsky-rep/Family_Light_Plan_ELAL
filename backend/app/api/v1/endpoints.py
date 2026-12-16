@@ -99,6 +99,7 @@ from backend.app.schemas.domain import (
     PASSENGER_FARE_TYPES,
     SEARCH_DIRECTION_VALUES,
     SORT_BY_VALUES,
+    normalize_weekend_timeframe,
     VACATION_TYPES,
     VACATION_TYPE_ICONS,
     VACATION_TYPE_LABELS_EN,
@@ -1096,6 +1097,14 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
                 f"Invalid sort_by: {raw_sb!r}. Allowed: {sorted(_VALID_SORT_BY)}"
             )
         payload["sort_by"] = raw_sb.strip().upper()
+
+    if "weekend_timeframe" in payload and payload["weekend_timeframe"] is not None:
+        try:
+            payload["weekend_timeframe"] = normalize_weekend_timeframe(
+                payload["weekend_timeframe"]
+            )
+        except ValueError as exc:
+            raise _BadRequestValueError(str(exc)) from exc
 
     if "date_selection_mode" in payload:
         d_mode = payload["date_selection_mode"]
@@ -3264,6 +3273,7 @@ class VacationPlannerAPIRouter:
                     "active_matmid_points_balance": active_matmid_balance,
                     "ignore_points_budget": bool(query.ignore_points_budget),
                     "sort_by": str(query.sort_by),
+                    "weekend_timeframe": query.weekend_timeframe,
                     "status_message_he": status_msg_he,
                     "status_message_en": status_msg_en,
                     "weather_fallback_message_he": weather_fallback_he,

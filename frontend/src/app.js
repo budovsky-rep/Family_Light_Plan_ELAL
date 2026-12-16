@@ -1248,6 +1248,7 @@
     flexMonthPickAnchor: null,
     smartPreset: 'BEST_YEAR_MAXIMIZER',
     weekendFlexDays: 1,
+    weekendTimeframe: null,
     lastSearchDemandContext: null,
     searchDirection: 'ROUND_TRIP',
     lastOneWayDirection: 'OUTBOUND_ONLY',
@@ -3012,6 +3013,7 @@
       flexMaxN: isFlexMode ? Number(state.flexMaxNights || 8) : null,
       smartPreset: smartPresetVal,
       weekendFlex: isWeekendPreset ? Number(state.weekendFlexDays ?? 1) : null,
+      weekendTf: isWeekendPreset ? (state.weekendTimeframe || null) : null,
       dests: destCodes,
       dep: (uiMode === 'HOLIDAY_DIRECT_INTENT' || isFlexMode) ? '' : depVal,
       ret: (uiMode === 'HOLIDAY_DIRECT_INTENT' || isFlexMode) ? '' : retVal,
@@ -3149,6 +3151,31 @@
     return primaryCity || clean;
   }
 
+  const CARD_WEEKDAYS_HE = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'שבת'];
+  const CARD_WEEKDAYS_FULL_HE = [
+    'יום ראשון',
+    'יום שני',
+    'יום שלישי',
+    'יום רביעי',
+    'יום חמישי',
+    'יום שישי',
+    'שבת'
+  ];
+  const CARD_WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const CARD_WEEKDAYS_FULL_EN = [
+    'Sunday',
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday'
+  ];
+  const FULL_MONTHS_EN = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+
   function formatCardShortDate(isoStr, isHe) {
     const p = parseIsoParts(isoStr);
     if (!p) return String(isoStr || '').trim();
@@ -3156,6 +3183,57 @@
       return `${p.d} ${SHORT_MONTHS_HE_WITH_BET[p.m - 1] || SHORT_MONTHS_HE[p.m - 1] || p.m}`;
     }
     return `${SHORT_MONTHS_EN[p.m - 1] || p.m} ${p.d}`;
+  }
+
+  function formatCardDateWithWeekdayParts(isoStr, isHe) {
+    const p = parseIsoParts(isoStr);
+    const dateShort = formatCardShortDate(isoStr, isHe);
+    if (!p) {
+      return { weekdayShort: '', dateShort, fullAria: dateShort };
+    }
+    const dow = new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay();
+    if (isHe) {
+      const wdShort = CARD_WEEKDAYS_HE[dow] || '';
+      const wdFull = CARD_WEEKDAYS_FULL_HE[dow] || wdShort;
+      const monFull = FULL_MONTHS_HE_WITH_BET[p.m - 1] || SHORT_MONTHS_HE_WITH_BET[p.m - 1] || String(p.m);
+      return {
+        weekdayShort: wdShort,
+        dateShort,
+        fullAria: `${wdFull}, ${p.d} ${monFull}`
+      };
+    }
+    const wdShort = CARD_WEEKDAYS_EN[dow] || '';
+    const wdFull = CARD_WEEKDAYS_FULL_EN[dow] || wdShort;
+    const monFull = FULL_MONTHS_EN[p.m - 1] || SHORT_MONTHS_EN[p.m - 1] || String(p.m);
+    return {
+      weekdayShort: wdShort,
+      dateShort,
+      fullAria: `${wdFull}, ${monFull} ${p.d}`
+    };
+  }
+
+  function renderCardRouteDateHtml(isoStr, isHe) {
+    const parts = formatCardDateWithWeekdayParts(isoStr, isHe);
+    const isoAttr = escapeHtml(isoStr || '');
+    if (!parts.weekdayShort) {
+      return `<span class="route-date" data-iso-date="${isoAttr}">${escapeHtml(parts.dateShort)}</span>`;
+    }
+    return `<span class="route-date" data-iso-date="${isoAttr}" aria-label="${escapeHtml(parts.fullAria)}"><span class="route-weekday">${escapeHtml(parts.weekdayShort)}</span><span class="route-date-sep" aria-hidden="true">, </span><span class="route-date-num">${escapeHtml(parts.dateShort)}</span></span>`;
+  }
+
+  function normalizeSortByValue(raw) {
+    const u = String(raw || 'RECOMMENDED').trim().toUpperCase();
+    if (u === 'DATE_ASC' || u === 'POINTS_LOW_TO_HIGH') return u;
+    return 'RECOMMENDED';
+  }
+
+  function normalizeWeekendTimeframeValue(raw) {
+    if (raw === null || raw === undefined) return null;
+    const u = String(raw).trim().toUpperCase();
+    if (!u || u === 'ALL' || u === 'ALL_YEAR') return null;
+    if (u === 'NEXT_30_DAYS') return 'NEXT_30_DAYS';
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(u)) return u;
+    return null;
   }
 
   const NON_IATA_UPPER_TOKENS = new Set([
@@ -4544,6 +4622,7 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-checked', active ? 'true' : 'false');
     });
+    renderWeekendTimeframePills();
     const holidayWrap = document.getElementById('holiday-picker-wrap');
     if (holidayWrap) {
       holidayWrap.hidden = preset !== 'HOLIDAY_PICKER';
@@ -4605,6 +4684,44 @@
     }
     syncSmartSearchUi();
     syncSearchFiltersSummary();
+    syncSearchDirtyState();
+  }
+
+  function renderWeekendTimeframePills() {
+    const container = document.getElementById('weekend-timeframe-pills');
+    if (!container) return;
+    const isHe = state.locale === 'he';
+    const refIso = (typeof getAsOfOverrideIso === 'function' && getAsOfOverrideIso()) || drpGetTodayIso();
+    const refParts = parseIsoParts(refIso) || { y: 2026, m: 12, d: 1 };
+    const activeTf = normalizeWeekendTimeframeValue(state.weekendTimeframe);
+    const monthsShort = isHe ? SHORT_MONTHS_HE : SHORT_MONTHS_EN;
+
+    const items = [
+      { value: '', label: isHe ? 'כל השנה' : 'All year' },
+      { value: 'NEXT_30_DAYS', label: isHe ? 'חודש קרוב' : 'Next 30d' }
+    ];
+    for (let i = 0; i < 12; i += 1) {
+      const totalM = refParts.y * 12 + (refParts.m - 1) + i;
+      const my = Math.floor(totalM / 12);
+      const mm = totalM % 12;
+      const ymStr = `${my}-${String(mm + 1).padStart(2, '0')}`;
+      const baseMon = monthsShort[mm] || String(mm + 1);
+      const showYr = my !== refParts.y && mm === 0;
+      const lbl = showYr ? `${baseMon} '${String(my).slice(-2)}` : baseMon;
+      items.push({ value: ymStr, label: lbl });
+    }
+
+    container.innerHTML = items
+      .map((item) => {
+        const isAct = (item.value === '' && activeTf === null) || (item.value !== '' && item.value === activeTf);
+        return `<button type="button" class="weekend-timeframe-pill${isAct ? ' active' : ''}" data-weekend-timeframe="${escapeHtml(item.value)}" role="radio" aria-checked="${isAct ? 'true' : 'false'}">${escapeHtml(item.label)}</button>`;
+      })
+      .join('');
+  }
+
+  function setWeekendTimeframe(tf) {
+    state.weekendTimeframe = normalizeWeekendTimeframeValue(tf);
+    syncSmartSearchUi();
     syncSearchDirtyState();
   }
 
@@ -11787,8 +11904,8 @@
       isOpenJawCard && retOrigCityShort && retOrigCityShort !== destCityShort
         ? `${destLegLabel} / ${retLegLabel}`
         : destCityShort;
-    const depShortDate = formatCardShortDate(it.departure_date, isHe);
-    const retShortDate = formatCardShortDate(it.return_date, isHe);
+    const depRouteDateHtml = renderCardRouteDateHtml(it.departure_date, isHe);
+    const retRouteDateHtml = renderCardRouteDateHtml(it.return_date, isHe);
 
     const elalBookBtnHtml =
       effectiveBookable && isOpenJawCard && outboundBookUrl && inboundBookUrl
@@ -11955,7 +12072,7 @@
       : `
                     <span class="route-city">${escapeHtml(originCityShort)}</span>
                     <span class="route-date-line">
-                      <span class="route-date" data-iso-date="${escapeHtml(it.departure_date || '')}">${escapeHtml(depShortDate)}</span>
+                      ${depRouteDateHtml}
                       ${outSeatChipHtml}
                     </span>
                     ${outRouteFlightHtml}`;
@@ -11965,7 +12082,7 @@
       : `
                     <span class="route-city">${escapeHtml(destEndpointLabel)}</span>
                     <span class="route-date-line">
-                      <span class="route-date" data-iso-date="${escapeHtml(it.return_date || '')}">${escapeHtml(retShortDate)}</span>
+                      ${retRouteDateHtml}
                       ${inSeatChipHtml}
                     </span>
                     ${inRouteFlightHtml}`;
@@ -13348,6 +13465,7 @@
       directTargetYear,
       smartPreset: state.smartPreset || 'BEST_YEAR_MAXIMIZER',
       weekendFlexDays: Number(state.weekendFlexDays ?? 1),
+      weekendTimeframe: state.weekendTimeframe || null,
       specificDepDate: depEl ? String(depEl.value || '') : '',
       specificRetDate: retEl ? String(retEl.value || '') : '',
       flexWindowStart: state.flexWindowStart || null,
@@ -13397,6 +13515,7 @@
         if (snap.weekendFlexDays !== undefined && snap.weekendFlexDays !== null) {
           state.weekendFlexDays = Math.max(0, Math.min(2, Number(snap.weekendFlexDays)));
         }
+        state.weekendTimeframe = normalizeWeekendTimeframeValue(snap.weekendTimeframe);
         if (sp === 'WEEKEND_GETAWAY') {
           setSmartPreset('WEEKEND_GETAWAY');
         } else if (sp === 'BEST_YEAR_MAXIMIZER') {
@@ -13436,8 +13555,7 @@
       state.selectedCabins = normalizeSelectedCabins(snap.selectedCabins);
       syncCabinPills();
     }
-    const restoredSort = String(snap.sortBy || 'RECOMMENDED').trim().toUpperCase();
-    state.sortBy = restoredSort === 'POINTS_LOW_TO_HIGH' ? 'POINTS_LOW_TO_HIGH' : 'RECOMMENDED';
+    state.sortBy = normalizeSortByValue(snap.sortBy);
     syncDateRangeTriggers();
     syncSearchFiltersSummary();
   }
@@ -13542,6 +13660,7 @@
     state.activeHasFlycard = false;
     state.activeMatmidPointsBalance = 0;
     state.sortBy = 'RECOMMENDED';
+    state.weekendTimeframe = null;
     state.selectedCabins = [];
     syncCabinPills();
 
@@ -13591,6 +13710,7 @@
       state.activeHasFlycard = false;
       state.activeMatmidPointsBalance = 0;
       state.sortBy = 'RECOMMENDED';
+      state.weekendTimeframe = null;
       state.saveFeedbackHe = '✓ הנתונים השמורים נמחקו מהחשבון.';
       state.saveFeedbackEn = '✓ Saved profile data deleted from your account.';
       setDateMode('SPECIFIC_DATES');
@@ -14175,6 +14295,9 @@
     if (!isOwSearch && (isBestYearSearch || isWeekendSearch)) {
       payload.as_of_date = getAsOfOverrideIso() || refIso;
     }
+    if (!isOwSearch && isWeekendSearch && state.weekendTimeframe) {
+      payload.weekend_timeframe = state.weekendTimeframe;
+    }
 
     state.validationErrorHe = null;
     state.validationErrorEn = null;
@@ -14348,6 +14471,17 @@
           : null;
         if (!pill) return;
         setWeekendFlexDays(pill.getAttribute('data-weekend-flex'));
+      });
+    }
+
+    const weekendTfPillsEl = document.getElementById('weekend-timeframe-pills');
+    if (weekendTfPillsEl) {
+      weekendTfPillsEl.addEventListener('click', (ev) => {
+        const pill = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.weekend-timeframe-pill[data-weekend-timeframe]')
+          : null;
+        if (!pill) return;
+        setWeekendTimeframe(pill.getAttribute('data-weekend-timeframe'));
       });
     }
 
@@ -15345,7 +15479,7 @@
         const nextSort = String(sortBtn.getAttribute('data-sort-by') || 'RECOMMENDED')
           .trim()
           .toUpperCase();
-        const normalized = nextSort === 'POINTS_LOW_TO_HIGH' ? 'POINTS_LOW_TO_HIGH' : 'RECOMMENDED';
+        const normalized = normalizeSortByValue(nextSort);
         if (normalized === state.sortBy) return;
         state.sortBy = normalized;
         renderResultsSortBar();
@@ -16927,6 +17061,7 @@
       setDateWindowMode,
       setSmartPreset,
       setWeekendFlexDays,
+      setWeekendTimeframe,
       normalizeDestCodeForUiSelect,
       runFlexibleMonthSearch: (destIata, ym) => {
         if (window.FVP_M6 && typeof window.FVP_M6.closeDedicatedWorkspace === 'function') {

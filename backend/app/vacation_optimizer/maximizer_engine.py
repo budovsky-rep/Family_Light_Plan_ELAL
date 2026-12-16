@@ -118,6 +118,52 @@ def weekend_anchor_thursday(
     return ret_d - timedelta(days=2 + r_shift)
 
 
+def weekend_timeframe_scan_bounds(
+    weekend_timeframe: Optional[str], ref_date: date
+) -> tuple[date, date]:
+    """Return inclusive `(scan_start, scan_end)` bounds for `WEEKEND_GETAWAY` discovery."""
+    horizon_end = ref_date + timedelta(days=365)
+    if not weekend_timeframe:
+        return ref_date, horizon_end
+    tf = str(weekend_timeframe).strip().upper()
+    if tf == "NEXT_30_DAYS":
+        return ref_date, min(horizon_end, ref_date + timedelta(days=36))
+    y = int(tf[:4])
+    m = int(tf[5:7])
+    first_of_month = date(y, m, 1)
+    next_month_first = date(y + (1 if m == 12 else 0), 1 if m == 12 else m + 1, 1)
+    last_of_month = next_month_first - timedelta(days=1)
+    scan_start = max(ref_date, first_of_month - timedelta(days=3))
+    scan_end = min(horizon_end, last_of_month + timedelta(days=5))
+    return scan_start, scan_end
+
+
+def weekend_pair_matches_timeframe(
+    dep_d: date,
+    ret_d: date,
+    flex: int,
+    weekend_timeframe: Optional[str],
+    ref_date: date,
+) -> bool:
+    """Return True iff `(dep_d, ret_d)` satisfies `weekend_timeframe` (None | NEXT_30_DAYS | YYYY-MM)."""
+    horizon_end = ref_date + timedelta(days=365)
+    if dep_d < ref_date or ret_d > horizon_end:
+        return False
+    if not weekend_timeframe:
+        return True
+    tf = str(weekend_timeframe).strip().upper()
+    if tf == "NEXT_30_DAYS":
+        return dep_d <= ref_date + timedelta(days=30) and ret_d <= ref_date + timedelta(
+            days=36
+        )
+    y = int(tf[:4])
+    m = int(tf[5:7])
+    if dep_d.year == y and dep_d.month == m:
+        return True
+    thu = weekend_anchor_thursday(dep_d, ret_d, flex)
+    return thu is not None and thu.year == y and thu.month == m
+
+
 def is_workplace_mode_profile(profile: Optional[FamilyProfile]) -> bool:
     """Return True iff the traveler profile has 0 children (Israeli workplace mode)."""
     return profile is None or len(profile.children) == 0
@@ -809,7 +855,10 @@ class VacationMaximizerEngine:
         120-window truncation before live bonus filtering.
         """
         ref_date = query.as_of_date or datetime.now(UTC).date()
-        horizon_end = ref_date + timedelta(days=365)
+        weekend_tf = getattr(query, "weekend_timeframe", None)
+        scan_start, scan_end = weekend_timeframe_scan_bounds(weekend_tf, ref_date)
+        if scan_start > scan_end:
+            return []
         raw_flex = (
             1
             if query.flex_days_plus_minus is None
@@ -825,22 +874,26 @@ class VacationMaximizerEngine:
             else None
         )
 
-        # Start from the Thursday on or before `ref_date` so Fri departures on `ref_date` are caught
-        days_since_thu = (ref_date.weekday() - 3) % 7
-        thu = ref_date - timedelta(days=days_since_thu)
+        # Start from the Thursday on or before `scan_start` so Fri departures on `scan_start` are caught
+        days_since_thu = (scan_start.weekday() - 3) % 7
+        thu = scan_start - timedelta(days=days_since_thu)
 
         candidates: dict[tuple[date, date], CandidateVacationWindow] = {}
-        while thu <= horizon_end + timedelta(days=2):
+        while thu <= scan_end + timedelta(days=2):
             for d_shift in d_shifts:
                 dep_d = thu + timedelta(days=d_shift)
-                if dep_d < ref_date or dep_d > horizon_end:
+                if dep_d < scan_start or dep_d > scan_end:
                     continue
                 for r_shift in r_shifts:
                     ret_d = thu + timedelta(days=2 + r_shift)
-                    if ret_d > horizon_end:
+                    if ret_d > scan_end:
                         continue
                     nights = (ret_d - dep_d).days
                     if nights < min_n or nights > max_n:
+                        continue
+                    if not weekend_pair_matches_timeframe(
+                        dep_d, ret_d, flex, weekend_tf, ref_date
+                    ):
                         continue
                     pair = (dep_d, ret_d)
                     if pair in candidates:

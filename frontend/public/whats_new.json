@@ -2,6 +2,16 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "soonest-sort-weekend-months-and-card-weekdays",
+      "published_on": "2026-12-16",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "מיון לפי הכי קרוב, סינון חודשים בסופ״שים וימים בשבוע בכרטיסים",
+      "title_en": "Soonest-date sorting, weekend month filter, and weekdays on flight cards",
+      "body_he": "מעכשיו אפשר למיין תוצאות לפי «הכי קרוב» כדי למצוא מיד את הסופ״ש או החופשה הקרובים ביותר, לבחור בחיפוש סופ״שים טווח של «חודש קרוב» או חודש ספציפי, ולראות מיד את יום היציאה והחזרה על כל כרטיס טיסה (למשל ה׳ → שבת).",
+      "body_en": "You can now sort results by Soonest to spot the nearest open getaway immediately, filter Weekend searches to the next 30 days or a specific month, and see departure and return weekdays right on every flight card (e.g. Thu → Sat)."
+    },
+    {
       "id": "bonusflights-rebrand-golden-hour-redesign",
       "published_on": "2026-12-16",
       "kind": "NEW",

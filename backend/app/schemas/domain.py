@@ -8,6 +8,7 @@ methods for seamless SQLite, REST API, and Pydantic v2 interface compatibility.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -165,7 +166,31 @@ SEARCH_DIRECTION_VALUES: tuple[str, ...] = (
 MAX_ONE_WAY_WINDOW_DAYS: int = 31
 DATE_WINDOW_MODE_VALUES: tuple[str, ...] = ("EXACT", "FLEXIBLE_RANGE")
 MAX_FLEXIBLE_RANGE_DAYS: int = 185
-SORT_BY_VALUES: tuple[str, ...] = ("RECOMMENDED", "POINTS_LOW_TO_HIGH")
+SORT_BY_VALUES: tuple[str, ...] = ("RECOMMENDED", "DATE_ASC", "POINTS_LOW_TO_HIGH")
+_WEEKEND_TIMEFRAME_YM_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+
+
+def normalize_weekend_timeframe(val: Any) -> Optional[str]:
+    """Normalize optional weekend timeframe filter: None (all year), 'NEXT_30_DAYS', or 'YYYY-MM'."""
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(
+            f"Invalid weekend_timeframe: {val!r}. Expected null, 'NEXT_30_DAYS', or 'YYYY-MM'."
+        )
+    s = val.strip().upper()
+    if not s or s in ("ALL", "ALL_YEAR"):
+        return None
+    if s == "NEXT_30_DAYS":
+        return "NEXT_30_DAYS"
+    m = _WEEKEND_TIMEFRAME_YM_RE.match(s)
+    if m:
+        yr = int(m.group(1))
+        if 2024 <= yr <= 2099:
+            return s
+    raise ValueError(
+        f"Invalid weekend_timeframe: {val!r}. Expected null, 'NEXT_30_DAYS', or 'YYYY-MM'."
+    )
 
 
 class VacationType(str, Enum):
@@ -835,6 +860,7 @@ class FlightSearchQuery(_DomainModelBase):
     max_workdays_off: Optional[float] = None
     as_of_date: Optional[date] = None
     sort_by: str = "RECOMMENDED"
+    weekend_timeframe: Optional[str] = None
     ignore_points_budget: bool = False
     allow_hybrid_bonus_cash: bool = True
     direct_flights_only: bool = True
@@ -1114,6 +1140,8 @@ class FlightSearchQuery(_DomainModelBase):
                 )
             self.sort_by = sb_norm
 
+        self.weekend_timeframe = normalize_weekend_timeframe(self.weekend_timeframe)
+
         self.ignore_points_budget = _parse_bool(self.ignore_points_budget, False)
 
         self.allow_hybrid_bonus_cash = _parse_bool(self.allow_hybrid_bonus_cash, True)
@@ -1165,6 +1193,7 @@ class FlightSearchQuery(_DomainModelBase):
             "max_workdays_off": self.max_workdays_off,
             "as_of_date": _format_optional_date(self.as_of_date),
             "sort_by": self.sort_by,
+            "weekend_timeframe": self.weekend_timeframe,
             "ignore_points_budget": self.ignore_points_budget,
             "allow_hybrid_bonus_cash": self.allow_hybrid_bonus_cash,
             "direct_flights_only": self.direct_flights_only,
@@ -1248,6 +1277,7 @@ class FlightSearchQuery(_DomainModelBase):
             max_workdays_off=data.get("max_workdays_off"),
             as_of_date=data.get("as_of_date"),
             sort_by=data.get("sort_by", "RECOMMENDED"),
+            weekend_timeframe=data.get("weekend_timeframe"),
             ignore_points_budget=_parse_bool(data.get("ignore_points_budget", False)),
             allow_hybrid_bonus_cash=_parse_bool(data.get("allow_hybrid_bonus_cash", True)),
             direct_flights_only=_parse_bool(data.get("direct_flights_only", True)),

@@ -1357,6 +1357,81 @@ html[dir="rtl"] .profile-collapsible:not([open]) > summary .sub-panel-title-text
   box-shadow: 0 1px 4px rgba(12, 46, 84, 0.08);
 }
 
+.weekend-timeframe-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-block-start: 2px;
+}
+
+.weekend-timeframe-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.weekend-timeframe-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-block: 1px;
+  padding-inline-end: 18px;
+  -webkit-mask-image: linear-gradient(270deg, #000000 0%, #000000 88%, transparent 100%);
+  mask-image: linear-gradient(270deg, #000000 0%, #000000 88%, transparent 100%);
+}
+
+html[dir="ltr"] .weekend-timeframe-pills {
+  -webkit-mask-image: linear-gradient(90deg, #000000 0%, #000000 88%, transparent 100%);
+  mask-image: linear-gradient(90deg, #000000 0%, #000000 88%, transparent 100%);
+}
+
+.weekend-timeframe-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.weekend-timeframe-pill {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding-block: 2px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-boarding);
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.weekend-timeframe-pill:hover {
+  color: var(--ink-flightdeck);
+  border-color: var(--azure-border);
+  background: var(--surface-recessed);
+}
+
+.weekend-timeframe-pill:focus-visible {
+  outline: none;
+  border-color: var(--azure-elal);
+  box-shadow: 0 0 0 2.5px rgba(11, 110, 181, 0.2);
+}
+
+.weekend-timeframe-pill.active {
+  border-color: var(--azure-elal);
+  background: var(--azure-tint);
+  color: var(--azure-elal);
+}
+
 .weekend-flex-helper-line {
   margin: 0;
   font-size: 0.72rem;
@@ -3737,10 +3812,23 @@ html[dir="ltr"] .proposal-pass-stub {
 }
 
 .route-date {
+  display: inline;
+  white-space: nowrap;
   font-family: var(--font-body);
   font-size: 0.76rem;
   font-weight: 600;
-  color: #556982;
+  color: var(--ink-muted);
+}
+
+.route-weekday {
+  font-weight: 700;
+  color: var(--ink-flightdeck);
+}
+
+.route-date-sep,
+.route-date-num {
+  font-weight: 600;
+  color: var(--ink-muted);
 }
 
 /* A date and, when that direction has bonus seats, its seat chip. Where the endpoint column is too narrow for
@@ -12468,12 +12556,20 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   border-radius: 999px;
   background: var(--surface-recessed);
   border: 1px solid var(--border-subtle);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.results-sort-pills::-webkit-scrollbar {
+  display: none;
 }
 
 .results-sort-pill {
+  flex-shrink: 0;
   min-height: 30px;
   padding-block: 4px;
-  padding-inline: 11px;
+  padding-inline: 10px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;

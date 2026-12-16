@@ -466,6 +466,10 @@
                   <button type="button" class="weekend-flex-pill active" data-weekend-flex="1" role="radio" aria-checked="true" data-he="±1 יום (ד׳–א׳)" data-en="±1 day (Wed–Sun)">±1 יום (ד׳–א׳)</button>
                   <button type="button" class="weekend-flex-pill" data-weekend-flex="2" role="radio" aria-checked="false" data-he="±2 ימים (ג׳–ב׳)" data-en="±2 days (Tue–Mon)">±2 ימים (ג׳–ב׳)</button>
                 </div>
+                <div id="weekend-timeframe-row" class="weekend-timeframe-row">
+                  <span class="weekend-timeframe-label" id="weekend-timeframe-label" data-he="מתי:" data-en="When:">מתי:</span>
+                  <div id="weekend-timeframe-pills" class="weekend-timeframe-pills" role="radiogroup" aria-labelledby="weekend-timeframe-label"></div>
+                </div>
                 <p id="weekend-flex-helper-line" class="weekend-flex-helper-line" data-he="כולל חזרות במוצ״ש · סורק סופ״שים עם מושבי בונוס זמינים" data-en="Includes Saturday night returns · scans weekends with open bonus seats">כולל חזרות במוצ״ש · סורק סופ״שים עם מושבי בונוס זמינים</p>
               </div>
               <div id="holiday-picker-wrap" class="holiday-picker-wrap" hidden>
@@ -864,6 +868,7 @@
           <span class="results-sort-label" id="results-sort-label" data-he="מיון תוצאות" data-en="Sort results">מיון תוצאות</span>
           <div class="results-sort-pills" role="radiogroup" aria-labelledby="results-sort-label">
             <button type="button" class="results-sort-pill is-active" role="radio" aria-checked="true" data-sort-by="RECOMMENDED" data-he="✨ מומלץ" data-en="✨ Recommended">✨ מומלץ</button>
+            <button type="button" class="results-sort-pill" role="radio" aria-checked="false" data-sort-by="DATE_ASC" data-he="📅 הכי קרוב" data-en="📅 Soonest">📅 הכי קרוב</button>
             <button type="button" class="results-sort-pill" role="radio" aria-checked="false" data-sort-by="POINTS_LOW_TO_HIGH" data-he="🪙 הכי מעט נקודות" data-en="🪙 Lowest points">🪙 הכי מעט נקודות</button>
           </div>
         </div>

@@ -635,3 +635,236 @@ def test_weekend_shabbat_daytime_rows_do_not_crowd_out_motzaei_shabbat_pairs() -
         )
     finally:
         repo.close()
+
+
+# ---------------------------------------------------------------------------
+# 9. DATE_ASC sorting & weekend_timeframe filtering (NEXT_30_DAYS / YYYY-MM)
+# ---------------------------------------------------------------------------
+
+
+def test_weekend_sort_by_date_asc_beats_live_cap_and_orders_chronologically() -> None:
+    """With >24 later higher-scoring exact weekends, sort_by='DATE_ASC' MUST still surface
+    the soonest upcoming weekend (even with ±1 shift) first, strictly chronological.
+    """
+    rows: list[dict] = []
+    # Soonest upcoming weekend: Wed 2027-01-13 -> Sun 2027-01-17 (shift=2 -> lower score than Thu-Sat)
+    rows.append(_flight_row("ATH", "2027-01-13", "OUTBOUND", flight_number="LY541", dep_time="08:00", arr_time="10:15"))
+    rows.append(_flight_row("ATH", "2027-01-17", "INBOUND", flight_number="LY542", dep_time="18:00", arr_time="20:15"))
+    # Seed 28 later exact Thu -> Motzaei Shabbat weekends (exceeding live_cap_wk=24)
+    start_thu = date(2027, 2, 4)  # Thursday
+    for w_idx in range(28):
+        thu = start_thu + timedelta(days=7 * w_idx)
+        sat = thu + timedelta(days=2)
+        rows.append(_flight_row("FCO", thu.isoformat(), "OUTBOUND", flight_number="LY385", dep_time="07:30", arr_time="10:30"))
+        rows.append(_flight_row("FCO", sat.isoformat(), "INBOUND", flight_number="LY386", dep_time="21:45", arr_time="02:10"))
+
+    repo, _cal, _max, planner = _make_live_stack(rows)
+    try:
+        proposals = planner.search_vacations(
+            {
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["ATH", "FCO"],
+                "flex_days_plus_minus": 1,
+                "sort_by": "DATE_ASC",
+                "as_of_date": "2027-01-10",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        assert len(proposals) >= 5
+        dep_dates = [
+            (p.itinerary.departure_date.isoformat(), p.itinerary.return_date.isoformat())
+            for p in proposals
+            if p.itinerary is not None and p.itinerary.departure_date is not None and p.itinerary.return_date is not None
+        ]
+        # Soonest Wed-Sun weekend MUST be #1 despite 28 later Thu-Sat weekends
+        assert dep_dates[0] == ("2027-01-13", "2027-01-17"), f"Expected soonest weekend first, got {dep_dates[:5]}"
+        # Strictly non-decreasing chronological order
+        assert dep_dates == sorted(dep_dates), f"Not sorted chronologically: {dep_dates[:8]}"
+    finally:
+        repo.close()
+
+
+def test_weekend_timeframe_next_30_days_and_specific_month_and_api_validation() -> None:
+    """Verify weekend_timeframe='NEXT_30_DAYS' and 'YYYY-MM' (including cross-month weekend)
+    and HTTP 400 validation on invalid values.
+    """
+    rows: list[dict] = []
+    # Jan 14-16 (within 30 days of 2027-01-10)
+    # Feb 18-20 (outside 30 days)
+    # Apr 29 - May 1 (Thu Apr 29 -> Sat May 1: cross-month boundary anchored in April)
+    # May 13-15 (May)
+    seeded_pairs = [
+        ("ATH", "2027-01-14", "2027-01-16"),
+        ("FCO", "2027-02-18", "2027-02-20"),
+        ("ATH", "2027-04-29", "2027-05-01"),
+        ("FCO", "2027-05-13", "2027-05-15"),
+    ]
+    for dest, dep_iso, ret_iso in seeded_pairs:
+        rows.append(_flight_row(dest, dep_iso, "OUTBOUND", flight_number="LY541", dep_time="08:00", arr_time="10:30"))
+        rows.append(_flight_row(dest, ret_iso, "INBOUND", flight_number="LY542", dep_time="21:45", arr_time="01:15"))
+
+    repo, _cal, _max, planner = _make_live_stack(rows)
+    try:
+        # NEXT_30_DAYS
+        p_30 = planner.search_vacations(
+            {
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["ATH", "FCO"],
+                "flex_days_plus_minus": 0,
+                "weekend_timeframe": "NEXT_30_DAYS",
+                "as_of_date": "2027-01-10",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        pairs_30 = {
+            (p.itinerary.departure_date.isoformat(), p.itinerary.return_date.isoformat())
+            for p in p_30
+            if p.itinerary and p.itinerary.departure_date and p.itinerary.return_date
+        }
+        assert pairs_30 == {("2027-01-14", "2027-01-16")}, pairs_30
+
+        # Specific month 2027-05 -> only May 13-15
+        p_may = planner.search_vacations(
+            {
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["ATH", "FCO"],
+                "flex_days_plus_minus": 0,
+                "weekend_timeframe": "2027-05",
+                "as_of_date": "2027-01-10",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        pairs_may = {
+            (p.itinerary.departure_date.isoformat(), p.itinerary.return_date.isoformat())
+            for p in p_may
+            if p.itinerary and p.itinerary.departure_date and p.itinerary.return_date
+        }
+        assert pairs_may == {("2027-05-13", "2027-05-15")}, pairs_may
+
+        # Cross-month boundary 2027-04 -> includes Thu Apr 29 - Sat May 1
+        p_apr = planner.search_vacations(
+            {
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["ATH", "FCO"],
+                "flex_days_plus_minus": 0,
+                "weekend_timeframe": "2027-04",
+                "as_of_date": "2027-01-10",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        pairs_apr = {
+            (p.itinerary.departure_date.isoformat(), p.itinerary.return_date.isoformat())
+            for p in p_apr
+            if p.itinerary and p.itinerary.departure_date and p.itinerary.return_date
+        }
+        assert pairs_apr == {("2027-04-29", "2027-05-01")}, pairs_apr
+
+        # Invalid weekend_timeframe raises ValueError
+        with pytest.raises(ValueError, match="weekend_timeframe"):
+            FlightSearchQuery(weekend_timeframe="2027-13")
+        with pytest.raises(ValueError, match="weekend_timeframe"):
+            FlightSearchQuery(weekend_timeframe="NEXT_WEEK")
+    finally:
+        repo.close()
+
+    # HTTP API check: DATE_ASC + weekend_timeframe echo + 400 on invalid value
+    with tempfile.TemporaryDirectory() as tmp:
+        client = VacationPlannerTestClient(db_path=Path(tmp) / "api_tf.db")
+        r_ok = client.post(
+            "/api/v1/vacations/search",
+            json={
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "destination_iatas": ["ATH"],
+                "sort_by": "DATE_ASC",
+                "weekend_timeframe": "2027-05",
+                "as_of_date": "2027-01-10",
+            },
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        body = r_ok.json()
+        assert body["sort_by"] == "DATE_ASC"
+        assert body["weekend_timeframe"] == "2027-05"
+
+        r_bad = client.post(
+            "/api/v1/vacations/search",
+            json={
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "destination_iatas": ["ATH"],
+                "weekend_timeframe": "INVALID_MONTH",
+            },
+        )
+        assert r_bad.status_code == 400, r_bad.text
+
+
+def test_flexible_range_and_one_way_sort_by_date_asc() -> None:
+    """Verify DATE_ASC chronological ordering works on FLEXIBLE_RANGE and one-way searches too."""
+    rows = [
+        # Flexible range pairs across Feb and May
+        _flight_row("ATH", "2027-02-10", "OUTBOUND", flight_number="LY541", dep_time="08:00", arr_time="10:15"),
+        _flight_row("ATH", "2027-02-14", "INBOUND", flight_number="LY542", dep_time="18:00", arr_time="20:15"),
+        _flight_row("FCO", "2027-05-05", "OUTBOUND", flight_number="LY385", dep_time="07:30", arr_time="10:30"),
+        _flight_row("FCO", "2027-05-09", "INBOUND", flight_number="LY386", dep_time="19:00", arr_time="23:30"),
+        # Extra outbound for one-way test
+        _flight_row("ATH", "2027-02-08", "OUTBOUND", flight_number="LY543", dep_time="09:00", arr_time="11:15"),
+    ]
+    repo, _cal, _max, planner = _make_live_stack(rows)
+    try:
+        p_flex = planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "date_window_mode": "FLEXIBLE_RANGE",
+                "specific_departure_date": "2027-02-01",
+                "specific_return_date": "2027-05-31",
+                "min_trip_nights": 4,
+                "max_trip_nights": 4,
+                "destination_iatas": ["ATH", "FCO"],
+                "sort_by": "DATE_ASC",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        flex_deps = [
+            p.itinerary.departure_date.isoformat()
+            for p in p_flex
+            if p.itinerary and p.itinerary.departure_date
+        ]
+        assert len(flex_deps) >= 2
+        assert flex_deps == sorted(flex_deps), flex_deps
+        assert flex_deps[0] == "2027-02-08"
+        assert "2027-02-10" in flex_deps and "2027-05-05" in flex_deps
+
+        p_ow = planner.search_vacations(
+            {
+                "date_selection_mode": "SPECIFIC_DATES",
+                "search_direction": "OUTBOUND_ONLY",
+                "specific_departure_date": "2027-02-01",
+                "specific_return_date": "2027-02-28",
+                "destination_iatas": ["ATH"],
+                "sort_by": "DATE_ASC",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        ow_dates = [
+            (p.itinerary.flight_date or p.itinerary.departure_date).isoformat()
+            for p in p_ow
+            if p.itinerary and (p.itinerary.flight_date or p.itinerary.departure_date)
+        ]
+        assert ow_dates == ["2027-02-08", "2027-02-10"], ow_dates
+    finally:
+        repo.close()
+

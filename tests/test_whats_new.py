@@ -213,10 +213,11 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
         self.assertIsNone(VERSION_RE.search(raw_text))
         self.assertIsNone(COMMIT_SHA_RE.search(raw_text))
 
-        # Verify expected entries (Rebrand + Header language switcher + Official award pricing + 70 destinations + Tuesday multi-cabin + 3 master-plan features + 5 prior entries)
+        # Verify expected entries (Soonest sort & weekdays + Rebrand + Header language switcher + Official award pricing + 70 destinations + Tuesday multi-cabin + 3 master-plan features + 5 prior entries)
         self.assertEqual(
-            [e["id"] for e in entries[:13]],
+            [e["id"] for e in entries[:14]],
             [
+                "soonest-sort-weekend-months-and-card-weekdays",
                 "bonusflights-rebrand-golden-hour-redesign",
                 "header-language-switcher",
                 "elal-official-award-pricing-flycard",

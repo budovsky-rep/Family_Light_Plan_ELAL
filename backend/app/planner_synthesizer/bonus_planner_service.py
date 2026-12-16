@@ -91,6 +91,8 @@ from backend.app.vacation_optimizer.maximizer_engine import (
     resolve_holiday_direct_intent_school_year,
     weekend_anchor_thursday,
     weekend_nights_bounds,
+    weekend_pair_matches_timeframe,
+    weekend_timeframe_scan_bounds,
 )
 
 # Ensure ChildTripImpact exposes `.camp_days_overlapped` as a property alias for `.nitzanim_days_overlapped`
@@ -2717,6 +2719,12 @@ class BonusVacationPlannerService:
             mode == DateSelectionMode.HOLIDAY_DIRECT_INTENT
             and direct_code_u == "WEEKEND_GETAWAY"
         )
+        is_date_asc_sort = (
+            str(getattr(query, "sort_by", "RECOMMENDED") or "RECOMMENDED")
+            .strip()
+            .upper()
+            == "DATE_ASC"
+        )
         is_workplace_mode = len(profile.children) == 0
         live_only = self._has_live_only_inventory()
         airline_mode_sel = (
@@ -2825,6 +2833,20 @@ class BonusVacationPlannerService:
                     else:
                         evaluated_ok = evaluated_all
 
+                    if is_date_asc_sort:
+                        evaluated_ok.sort(
+                            key=lambda w: (
+                                0 if (w.start_date, w.end_date) in disc["rt_pairs"] else 1,
+                                w.start_date,
+                                w.end_date,
+                                -float(
+                                    (w.workday_efficiency_score if is_workplace_mode else w.holiday_alignment_score)
+                                    or 0.0
+                                ),
+                            )
+                        )
+                        self._last_all_candidate_windows = list(evaluated_ok)
+                        return evaluated_ok[:spec_cap]
                     if is_workplace_mode:
                         evaluated_ok.sort(
                             key=lambda w: (
@@ -2850,6 +2872,8 @@ class BonusVacationPlannerService:
                     return _round_robin_months(evaluated_ok, spec_cap)
 
                 all_flex_windows = self.maximizer.generate_candidate_windows(query, profile)
+                if is_date_asc_sort:
+                    all_flex_windows.sort(key=lambda w: (w.start_date, w.end_date))
                 self._last_all_candidate_windows = list(all_flex_windows)
                 if live_only:
                     if disc["out_dates"] or disc["in_dates"]:
@@ -2865,17 +2889,24 @@ class BonusVacationPlannerService:
                         self._last_all_candidate_windows = [anchor_flex]
                         return [anchor_flex]
                     return all_flex_windows[:2] if all_flex_windows else []
-                return _round_robin_months(all_flex_windows, spec_cap)
+                return all_flex_windows[:spec_cap] if is_date_asc_sort else _round_robin_months(all_flex_windows, spec_cap)
 
             all_flex_windows = self.maximizer.generate_candidate_windows(query, profile)
+            if is_date_asc_sort:
+                all_flex_windows.sort(key=lambda w: (w.start_date, w.end_date))
             self._last_all_candidate_windows = list(all_flex_windows)
-            return _round_robin_months(all_flex_windows, spec_cap)
+            return all_flex_windows[:spec_cap] if is_date_asc_sort else _round_robin_months(all_flex_windows, spec_cap)
 
         if is_weekend_mode:
             all_windows = self.maximizer.generate_candidate_windows(query, profile)
             self._last_all_candidate_windows = list(all_windows)
             ref_date_wk = query.as_of_date or datetime.now(UTC).date()
-            horizon_end_wk = ref_date_wk + timedelta(days=365)
+            weekend_tf = getattr(query, "weekend_timeframe", None)
+            scan_start_wk, scan_end_wk = weekend_timeframe_scan_bounds(
+                weekend_tf, ref_date_wk
+            )
+            if scan_start_wk > scan_end_wk:
+                return []
             weekend_flex = max(
                 0,
                 min(
@@ -2928,16 +2959,17 @@ class BonusVacationPlannerService:
                 }
                 disc_wk = self._discover_live_award_pairs(
                     destinations=expanded_destinations,
-                    window_start=ref_date_wk,
-                    window_end=horizon_end_wk,
+                    window_start=scan_start_wk,
+                    window_end=scan_end_wk,
                     min_nights=w_min_n,
                     max_nights=w_max_n,
                     preferred_cabins=query.preferred_cabins,
                     include_sundor=query.include_sundor_flights,
                     pair_filter=lambda d, r: (
-                        d >= ref_date_wk
-                        and r <= horizon_end_wk
-                        and compute_weekend_shift_days(d, r, weekend_flex) is not None
+                        compute_weekend_shift_days(d, r, weekend_flex) is not None
+                        and weekend_pair_matches_timeframe(
+                            d, r, weekend_flex, weekend_tf, ref_date_wk
+                        )
                     ),
                     allow_open_jaw=True,
                 )
@@ -2971,26 +3003,47 @@ class BonusVacationPlannerService:
                             continue
                     rt_weekend_windows.append(w_eval)
 
-                rt_weekend_windows.sort(
-                    key=lambda w: (
-                        0 if (w.start_date, w.end_date) in disc_wk["rt_pairs"] else 1,
-                        -float(w.holiday_alignment_score or 0.0),
-                        int(
-                            w.weekend_shift_days
-                            if w.weekend_shift_days is not None
-                            else 99
-                        ),
-                        w.start_date,
-                        w.end_date,
-                    )
-                )
                 live_cap_wk = 24
-                selected_wk = _round_robin_weekend_weeks(
-                    rt_weekend_windows, live_cap_wk
-                )
+                if is_date_asc_sort:
+                    rt_weekend_windows.sort(
+                        key=lambda w: (
+                            0 if (w.start_date, w.end_date) in disc_wk["rt_pairs"] else 1,
+                            w.start_date,
+                            w.end_date,
+                            -float(w.holiday_alignment_score or 0.0),
+                            int(
+                                w.weekend_shift_days
+                                if w.weekend_shift_days is not None
+                                else 99
+                            ),
+                        )
+                    )
+                    selected_wk = list(rt_weekend_windows[:live_cap_wk])
+                else:
+                    rt_weekend_windows.sort(
+                        key=lambda w: (
+                            0 if (w.start_date, w.end_date) in disc_wk["rt_pairs"] else 1,
+                            -float(w.holiday_alignment_score or 0.0),
+                            int(
+                                w.weekend_shift_days
+                                if w.weekend_shift_days is not None
+                                else 99
+                            ),
+                            w.start_date,
+                            w.end_date,
+                        )
+                    )
+                    selected_wk = _round_robin_weekend_weeks(
+                        rt_weekend_windows, live_cap_wk
+                    )
                 seen_wk_pairs = {(w.start_date, w.end_date) for w in selected_wk}
 
                 if len(selected_wk) < live_cap_wk and all_windows:
+                    ow_scan_windows = (
+                        sorted(all_windows, key=lambda w: (w.start_date, w.end_date))
+                        if is_date_asc_sort
+                        else all_windows
+                    )
                     dep_wds = allowed_dep_weekdays(weekend_flex)
                     ret_wds = allowed_ret_weekdays(weekend_flex)
                     covered_ow_out_wk: set[date] = {
@@ -3003,7 +3056,7 @@ class BonusVacationPlannerService:
                         for w in selected_wk
                         if w.end_date in disc_wk["in_dates"]
                     }
-                    for w in all_windows:
+                    for w in ow_scan_windows:
                         if len(selected_wk) >= live_cap_wk:
                             break
                         pair = (w.start_date, w.end_date)
@@ -3040,6 +3093,8 @@ class BonusVacationPlannerService:
                     return []
                 return all_windows[:2] if all_windows else []
 
+            if is_date_asc_sort:
+                return sorted(all_windows, key=lambda w: (w.start_date, w.end_date))[:16]
             return _round_robin_weekend_weeks(all_windows, 16)
 
         all_windows = self.maximizer.generate_candidate_windows(query, profile)
@@ -3241,7 +3296,16 @@ class BonusVacationPlannerService:
                 if has_rt_dest:
                     rt_matches.append(w)
 
-            if is_best_year_live and rt_matches:
+            if is_date_asc_sort and rt_matches:
+                rt_matches.sort(key=lambda w: (w.start_date, w.end_date))
+                for w in rt_matches:
+                    if len(selected) >= live_cap:
+                        break
+                    pair = (w.start_date, w.end_date)
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        selected.append(w)
+            elif is_best_year_live and rt_matches:
                 by_sig: dict[tuple[str, ...], list[CandidateVacationWindow]] = {}
                 for w in rt_matches:
                     sig = (
@@ -5398,13 +5462,30 @@ class BonusVacationPlannerService:
                 if pts is not None and int(pts) > 0:
                     return (0, int(pts), base_key)
                 return (1, 0, base_key)
+            if sort_by_mode == "DATE_ASC":
+                itin = p.itinerary
+                if itin is not None:
+                    primary_d = (
+                        (itin.flight_date or itin.departure_date or itin.return_date)
+                        if itin.is_one_way
+                        else (itin.departure_date or itin.return_date)
+                    )
+                    sec_d = itin.return_date
+                    if primary_d is not None:
+                        return (
+                            0,
+                            primary_d.isoformat(),
+                            sec_d.isoformat() if sec_d is not None else "",
+                            base_key,
+                        )
+                return (1, "", "", base_key)
             return base_key
 
         # Best first
         raw_proposals.sort(key=_effective_sort_key)
         self.last_total_proposals_before_cap = len(raw_proposals)
 
-        if sort_by_mode == "POINTS_LOW_TO_HIGH":
+        if sort_by_mode in ("POINTS_LOW_TO_HIGH", "DATE_ASC"):
             selected_proposals = list(raw_proposals[:36])
         else:
             # Keep top proposals while ensuring strategy, destination, and canonical benchmark diversity
