@@ -1306,6 +1306,7 @@
     tuesdayPrefillNoticeEn: '',
     visibleRenderableProposals: [],
     hasExecutedSearch: false,
+    hasEverExecutedSearch: false,
     lastExecutedSearchSnapshot: null,
     isSearchDirty: false,
     lastActiveMobileZone: 'zone-search',
@@ -9307,6 +9308,106 @@
     return { startIso, endIso };
   }
 
+  function getPresearchTuesdayTeaserModel(isHe) {
+    if (state.hasEverExecutedSearch) {
+      return null;
+    }
+    const info = getEffectiveTuesdayStatus();
+    const featureEnabled = !(info && info.feature_enabled === false);
+    const isTue = Boolean(info && info.is_tuesday);
+    if (!featureEnabled || isTue) {
+      return null;
+    }
+
+    let daysUntilTue = null;
+    if (info && typeof info.israel_weekday === 'number' && Number.isFinite(info.israel_weekday)) {
+      daysUntilTue = (1 - info.israel_weekday + 7) % 7;
+    } else if (
+      info &&
+      drpIsIso(String(info.israel_date || '').slice(0, 10)) &&
+      drpIsIso(String(info.next_tuesday_date || '').slice(0, 10))
+    ) {
+      daysUntilTue = drpDiffDays(
+        String(info.israel_date).slice(0, 10),
+        String(info.next_tuesday_date).slice(0, 10)
+      );
+    }
+    if (!Number.isFinite(daysUntilTue) || daysUntilTue < 1 || daysUntilTue > 6) {
+      const fallbackClock = computeClientIsraelClockContext(getTuesdayNowOverrideParam());
+      if (fallbackClock.is_tuesday) return null;
+      daysUntilTue = (1 - fallbackClock.israel_weekday + 7) % 7;
+    }
+
+    const isMonday = daysUntilTue === 1;
+    const eyebrow = isHe
+      ? (isMonday ? 'מחר שלישי!' : 'כל שלישי')
+      : (isMonday ? 'Tomorrow!' : 'Every Tuesday');
+    const pill = isHe
+      ? (isMonday ? 'מחר!' : (daysUntilTue === 2 ? 'בעוד יומיים' : `בעוד ${daysUntilTue} ימים`))
+      : (isMonday ? 'Tomorrow' : `In ${daysUntilTue} days`);
+    const hero = isHe ? '50% הנחה בנקודות' : '50% off points';
+    const sub = isHe
+      ? 'חיפוש מהיר לכל יעדי המבצע כאן'
+      : 'Fast search for all deal destinations here';
+    const ariaLabel = isHe
+      ? `${eyebrow} (${pill}) — ${hero}. ${sub}`
+      : `${eyebrow} (${pill}) — ${hero}. ${sub}`;
+
+    return {
+      isMonday,
+      daysUntilTue,
+      eyebrow,
+      pill,
+      hero,
+      sub,
+      ariaLabel
+    };
+  }
+
+  function buildPresearchTuesdayStampHtml(isHe) {
+    const model = getPresearchTuesdayTeaserModel(isHe);
+    if (!model) return '';
+    return `
+      <aside
+        class="presearch-tuesday-stamp${model.isMonday ? ' is-monday' : ''}"
+        id="presearch-tuesday-stamp"
+        data-days-until-tuesday="${model.daysUntilTue}"
+        aria-label="${escapeHtml(model.ariaLabel)}"
+      >
+        <div class="presearch-tuesday-stamp-top">
+          <span class="presearch-tuesday-stamp-eyebrow">
+            <span class="presearch-tuesday-stamp-star" aria-hidden="true">✦</span>
+            <span>${escapeHtml(model.eyebrow)}</span>
+          </span>
+          <span class="presearch-tuesday-stamp-pill">${escapeHtml(model.pill)}</span>
+        </div>
+        <div class="presearch-tuesday-stamp-hero">${escapeHtml(model.hero)}</div>
+        <div class="presearch-tuesday-stamp-sub">${escapeHtml(model.sub)}</div>
+      </aside>
+    `;
+  }
+
+  function syncPresearchTuesdayStamp() {
+    const showcaseEl = document.getElementById('presearch-departure-showcase');
+    if (!showcaseEl) return;
+    const isHe = state.locale === 'he';
+    const existing = showcaseEl.querySelector('#presearch-tuesday-stamp');
+    const nextHtml = buildPresearchTuesdayStampHtml(isHe);
+    if (!nextHtml) {
+      if (existing) existing.remove();
+      return;
+    }
+    const tpl = document.createElement('template');
+    tpl.innerHTML = nextHtml.trim();
+    const nextEl = tpl.content.firstElementChild;
+    if (!nextEl) return;
+    if (existing) {
+      existing.replaceWith(nextEl);
+    } else {
+      showcaseEl.insertBefore(nextEl, showcaseEl.firstChild);
+    }
+  }
+
   function renderTuesdayDealStrip() {
     const stripEl = document.getElementById('tuesday-deal-strip');
     const btnEl = document.getElementById('btn-tuesday-deal');
@@ -9343,6 +9444,7 @@
       if (state.isTuesdayDealOpen && !featureEnabled) {
         closeTuesdayDealModal({ restoreFocus: false });
       }
+      syncPresearchTuesdayStamp();
       return;
     }
 
@@ -9376,6 +9478,7 @@
     if (cueEl) {
       cueEl.textContent = isHe ? 'ליעדי המבצע ◂' : 'View Deal ▸';
     }
+    syncPresearchTuesdayStamp();
   }
 
   function buildTuesdayPasteFormHtml(isHe) {
@@ -12295,6 +12398,8 @@
       ? 'בחרו חודשים ומשך טיול ונאתר כל תאריך פנוי'
       : 'Pick months and trip length to scan every open date';
 
+    const tuesdayStampHtml = buildPresearchTuesdayStampHtml(isHe);
+
     return `
       <div
         class="awaiting-flights-showcase presearch-departure-showcase"
@@ -12303,6 +12408,7 @@
         role="region"
         aria-label="${escapeHtml(headline)}"
       >
+        ${tuesdayStampHtml}
         <div class="awaiting-flights-scrim presearch-departure-scrim">
           <div class="awaiting-flights-badges">
             <span class="awaiting-flights-pill">${escapeHtml(eyebrow)}</span>
@@ -14129,6 +14235,7 @@
     activeSearchCancelContext = prevCancelContext;
 
     state.hasExecutedSearch = true;
+    state.hasEverExecutedSearch = true;
     state.lastOutboundBookingProposalId = null;
     state.awardHelpStripOpen = false;
     if (!(opts && opts.preserveTuesdayNotice === true)) {
