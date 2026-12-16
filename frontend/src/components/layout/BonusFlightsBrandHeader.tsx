@@ -1,8 +1,7 @@
 /**
  * BonusFlightsBrandHeader Component (`frontend/src/components/layout/BonusFlightsBrandHeader.tsx`)
- * Scoped top-of-page Thailand vacation branding for `BonusFlights` (`#app-header` & `#vacation-hero` only),
- * featuring the Andaman limestone karst & traditional Thai longtail (`Rua Hang Yao`) motif while keeping
- * below-the-hero tokens and surfaces untouched.
+ * Golden Hour & Riviera Blue top-of-page branding for `bonusflights` (`#app-header` & `#vacation-hero`),
+ * pairing the lowercase wordmark with the floating Apple Wallet ticket emblem and Riviera coastal banner.
  */
 
 export interface BonusFlightsBrandHeaderProps {
@@ -18,7 +17,7 @@ export function renderBonusFlightsBrandWordmark(locale: 'he' | 'en'): string {
   return `
     <div class="header-brand" id="header-brand">
       <h1 id="header-title">
-        <span class="brand-wordmark" dir="ltr"><span class="brand-wordmark-cap">B</span>onus<span class="brand-wordmark-accent"><span class="brand-wordmark-cap">F</span>lights</span></span>
+        <span class="brand-wordmark" dir="ltr">bonus<span class="brand-wordmark-accent">flights</span></span>
         <span class="brand-title-sep" aria-hidden="true">·</span>
         <span class="brand-title-local" id="header-title-local">${localTitle}</span>
       </h1>

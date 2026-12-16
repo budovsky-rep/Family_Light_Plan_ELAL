@@ -13080,11 +13080,18 @@
           : 'BonusFlights vacation planner overview'
       );
     }
-    const heroEyebrow = document.getElementById('hero-eyebrow');
-    if (heroEyebrow) {
-      heroEyebrow.textContent = isHe
-        ? '🌴 מינימום ימי חופש. מקסימום כרטיסי בונוס.'
-        : '🌴 Minimum days off. Maximum bonus tickets.';
+    const heroEyebrowLead = document.getElementById('hero-eyebrow-lead');
+    const heroEyebrowAccent = document.getElementById('hero-eyebrow-accent');
+    if (heroEyebrowLead && heroEyebrowAccent) {
+      heroEyebrowLead.textContent = isHe ? 'מינימום ימי חופש.' : 'Minimum days off.';
+      heroEyebrowAccent.textContent = isHe ? 'מקסימום כרטיסי בונוס.' : 'Maximum bonus tickets.';
+    } else {
+      const heroEyebrow = document.getElementById('hero-eyebrow');
+      if (heroEyebrow) {
+        heroEyebrow.textContent = isHe
+          ? 'מינימום ימי חופש. מקסימום כרטיסי בונוס.'
+          : 'Minimum days off. Maximum bonus tickets.';
+      }
     }
 
     const labelDirectHoliday = document.getElementById('label-direct-holiday');

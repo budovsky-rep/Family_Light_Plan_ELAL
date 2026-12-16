@@ -8,8 +8,8 @@
   "orientation": "any",
   "dir": "rtl",
   "lang": "he-IL",
-  "background_color": "#F2F5F9",
-  "theme_color": "#0B1F3A",
+  "background_color": "#F2F7FC",
+  "theme_color": "#092747",
   "categories": ["travel", "productivity", "lifestyle"],
   "icons": [
     {

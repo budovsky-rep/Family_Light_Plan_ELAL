@@ -2622,8 +2622,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
 
         manifest = client.get("/manifest.webmanifest").json()
-        self.assertEqual(manifest["theme_color"], "#0B1F3A")
-        self.assertEqual(manifest["background_color"], "#F2F5F9")
+        self.assertEqual(manifest["theme_color"], "#092747")
+        self.assertEqual(manifest["background_color"], "#F2F7FC")
         self.assertNotIn("מקסום ימי חופש", json.dumps(manifest, ensure_ascii=False))
         self.assertNotIn("ימי החופש", json.dumps(manifest, ensure_ascii=False))
 
@@ -3603,6 +3603,9 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
               const heroBrand = document.querySelector('#vacation-hero #hero-eyebrow .hero-brand-inline');
               const heroCopy = document.querySelector('#vacation-hero .hero-copy-col');
               const heroEyebrow = document.getElementById('hero-eyebrow');
+              const heroEyebrowLead = document.getElementById('hero-eyebrow-lead');
+              const heroEyebrowAccent = document.getElementById('hero-eyebrow-accent');
+              const heroSlimOverlay = document.querySelector('#vacation-hero .hero-slim-overlay');
               const heroCardRect = document.getElementById('vacation-hero').getBoundingClientRect();
               const heroSvg = document.querySelector('#vacation-hero svg.hero-scenic-svg');
               const heroSvgRect = heroSvg ? heroSvg.getBoundingClientRect() : { width: 0, height: 0 };
@@ -3613,9 +3616,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 jsErrors: window.__fvpJsErrors,
                 hdrWordmarkTxt: hdrWordmark ? hdrWordmark.textContent.trim() : '',
                 hdrWordmarkVisible: Boolean(hdrWordmark && hdrWordmark.getBoundingClientRect().width > 0),
+                headerBgImage: getComputedStyle(document.getElementById('app-header')).backgroundImage,
                 heroBrandRemoved: heroBrand === null,
                 heroCopyRemoved: heroCopy === null,
                 heroEyebrowTxt: heroEyebrow ? heroEyebrow.textContent.trim() : '',
+                heroEyebrowLeadTxt: heroEyebrowLead ? heroEyebrowLead.textContent.trim() : '',
+                heroEyebrowAccentTxt: heroEyebrowAccent ? heroEyebrowAccent.textContent.trim() : '',
+                heroOverlayDisplay: heroSlimOverlay ? getComputedStyle(heroSlimOverlay).display : '',
                 heroCardHeight: heroCardRect.height,
                 heroSvgVisible: Boolean(heroSvg && heroSvgRect.height >= 50 && heroSvgRect.height <= 72),
                 heroSvgFullWidth: Boolean(heroSvg && heroSvgRect.width >= heroCardRect.width - 4),
@@ -3642,28 +3649,34 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             })()"""
         )
         self.assertEqual(desk_audit["jsErrors"], [])
-        self.assertEqual(desk_audit["hdrWordmarkTxt"], "BonusFlights")
+        self.assertEqual(desk_audit["hdrWordmarkTxt"], "bonusflights")
         self.assertTrue(desk_audit["hdrWordmarkVisible"])
+        self.assertIn("260deg", desk_audit["headerBgImage"])
         self.assertTrue(desk_audit["heroBrandRemoved"])
         self.assertTrue(desk_audit["heroCopyRemoved"])
-        self.assertTrue(desk_audit["heroEyebrowTxt"])
+        self.assertEqual(desk_audit["heroEyebrowTxt"], "מינימום ימי חופש. מקסימום כרטיסי בונוס.")
+        self.assertNotIn("🌴", desk_audit["heroEyebrowTxt"])
+        self.assertEqual(desk_audit["heroEyebrowLeadTxt"], "מינימום ימי חופש.")
+        self.assertEqual(desk_audit["heroEyebrowAccentTxt"], "מקסימום כרטיסי בונוס.")
+        self.assertEqual(desk_audit["heroOverlayDisplay"], "none")
         self.assertNotIn("bonusflights", desk_audit["heroEyebrowTxt"].lower())
         self.assertLessEqual(desk_audit["heroCardHeight"], 72.0)
         self.assertTrue(desk_audit["heroSvgVisible"])
         self.assertTrue(desk_audit["heroSvgFullWidth"])
         self.assertEqual(desk_audit["thaiOnRoot"], "")
-        self.assertEqual(desk_audit["canvasToken"], "#F2F5F9")
+        self.assertEqual(desk_audit["canvasToken"], "#F2F7FC")
         self.assertEqual(desk_audit["surfaceToken"], "#FFFFFF")
-        self.assertEqual(desk_audit["azureToken"], "#1452A6")
-        self.assertEqual(desk_audit["bodyBg"], "rgb(242, 245, 249)")
-        self.assertEqual(desk_audit["bodyColor"], "rgb(11, 31, 58)")
+        self.assertEqual(desk_audit["azureToken"], "#0B6EB5")
+        self.assertEqual(desk_audit["bodyBg"], "rgb(242, 247, 252)")
+        self.assertEqual(desk_audit["bodyColor"], "rgb(15, 37, 61)")
         for surface_key in ("searchBg", "profileBg", "resultsBg", "proposalBg", "footerBg"):
             self.assertEqual(desk_audit[surface_key], "rgb(255, 255, 255)")
         self.assertEqual(desk_audit["hhBarBg"], "rgb(244, 247, 251)")
-        self.assertEqual(desk_audit["modeTabsBg"], "rgb(232, 238, 246)")
+        self.assertEqual(desk_audit["modeTabsBg"], "rgb(237, 243, 248)")
         self.assertIn("linear-gradient", desk_audit["stubBgImage"])
-        self.assertIn("rgb(248, 250, 253)", desk_audit["stubBgImage"])
-        self.assertEqual(desk_audit["authCardBg"], "rgb(234, 241, 251)")
+        self.assertIn("rgb(255, 253, 248)", desk_audit["stubBgImage"])
+        self.assertIn("data:image/svg+xml", desk_audit["stubBgImage"])
+        self.assertEqual(desk_audit["authCardBg"], "rgb(227, 242, 253)")
         self.assertTrue(desk_audit["footerDiscVisible"])
         self.assertIn("אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על", desk_audit["footerDiscTxt"])
         # Run 13 + R1: guest sign-in button invokes direct OAuth sign-in without an intermediate popover
@@ -3734,20 +3747,29 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(ms_flow["resetReq"]["destination_iatas"], ["ANYWHERE"])
         self.assertGreater(len(set(ms_flow["resetIatas"])), 2)
 
-        # Toggle locale to English (`ltr`) and verify `breezyflights` wordmark survives intact and disclaimers localize
+        # Toggle locale to English (`ltr`) and verify `bonusflights` wordmark, LTR header gradient, dual-tone eyebrow & disclaimers localize
         en_check = _cdp_eval(
             """(() => {
               document.getElementById('btn-toggle-locale').click();
               return {
                 dir: document.documentElement.dir,
                 hdrWordmark: document.querySelector('#app-header #header-title .brand-wordmark').textContent.trim(),
+                headerBgImage: getComputedStyle(document.getElementById('app-header')).backgroundImage,
+                heroEyebrowEn: (document.getElementById('hero-eyebrow')?.textContent || '').trim(),
+                heroLeadEn: (document.getElementById('hero-eyebrow-lead')?.textContent || '').trim(),
+                heroAccentEn: (document.getElementById('hero-eyebrow-accent')?.textContent || '').trim(),
                 footerDiscEn: document.getElementById('footer-elal-disclaimer').textContent.trim(),
                 guestDiscEn: document.getElementById('profile-signin-disclaimer').textContent.trim()
               };
             })()"""
         )
         self.assertEqual(en_check["dir"], "ltr")
-        self.assertEqual(en_check["hdrWordmark"], "BonusFlights")
+        self.assertEqual(en_check["hdrWordmark"], "bonusflights")
+        self.assertIn("100deg", en_check["headerBgImage"])
+        self.assertEqual(en_check["heroEyebrowEn"], "Minimum days off. Maximum bonus tickets.")
+        self.assertNotIn("🌴", en_check["heroEyebrowEn"])
+        self.assertEqual(en_check["heroLeadEn"], "Minimum days off.")
+        self.assertEqual(en_check["heroAccentEn"], "Maximum bonus tickets.")
         self.assertIn("not affiliated with", en_check["footerDiscEn"])
         self.assertIn("not affiliated with", en_check["guestDiscEn"])
 

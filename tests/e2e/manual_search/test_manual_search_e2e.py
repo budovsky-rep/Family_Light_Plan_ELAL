@@ -212,8 +212,8 @@ def _assert_dirty_visual_and_geometry(
     assert "rgb(246, 190, 79)" in bg_img and "rgb(229, 160, 36)" in bg_img, (
         f"[{context}] Expected Marigold Brass gradient rgb(246, 190, 79) -> rgb(229, 160, 36), got: {bg_img!r}"
     )
-    assert cta["color"] == "rgb(11, 31, 58)", (
-        f"[{context}] Expected Flight-Deck ink rgb(11, 31, 58), got: {cta['color']!r}"
+    assert cta["color"] == "rgb(15, 37, 61)", (
+        f"[{context}] Expected Flight-Deck ink rgb(15, 37, 61), got: {cta['color']!r}"
     )
     assert cta["scrollWidth"] <= cta["clientWidth"] + 1, f"[{context}] CTA text overflow: {cta}"
     assert cta["lineCount"] == 1, f"[{context}] CTA text wrapped onto {cta['lineCount']} lines: {cta}"

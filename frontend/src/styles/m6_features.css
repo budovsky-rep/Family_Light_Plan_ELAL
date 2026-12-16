@@ -11,27 +11,29 @@
    ========================================================================== */
 
 :root {
-  --m6-canvas-limestone: #F2F5F9;
+  --m6-canvas-limestone: #F2F7FC;
   --m6-surface-boarding: #FFFFFF;
-  --m6-surface-recessed: #E8EEF6;
-  --m6-ink-flightdeck: #0B1F3A;
-  --m6-ink-secondary: #364B66;
-  --m6-ink-muted: #60758F;
+  --m6-surface-recessed: #EDF3F8;
+  --m6-ink-flightdeck: #0F253D;
+  --m6-ink-secondary: #354E68;
+  --m6-ink-muted: #4D667F;
   --m6-atc-panel: #102849;
   --m6-atc-strip: #163661;
-  --m6-atc-border: rgba(198, 122, 18, 0.38);
-  --m6-azure-elal: #1452A6;
-  --m6-azure-hover: #0E3D7E;
-  --m6-azure-tint: #EAF1FB;
-  --m6-azure-border: #B8CFF0;
-  --m6-brass-matmid: #C67A12;
-  --m6-brass-sun: #F5B841;
-  --m6-brass-tint: #FEF5E7;
-  --m6-brass-border: #F3CE8E;
-  --m6-pine-bridge: #0C7A60;
-  --m6-pine-tint: #E7F7F2;
-  --m6-pine-border: #8CE0C9;
-  --m6-coral-scarcity: #F27D65;
+  --m6-atc-border: rgba(181, 116, 16, 0.38);
+  --m6-azure-elal: #0B6EB5;
+  --m6-azure-hover: #095794;
+  --m6-azure-tint: #E3F2FD;
+  --m6-azure-border: #8BC4F2;
+  --m6-brass-matmid: #B57410;
+  --m6-brass-sun: #FFD166;
+  --m6-brass-tint: #FEF5DF;
+  --m6-brass-border: #EFC675;
+  --m6-brass-ink: #8A5408;
+  --m6-pine-bridge: #0C8A76;
+  --m6-pine-tint: #E4F7F3;
+  --m6-pine-border: #75DEC9;
+  --m6-pine-ink: #0A7060;
+  --m6-coral-scarcity: #F87171;
   --m6-danger-ink: #991B1B;
   --m6-danger-tint: #FEF2F2;
   --m6-danger-border: #FECACA;
@@ -138,7 +140,7 @@
   border-radius: 10px;
   border: 1px solid #D5DFEC;
   background: #EEF3F9;
-  color: #0B1F3A;
+  color: var(--m6-ink-flightdeck);
   font-family: var(--font-body);
   font-size: var(--fs-label, 0.84rem);
   font-weight: 700;
@@ -375,7 +377,7 @@ body.m6-dedicated-active #dashboard-shell {
    ========================================================================== */
 .admin-analytics-shell {
   background:
-    radial-gradient(ellipse 85% 420px at 50% -140px, rgba(20, 82, 166, 0.34), transparent 72%),
+    radial-gradient(ellipse 85% 420px at 50% -140px, rgba(11, 110, 181, 0.34), transparent 72%),
     var(--m6-ink-flightdeck);
   color: #F1F5F9;
   font-family: var(--font-body, "Heebo", "Inter", sans-serif);
@@ -433,7 +435,7 @@ body.m6-dedicated-active #dashboard-shell {
   font-size: 0.76rem;
   font-weight: 700;
   color: #CBD5E1;
-  background: rgba(11, 31, 58, 0.72);
+  background: rgba(12, 46, 84, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.3);
 }
 
@@ -566,8 +568,8 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .atc-tab-count.is-alert {
-  background: rgba(242, 125, 101, 0.24);
-  border-color: rgba(242, 125, 101, 0.72);
+  background: rgba(248, 113, 113, 0.24);
+  border-color: rgba(248, 113, 113, 0.72);
   color: #FECACA;
 }
 
@@ -642,7 +644,7 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .atc-btn-danger-outline {
-  border-color: rgba(242, 125, 101, 0.65);
+  border-color: rgba(248, 113, 113, 0.65);
   color: #FCA5A5;
   background: rgba(127, 29, 29, 0.22);
 }
@@ -663,7 +665,7 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .atc-reset-panel {
-  border-color: rgba(242, 125, 101, 0.45);
+  border-color: rgba(248, 113, 113, 0.45);
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
@@ -731,7 +733,7 @@ body.m6-dedicated-active #dashboard-shell {
   padding: 0.35rem 0.65rem;
   border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.42);
-  background: #0B1F3A;
+  background: var(--m6-ink-flightdeck);
   color: #FFFFFF;
   font-size: 0.86rem;
 }
@@ -1131,8 +1133,8 @@ body.m6-dedicated-active #dashboard-shell {
 
 .atc-telemetry-pill.is-coral {
   color: #FECACA;
-  background: rgba(242, 125, 101, 0.16);
-  border-color: rgba(242, 125, 101, 0.45);
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.45);
 }
 
 .atc-chart-legend {
@@ -1182,8 +1184,8 @@ body.m6-dedicated-active #dashboard-shell {
   font-size: 0.7rem;
   font-weight: 700;
   color: #FECACA;
-  background: rgba(242, 125, 101, 0.16);
-  border: 1px solid rgba(242, 125, 101, 0.35);
+  background: rgba(248, 113, 113, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.35);
 }
 
 .atc-anywhere-foot {
@@ -1443,7 +1445,7 @@ body.m6-dedicated-active #dashboard-shell {
 
 .atc-status-dot.is-stale {
   background: var(--m6-coral-scarcity);
-  box-shadow: 0 0 8px rgba(242, 125, 101, 0.7);
+  box-shadow: 0 0 8px rgba(248, 113, 113, 0.7);
 }
 
 /* Secondary Signature Instrument: Tab 3 Israel Time Pulse (Asia/Jerusalem) */
@@ -1480,7 +1482,7 @@ body.m6-dedicated-active #dashboard-shell {
   font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 0.65rem;
   font-weight: 800;
-  color: #0B1F3A;
+  color: var(--m6-ink-flightdeck);
   background: var(--m6-brass-sun);
 }
 
@@ -1565,13 +1567,13 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .atc-hour-cell.is-lvl-1 {
-  background: rgba(20, 82, 166, 0.38);
+  background: rgba(11, 110, 181, 0.38);
   border-color: rgba(124, 227, 230, 0.22);
   color: #E2E8F0;
 }
 
 .atc-hour-cell.is-lvl-2 {
-  background: rgba(20, 82, 166, 0.68);
+  background: rgba(11, 110, 181, 0.68);
   border-color: rgba(124, 227, 230, 0.42);
   color: #FFFFFF;
 }
@@ -1878,14 +1880,14 @@ body.m6-dedicated-active #dashboard-shell {
   letter-spacing: -0.01em;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(20, 82, 166, 0.24);
+  box-shadow: 0 4px 12px rgba(11, 110, 181, 0.24);
   transition: background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
 }
 
 .m6-btn-back-search:hover {
   background: linear-gradient(135deg, #071529 0%, var(--m6-azure-hover) 100%);
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(20, 82, 166, 0.32);
+  box-shadow: 0 6px 16px rgba(11, 110, 181, 0.32);
 }
 
 .m6-btn-back-search:focus-visible {
@@ -1944,7 +1946,7 @@ body.m6-dedicated-active #dashboard-shell {
   background: var(--m6-surface-boarding);
   color: var(--m6-ink-flightdeck);
   border-color: #CBD7E8;
-  box-shadow: 0 2px 6px rgba(11, 31, 58, 0.08);
+  box-shadow: 0 2px 6px rgba(12, 46, 84, 0.08);
 }
 
 .m6-seg-tab:focus-visible {
@@ -2118,7 +2120,7 @@ body.m6-dedicated-active #dashboard-shell {
 /* Match Boarding-Pass semicircle notches against limestone workspace background in #m6-dedicated-view */
 #m6-dedicated-view .proposal-pass-stub::before,
 #m6-dedicated-view .proposal-pass-stub::after {
-  background: var(--m6-canvas-limestone, #F2F5F9);
+  background: var(--m6-canvas-limestone, #F2F7FC);
 }
 
 /* ==========================================================================
@@ -2132,7 +2134,7 @@ body.m6-dedicated-active #dashboard-shell {
 
   #m6-dedicated-view .m6-workspace-shell .proposal-pass-stub {
     border-block-start: none;
-    border-inline-start: 1.5px dashed #C2D1E5;
+    border-inline-start: 1.5px dashed #DAC9A7;
     border-start-start-radius: 0;
     border-end-start-radius: 0;
     border-start-end-radius: 17px;
@@ -2146,8 +2148,8 @@ body.m6-dedicated-active #dashboard-shell {
     inset-inline-end: auto;
     width: 16px;
     height: 8px;
-    border: 1px solid #CDD9E9;
-    background: var(--m6-canvas-limestone, #F2F5F9);
+    border: 1px solid var(--border-subtle);
+    background: var(--m6-canvas-limestone, #F2F7FC);
   }
 
   #m6-dedicated-view .m6-workspace-shell .proposal-pass-stub::before {
@@ -2238,7 +2240,7 @@ body.m6-dedicated-active #dashboard-shell {
   align-items: center;
   justify-content: space-between;
   gap: 0.7rem;
-  box-shadow: 0 2px 8px rgba(11, 31, 58, 0.04);
+  box-shadow: 0 2px 8px rgba(12, 46, 84, 0.04);
 }
 
 .m6-fav-freshness-meta {
@@ -2262,7 +2264,7 @@ body.m6-dedicated-active #dashboard-shell {
 
 .m6-fav-count-pill.is-bookable {
   background: var(--m6-pine-tint);
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
 }
 
 .m6-fav-count-pill.is-unavail {
@@ -2373,7 +2375,7 @@ body.m6-dedicated-active #dashboard-shell {
 .m6-note-input:focus {
   outline: none;
   border-color: var(--m6-azure-elal);
-  box-shadow: 0 0 0 2px rgba(20, 82, 166, 0.16);
+  box-shadow: 0 0 0 2px rgba(11, 110, 181, 0.16);
 }
 
 /* Dedicated Muted Unavailable Favorite Card (ZERO booking links / ZERO stale green seats) */
@@ -2483,7 +2485,7 @@ body.m6-dedicated-active #dashboard-shell {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem 1rem;
-  box-shadow: 0 2px 10px rgba(11, 31, 58, 0.05);
+  box-shadow: 0 2px 10px rgba(12, 46, 84, 0.05);
 }
 
 .m6-sync-pulse-strip.health-fresh {
@@ -2563,7 +2565,7 @@ body.m6-dedicated-active #dashboard-shell {
   padding-block: 0.22rem;
   padding-inline: 0.65rem;
   border-radius: 999px;
-  border: 1px solid rgba(11, 31, 58, 0.08);
+  border: 1px solid rgba(12, 46, 84, 0.08);
   background: var(--m6-surface-recessed);
   color: var(--m6-ink-secondary);
   font-size: 0.81rem;
@@ -2574,7 +2576,7 @@ body.m6-dedicated-active #dashboard-shell {
 .m6-matches-pill.has-matches {
   background: var(--m6-pine-tint);
   border-color: var(--m6-pine-border);
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
 }
 
 .m6-quota-pill {
@@ -2586,7 +2588,7 @@ body.m6-dedicated-active #dashboard-shell {
   inline-size: 28px;
   block-size: 4px;
   border-radius: 999px;
-  background: rgba(11, 31, 58, 0.14);
+  background: rgba(12, 46, 84, 0.14);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -2602,11 +2604,11 @@ body.m6-dedicated-active #dashboard-shell {
 .m6-quota-pill.is-near-limit {
   background: var(--m6-brass-tint);
   border-color: var(--m6-brass-border);
-  color: var(--m6-brass-matmid);
+  color: var(--m6-brass-ink);
 }
 
 .m6-quota-pill.is-near-limit .m6-quota-meter {
-  background: rgba(198, 122, 18, 0.2);
+  background: rgba(181, 116, 16, 0.2);
 }
 
 .m6-quota-pill.is-near-limit .m6-quota-meter-fill {
@@ -2637,7 +2639,7 @@ body.m6-dedicated-active #dashboard-shell {
   padding-block: 0.22rem;
   padding-inline: 0.65rem;
   border-radius: 999px;
-  border: 1px solid rgba(11, 31, 58, 0.08);
+  border: 1px solid rgba(12, 46, 84, 0.08);
   background: var(--m6-surface-recessed);
   color: var(--m6-ink-secondary);
   font-size: 0.81rem;
@@ -2654,7 +2656,7 @@ body.m6-dedicated-active #dashboard-shell {
 
 .m6-email-channel-pill.is-enabled {
   background: var(--m6-azure-tint);
-  border-color: rgba(20, 82, 166, 0.16);
+  border-color: rgba(11, 110, 181, 0.16);
   color: var(--m6-azure-elal);
 }
 
@@ -2761,7 +2763,7 @@ body.m6-dedicated-active #dashboard-shell {
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  box-shadow: 0 4px 16px rgba(11, 31, 58, 0.06);
+  box-shadow: 0 4px 16px rgba(12, 46, 84, 0.06);
 }
 
 .m6-hunt-form-header {
@@ -2830,7 +2832,7 @@ body.m6-dedicated-active #dashboard-shell {
 .m6-select:focus {
   outline: none;
   border-color: var(--m6-azure-elal);
-  box-shadow: 0 0 0 2px rgba(20, 82, 166, 0.16);
+  box-shadow: 0 0 0 2px rgba(11, 110, 181, 0.16);
 }
 
 .m6-input.is-invalid,
@@ -2908,7 +2910,7 @@ body.m6-dedicated-active #dashboard-shell {
   border: 1px solid #C5D3E4;
   border-radius: 10px;
   background: #FFFFFF;
-  box-shadow: 0 8px 24px rgba(11, 31, 58, 0.12);
+  box-shadow: 0 8px 24px rgba(12, 46, 84, 0.12);
   max-height: 240px;
   overflow-y: auto;
   display: flex;
@@ -2998,7 +3000,7 @@ body.m6-dedicated-active #dashboard-shell {
   background: #FFFFFF;
   color: var(--m6-azure-elal);
   border-color: var(--m6-azure-border);
-  box-shadow: 0 1px 4px rgba(11, 31, 58, 0.08);
+  box-shadow: 0 1px 4px rgba(12, 46, 84, 0.08);
 }
 
 .m6-stepper {
@@ -3150,14 +3152,14 @@ body.m6-dedicated-active #dashboard-shell {
   display: flex;
   flex-direction: column;
   gap: 0.72rem;
-  box-shadow: 0 2px 10px rgba(11, 31, 58, 0.04);
+  box-shadow: var(--shadow-card);
   transition: box-shadow 150ms ease, border-color 150ms ease;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .m6-hunt-card:hover {
-  box-shadow: 0 6px 18px rgba(11, 31, 58, 0.08);
+  box-shadow: var(--shadow-hover);
 }
 
 .m6-hunt-card.status-TRIGGERED {
@@ -3180,7 +3182,7 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .m6-hunt-card.is-highlighted {
-  box-shadow: 0 0 0 3px rgba(20, 82, 166, 0.28), 0 8px 22px rgba(11, 31, 58, 0.12);
+  box-shadow: 0 0 0 3px rgba(11, 110, 181, 0.28), 0 8px 22px rgba(12, 46, 84, 0.12);
 }
 
 .m6-hunt-header {
@@ -3219,7 +3221,7 @@ body.m6-dedicated-active #dashboard-shell {
 
 .m6-status-pill.status-TRIGGERED {
   background: var(--m6-pine-tint);
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
   border: 1px solid var(--m6-pine-border);
 }
 
@@ -3289,7 +3291,7 @@ body.m6-dedicated-active #dashboard-shell {
   gap: 0.45rem;
   font-size: 0.86rem;
   font-weight: 800;
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
 }
 
 .m6-match-row {
@@ -3346,7 +3348,7 @@ body.m6-dedicated-active #dashboard-shell {
   padding: 0.18rem 0.55rem;
   border-radius: 999px;
   background: var(--m6-pine-tint);
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
   font-size: 0.81rem;
   font-weight: 700;
 }
@@ -3540,7 +3542,7 @@ body.m6-dedicated-active #dashboard-shell {
 .m6-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(11, 31, 58, 0.52);
+  background: rgba(9, 39, 71, 0.56);
   z-index: 90;
 }
 
@@ -3556,8 +3558,8 @@ body.m6-dedicated-active #dashboard-shell {
   background: var(--m6-surface-boarding);
   color: var(--m6-ink-flightdeck);
   border-radius: 16px;
-  border: 1px solid #CBD5E1;
-  box-shadow: 0 20px 56px rgba(11, 31, 58, 0.32);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-modal);
   z-index: 95;
 }
 
@@ -3737,7 +3739,7 @@ body.m6-dedicated-active #dashboard-shell {
   border-radius: 12px;
   font-size: 0.88rem;
   font-weight: 700;
-  box-shadow: 0 8px 24px rgba(11, 31, 58, 0.24);
+  box-shadow: 0 8px 24px rgba(12, 46, 84, 0.24);
   pointer-events: none;
   text-align: center;
 }
@@ -3791,7 +3793,7 @@ body.m6-dedicated-active #dashboard-shell {
 
 .m6-toast-action-btn.is-primary {
   background: #FFFFFF;
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
   border-color: #FFFFFF;
 }
 
@@ -4187,7 +4189,7 @@ body.m6-dedicated-active #dashboard-shell {
   border: 1px solid #D3DFEE;
   border-radius: 14px;
   padding: 0.72rem 0.85rem;
-  box-shadow: 0 2px 10px rgba(11, 31, 58, 0.05);
+  box-shadow: 0 2px 10px rgba(12, 46, 84, 0.05);
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -4234,7 +4236,7 @@ body.m6-dedicated-active #dashboard-shell {
   background: var(--m6-surface-boarding);
   color: var(--m6-ink-flightdeck);
   border-color: #C7D6E8;
-  box-shadow: 0 2px 6px rgba(11, 31, 58, 0.08);
+  box-shadow: 0 2px 6px rgba(12, 46, 84, 0.08);
 }
 
 .dh-mode-tab:focus-visible {
@@ -4346,7 +4348,7 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .dh-legend-avail.is-open {
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
 }
 
 .dh-legend-avail.is-none {
@@ -4435,7 +4437,7 @@ body.m6-dedicated-active #dashboard-shell {
   background: var(--m6-surface-boarding);
   border: 1px solid #C6D6EA;
   border-inline-start: 4.5px solid var(--m6-azure-elal);
-  box-shadow: 0 8px 24px rgba(11, 31, 58, 0.1);
+  box-shadow: 0 8px 24px rgba(12, 46, 84, 0.1);
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -4723,7 +4725,7 @@ body.m6-dedicated-active #dashboard-shell {
 .dh-pill-seat-dot {
   font-size: 0.76rem;
   font-weight: 800;
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
 }
 
 .dh-mobile-col-pill.is-active .dh-pill-seat-dot {
@@ -4786,7 +4788,7 @@ body.m6-dedicated-active #dashboard-shell {
 .dh-mobile-dest-card.is-selected {
   outline: 2.5px solid var(--m6-azure-elal);
   outline-offset: 1px;
-  box-shadow: 0 4px 14px rgba(20, 82, 166, 0.18);
+  box-shadow: 0 4px 14px rgba(11, 110, 181, 0.18);
 }
 
 .dh-mobile-dest-card:focus-visible {
@@ -4832,7 +4834,7 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .dh-mobile-avail.is-open {
-  color: var(--m6-pine-bridge);
+  color: var(--m6-pine-ink);
 }
 
 .dh-mobile-avail.is-none {
@@ -4898,7 +4900,7 @@ body.m6-dedicated-active #dashboard-shell {
     background: var(--m6-surface-boarding);
     border: 1px solid #CFDCEB;
     border-radius: 14px;
-    box-shadow: 0 4px 16px rgba(11, 31, 58, 0.06);
+    box-shadow: 0 4px 16px rgba(12, 46, 84, 0.06);
     overflow: hidden;
     min-width: 0;
     max-width: 100%;
@@ -5003,7 +5005,7 @@ body.m6-dedicated-active #dashboard-shell {
 
   .demand-heatmap-table .dh-cell-btn:hover {
     transform: translateY(-1px);
-    box-shadow: 0 3px 10px rgba(11, 31, 58, 0.12);
+    box-shadow: 0 3px 10px rgba(12, 46, 84, 0.12);
   }
 
   .demand-heatmap-table .dh-cell-btn:focus-visible {
@@ -5048,7 +5050,7 @@ body.m6-dedicated-active #dashboard-shell {
   .demand-heatmap-table .dh-cell-btn.is-selected {
     outline: 2.5px solid var(--m6-azure-elal);
     outline-offset: 1px;
-    box-shadow: 0 0 0 3px rgba(20, 82, 166, 0.18);
+    box-shadow: 0 0 0 3px rgba(11, 110, 181, 0.18);
     opacity: 1;
   }
 
@@ -5219,7 +5221,7 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .atc-briefing-card.is-critical {
-  border-color: rgba(242, 125, 101, 0.45);
+  border-color: rgba(248, 113, 113, 0.45);
   border-inline-start-color: var(--m6-coral-scarcity);
   background: linear-gradient(160deg, rgba(127, 29, 29, 0.24) 0%, var(--m6-atc-panel) 55%);
 }
@@ -5239,7 +5241,7 @@ body.m6-dedicated-active #dashboard-shell {
 .atc-briefing-card.is-opportunity {
   border-color: rgba(124, 227, 230, 0.34);
   border-inline-start-color: var(--m6-guest-cyan);
-  background: linear-gradient(160deg, rgba(20, 82, 166, 0.22) 0%, var(--m6-atc-panel) 55%);
+  background: linear-gradient(160deg, rgba(11, 110, 181, 0.22) 0%, var(--m6-atc-panel) 55%);
 }
 
 .atc-briefing-card-head {
@@ -5274,8 +5276,8 @@ body.m6-dedicated-active #dashboard-shell {
 }
 
 .atc-briefing-sev-pill.is-critical {
-  background: rgba(242, 125, 101, 0.22);
-  border-color: rgba(242, 125, 101, 0.62);
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.62);
   color: #FECACA;
 }
 
@@ -5359,11 +5361,11 @@ body.m6-dedicated-active #dashboard-shell {
   flex-shrink: 0;
   border-color: rgba(124, 227, 230, 0.45);
   color: #E0F2FE;
-  background: rgba(20, 82, 166, 0.36);
+  background: rgba(11, 110, 181, 0.36);
 }
 
 .atc-briefing-jump-btn:hover {
-  background: rgba(20, 82, 166, 0.65);
+  background: rgba(11, 110, 181, 0.65);
   border-color: var(--m6-guest-cyan);
   color: #FFFFFF;
 }

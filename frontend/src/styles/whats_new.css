@@ -24,7 +24,7 @@
   border-radius: 999px;
   background: var(--brass-matmid);
   flex-shrink: 0;
-  box-shadow: 0 0 0 2px rgba(198, 122, 18, 0.24);
+  box-shadow: 0 0 0 2px rgba(181, 116, 16, 0.24);
 }
 
 .wn-dot[hidden] {
@@ -176,7 +176,7 @@
 }
 
 #whats-new-dialog::backdrop {
-  background: rgba(11, 31, 58, 0.62);
+  background: rgba(9, 39, 71, 0.58);
   backdrop-filter: blur(3px);
 }
 
@@ -197,7 +197,7 @@
   border-end-start-radius: 0;
   border-end-end-radius: 0;
   border-block-start: 2px solid var(--brass-matmid);
-  box-shadow: var(--shadow-hover);
+  box-shadow: var(--shadow-modal);
   overflow: hidden;
   padding-block-end: env(safe-area-inset-bottom, 0px);
 }
@@ -292,15 +292,15 @@
 }
 
 .wn-status-new {
-  background: rgba(198, 122, 18, 0.22);
+  background: rgba(181, 116, 16, 0.22);
   color: var(--brass-border);
-  border: 1px solid rgba(243, 206, 142, 0.42);
+  border: 1px solid rgba(239, 198, 117, 0.42);
 }
 
 .wn-status-improved {
-  background: rgba(12, 122, 96, 0.24);
+  background: rgba(12, 138, 118, 0.24);
   color: var(--pine-border);
-  border: 1px solid rgba(140, 224, 201, 0.4);
+  border: 1px solid rgba(117, 222, 201, 0.4);
 }
 
 .wn-row-date {
@@ -349,7 +349,7 @@
   padding-inline: 14px;
   border-radius: 999px;
   border: 1px solid var(--azure-border);
-  background: rgba(20, 82, 166, 0.34);
+  background: rgba(11, 110, 181, 0.34);
   color: var(--azure-tint);
   font-family: var(--font-body);
   font-size: var(--fs-label);

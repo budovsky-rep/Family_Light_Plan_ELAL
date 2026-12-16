@@ -171,8 +171,8 @@ def test_t4_cabin_filter_selection_chip_geometry_modal_and_clear() -> None:
             assert "מחלקה: עסקים" in biz_state["filterChipText"]
             assert "הצגת כל המחלקות" in biz_state["filterChipText"]
             assert biz_state["chipText"] == "עסקים"
-            # --brass-matmid (#C67A12) == rgb(198, 122, 18)
-            assert biz_state["chipBg"] == "rgb(198, 122, 18)", f"Unexpected brass bg: {biz_state['chipBg']}"
+            # --brass-matmid (#B57410) == rgb(181, 116, 16)
+            assert biz_state["chipBg"] == "rgb(181, 116, 16)", f"Unexpected brass bg: {biz_state['chipBg']}"
 
             # Close drawer (if still open) & verify .pass-facts-strip stays single-row across 900, 1024, 1180px
             if browser.eval(

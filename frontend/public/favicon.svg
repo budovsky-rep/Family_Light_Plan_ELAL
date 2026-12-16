@@ -1,18 +1,33 @@
-<svg viewBox="0 0 40 40" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg">
+<svg viewBox="0 0 48 48" width="48" height="48" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="thaiCrestBg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#062C3A" />
-      <stop offset="62%" stop-color="#0B5D69" />
-      <stop offset="100%" stop-color="#138D97" />
+    <linearGradient id="bfFav_bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#28A0D8" />
+      <stop offset="100%" stop-color="#0D4F87" />
     </linearGradient>
+    <linearGradient id="bfFav_pm" x1="21" y1="17" x2="21" y2="37" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8BF36" />
+      <stop offset="100%" stop-color="#D88A10" />
+    </linearGradient>
+    <filter id="bfFav_sh" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="48">
+      <feDropShadow dx="0" dy="2" stdDeviation="1.8" flood-color="#06223D" flood-opacity="0.34" />
+    </filter>
+    <clipPath id="bfFav_tk">
+      <path d="M6.5 17C6.5 14.5 8.5 12.5 11 12.5H37C39.5 12.5 41.5 14.5 41.5 17V21.2C39.6 21.6 38.2 23.1 38.2 24.8C38.2 26.5 39.6 28 41.5 28.4V32.5C41.5 35 39.5 37 37 37H11C8.5 37 6.5 35 6.5 32.5V28.4C8.4 28 9.8 26.5 9.8 24.8C9.8 23.1 8.4 21.6 6.5 21.2V17Z" />
+    </clipPath>
   </defs>
-  <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#thaiCrestBg)" stroke="#F5B841" stroke-opacity="0.52" stroke-width="1.4" />
-  <circle cx="27.5" cy="12" r="6.2" fill="#F5B841" opacity="0.22" />
-  <circle cx="27.5" cy="12" r="4.4" fill="#F5B841" />
-  <path d="M6.5 26.5C9.5 17 13.8 14.5 17.5 26.5H6.5Z" fill="#083E49" />
-  <path d="M11.5 26.5C13.2 19.5 15.2 17.8 17.5 26.5H11.5Z" fill="#138D97" opacity="0.55" />
-  <path d="M5.5 26.2C13.2 29.2 24.8 28.6 32.2 23.2L34.4 17.8L33.1 17.4L30.8 22.3C23.8 26.8 13.5 27.2 6.4 24.8L5.5 26.2Z" fill="#FFF6E5" />
-  <path d="M34.2 18.2C35.8 19.4 36.8 20.8 37.4 22.1" stroke="#F27D65" stroke-width="1.7" stroke-linecap="round" />
-  <path d="M33.6 19.4C34.9 20.6 35.7 21.9 36.1 23.2" stroke="#F5B841" stroke-width="1.5" stroke-linecap="round" />
-  <path d="M6.5 32.2C13.5 30.4 26.5 30.4 33.5 32.2" stroke="#7CE3E6" stroke-opacity="0.65" stroke-width="1.5" stroke-linecap="round" />
+  <rect x="0.5" y="0.5" width="47" height="47" rx="12.5" fill="url(#bfFav_bg)" />
+  <rect x="1.2" y="1.2" width="45.6" height="45.6" rx="11.8" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1" />
+  <path d="M37.5 4.4L38.4 7.1L41.1 8L38.4 8.9L37.5 11.6L36.6 8.9L33.9 8L36.6 7.1L37.5 4.4Z" fill="#FFD166" />
+  <path d="M6.5 17C6.5 14.5 8.5 12.5 11 12.5H37C39.5 12.5 41.5 14.5 41.5 17V21.2C39.6 21.6 38.2 23.1 38.2 24.8C38.2 26.5 39.6 28 41.5 28.4V32.5C41.5 35 39.5 37 37 37H11C8.5 37 6.5 35 6.5 32.5V28.4C8.4 28 9.8 26.5 9.8 24.8C9.8 23.1 8.4 21.6 6.5 21.2V17Z" fill="#FFFFFF" filter="url(#bfFav_sh)" />
+  <g clip-path="url(#bfFav_tk)">
+    <g transform="translate(-0.7 0)">
+      <path d="M19.8 37C20 32.6 20.5 28.4 21.3 24.6C21.5 23.8 22.7 24.1 22.5 25C21.9 28.7 21.9 32.7 22.2 37H19.8Z" fill="url(#bfFav_pm)" />
+      <path d="M21.8 24.6C18.2 22.2 14.2 23.2 12.6 26.2C15.4 25.1 18.6 25 21.7 25.6Z" fill="url(#bfFav_pm)" />
+      <path d="M21.8 24.6C19.3 20.4 15.8 19.2 13.6 20.8C16.6 21.2 19.3 22.6 21.7 24.9Z" fill="url(#bfFav_pm)" />
+      <path d="M21.8 24.6C24.5 20.5 28 19.6 30.2 21.5C27.2 21.5 24.5 22.8 22.1 24.9Z" fill="url(#bfFav_pm)" />
+      <path d="M21.8 24.6C25.4 22.8 29 24.2 30.4 27.2C27.6 25.6 24.8 25.2 22 25.6Z" fill="url(#bfFav_pm)" />
+      <path d="M21.8 24.6C21.2 20.6 22.5 17.8 24.6 17C23.5 19.4 22.8 22 22.1 24.7Z" fill="url(#bfFav_pm)" />
+    </g>
+    <line x1="33" y1="15" x2="33" y2="34.5" stroke="#0D4F87" stroke-opacity="0.24" stroke-width="1.5" stroke-dasharray="2.2 2.4" stroke-linecap="round" />
+  </g>
 </svg>
