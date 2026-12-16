@@ -5437,6 +5437,8 @@ body.m6-dedicated-active #dashboard-shell {
   justify-content: center;
   width: 20px;
   height: 20px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   margin-inline-start: 0.3rem;
   border-radius: 999px;

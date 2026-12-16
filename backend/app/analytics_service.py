@@ -123,6 +123,12 @@ _REFERRER_CANONICAL_MAP: dict[str, str] = {
     "google.com.au": "google.com",
     "m.google.com": "google.com",
     "encrypted.google.com": "google.com",
+    "com.google.android.gm": "mail.google.com",
+    "com.whatsapp": "whatsapp.com",
+    "org.telegram.messenger": "t.me",
+    "com.facebook.katana": "facebook.com",
+    "com.facebook.orca": "messenger.com",
+    "com.instagram.android": "instagram.com",
 }
 
 _REFERRER_HOST_RE = re.compile(r"^[a-z0-9.-]+\.[a-z]{2,}$")
@@ -383,7 +389,7 @@ def normalize_referrer_host(
             parsed_scheme = urllib.parse.urlsplit(cleaned).scheme.lower()
         except ValueError:
             return None
-        if parsed_scheme not in ("http", "https"):
+        if parsed_scheme not in ("http", "https", "android-app"):
             return None
     host = _parse_host_only(cleaned)
     if not host:
@@ -1471,14 +1477,9 @@ class AnalyticsService:
                     SUM(CASE WHEN event_type = 'alert_created' THEN 1 ELSE 0 END) AS alerts_created,
                     SUM(CASE WHEN event_type = 'alert_triggered' THEN 1 ELSE 0 END) AS alerts_triggered,
                     SUM(CASE WHEN event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS outbound_clicks_total,
+                    SUM(CASE WHEN event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS elal_clicks_total,
                     SUM(CASE
                         WHEN event_type = 'outbound_booking_click'
-                         AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
-                        THEN 1 ELSE 0
-                    END) AS elal_clicks_total,
-                    SUM(CASE
-                        WHEN event_type = 'outbound_booking_click'
-                         AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
                          AND (
                              (CASE WHEN json_valid(metadata_json)
                                    THEN json_extract(metadata_json, '$.source')
@@ -1601,18 +1602,37 @@ class AnalyticsService:
                       AND {_NON_AUTOLOAD_SQL}
                       {ev_date_sql}
                       {adm_sql}
+                ),
+                aggregated AS (
+                    SELECT
+                        ed.dest_code AS destination_iata,
+                        CASE WHEN ed.dest_code = 'ANYWHERE' THEN 1 ELSE 0 END AS is_anywhere_bucket,
+                        COUNT(DISTINCT ed.event_id) AS search_count,
+                        COUNT(DISTINCT ed.visitor_day_hash) AS unique_visitors,
+                        ROUND(100.0 * COUNT(DISTINCT ed.event_id) / NULLIF((SELECT total_searches FROM totals), 0), 1) AS share_of_searches_pct,
+                        ROUND(100.0 * SUM(ed.is_zero_bonus_seats) / NULLIF(COUNT(*), 0), 1) AS zero_bonus_rate_pct
+                    FROM expanded_dests ed
+                    GROUP BY ed.dest_code
+                ),
+                top_specific AS (
+                    SELECT *
+                    FROM aggregated
+                    WHERE is_anywhere_bucket = 0
+                    ORDER BY search_count DESC, destination_iata ASC
+                    LIMIT 15
+                ),
+                anywhere_row AS (
+                    SELECT *
+                    FROM aggregated
+                    WHERE is_anywhere_bucket = 1
                 )
-                SELECT
-                    ed.dest_code AS destination_iata,
-                    CASE WHEN ed.dest_code = 'ANYWHERE' THEN 1 ELSE 0 END AS is_anywhere_bucket,
-                    COUNT(DISTINCT ed.event_id) AS search_count,
-                    COUNT(DISTINCT ed.visitor_day_hash) AS unique_visitors,
-                    ROUND(100.0 * COUNT(DISTINCT ed.event_id) / NULLIF((SELECT total_searches FROM totals), 0), 1) AS share_of_searches_pct,
-                    ROUND(100.0 * SUM(ed.is_zero_bonus_seats) / NULLIF(COUNT(*), 0), 1) AS zero_bonus_rate_pct
-                FROM expanded_dests ed
-                GROUP BY ed.dest_code
-                ORDER BY is_anywhere_bucket ASC, search_count DESC
-                LIMIT 15
+                SELECT *
+                FROM (
+                    SELECT * FROM top_specific
+                    UNION ALL
+                    SELECT * FROM anywhere_row
+                )
+                ORDER BY is_anywhere_bucket ASC, search_count DESC, destination_iata ASC
                 """,
                 q_args,
             ).fetchall()
@@ -1954,14 +1974,14 @@ class AnalyticsService:
                     GROUP BY s2.event_date, s2.visitor_day_hash
                 ),
                 s4 AS (
-                    SELECT s3.event_date, s3.visitor_day_hash, MIN(e.created_at) AS t_signin
-                    FROM s3
+                    SELECT s1.event_date, s1.visitor_day_hash, MIN(e.created_at) AS t_signin
+                    FROM s1
                     JOIN funnel_events e
-                      ON e.event_date = s3.event_date
-                     AND e.visitor_day_hash = s3.visitor_day_hash
+                      ON e.event_date = s1.event_date
+                     AND e.visitor_day_hash = s1.visitor_day_hash
                      AND e.event_type = 'gmail_signin'
-                     AND e.created_at >= s3.t_open
-                    GROUP BY s3.event_date, s3.visitor_day_hash
+                     AND e.created_at >= s1.t_visit
+                    GROUP BY s1.event_date, s1.visitor_day_hash
                 ),
                 s5 AS (
                     SELECT s3.event_date, s3.visitor_day_hash, MIN(e.created_at) AS t_outbound
@@ -2063,8 +2083,14 @@ class AnalyticsService:
         for idx, (key, label_he, label_en, ord_col, raw_col) in enumerate(step_defs, start=1):
             ord_cnt = int((row[ord_col] if row else 0) or 0)
             raw_cnt = int((row[raw_col] if row else 0) or 0)
-            # Step 4 (Gmail sign-in) is optional; Step 5 (Booking Click) branches directly from Step 3 (Open Proposal).
-            parent_ord = step3_ord if key == "outbound_booking_click" else prev_ord
+            # Step 4 (Gmail sign-in) is an optional branch from Step 1 (Visit);
+            # Step 5 (Booking Click) branches directly from Step 3 (Open Proposal).
+            if key == "gmail_signin":
+                parent_ord = first_ord
+            elif key == "outbound_booking_click":
+                parent_ord = step3_ord
+            else:
+                parent_ord = prev_ord
             if idx == 1:
                 step_conv = 100.0 if ord_cnt > 0 else 0.0
                 drop_off = 0.0
@@ -2259,6 +2285,8 @@ class AnalyticsService:
             adm_sql_sa, _ = self._build_admin_exclusion_sql(admin_ids, table_alias="sa")
             ev_date_sql = self._date_filter_sql(spec, "event_date")
             deliv_date_sql = self._date_filter_sql(spec, "substr(sent_at, 1, 10)")
+            alert_created_date_sql = self._date_filter_sql(spec, "substr(created_at, 1, 10)")
+            sa_created_date_sql = self._date_filter_sql(spec, "substr(sa.created_at, 1, 10)")
             q_args: dict[str, Any] = {
                 "start_date": spec.start_date,
                 "end_date": spec.end_date,
@@ -2358,21 +2386,18 @@ class AnalyticsService:
                         THEN event_date || ':' || visitor_day_hash END) AS email_opens_unique_visitors,
                     SUM(CASE
                         WHEN event_type = 'outbound_booking_click'
-                         AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
                          AND meta_source = 'hunter_alert'
                          AND meta_entry IN ('email', 'email_footer')
                         THEN 1 ELSE 0
                     END) AS clicks_from_email,
                     SUM(CASE
                         WHEN event_type = 'outbound_booking_click'
-                         AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
                          AND meta_source = 'hunter_alert'
                          AND COALESCE(meta_entry, '') NOT IN ('email', 'email_footer')
                         THEN 1 ELSE 0
                     END) AS clicks_from_in_app,
                     SUM(CASE
                         WHEN event_type = 'outbound_booking_click'
-                         AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
                          AND COALESCE(meta_source, '') != 'hunter_alert'
                          AND COALESCE(proposal_id, '') LIKE 'hunter-%'
                         THEN 1 ELSE 0
@@ -2396,6 +2421,7 @@ class AnalyticsService:
                       AND json_valid(sa.destination_iatas_json)
                       AND json_type(sa.destination_iatas_json) = 'array'
                       AND TRIM(CAST(je.value AS TEXT)) != ''
+                      {sa_created_date_sql}
                       {adm_sql_sa}
                 )
                 SELECT
@@ -2421,6 +2447,7 @@ class AnalyticsService:
                     SUM(CASE WHEN status = 'TRIGGERED' THEN 1 ELSE 0 END) AS triggered_alerts_count
                 FROM saved_alerts
                 WHERE 1=1
+                  {alert_created_date_sql}
                   {adm_sql}
                 GROUP BY COALESCE(NULLIF(UPPER(TRIM(holiday_code)), ''), 'SPECIFIC_DATES')
                 ORDER BY alerts_count DESC, holiday_bucket ASC
@@ -2504,7 +2531,7 @@ class AnalyticsService:
             round(100.0 * elal_clicks_total / emails_sent, 1) if emails_sent > 0 else None
         )
         has_legacy_unattributed_data = bool(
-            clicks_legacy_hunter > 0 or (emails_sent > 0 and email_opens == 0)
+            clicks_legacy_hunter > 0 or (emails_sent > emails_sent_measured)
         )
 
         return {
@@ -2952,9 +2979,10 @@ class AnalyticsService:
         tuesday_clicks = weekday_clicks[2]
         non_tuesday_sum = sum(weekday_searches[i] for i in range(7) if i != 2)
         non_tuesday_avg = round(non_tuesday_sum / 6.0, 1)
+        has_full_week_span = spec.days >= 7
         tuesday_lift_pct = (
             round(100.0 * (tuesday_searches - non_tuesday_avg) / non_tuesday_avg, 1)
-            if non_tuesday_avg > 0
+            if (has_full_week_span and non_tuesday_avg > 0)
             else None
         )
 
@@ -3639,10 +3667,10 @@ def build_analytics_briefing(
                 title_he = "צוואר בקבוק בין ביקור לחיפוש"
                 title_en = "Drop-off from visit to search"
                 body_he = (
-                    f"רק {conv_str}% מתוך {base_cnt} המבקרים המשיכו לחיפוש יזום (נשירה של {drop_str}% כבר במסך הפתיחה)."
+                    f"רק {conv_str}% מתוך {base_cnt:,} המבקרים המשיכו לחיפוש יזום (נשירה של {drop_str}% כבר במסך הפתיחה)."
                 )
                 body_en = (
-                    f"Only {conv_str}% of {base_cnt} visitors started a search ({drop_str}% dropped off on the landing view)."
+                    f"Only {conv_str}% of {base_cnt:,} visitors started a search ({drop_str}% dropped off on the landing view)."
                 )
                 action_he = "חדדו את כפתור החיפוש ואת קיצורי החגים הפופולריים בחלק העליון של הדף."
                 action_en = "Make the primary search bar and popular holiday presets clearer above the fold."
@@ -3650,10 +3678,10 @@ def build_analytics_briefing(
                 title_he = "צוואר בקבוק בין חיפוש לפתיחת הצעה"
                 title_en = "Drop-off from search to opening a deal"
                 body_he = (
-                    f"רק {conv_str}% מתוך {base_cnt} המחפשים פתחו כרטיס הצעה (נשירה של {drop_str}% במסך התוצאות)."
+                    f"רק {conv_str}% מתוך {base_cnt:,} המחפשים פתחו כרטיס הצעה (נשירה של {drop_str}% במסך התוצאות)."
                 )
                 body_en = (
-                    f"Only {conv_str}% of {base_cnt} searchers opened a flight proposal ({drop_str}% dropped off on results)."
+                    f"Only {conv_str}% of {base_cnt:,} searchers opened a flight proposal ({drop_str}% dropped off on results)."
                 )
                 action_he = "בדקו האם התוצאות הראשונות מציגות זמינות בונוס ומחיר נקודות ברור כבר בתצוגת הכרטיס."
                 action_en = "Check whether top results highlight bonus-seat availability and points cost clearly on each card."
@@ -3661,10 +3689,10 @@ def build_analytics_briefing(
                 title_he = "צוואר בקבוק בין פתיחת הצעה למעבר לאל על"
                 title_en = "Drop-off from opening a deal to El Al"
                 body_he = (
-                    f"רק {conv_str}% מתוך {base_cnt} פותחי הצעות לחצו להזמנה באל על (נשירה של {drop_str}% במסך הפירוט)."
+                    f"רק {conv_str}% מתוך {base_cnt:,} פותחי הצעות לחצו להזמנה באל על (נשירה של {drop_str}% במסך הפירוט)."
                 )
                 body_en = (
-                    f"Only {conv_str}% of {base_cnt} users who opened a proposal clicked through to El Al ({drop_str}% drop-off)."
+                    f"Only {conv_str}% of {base_cnt:,} users who opened a proposal clicked through to El Al ({drop_str}% drop-off)."
                 )
                 action_he = "וודאו שכפתור המעבר לאל על בולט במסך הפירוט ושמיסים, נקודות והסבר הזמינות ברורים."
                 action_en = "Ensure the El Al booking CTA stands out in the proposal drawer and taxes/points breakdown is clear."
@@ -4105,11 +4133,11 @@ def build_analytics_briefing(
                     "title_he": "פוטנציאל גבוה להמרת אורחים לחשבון רשום",
                     "title_en": "High opportunity to convert guest searchers",
                     "body_he": (
-                        f"{gs_str}% מתוך {searches} החיפושים בוצעו ע״י אורחים ללא התחברות — "
+                        f"{gs_str}% מתוך {searches:,} החיפושים בוצעו ע״י אורחים ללא התחברות — "
                         "קהל גדול שעוד לא נהנה משמירת מועדפים או צייד הבונוסים."
                     ),
                     "body_en": (
-                        f"{gs_str}% of {searches} searches came from signed-out guests — "
+                        f"{gs_str}% of {searches:,} searches came from signed-out guests — "
                         "a large audience not yet using favorites or Bonus Hunter alerts."
                     ),
                     "action_he": "הציעו התחברות מהירה ב-Google ברגעי ערך (אחרי חיפוש ללא בונוס או פתיחת הצעה מעניינת).",
@@ -4219,11 +4247,11 @@ def build_analytics_briefing(
                     "title_he": f"תזמון סנכרון חכם לפני שעת השיא ({peak_hr:02d}:00)",
                     "title_en": f"Time inventory sync ahead of {peak_hr:02d}:00 peak",
                     "body_he": (
-                        f"שעת השיא בחיפושים לפי שעון ישראל היא {peak_hr:02d}:00 ({peak_searches} חיפושים)."
+                        f"שעת השיא בחיפושים לפי שעון ישראל היא {peak_hr:02d}:00 ({peak_searches:,} חיפושים)."
                         f"{dest_clause_he}"
                     ),
                     "body_en": (
-                        f"Peak search hour in Israel time is {peak_hr:02d}:00 ({peak_searches} searches)."
+                        f"Peak search hour in Israel time is {peak_hr:02d}:00 ({peak_searches:,} searches)."
                         f"{dest_clause_en}"
                     ),
                     "action_he": f"תזמנו סנכרון מלאי ובדיקת צייד בונוסים סביב {sync_hr:02d}:00 שעון ישראל כדי להקדים את גל הגולשים.",

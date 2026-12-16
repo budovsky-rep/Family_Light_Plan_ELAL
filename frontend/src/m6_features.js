@@ -5623,14 +5623,14 @@
     kpi_elal_clicks: {
       he: {
         title: 'מעברים לאל על',
-        what: 'לחיצות יציאה ישירות לאתר אל על להזמנה או לאימות מושבים — המדד הקרוב ביותר להזמנה.',
-        how: 'כולל לחיצות ELAL_BOOKING ו-ELAL_RBD_VERIFY (בלי Google Flights), ומפריד כמה מהן הגיעו מצייד הבונוסים.',
-        good: 'כל מעבר לאל על מייצג כוונת הזמנה גבוהה — צייד הבונוסים אמור להגדיל נתח זה לאורך זמן.'
+        what: 'לחיצות יציאה להזמנת טיסות בונוס של אל על — המדד הקרוב ביותר להזמנה בפועל.',
+        how: 'כולל את כל יציאות ההזמנה לאל על (גם דרך גשר Google Flights וגם ישירות לאתר אל על ו-RBD), ומציג כמה מהן הגיעו מצייד הבונוסים.',
+        good: 'כל מעבר להזמנה מייצג כוונת הזמנה גבוהה — צייד הבונוסים אמור להגדיל נתח זה לאורך זמן.'
       },
       en: {
         title: 'EL AL booking clicks',
-        what: 'Direct outbound clicks to EL AL for booking or seat verification — the closest proxy to bookings.',
-        how: 'Includes ELAL_BOOKING and ELAL_RBD_VERIFY clicks (excluding Google Flights), plus the Bonus Hunter share.',
+        what: 'Outbound clicks to book EL AL bonus flights — the closest proxy to completed bookings.',
+        how: 'Counts all EL AL booking handoffs (including the Google Flights bridge, direct EL AL booking, and RBD verify), plus the Bonus Hunter share.',
         good: 'Higher volume and a growing Bonus Hunter share indicate strong booking intent.'
       }
     },
@@ -5722,13 +5722,13 @@
       he: {
         title: 'תחנה 4 · כניסת Gmail (אופציונלי)',
         what: 'שלב אופציונלי — התחברות לחשבון Google לשמירת מועדפים או הפעלת צייד הבונוסים.',
-        how: 'ימי-מבקר שהשלימו gmail_signin לאחר פתיחת הצעה. אינו חובה כדי לעבור לשלב 5.',
+        how: 'מחושב כענף ישיר מתוך שלב 1 (ביקור): ימי-מבקר שהתחברו ב-Gmail באותו יום לאחר הכניסה לאתר. אינו חובה כדי לעבור לשלב 5.',
         good: 'אחוז נמוך כאן אינו תקלה — אורחים יכולים להזמין באל על גם בלי להתחבר.'
       },
       en: {
         title: 'Step 4 · Gmail sign-in (optional)',
         what: 'Optional step — signing in with Google to save favorites or activate Bonus Hunter alerts.',
-        how: 'Visitor-days completing gmail_signin after opening a proposal; not required to reach step 5.',
+        how: 'Measured directly from step 1 (visit): visitor-days completing gmail_signin on the same day after landing; not required to reach step 5.',
         good: 'A modest rate here is normal since guests can click through to EL AL without signing in.'
       }
     },
@@ -6154,6 +6154,132 @@
         what: 'Search intensity for every hour of the day in Israel time (Asia/Jerusalem).',
         how: 'Shades each hour relative to the peak hour — brighter cyan and gold indicate peak demand.',
         good: 'Schedule inventory syncs roughly one hour before peak traffic for freshest availability.'
+      }
+    },
+    devices_panel: {
+      he: {
+        title: 'מכשירים, דפדפן, PWA ושפת ממשק',
+        what: 'פילוח המבקרים האורגניים לפי סוג מסך (מובייל/דסקטופ/טאבלט), שפת ממשק, דפדפן מוביל ושימוש ב-PWA.',
+        how: 'מחושב מתוך ביקורי page_visit בטווח הנבחר לפי רוחב המסך (viewport), שפת הממשק ו-User-Agent.',
+        good: 'רוב מובייל גבוה מדגיש את החשיבות של חוויה מהירה ונוחה ביד אחת.'
+      },
+      en: {
+        title: 'Devices, browser, PWA & language',
+        what: 'Breakdown of organic visitors by screen size, interface language, top browser, and installed PWA share.',
+        how: 'Computed from page_visit events in the selected range using viewport bucket, locale, and User-Agent.',
+        good: 'A strong mobile share emphasizes keeping single-hand mobile search fast and clean.'
+      }
+    },
+    popular_holidays: {
+      he: {
+        title: 'חגים מבוקשים',
+        what: 'החגים או סוגי החיפוש (כגון תאריכים מדויקים או סופ״שים) שקיבלו את מירב החיפושים בטווח.',
+        how: 'סופר חיפושים יזומים (ללא autoload) ומקבץ לפי קוד חג או תאריכים מדויקים.',
+        good: 'עוזר לזהות איזה חג קרוב צובר ביקוש כדי לוודא שטווח הסנכרון מכסה אותו.'
+      },
+      en: {
+        title: 'Popular holidays',
+        what: 'Holidays and search intents (such as specific dates or weekend getaways) with the most searches.',
+        how: 'Counts user-initiated searches (excluding autoload) grouped by holiday code or specific dates.',
+        good: 'Helps prioritize upcoming holiday windows in your inventory sync schedule.'
+      }
+    },
+    smtp_deliveries_panel: {
+      he: {
+        title: 'שליחות מייל SMTP',
+        what: 'מעקב מלא אחר מסירת מיילי ההתראה של צייד הבונוסים בטווח הנבחר ובמצטבר מאז ומעולם.',
+        how: 'נשלף ישירות מיומן alert_deliveries (שאינו נמחק באיפוס אירועי אנליטיקס) ומכבד החרגת מנהלים.',
+        good: 'שמרו על אחוז הצלחת SMTP של 95%+ ו-0 כשלים חוזרים.'
+      },
+      en: {
+        title: 'SMTP email deliveries',
+        what: 'Delivery audit of Bonus Hunter alert emails in the selected range vs. all-time totals.',
+        how: 'Queried directly from alert_deliveries (preserved across analytics event resets) respecting admin exclusion.',
+        good: 'Target 95%+ SMTP delivery success with zero recurring failures.'
+      }
+    },
+    top_tracked_dests: {
+      he: {
+        title: 'יעדים הכי נעקבים בטווח',
+        what: 'היעדים שעליהם משתמשים פתחו צידים בצייד הבונוסים בטווח הזמן הנבחר.',
+        how: 'מסנן צידים לפי תאריך יצירה (created_at) בטווח; עברו ל-״כל הזמן״ כדי לראות את כל הצידים אי פעם.',
+        good: 'יעדים עם הרבה צידים פעילים מייצגים ביקוש אמיתי גבוה במיוחד.'
+      },
+      en: {
+        title: 'Top tracked destinations in range',
+        what: 'Destinations for which users created Bonus Hunter alerts within the selected date range.',
+        how: 'Filtered by alert creation date (created_at); switch to All Time to view cumulative tracked demand.',
+        good: 'Routes with many active alerts signal strong unmet booking intent.'
+      }
+    },
+    top_tracked_holidays: {
+      he: {
+        title: 'חגים הכי נעקבים בטווח',
+        what: 'החגים או התקופות שעליהם נפתחו צידים בצייד הבונוסים בטווח הזמן הנבחר.',
+        how: 'מסנן צידים לפי תאריך יצירה (created_at) בטווח; עברו ל-״כל הזמן״ לצפייה מצטברת.',
+        good: 'מציף אילו חופשות עתידיות מעניינות משתמשים עד כדי פתיחת מעקב.'
+      },
+      en: {
+        title: 'Top tracked holidays in range',
+        what: 'Holidays and periods targeted by Bonus Hunter alerts created in the selected range.',
+        how: 'Filtered by alert creation date (created_at); switch to All Time for cumulative demand.',
+        good: 'Highlights which upcoming breaks motivate users to set persistent seat alerts.'
+      }
+    },
+    users_total_registered: {
+      he: {
+        title: 'משתמשים רשומים (תמונת מצב חיה)',
+        what: 'סך כל חשבונות ה-Google הרשומים במערכת נכון לרגע זה (ללא מנהלים כשהסינון פעיל).',
+        how: 'ספירה חיה מטבלת users — אינה משתנה בין טווחי זמן כי היא משקפת את בסיס המשתמשים הכולל.',
+        good: 'השוו לצד ״נרשמים חדשים בטווח״ כדי לעקוב אחרי קצב הצמיחה.'
+      },
+      en: {
+        title: 'Registered users (live snapshot)',
+        what: 'Total Google-authenticated accounts in the database right now (excluding admins when filtered).',
+        how: 'Live snapshot from the users table — independent of the selected date range.',
+        good: 'Track alongside New Users in Range to measure ongoing acquisition.'
+      }
+    },
+    users_new_in_range: {
+      he: {
+        title: 'נרשמים חדשים בטווח',
+        what: 'מספר המשתמשים החדשים שהתחברו לראשונה עם Google בתוך טווח התאריכים שנבחר.',
+        how: 'סופר רשומות בטבלת users שתאריך יצירתן (created_at) נמצא בטווח הנבחר.',
+        good: 'עלייה עקבית מעידה שהאורחים מוצאים ערך במועדפים ובצייד הבונוסים.'
+      },
+      en: {
+        title: 'New users in range',
+        what: 'Count of brand-new Google accounts created within the selected date range.',
+        how: 'Counts rows in the users table whose created_at falls inside the active range.',
+        good: 'Steady growth confirms guests see value in saving trips and creating alerts.'
+      }
+    },
+    search_profile_panel: {
+      he: {
+        title: 'פרופיל חיפושים — לוח חופשות ונוסעים',
+        what: 'משקף מי הקהל שמחפש באתר: ימי עבודה מול חופשות בתי ספר, וכמה נוסעים בכל חיפוש.',
+        how: 'מחושב מכלל החיפושים היזומים (ללא autoload) בטווח הנבחר.',
+        good: 'עוזר להתאים ברירות מחדל והסברים בממשק להרכב הנוסעים השכיח ביותר.'
+      },
+      en: {
+        title: 'Search profile — calendar & party size',
+        what: 'Shows who is searching: workplace vs. school calendar usage and traveler group sizes.',
+        how: 'Aggregated across user-initiated searches (excluding autoload) in the selected range.',
+        good: 'Guides UI defaults and 2+ seat messaging for your dominant audience segment.'
+      }
+    },
+    browsers_pwa_panel: {
+      he: {
+        title: 'דפדפנים ושימוש באפליקציה (PWA)',
+        what: 'התפלגות הדפדפנים של הגולשים ואחוז הביקורים שנפתחו מתוך האפליקציה המותקנת (PWA).',
+        how: 'מבוסס על סיווג User-Agent ו-display_mode באירועי page_visit בטווח.',
+        good: 'מסייע לתעדף בדיקות תאימות (למשל Chrome מול Safari ב-iOS) ולמדוד אימוץ PWA.'
+      },
+      en: {
+        title: 'Browsers & installed PWA usage',
+        what: 'Distribution of browser families and share of visits launched from the installed PWA.',
+        how: 'Derived from User-Agent family classification and display_mode on page_visit events.',
+        good: 'Helps prioritize browser QA (Chrome vs. iOS Safari) and monitor PWA retention.'
       }
     }
   };
@@ -6709,14 +6835,17 @@
       const funnelHtml = steps
         .map((s, idx) => {
           const isOptionalStep = s.event_type === 'gmail_signin';
+          const isBranchFromStep1 = s.event_type === 'gmail_signin';
           const isBranchFromStep3 = s.event_type === 'outbound_booking_click';
           const stepTipKey = ATC_FUNNEL_STEP_TIP_KEYS[s.event_type];
           const drop =
             idx > 0
               ? `<div class="atc-gate-dropoff"><span class="m6-num" dir="ltr">${s.step_conversion_pct}%</span><span class="m6-num" dir="ltr">(-${s.drop_off_pct}%)</span>${
-                  isBranchFromStep3
-                    ? `<span class="atc-gate-dropoff-sub">${he ? 'משלב 3' : 'from step 3'}</span>`
-                    : ''
+                  isBranchFromStep1
+                    ? `<span class="atc-gate-dropoff-sub">${he ? 'משלב 1' : 'from step 1'}</span>`
+                    : isBranchFromStep3
+                      ? `<span class="atc-gate-dropoff-sub">${he ? 'משלב 3' : 'from step 3'}</span>`
+                      : ''
                 }</div>`
               : '';
           return `
@@ -7014,7 +7143,7 @@
               `;
             })
             .join('')
-        : `<div class="atc-empty-callout">${he ? 'אין עדיין צידים שמורים ליעדים ספציפיים — לאחר יצירת צידים הם יופיעו כאן.' : 'No tracked destinations yet — saved alerts will appear here.'}</div>`;
+        : `<div class="atc-empty-callout">${he ? 'לא נפתחו צידים חדשים ליעדים בטווח זה — עברו ל-״30 ימים״ או ״כל הזמן״ לצפייה בכל המעקבים.' : 'No new destination alerts created in this range — switch to 30d or All Time to view all tracked routes.'}</div>`;
 
       const maxTrackedHol = Math.max(1, ...trackedHols.map((h) => Number(h.alerts_count || 0)));
       const trackedHolsHtml = trackedHols.length
@@ -7034,7 +7163,7 @@
               `;
             })
             .join('')
-        : `<div class="atc-empty-callout">${he ? 'אין עדיין חגים במעקב בצייד הבונוסים.' : 'No tracked holidays yet.'}</div>`;
+        : `<div class="atc-empty-callout">${he ? 'לא נפתחו צידים חדשים לחגים בטווח זה — עברו ל-״30 ימים״ או ״כל הזמן״.' : 'No new holiday alerts created in this range — switch to 30d or All Time.'}</div>`;
 
       const alertsTabHtml = `
         <section class="atc-panel atc-flight-strip-panel" id="atc-alerts-attribution-panel">
@@ -7126,7 +7255,7 @@
         <section class="atc-grid-equal">
           <div class="atc-panel" id="atc-alerts-smtp-panel">
             <div class="atc-panel-header-row">
-              <h3 class="atc-panel-title">📨 ${he ? 'שליחות מייל SMTP (בטווח מול כל הזמן)' : 'SMTP Email Deliveries (Range vs. All-Time)'}</h3>
+              <h3 class="atc-panel-title">📨 ${he ? 'שליחות מייל SMTP (בטווח מול כל הזמן)' : 'SMTP Email Deliveries (Range vs. All-Time)'}${renderAtcTipBtn('smtp_deliveries_panel', he)}</h3>
               <span class="atc-telemetry-pill ${smtpRateTone}">${he ? 'הצלחת SMTP:' : 'SMTP:'} <strong class="m6-num" dir="ltr">${esc(formatPctOrDash(smtpRateVal))}</strong>${renderAtcTipBtn('smtp_success_rate', he)}</span>
             </div>
             <div class="atc-mini-metric-grid">
@@ -7155,7 +7284,7 @@
           <div class="atc-panel" id="atc-alerts-inventory-panel">
             <div class="atc-panel-header-row">
               <h3 class="atc-panel-title">🛡️ ${he ? 'מצב צידים והצלת אפס-בונוס' : 'Alerts Inventory & Zero-Bonus Rescue'}${renderAtcTipBtn('alerts_inventory_statuses', he)}</h3>
-              <span class="atc-telemetry-pill">${he ? 'סה״כ צידים:' : 'Total:'} <strong class="m6-num" dir="ltr">${Number(alInv.total || 0).toLocaleString()}</strong></span>
+              <span class="atc-telemetry-pill">${he ? 'תמונת מצב חיה · סה״כ:' : 'Live snapshot · Total:'} <strong class="m6-num" dir="ltr">${Number(alInv.total || 0).toLocaleString()}</strong></span>
             </div>
             <div class="atc-chip-row" style="margin-bottom:0.8rem;">
               <span class="atc-telemetry-pill is-signal">${he ? 'פעילים' : 'Active'} <strong class="m6-num" dir="ltr">${Number(alInv.active || 0)}</strong></span>
@@ -7197,11 +7326,11 @@
 
         <section class="atc-grid-equal">
           <div class="atc-panel" id="atc-alerts-tracked-dests-panel">
-            <h3 class="atc-panel-title">📍 ${he ? 'יעדים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Destinations'}</h3>
+            <h3 class="atc-panel-title">📍 ${he ? 'יעדים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Destinations'}${renderAtcTipBtn('top_tracked_dests', he)}</h3>
             <div class="atc-rank-list">${trackedDestsHtml}</div>
           </div>
           <div class="atc-panel" id="atc-alerts-tracked-holidays-panel">
-            <h3 class="atc-panel-title">🗓️ ${he ? 'חגים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Holidays'}</h3>
+            <h3 class="atc-panel-title">🗓️ ${he ? 'חגים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Holidays'}${renderAtcTipBtn('top_tracked_holidays', he)}</h3>
             <div class="atc-rank-list">${trackedHolsHtml}</div>
           </div>
         </section>
@@ -7214,6 +7343,28 @@
       const audTime = (audienceData && audienceData.activity_israel_time) || { by_weekday: [], by_hour: [], tuesday_comparison: {} };
       const audHealth = (audienceData && audienceData.system_health) || { feedback: { total_in_range: 0, by_category: {}, failed_deliveries: 0 } };
 
+      const formatReferrerDisplayLabel = (rawHost) => {
+        const host = String(rawHost || '').trim().toLowerCase();
+        if (!host || host === 'direct') {
+          return `<span>${he ? 'כניסה ישירה / סימנייה' : 'Direct / Bookmark'}</span>`;
+        }
+        const friendlyMap = {
+          'com.google.android.gm': he ? 'Gmail (אפליקציה)' : 'Gmail (App)',
+          'mail.google.com': 'Gmail (Web)',
+          'com.whatsapp': 'WhatsApp',
+          'whatsapp.com': 'WhatsApp',
+          'org.telegram.messenger': 'Telegram',
+          't.me': 'Telegram',
+          'com.facebook.katana': he ? 'Facebook (אפליקציה)' : 'Facebook (App)',
+          'com.facebook.orca': 'Messenger',
+          'com.instagram.android': he ? 'Instagram (אפליקציה)' : 'Instagram (App)'
+        };
+        if (friendlyMap[host]) {
+          return `<span>${esc(friendlyMap[host])}</span>`;
+        }
+        return `<span class="m6-num" dir="ltr">${esc(String(rawHost || '').trim())}</span>`;
+      };
+
       const refItems = Array.isArray(audRef.items) ? audRef.items : [];
       const maxRefVisits = Math.max(1, ...refItems.map((x) => Number(x.visits || 0)));
       const refHtml = refItems.length
@@ -7221,10 +7372,7 @@
             .map((item) => {
               const v = Number(item.visits || 0);
               const w = Math.round((v / maxRefVisits) * 100);
-              const isDirect = String(item.referrer_host || '').toLowerCase() === 'direct';
-              const labelHtml = isDirect
-                ? `<span>${he ? 'כניסה ישירה / סימנייה' : 'Direct / Bookmark'}</span>`
-                : `<span class="m6-num" dir="ltr">${esc(item.referrer_host)}</span>`;
+              const labelHtml = formatReferrerDisplayLabel(item.referrer_host);
               return `
                 <div class="atc-rank-row">
                   <strong class="atc-rank-label">${labelHtml}</strong>
@@ -7284,12 +7432,12 @@
       const audienceTabHtml = `
         <section class="atc-kpi-strip atc-kpi-strip-4">
           <div class="atc-kpi-card" id="atc-kpi-users-total">
-            <div class="atc-kpi-label">${he ? 'משתמשים רשומים' : 'Registered Users'}</div>
+            <div class="atc-kpi-label">${he ? 'משתמשים רשומים' : 'Registered Users'}${renderAtcTipBtn('users_total_registered', he)}</div>
             <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${Number(audUsers.total_registered || 0).toLocaleString()}</span></div>
-            <div class="atc-kpi-sub">${he ? 'ללא חשבונות מנהל (כשהסינון פעיל)' : 'Excluding admins when filter active'}</div>
+            <div class="atc-kpi-sub">${he ? 'תמונת מצב חיה · ללא מנהלים (כשהסינון פעיל)' : 'Live snapshot · excluding admins when filtered'}</div>
           </div>
           <div class="atc-kpi-card" id="atc-kpi-users-new">
-            <div class="atc-kpi-label">${he ? 'נרשמים חדשים בטווח' : 'New Users in Range'}</div>
+            <div class="atc-kpi-label">${he ? 'נרשמים חדשים בטווח' : 'New Users in Range'}${renderAtcTipBtn('users_new_in_range', he)}</div>
             <div class="atc-kpi-val" style="color:var(--m6-guest-cyan);"><span class="m6-num" dir="ltr">${Number(audUsers.new_in_range || 0).toLocaleString()}</span></div>
             <div class="atc-kpi-sub">${he ? 'הצטרפות דרך כניסת Gmail' : 'Joined via Gmail sign-in'}</div>
           </div>
@@ -7301,7 +7449,7 @@
           <div class="atc-kpi-card is-engaged" id="atc-kpi-users-optin">
             <div class="atc-kpi-label">${he ? 'אישור התראות מייל' : 'Email Alerts Opt-In'}${renderAtcTipBtn('users_email_optin', he)}</div>
             <div class="atc-kpi-val" style="color:var(--m6-atc-signal-green);"><span class="m6-num" dir="ltr">${Number(audUsers.notifications_opt_in_pct || 0)}%</span></div>
-            <div class="atc-kpi-sub"><span class="m6-num" dir="ltr">${Number(audUsers.notifications_enabled_count || 0).toLocaleString()}</span> ${he ? 'מתוך' : 'of'} <span class="m6-num" dir="ltr">${Number(audUsers.total_registered || 0).toLocaleString()}</span> ${he ? 'משתמשים' : 'users'}</div>
+            <div class="atc-kpi-sub">${he ? 'תמונת מצב חיה ·' : 'Live snapshot ·'} <span class="m6-num" dir="ltr">${Number(audUsers.notifications_enabled_count || 0).toLocaleString()}</span> ${he ? 'מתוך' : 'of'} <span class="m6-num" dir="ltr">${Number(audUsers.total_registered || 0).toLocaleString()}</span> ${he ? 'משתמשים' : 'users'}</div>
           </div>
         </section>
 
@@ -7321,7 +7469,7 @@
 
           <div class="atc-panel" id="atc-search-profile-panel">
             <div class="atc-panel-header-row">
-              <h3 class="atc-panel-title">🧭 ${he ? 'פרופיל חיפושים — לוח חופשות והרכב נוסעים' : 'Search Profile — Calendar & Party Size'}</h3>
+              <h3 class="atc-panel-title">🧭 ${he ? 'פרופיל חיפושים — לוח חופשות והרכב נוסעים' : 'Search Profile — Calendar & Party Size'}${renderAtcTipBtn('search_profile_panel', he)}</h3>
               <span class="atc-telemetry-pill">${he ? 'חיפושים:' : 'Searches:'} <strong class="m6-num" dir="ltr">${Number(audSearchProf.total_searches || 0).toLocaleString()}</strong></span>
             </div>
             ${
@@ -7365,7 +7513,7 @@
 
         <section class="atc-grid-equal">
           <div class="atc-panel" id="atc-browsers-pwa-panel">
-            <h3 class="atc-panel-title">💻 ${he ? 'דפדפנים ושימוש באפליקציה (PWA)' : 'Browsers & Installed PWA Usage'}</h3>
+            <h3 class="atc-panel-title">💻 ${he ? 'דפדפנים ושימוש באפליקציה (PWA)' : 'Browsers & Installed PWA Usage'}${renderAtcTipBtn('browsers_pwa_panel', he)}</h3>
             <div class="atc-split-subhead">${he ? 'התפלגות דפדפנים' : 'Browser family split'}</div>
             ${
               browserItems.length
@@ -7923,7 +8071,7 @@
                   </div>
                 </div>
                 <div class="atc-panel" id="atc-device-locale-panel">
-                  <h3 class="atc-panel-title">${he ? 'מכשירים, דפדפן, PWA ושפת ממשק' : 'Devices, Browser, PWA & Language'}</h3>
+                  <h3 class="atc-panel-title">${he ? 'מכשירים, דפדפן, PWA ושפת ממשק' : 'Devices, Browser, PWA & Language'}${renderAtcTipBtn('devices_panel', he)}</h3>
                   ${
                     totalDevVisitors > 0
                       ? `
@@ -7974,7 +8122,7 @@
               <section class="atc-grid-equal">
                 <div class="atc-panel" id="atc-popular-holidays-panel">
                   <div class="atc-panel-header-row">
-                    <h3 class="atc-panel-title">${he ? 'חגים מבוקשים' : 'Popular Holidays'}</h3>
+                    <h3 class="atc-panel-title">${he ? 'חגים מבוקשים' : 'Popular Holidays'}${renderAtcTipBtn('popular_holidays', he)}</h3>
                     ${hasCrossFilter ? `<button type="button" class="atc-btn atc-btn-sm atc-clear-filter-btn" data-atc-clear-filter="1">${he ? 'נקה הדגשה ×' : 'Clear highlight ×'}</button>` : ''}
                   </div>
                   <div class="atc-rank-list">${holHtml}</div>

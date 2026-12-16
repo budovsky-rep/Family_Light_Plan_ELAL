@@ -2244,9 +2244,10 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertEqual(af["emails_sent"], 2)
                 self.assertEqual(af["email_opens"], 3)
                 self.assertEqual(af["email_opens_unique_visitors"], 2)
-                self.assertEqual(af["elal_clicks_from_alerts_total"], 4)
+                # GOOGLE_FLIGHTS handoff clicks from hunter alerts now count as EL AL booking clicks too
+                self.assertEqual(af["elal_clicks_from_alerts_total"], 5)
                 bd = af["elal_clicks_breakdown"]
-                self.assertEqual(bd["from_email"], 2)
+                self.assertEqual(bd["from_email"], 3)
                 self.assertEqual(bd["from_in_app"], 1)
                 self.assertEqual(bd["legacy_hunter"], 1)
                 self.assertEqual(
@@ -2256,22 +2257,32 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 self.assertTrue(af["has_legacy_unattributed_data"])
 
                 # Top tracked destinations dedupes duplicate ROM inside alert a1 (a1+a2 => 2, not 3)
+                # and filters by selected date range (7d excludes 45d-old a3/a4)
                 dest_map = {d["destination_iata"]: d for d in data_7d["top_tracked_destinations"]}
                 self.assertEqual(dest_map["ROM"]["alerts_count"], 2)
                 self.assertEqual(dest_map["ROM"]["active_alerts_count"], 1)
                 self.assertEqual(dest_map["ROM"]["triggered_alerts_count"], 1)
                 self.assertEqual(dest_map["ROM"]["zero_bonus_alerts_count"], 2)
+                self.assertNotIn("PAR", dest_map)  # 45d-old alert excluded in 7d
                 self.assertNotIn("JFK", dest_map)  # admin alert excluded
 
                 hol_map = {h["holiday_bucket"]: h for h in data_7d["top_tracked_holidays"]}
                 self.assertEqual(hol_map["PESACH"]["alerts_count"], 2)
-                self.assertEqual(hol_map["SPECIFIC_DATES"]["alerts_count"], 2)
+                self.assertNotIn("SPECIFIC_DATES", hol_map)  # 45d-old alerts excluded in 7d
+
+                # Under range=all, historical alerts (a3/a4) are included in top tracked targets
+                data_all = owner.get("/api/v1/admin/analytics/alerts?range=all&exclude_admin=1").json()
+                dest_map_all = {d["destination_iata"]: d for d in data_all["top_tracked_destinations"]}
+                self.assertIn("PAR", dest_map_all)
+                hol_map_all = {h["holiday_bucket"]: h for h in data_all["top_tracked_holidays"]}
+                self.assertEqual(hol_map_all["PESACH"]["alerts_count"], 2)
+                self.assertEqual(hol_map_all["SPECIFIC_DATES"]["alerts_count"], 2)
 
                 # exclude_admin=0 includes admin alert, delivery, and click
                 data_inc = owner.get("/api/v1/admin/analytics/alerts?range=7d&exclude_admin=0").json()
                 self.assertEqual(data_inc["deliveries_in_range"]["sent"], 3)
                 self.assertEqual(data_inc["alerts_inventory"]["total"], 5)
-                self.assertEqual(data_inc["attribution_funnel"]["elal_clicks_from_alerts_total"], 5)
+                self.assertEqual(data_inc["attribution_funnel"]["elal_clicks_from_alerts_total"], 6)
                 self.assertIn("JFK", {d["destination_iata"] for d in data_inc["top_tracked_destinations"]})
 
     def test_analytics_v3_audience_summary_funnel_enrichments_and_email_links(self) -> None:
@@ -2479,7 +2490,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                 sum_all = owner.get("/api/v1/admin/analytics/summary?range=all&exclude_admin=1").json()
                 kpis = sum_all["kpis"]
                 self.assertEqual(kpis["outbound_clicks_total"], 4)
-                self.assertEqual(kpis["elal_clicks_total"], 3)  # excludes GOOGLE_FLIGHTS
+                self.assertEqual(kpis["elal_clicks_total"], 4)  # includes GOOGLE_FLIGHTS EL AL handoff clicks
                 self.assertEqual(kpis["elal_clicks_from_alerts"], 1)
                 self.assertEqual(kpis["proposals_shared"], 1)
                 self.assertEqual(kpis["proposals_emailed"], 1)
@@ -3774,6 +3785,148 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
         self.assertIn("'30d'", expr)
         self.assertIn("'90d'", expr)
         self.assertIn("isAllTimeRange", expr)
+
+    def test_analytics_audit_8_bugfixes_regressions(self) -> None:
+        """Regression tests for all 8 production analytics bugs audited across tabs 1-4."""
+        from backend.app.analytics_service import build_analytics_briefing, normalize_referrer_host
+
+        repo_root = Path(__file__).resolve().parents[1]
+
+        # Fix #2: .atc-tip-btn overrides global button { min-height: 44px } with min-height: 0 / min-width: 0
+        m6_css = (repo_root / "frontend/src/styles/m6_features.css").read_text(encoding="utf-8")
+        tip_btn_block = _extract_js_brace_block(m6_css, r"\.atc-tip-btn\s*\{")
+        self.assertIn("min-height: 0;", tip_btn_block)
+        self.assertIn("min-width: 0;", tip_btn_block)
+
+        # Fix #8a: Android app package referrers normalize cleanly + frontend renders legacy stored values
+        self.assertEqual(normalize_referrer_host("android-app://com.google.android.gm/"), "mail.google.com")
+        self.assertEqual(normalize_referrer_host("com.google.android.gm"), "mail.google.com")
+        self.assertEqual(normalize_referrer_host("com.whatsapp"), "whatsapp.com")
+        self.assertEqual(normalize_referrer_host("org.telegram.messenger"), "t.me")
+        m6_js = (repo_root / "frontend/src/m6_features.js").read_text(encoding="utf-8")
+        self.assertIn("formatReferrerDisplayLabel", m6_js)
+        self.assertIn("com.google.android.gm", m6_js)
+
+        # Fix #8b: Large counts in briefing narratives use thousand separators (e.g. 1,606 / 5,002)
+        s, f, z, al, au = self._base_inputs()
+        s["kpis"]["total_searches"] = 5002
+        s["kpis"]["guest_share_pct"] = 93.1
+        f["ordered_steps"][1]["count"] = 1606
+        f["ordered_steps"][2]["count"] = 459
+        f["ordered_steps"][2]["step_conversion_pct"] = 28.6
+        f["ordered_steps"][2]["drop_off_pct"] = 71.4
+        res_fmt = build_analytics_briefing(s, f, z, al, au)
+        all_bodies = " ".join(i["body_he"] + " " + i["body_en"] for i in res_fmt["items"])
+        self.assertIn("1,606", all_bodies)
+        self.assertIn("5,002", all_bodies)
+
+        # End-to-end DB tests for Fixes #3, #4, #6, #7
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "audit_8_fixes.db"
+            owner_email = "owner-audit@gmail.com"
+            today_iso = datetime.now(UTC).date().isoformat()
+            with _EnvCtx({"VACATION_PLANNER_ADMIN_EMAILS": owner_email, "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, owner_email)
+
+                with owner.router.repository.connection() as conn:
+                    conn.execute(
+                        "INSERT INTO users (id, google_sub, email, display_name, notification_email) "
+                        "VALUES ('u-aud', 'sub-aud', 'uaud@example.com', 'UAud', 'uaud@example.com')"
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO saved_alerts (
+                            id, user_id, destination_iatas_json, expanded_airport_iatas_json,
+                            date_selection_mode, window_start_date, window_end_date,
+                            unsubscribe_token_sha256, status, notify_email, created_at
+                        ) VALUES ('al-today', 'u-aud', '["LON"]', '["LHR"]', 'SPECIFIC_DATES',
+                                  '2027-04-01', '2027-04-10', ?, 'ACTIVE', 1, ?)
+                        """,
+                        ("7" * 64, f"{today_iso}T08:00:00Z"),
+                    )
+                    # Fix #6: Fresh v3 day (referrer_host recorded today) + 2 SENT emails today + 0 opens
+                    conn.execute(
+                        """
+                        INSERT INTO alert_deliveries (
+                            id, alert_id, user_id, match_fingerprint, matched_flights_json, delivery_status, sent_at
+                        ) VALUES
+                            ('d-t1', 'al-today', 'u-aud', 'fp-t1', '[]', 'SENT', ?),
+                            ('d-t2', 'al-today', 'u-aud', 'fp-t2', '[]', 'SENT', ?)
+                        """,
+                        (f"{today_iso}T09:00:00Z", f"{today_iso}T09:05:00Z"),
+                    )
+                    # Fix #3: Visitor visits page and signs in with Gmail WITHOUT opening a proposal first
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, user_id, referrer_host, metadata_json, created_at
+                        ) VALUES
+                            ('page_visit', ?, ?, 'u-aud', 'direct', '{}', ?),
+                            ('gmail_signin', ?, ?, 'u-aud', NULL, '{}', ?)
+                        """,
+                        (
+                            today_iso, "1" * 32, f"{today_iso}T08:00:00Z",
+                            today_iso, "1" * 32, f"{today_iso}T08:02:00Z",
+                        ),
+                    )
+                    # Fix #4: 16 specific destinations (2 searches each) + 1 ANYWHERE search
+                    dests_16 = [
+                        "LON", "PAR", "ROM", "ATH", "NYC", "BKK", "HKT", "TYO",
+                        "MIA", "BOS", "BSL", "FLL", "MAD", "BCN", "BER", "AMS",
+                    ]
+                    for idx, code in enumerate(dests_16):
+                        for rep in range(2):
+                            conn.execute(
+                                """
+                                INSERT INTO usage_events (
+                                    event_type, event_date, visitor_day_hash, destination_iata,
+                                    destinations_json, metadata_json, created_at
+                                ) VALUES ('search_executed', ?, ?, ?, ?, '{"trigger":"user"}', ?)
+                                """,
+                                (
+                                    today_iso,
+                                    f"d{idx:02d}{rep:029d}",
+                                    code,
+                                    json.dumps([code]),
+                                    f"{today_iso}T10:{idx:02d}:0{rep}Z",
+                                ),
+                            )
+                    conn.execute(
+                        """
+                        INSERT INTO usage_events (
+                            event_type, event_date, visitor_day_hash, destination_iata,
+                            destinations_json, metadata_json, created_at
+                        ) VALUES ('search_executed', ?, ?, 'ANYWHERE', '["ANYWHERE"]', '{"trigger":"user"}', ?)
+                        """,
+                        (today_iso, "a" * 32, f"{today_iso}T11:00:00Z"),
+                    )
+
+                # Verify Fix #3: Funnel Step 4 (gmail_signin) counts visitor directly from Step 1
+                fun_1d = owner.get("/api/v1/admin/analytics/funnel?range=1d&exclude_admin=1").json()
+                step_map = {st["event_type"]: st for st in fun_1d["ordered_steps"]}
+                self.assertEqual(step_map["page_visit"]["count"], 1)
+                self.assertEqual(step_map["open_proposal"]["count"], 0)
+                self.assertEqual(step_map["gmail_signin"]["count"], 1)
+                self.assertEqual(step_map["gmail_signin"]["step_conversion_pct"], 100.0)
+
+                # Verify Fix #4: ANYWHERE preserved alongside top 15 specific destinations
+                sum_1d = owner.get("/api/v1/admin/analytics/summary?range=1d&exclude_admin=1").json()
+                pop_codes = [d["destination_iata"] for d in sum_1d["popular_destinations"]]
+                self.assertIn("ANYWHERE", pop_codes)
+                self.assertEqual(len([c for c in pop_codes if c != "ANYWHERE"]), 15)
+
+                # Verify Fix #6: Fresh v3 day with 2 measured SENT emails & 0 opens does NOT show legacy banner
+                al_1d = owner.get("/api/v1/admin/analytics/alerts?range=1d&exclude_admin=1").json()
+                af_1d = al_1d["attribution_funnel"]
+                self.assertEqual(af_1d["emails_sent"], 2)
+                self.assertEqual(af_1d["emails_sent_measured"], 2)
+                self.assertEqual(af_1d["email_opens"], 0)
+                self.assertFalse(af_1d["has_legacy_unattributed_data"])
+
+                # Verify Fix #7: tuesday_lift_pct is None on range=1d (< 7 days span)
+                aud_1d = owner.get("/api/v1/admin/analytics/audience?range=1d&exclude_admin=1").json()
+                self.assertIsNone(aud_1d["activity_israel_time"]["tuesday_comparison"]["tuesday_lift_pct"])
 
 
 if __name__ == "__main__":
