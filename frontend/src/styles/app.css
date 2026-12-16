@@ -12204,6 +12204,27 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   color: var(--ink-secondary);
 }
 
+.points-chip-matmid {
+  appearance: none;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.points-chip-matmid:hover {
+  background: var(--azure-tint);
+  border-color: var(--azure-border);
+  color: var(--azure-elal);
+}
+
+.points-chip-matmid:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
 .points-chip-flycard {
   background: var(--surface-recessed);
   border: 1px solid var(--border-subtle);
@@ -12664,9 +12685,36 @@ html[dir="ltr"] .tuesday-deal-modal-header {
 }
 
 .handoff-award-pricing-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
   font-size: var(--fs-tag);
   font-weight: 700;
-  color: #8A5106;
+  color: var(--brass-ink);
+}
+
+.handoff-flycard-switch-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--azure-elal);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.handoff-flycard-switch-btn:hover {
+  color: var(--azure-elal-hover);
+}
+
+.handoff-flycard-switch-btn:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 /* Admin Panel Quarterly Award Chart Expiry Status */

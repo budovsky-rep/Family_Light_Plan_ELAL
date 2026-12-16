@@ -711,3 +711,109 @@ def test_regression_persisted_flycard_user_oauth_return_preserves_profile_and_hi
             assert db_prof["matmid_points_balance"] == 95000
             assert db_prof["has_flycard"] is True
             _assert_clean_layout(browser, "persisted-flycard-oauth-return")
+
+
+# ---------------------------------------------------------------------------
+# 8. Authenticated Regular Matmid: Clickable Rate Chip & Handoff FLY CARD Link
+# ---------------------------------------------------------------------------
+def test_authenticated_regular_matmid_chip_and_handoff_profile_switch() -> None:
+    """Authenticated users with `has_flycard=False` see a clear, clickable `מתמיד רגיל` /
+    `Regular Matmid` chip (zero card clutter, no FLY CARD nag text) that opens `#zone-profile`
+    focused on the FLY CARD toggle, and see the FLY CARD rate + profile switch button inside
+    the Booking Handoff Modal right before navigating to EL AL.
+    """
+    with M7TestEnv() as env:
+        user, _ = env.make_user_client("authed.regular.matmid@gmail.com")
+        env.clear_all_bonus_rows()
+        assert env.sync_roundtrip("FCO", CLEAN_DEP, CLEAN_RET, out_econ="2+", in_econ="2+", client=user).status_code == 200
+        base_url, _ = env.start_live_server()
+
+        with ChromeCDPSession(width=1440, height=900) as browser:
+            browser.inject_session_cookie(base_url, user)
+            browser.navigate(f"{base_url}/")
+            _wait_spa_ready(browser)
+            _run_specific_search(browser, dests=["ROM"])
+
+            for expected_lang, expected_chip, expected_switch_lbl in (
+                ("he", "מתמיד רגיל", "הפעל בפרופיל"),
+                ("en", "Regular Matmid", "Enable in profile"),
+            ):
+                if browser.eval("document.documentElement.lang") != expected_lang:
+                    toggle_locale_via_ui(browser, after_ms=350)
+                    browser.wait_until(
+                        f"document.documentElement.lang === {json.dumps(expected_lang)}",
+                        f"Locale switched to {expected_lang}",
+                        timeout_ms=8000,
+                    )
+                    browser.pump(250)
+
+                card_snap = browser.eval(
+                    """
+                    (() => {
+                      const cell = document.querySelector('.proposal-card [data-kpi="bonus-points"]');
+                      const chip = cell ? cell.querySelector('button.points-chip-matmid[data-open-profile-flycard="true"]') : null;
+                      return {
+                        tier: cell ? cell.getAttribute('data-points-tier') : null,
+                        activePts: cell ? cell.getAttribute('data-active-points') : null,
+                        cellText: cell ? cell.textContent.replace(/\\s+/g, ' ').trim() : '',
+                        hasChipBtn: Boolean(chip && window.__fvpTest.vis(chip)),
+                        chipText: chip ? chip.textContent.trim() : ''
+                      };
+                    })()
+                    """
+                )
+                assert card_snap["tier"] == "MATMID", card_snap
+                assert card_snap["activePts"] == "48000", card_snap
+                assert card_snap["hasChipBtn"] is True, card_snap
+                assert card_snap["chipText"] == expected_chip, card_snap
+                assert "FLY CARD" not in card_snap["cellText"], card_snap
+
+                # Clicking the `מתמיד רגיל` / `Regular Matmid` chip opens #zone-profile focused on FLY CARD
+                browser.real_click('button.points-chip-matmid[data-open-profile-flycard="true"]', after_ms=350)
+                browser.wait_until(
+                    "window.__fvpTest.vis('#zone-profile') && window.__fvpTest.vis('#profile-flycard-toggle')",
+                    "Clicking regular Matmid chip opened profile sheet with FLY CARD toggle",
+                    timeout_ms=8000,
+                )
+                browser.real_click("#btn-close-profile-sheet", after_ms=250)
+                browser.wait_until("!window.__fvpTest.vis('#zone-profile')", "Profile sheet closed", timeout_ms=8000)
+
+                # Open Booking Handoff Modal -> shows FLY CARD price + switch button, still exact 3 steps
+                browser.real_click(".proposal-card a.btn-elal-book[data-elal-book-link='true']", after_ms=350)
+                browser.wait_until(
+                    "window.__fvpTest.vis('#booking-handoff-modal')",
+                    "Booking handoff modal opened for authenticated regular Matmid user",
+                    timeout_ms=8000,
+                )
+                modal_snap = browser.eval(
+                    """
+                    (() => {
+                      const modal = document.getElementById('booking-handoff-modal');
+                      const strip = modal ? modal.querySelector('.handoff-cheatsheet .handoff-award-pricing-strip') : null;
+                      const switchBtn = strip ? strip.querySelector('button.handoff-flycard-switch-btn[data-open-profile-flycard="true"]') : null;
+                      const steps = modal ? modal.querySelectorAll('ol.handoff-steps > li.handoff-step') : [];
+                      return {
+                        stripText: strip ? strip.textContent.replace(/\\s+/g, ' ').trim() : '',
+                        hasSwitchBtn: Boolean(switchBtn && window.__fvpTest.vis(switchBtn)),
+                        switchBtnText: switchBtn ? switchBtn.textContent.trim() : '',
+                        stepCount: steps.length
+                      };
+                    })()
+                    """
+                )
+                assert "48,000" in modal_snap["stripText"], modal_snap
+                assert "38,400" in modal_snap["stripText"], modal_snap
+                assert modal_snap["hasSwitchBtn"] is True, modal_snap
+                assert modal_snap["switchBtnText"] == expected_switch_lbl, modal_snap
+                assert modal_snap["stepCount"] == 3, modal_snap
+                _assert_clean_layout(browser, f"authed-regular-matmid-handoff-{expected_lang}")
+
+                # Clicking `הפעל בפרופיל` closes handoff modal and opens #zone-profile
+                browser.real_click('button.handoff-flycard-switch-btn[data-open-profile-flycard="true"]', after_ms=350)
+                browser.wait_until(
+                    "!window.__fvpTest.vis('#booking-handoff-modal') && window.__fvpTest.vis('#zone-profile')",
+                    "Handoff FLY CARD switch closed modal and opened profile sheet",
+                    timeout_ms=8000,
+                )
+                browser.real_click("#btn-close-profile-sheet", after_ms=250)
+                browser.wait_until("!window.__fvpTest.vis('#zone-profile')", "Profile sheet closed", timeout_ms=8000)

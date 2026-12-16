@@ -7404,14 +7404,22 @@
           : apIsFc
             ? 'FLY CARD'
             : (isHe ? 'מתמיד רגיל' : 'Regular Matmid');
-      const apCompareNote = !apIsFc && !(state.auth && state.auth.authenticated)
-        ? (() => {
-            const cmpPts = apTue && apTuePts > 0 ? apTuePts : apFlycard;
-            return isHe
-              ? `למחזיקי FLY CARD: ${cmpPts.toLocaleString('en-US')} נק׳`
-              : `FLY CARD holders: ${cmpPts.toLocaleString('en-US')} pts`;
-          })()
-        : '';
+      const isAuthedHandoff = Boolean(state.auth && state.auth.authenticated);
+      let apCompareNoteHtml = '';
+      if (!apIsFc) {
+        const cmpPts = apTue && apTuePts > 0 ? apTuePts : apFlycard;
+        if (cmpPts > 0) {
+          const cmpTxt = isHe
+            ? `למחזיקי FLY CARD: ${cmpPts.toLocaleString('en-US')} נק׳`
+            : `FLY CARD holders: ${cmpPts.toLocaleString('en-US')} pts`;
+          if (isAuthedHandoff) {
+            const switchLbl = isHe ? 'הפעל בפרופיל' : 'Enable in profile';
+            apCompareNoteHtml = `<div class="handoff-award-pricing-note"><span>${escapeHtml(cmpTxt)}</span><button type="button" class="handoff-flycard-switch-btn" data-open-profile-flycard="true">${escapeHtml(switchLbl)}</button></div>`;
+          } else {
+            apCompareNoteHtml = `<div class="handoff-award-pricing-note">${escapeHtml(cmpTxt)}</div>`;
+          }
+        }
+      }
       const apBasisLbl =
         String(awardPricing.basis || 'ROUND_TRIP').toUpperCase() === 'ONE_WAY'
           ? (isHe ? 'כרטיס בודד · כיוון אחד' : 'Single ticket · one-way')
@@ -7427,7 +7435,7 @@
             <span class="handoff-award-pricing-unit">${isHe ? 'נק׳ + מיסי נמל · לפי תעריף אל על הרשמי' : 'pts + taxes · official EL AL chart'}</span>
           </div>
           ${apLegs.length > 0 ? `<div class="handoff-award-pricing-legs">${escapeHtml(apLegs.join(' + '))}</div>` : ''}
-          ${apCompareNote ? `<div class="handoff-award-pricing-note">${escapeHtml(apCompareNote)}</div>` : ''}
+          ${apCompareNoteHtml}
         </div>
       `;
     }
@@ -11422,14 +11430,19 @@
       ? (isOneWayBasis ? '🪙 כרטיס בודד · כיוון אחד' : '🪙 כרטיס בודד · הלוך־חזור')
       : (isOneWayBasis ? '🪙 Single ticket · one-way' : '🪙 Single ticket · round-trip');
 
-    const seasonTxt = formatAwardSeasonLabel(pricing.season_summary, isHe);
     let chipHtml = '';
     if (hasFlycard && tueApplied) {
       chipHtml = `<span class="points-chip points-chip-tuesday">${isHe ? '🏷️ -50% שלישי' : '🏷️ -50% Tue'}</span>`;
     } else if (hasFlycard) {
       chipHtml = '<span class="points-chip points-chip-flycard">FLY CARD</span>';
-    } else if (seasonTxt) {
-      chipHtml = `<span class="points-chip points-chip-season">${escapeHtml(seasonTxt)}</span>`;
+    } else if (isAuthed) {
+      const matmidChipLabel = isHe ? 'מתמיד רגיל' : 'Regular Matmid';
+      const matmidChipTitle = isHe
+        ? 'מוצג תעריף מתמיד רגיל — לחצו להחלפה ל-FLY CARD בפרופיל'
+        : 'Showing Regular Matmid rate — click to switch to FLY CARD in profile';
+      chipHtml = `<button type="button" class="points-chip points-chip-matmid" data-open-profile-flycard="true" title="${escapeHtml(matmidChipTitle)}">${escapeHtml(matmidChipLabel)}</button>`;
+    } else {
+      chipHtml = `<span class="points-chip points-chip-season">${escapeHtml(isHe ? 'מתמיד רגיל' : 'Regular Matmid')}</span>`;
     }
 
     const primaryValHtml = `
