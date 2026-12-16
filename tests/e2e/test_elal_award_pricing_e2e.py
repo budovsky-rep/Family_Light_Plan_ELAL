@@ -757,7 +757,8 @@ def test_authenticated_regular_matmid_chip_and_handoff_profile_switch() -> None:
                         activePts: cell ? cell.getAttribute('data-active-points') : null,
                         cellText: cell ? cell.textContent.replace(/\\s+/g, ' ').trim() : '',
                         hasChipBtn: Boolean(chip && window.__fvpTest.vis(chip)),
-                        chipText: chip ? chip.textContent.trim() : ''
+                        chipText: chip ? chip.textContent.trim() : '',
+                        chipHeight: chip ? chip.getBoundingClientRect().height : 999
                       };
                     })()
                     """
@@ -766,6 +767,7 @@ def test_authenticated_regular_matmid_chip_and_handoff_profile_switch() -> None:
                 assert card_snap["activePts"] == "48000", card_snap
                 assert card_snap["hasChipBtn"] is True, card_snap
                 assert card_snap["chipText"] == expected_chip, card_snap
+                assert card_snap["chipHeight"] <= 26, f"Slim capsule expected (<=26px), got {card_snap['chipHeight']}"
                 assert "FLY CARD" not in card_snap["cellText"], card_snap
 
                 # Clicking the `מתמיד רגיל` / `Regular Matmid` chip opens #zone-profile focused on FLY CARD
@@ -796,6 +798,7 @@ def test_authenticated_regular_matmid_chip_and_handoff_profile_switch() -> None:
                         stripText: strip ? strip.textContent.replace(/\\s+/g, ' ').trim() : '',
                         hasSwitchBtn: Boolean(switchBtn && window.__fvpTest.vis(switchBtn)),
                         switchBtnText: switchBtn ? switchBtn.textContent.trim() : '',
+                        switchBtnHeight: switchBtn ? switchBtn.getBoundingClientRect().height : 999,
                         stepCount: steps.length
                       };
                     })()
@@ -805,6 +808,7 @@ def test_authenticated_regular_matmid_chip_and_handoff_profile_switch() -> None:
                 assert "38,400" in modal_snap["stripText"], modal_snap
                 assert modal_snap["hasSwitchBtn"] is True, modal_snap
                 assert modal_snap["switchBtnText"] == expected_switch_lbl, modal_snap
+                assert modal_snap["switchBtnHeight"] <= 26, f"Compact inline link expected (<=26px), got {modal_snap['switchBtnHeight']}"
                 assert modal_snap["stepCount"] == 3, modal_snap
                 _assert_clean_layout(browser, f"authed-regular-matmid-handoff-{expected_lang}")
 
