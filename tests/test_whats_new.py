@@ -213,10 +213,12 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
         self.assertIsNone(VERSION_RE.search(raw_text))
         self.assertIsNone(COMMIT_SHA_RE.search(raw_text))
 
-        # Verify expected entries (Official award pricing + 70 destinations + Tuesday multi-cabin + 3 master-plan features + 5 prior entries)
+        # Verify expected entries (Rebrand + Header language switcher + Official award pricing + 70 destinations + Tuesday multi-cabin + 3 master-plan features + 5 prior entries)
         self.assertEqual(
-            [e["id"] for e in entries[:11]],
+            [e["id"] for e in entries[:13]],
             [
+                "bonusflights-rebrand-golden-hour-redesign",
+                "header-language-switcher",
                 "elal-official-award-pricing-flycard",
                 "all-70-elal-destinations",
                 "tuesday-deal-multi-cabin",
@@ -230,6 +232,12 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
                 "award-available-guide",
             ],
         )
+        self.assertEqual(entries_by_id["bonusflights-rebrand-golden-hour-redesign"]["kind"], "NEW")
+        self.assertTrue(entries_by_id["bonusflights-rebrand-golden-hour-redesign"]["major"])
+        self.assertNotIn("cta", entries_by_id["bonusflights-rebrand-golden-hour-redesign"])
+        self.assertEqual(entries_by_id["header-language-switcher"]["kind"], "NEW")
+        self.assertFalse(entries_by_id["header-language-switcher"]["major"])
+        self.assertNotIn("cta", entries_by_id["header-language-switcher"])
         self.assertEqual(entries_by_id["elal-official-award-pricing-flycard"]["kind"], "NEW")
         self.assertTrue(entries_by_id["elal-official-award-pricing-flycard"]["major"])
         self.assertNotIn("cta", entries_by_id["elal-official-award-pricing-flycard"])

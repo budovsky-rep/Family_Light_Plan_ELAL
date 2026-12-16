@@ -2,6 +2,26 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "bonusflights-rebrand-golden-hour-redesign",
+      "published_on": "2026-12-16",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "שם חדש ועיצוב מחודש — ברוכים הבאים ל-bonusflights.co.il!",
+      "title_en": "New name and refreshed design — welcome to bonusflights.co.il!",
+      "body_he": "האתר התחדש בכתובת ובשם חדש (bonusflights.co.il), יחד עם לוגו חדש, פלטת צבעים רכה ונקייה יותר וחוויית קריאה משופרת בדסקטופ ובמובייל. כל ההתראות, ההעדפות והחיפושים השמורים שלכם ממשיכים לעבוד כרגיל.",
+      "body_en": "We have a new home and name (bonusflights.co.il), along with a new logo, a calmer Mediterranean color palette, and cleaner readability on desktop and mobile. All your saved alerts, preferences, and searches continue working seamlessly."
+    },
+    {
+      "id": "header-language-switcher",
+      "published_on": "2026-12-16",
+      "kind": "NEW",
+      "major": false,
+      "title_he": "מעבר מהיר בין עברית לאנגלית בסרגל העליון",
+      "title_en": "Quick Hebrew / English switcher in the top bar",
+      "body_he": "אפשר עכשיו להחליף בין עברית לאנגלית בלחיצה אחת ישירות מהסרגל העליון של האתר, לצד כניסה מהירה ופשוטה עם חשבון Google.",
+      "body_en": "You can now toggle between Hebrew and English with a single click right from the top navigation bar, alongside a cleaner Sign in with Google experience."
+    },
+    {
       "id": "elal-official-award-pricing-flycard",
       "published_on": "2026-12-11",
       "kind": "NEW",
