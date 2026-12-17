@@ -1879,6 +1879,7 @@ class BonusVacationPlannerService:
         self.last_weather_fallback_message_en = None
         self.last_workdays_budget_exceeded = False
         self.last_total_proposals_before_cap = 0
+        self.last_two_way_proposals_before_cap = 0
         self.last_points_budget_filtered_count = 0
         self.last_flycard_unlockable_count = 0
         # Bounded 1-hour TTL cache for ephemeral guest / unsaved-session proposals (zero SQLite writes)
@@ -1927,6 +1928,14 @@ class BonusVacationPlannerService:
     @last_total_proposals_before_cap.setter
     def last_total_proposals_before_cap(self, value: int) -> None:
         self._thread_local.last_total_proposals_before_cap = int(value or 0)
+
+    @property
+    def last_two_way_proposals_before_cap(self) -> int:
+        return int(getattr(self._thread_local, "last_two_way_proposals_before_cap", 0) or 0)
+
+    @last_two_way_proposals_before_cap.setter
+    def last_two_way_proposals_before_cap(self, value: int) -> None:
+        self._thread_local.last_two_way_proposals_before_cap = int(value or 0)
 
     @property
     def last_points_budget_filtered_count(self) -> int:
@@ -3508,6 +3517,8 @@ class BonusVacationPlannerService:
         owner_user_id: Optional[str] = None,
     ) -> list[VacationOptionProposal]:
         """Execute end-to-end vacation search across Date Modes 1/2/3 and Airline Modes 1/2."""
+        self.last_total_proposals_before_cap = 0
+        self.last_two_way_proposals_before_cap = 0
         self.last_points_budget_filtered_count = 0
         self.last_flycard_unlockable_count = 0
         matmid_override: Optional[int] = None
@@ -3745,6 +3756,7 @@ class BonusVacationPlannerService:
         self.last_weather_fallback_message_en = None
         self.last_workdays_budget_exceeded = False
         self.last_total_proposals_before_cap = 0
+        self.last_two_way_proposals_before_cap = 0
         self.last_points_budget_filtered_count = 0
         self.last_flycard_unlockable_count = 0
 
@@ -5454,14 +5466,24 @@ class BonusVacationPlannerService:
             .upper()
         )
 
+        def _is_both_directions(p: VacationOptionProposal) -> bool:
+            itin = p.itinerary
+            if itin is None or itin.is_one_way:
+                return False
+            return (
+                str(itin.bonus_direction_coverage or "").strip().upper()
+                == "BOTH_DIRECTIONS"
+            )
+
         def _effective_sort_key(p: VacationOptionProposal) -> tuple[Any, ...]:
             base_key = _proposal_sort_key(p)
+            cov_tier = 0 if (is_one_way_search or _is_both_directions(p)) else 1
             if sort_by_mode == "POINTS_LOW_TO_HIGH":
                 itin = p.itinerary
                 pts = itin.min_points_per_bonus_ticket if itin is not None else None
                 if pts is not None and int(pts) > 0:
-                    return (0, int(pts), base_key)
-                return (1, 0, base_key)
+                    return (cov_tier, 0, int(pts), base_key)
+                return (cov_tier, 1, 0, base_key)
             if sort_by_mode == "DATE_ASC":
                 itin = p.itinerary
                 if itin is not None:
@@ -5473,17 +5495,21 @@ class BonusVacationPlannerService:
                     sec_d = itin.return_date
                     if primary_d is not None:
                         return (
+                            cov_tier,
                             0,
                             primary_d.isoformat(),
                             sec_d.isoformat() if sec_d is not None else "",
                             base_key,
                         )
-                return (1, "", "", base_key)
-            return base_key
+                return (cov_tier, 1, "", "", base_key)
+            return (cov_tier, base_key)
 
         # Best first
         raw_proposals.sort(key=_effective_sort_key)
         self.last_total_proposals_before_cap = len(raw_proposals)
+        self.last_two_way_proposals_before_cap = sum(
+            1 for p in raw_proposals if _is_both_directions(p)
+        )
 
         if sort_by_mode in ("POINTS_LOW_TO_HIGH", "DATE_ASC"):
             selected_proposals = list(raw_proposals[:36])
@@ -5502,107 +5528,117 @@ class BonusVacationPlannerService:
                 == "BEST_YEAR_MAXIMIZER"
             )
 
-            # Pass 1: Ensure canonical flagship proposals (when unfiltered) and strategy/destination/holiday diversity
-            for p in raw_proposals:
-                if p.itinerary is None:
-                    continue
-                st = (
-                    p.itinerary.fulfillment_strategy.value
-                    if isinstance(p.itinerary.fulfillment_strategy, Enum)
-                    else str(p.itinerary.fulfillment_strategy)
-                )
-                is_open_jaw_p = (
-                    not p.itinerary.is_one_way
-                    and p.itinerary.destination_iata != p.itinerary.return_origin_iata
-                )
-                is_canonical_window = (
-                    not is_workplace_mode
-                    and not has_weather_filter
-                    and p.itinerary.departure_date is not None
-                    and p.itinerary.return_date is not None
-                    and (
-                        p.itinerary.departure_date,
-                        p.itinerary.return_date,
+            def _select_from_tier(tier_proposals: list[VacationOptionProposal]) -> None:
+                # Pass 1: Ensure canonical flagship proposals (when unfiltered) and strategy/destination/holiday diversity
+                for p in tier_proposals:
+                    if p.itinerary is None or p.id in selected_ids:
+                        continue
+                    st = (
+                        p.itinerary.fulfillment_strategy.value
+                        if isinstance(p.itinerary.fulfillment_strategy, Enum)
+                        else str(p.itinerary.fulfillment_strategy)
                     )
-                    in {
-                        (date(2027, 4, 11), date(2027, 4, 18)),
-                        (date(2026, 12, 6), date(2026, 12, 11)),
-                        (date(2027, 6, 21), date(2027, 6, 28)),
-                    }
-                )
-                h_sig = (
-                    (
-                        tuple(str(m.get("code") or "") for m in (p.merged_holidays or []))
-                        if is_workplace_mode
-                        else tuple(str(h) for h in (p.associated_holiday_codes or []))
+                    is_open_jaw_p = (
+                        not p.itinerary.is_one_way
+                        and p.itinerary.destination_iata != p.itinerary.return_origin_iata
                     )
-                    if is_best_year_div
-                    else ()
-                )
-                is_new_holiday_sig = bool(is_best_year_div and h_sig and h_sig not in seen_holiday_sigs)
-                dest_ym_sig: Optional[tuple[str, str]] = None
-                if is_flexible_range:
-                    ref_d_p = p.itinerary.departure_date or p.itinerary.return_date
-                    if ref_d_p is not None:
-                        dest_ym_sig = (p.itinerary.destination_iata, ref_d_p.isoformat()[:7])
-                is_new_dest_month = bool(
-                    is_flexible_range
-                    and dest_ym_sig is not None
-                    and dest_ym_sig not in seen_dest_months
-                )
-                wk_anchor_sig: Optional[tuple[int, int]] = None
-                if is_weekend_mode:
-                    if (
-                        p.itinerary.departure_date is not None
+                    is_canonical_window = (
+                        not is_workplace_mode
+                        and not has_weather_filter
+                        and p.itinerary.departure_date is not None
                         and p.itinerary.return_date is not None
-                    ):
-                        thu_p = (
-                            weekend_anchor_thursday(
-                                p.itinerary.departure_date,
-                                p.itinerary.return_date,
-                                weekend_flex_cur,
-                            )
-                            or p.itinerary.departure_date
+                        and (
+                            p.itinerary.departure_date,
+                            p.itinerary.return_date,
                         )
-                    else:
-                        thu_p = p.itinerary.departure_date or p.itinerary.return_date
-                    if thu_p is not None:
-                        iso_y_p, iso_w_p, _ = thu_p.isocalendar()
-                        wk_anchor_sig = (iso_y_p, iso_w_p)
-                is_new_weekend_week = bool(
-                    is_weekend_mode
-                    and wk_anchor_sig is not None
-                    and wk_anchor_sig not in seen_weekend_weeks
-                )
-                if (
-                    is_open_jaw_p
-                    or is_canonical_window
-                    or is_new_holiday_sig
-                    or is_new_dest_month
-                    or is_new_weekend_week
-                    or st not in seen_strategies
-                    or p.itinerary.destination_iata not in seen_destinations
-                ):
-                    selected_proposals.append(p)
-                    selected_ids.add(p.id)
-                    seen_strategies.add(st)
-                    seen_destinations.add(p.itinerary.destination_iata)
-                    if h_sig:
-                        seen_holiday_sigs.add(h_sig)
-                    if dest_ym_sig is not None:
-                        seen_dest_months.add(dest_ym_sig)
-                    if wk_anchor_sig is not None:
-                        seen_weekend_weeks.add(wk_anchor_sig)
+                        in {
+                            (date(2027, 4, 11), date(2027, 4, 18)),
+                            (date(2026, 12, 6), date(2026, 12, 11)),
+                            (date(2027, 6, 21), date(2027, 6, 28)),
+                        }
+                    )
+                    h_sig = (
+                        (
+                            tuple(str(m.get("code") or "") for m in (p.merged_holidays or []))
+                            if is_workplace_mode
+                            else tuple(str(h) for h in (p.associated_holiday_codes or []))
+                        )
+                        if is_best_year_div
+                        else ()
+                    )
+                    is_new_holiday_sig = bool(is_best_year_div and h_sig and h_sig not in seen_holiday_sigs)
+                    dest_ym_sig: Optional[tuple[str, str]] = None
+                    if is_flexible_range:
+                        ref_d_p = p.itinerary.departure_date or p.itinerary.return_date
+                        if ref_d_p is not None:
+                            dest_ym_sig = (p.itinerary.destination_iata, ref_d_p.isoformat()[:7])
+                    is_new_dest_month = bool(
+                        is_flexible_range
+                        and dest_ym_sig is not None
+                        and dest_ym_sig not in seen_dest_months
+                    )
+                    wk_anchor_sig: Optional[tuple[int, int]] = None
+                    if is_weekend_mode:
+                        if (
+                            p.itinerary.departure_date is not None
+                            and p.itinerary.return_date is not None
+                        ):
+                            thu_p = (
+                                weekend_anchor_thursday(
+                                    p.itinerary.departure_date,
+                                    p.itinerary.return_date,
+                                    weekend_flex_cur,
+                                )
+                                or p.itinerary.departure_date
+                            )
+                        else:
+                            thu_p = p.itinerary.departure_date or p.itinerary.return_date
+                        if thu_p is not None:
+                            iso_y_p, iso_w_p, _ = thu_p.isocalendar()
+                            wk_anchor_sig = (iso_y_p, iso_w_p)
+                    is_new_weekend_week = bool(
+                        is_weekend_mode
+                        and wk_anchor_sig is not None
+                        and wk_anchor_sig not in seen_weekend_weeks
+                    )
+                    if (
+                        is_open_jaw_p
+                        or is_canonical_window
+                        or is_new_holiday_sig
+                        or is_new_dest_month
+                        or is_new_weekend_week
+                        or st not in seen_strategies
+                        or p.itinerary.destination_iata not in seen_destinations
+                    ):
+                        selected_proposals.append(p)
+                        selected_ids.add(p.id)
+                        seen_strategies.add(st)
+                        seen_destinations.add(p.itinerary.destination_iata)
+                        if h_sig:
+                            seen_holiday_sigs.add(h_sig)
+                        if dest_ym_sig is not None:
+                            seen_dest_months.add(dest_ym_sig)
+                        if wk_anchor_sig is not None:
+                            seen_weekend_weeks.add(wk_anchor_sig)
 
-            # Pass 2: Fill up to 36 proposals sorted by _proposal_sort_key descending
-            for p in raw_proposals:
-                if len(selected_proposals) >= 36:
-                    break
-                if p.id not in selected_ids:
-                    selected_proposals.append(p)
-                    selected_ids.add(p.id)
+                # Pass 2: Fill up to 36 proposals sorted by _effective_sort_key
+                for p in tier_proposals:
+                    if len(selected_proposals) >= 36:
+                        break
+                    if p.id not in selected_ids:
+                        selected_proposals.append(p)
+                        selected_ids.add(p.id)
 
-            selected_proposals.sort(key=_proposal_sort_key)
+            if is_one_way_search:
+                _select_from_tier(raw_proposals)
+            else:
+                tier0_raw = [p for p in raw_proposals if _is_both_directions(p)]
+                tier1_raw = [p for p in raw_proposals if not _is_both_directions(p)]
+                _select_from_tier(tier0_raw)
+                if len(selected_proposals) < 36:
+                    _select_from_tier(tier1_raw)
+
+            selected_proposals.sort(key=_effective_sort_key)
             selected_proposals = selected_proposals[:36]
 
         if persist_results:

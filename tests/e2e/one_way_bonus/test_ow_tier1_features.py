@@ -829,15 +829,33 @@ def test_t1_f6_one_way_ctos_tooltip_and_details_drawer_honest_breakdown() -> Non
                 browser, dep_date=SUKKOT_SEARCH_DEP, ret_date=SUKKOT_INBOUND_DATE, dest_value="ANYWHERE", min_cards=3
             )
             bkk_sel = card_selector_for("BKK", "inbound")
-            badge_sel = f"{bkk_sel} .stub-ctos-badge"
-            cdp_hover_selector(browser, badge_sel, after_ms=250)
-            tooltip_txt = browser.eval(
-                f"(() => {{ const el = document.querySelector({json.dumps(f'{bkk_sel} .stub-ctos-badge .kpi-tooltip, {bkk_sel} .kpi-tooltip')}); return el ? (el.innerText || el.textContent || '') : ''; }})()"
-            )
-            assert tooltip_txt.strip(), "Expected CTOS breakdown tooltip content on one-way card"
-            assert not has_zero_of_100(tooltip_txt), f"Standalone 0/100 leaked in one-way CTOS tooltip: {tooltip_txt!r}"
+            bkk_info = inspect_oneway_card_dom(browser, dest_iata="BKK", bonus_direction="inbound")
+            assert bkk_info["found"] is True
+            assert bkk_info["hasCtosBadge"] is False, "Option A: BKK one-way fallback must NOT render .stub-ctos-badge"
+            assert bkk_info["statusPillVisible"] is True, "Option A: BKK one-way fallback must render visible .stub-oneway-status-pill"
+            assert bkk_info["statusPillAttr"] == "missing-outbound", bkk_info["statusPillAttr"]
+            pill_txt = bkk_info["statusPillText"]
+            assert "בונוס בכיוון אחד" in pill_txt and "ללא הלוך" in pill_txt, f"Unexpected BKK status pill text: {pill_txt!r}"
+            assert bkk_info["weatherCardVisible"] is True, "Weather card must remain visible on BKK one-way card"
+            assert bkk_info["endpoints"][1]["hasSeatChip"] is True, "Inbound seat chip must remain visible on BKK"
+            assert not has_zero_of_100(bkk_info["stubText"]), f"Standalone 0/100 leaked in BKK stub: {bkk_info['stubText']!r}"
             for bad in ("ימי חופש", "חיסור מבי״ס", "טיסה רגילה", "LY_CASH"):
-                assert bad not in tooltip_txt, f"Forbidden fabricated metric {bad!r} in one-way CTOS tooltip: {tooltip_txt!r}"
+                assert bad not in bkk_info["stubText"], f"Forbidden fabricated metric {bad!r} in BKK stub: {bkk_info['stubText']!r}"
+
+            # ATH two-way card MUST still show .stub-ctos-badge with positive numeric score and working tooltip
+            ath_sel = card_selector_for("ATH", "both")
+            ath_badge_sel = f"{ath_sel} .stub-ctos-badge"
+            ath_score_txt = browser.eval(
+                f"(() => {{ const el = document.querySelector({json.dumps(f'{ath_badge_sel} .stub-ctos-score-val')}); return el ? (el.innerText || '').trim() : ''; }})()"
+            )
+            assert ath_score_txt and float(ath_score_txt) > 0, (
+                f"Expected positive numeric CTOS score on ATH round-trip card, got {ath_score_txt!r}"
+            )
+            cdp_hover_selector(browser, ath_badge_sel, after_ms=250)
+            ath_tooltip_txt = browser.eval(
+                f"(() => {{ const el = document.querySelector({json.dumps(f'{ath_badge_sel} .kpi-tooltip, {ath_sel} .kpi-tooltip')}); return el ? (el.innerText || el.textContent || '') : ''; }})()"
+            )
+            assert ath_tooltip_txt.strip(), "Expected valid CTOS breakdown tooltip on ATH round-trip card"
 
             # Also verify interactive card details drawer (mobile 390x844 touch + toggle) shows honest one-way breakdown
             apply_viewport(browser, *VIEWPORT_MOBILE_390[:2], mobile=True, dpr=2, ensure_results_tab=True)

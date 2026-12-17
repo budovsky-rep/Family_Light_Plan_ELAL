@@ -811,14 +811,16 @@ def test_weekend_timeframe_next_30_days_and_specific_month_and_api_validation() 
 
 
 def test_flexible_range_and_one_way_sort_by_date_asc() -> None:
-    """Verify DATE_ASC chronological ordering works on FLEXIBLE_RANGE and one-way searches too."""
+    """Verify DATE_ASC puts BOTH_DIRECTIONS chronologically before one-way in ROUND_TRIP,
+    while dedicated ONE_WAY searches remain strictly chronological without tier separation.
+    """
     rows = [
         # Flexible range pairs across Feb and May
         _flight_row("ATH", "2027-02-10", "OUTBOUND", flight_number="LY541", dep_time="08:00", arr_time="10:15"),
         _flight_row("ATH", "2027-02-14", "INBOUND", flight_number="LY542", dep_time="18:00", arr_time="20:15"),
         _flight_row("FCO", "2027-05-05", "OUTBOUND", flight_number="LY385", dep_time="07:30", arr_time="10:30"),
         _flight_row("FCO", "2027-05-09", "INBOUND", flight_number="LY386", dep_time="19:00", arr_time="23:30"),
-        # Extra outbound for one-way test
+        # Extra earlier outbound (no matching return -> OUTBOUND_ONLY fallback in ROUND_TRIP)
         _flight_row("ATH", "2027-02-08", "OUTBOUND", flight_number="LY543", dep_time="09:00", arr_time="11:15"),
     ]
     repo, _cal, _max, planner = _make_live_stack(rows)
@@ -837,15 +839,25 @@ def test_flexible_range_and_one_way_sort_by_date_asc() -> None:
             profile=_couple_profile(),
             persist_results=False,
         )
-        flex_deps = [
-            p.itinerary.departure_date.isoformat()
+        flex_items = [
+            (
+                p.itinerary.bonus_direction_coverage,
+                p.itinerary.departure_date.isoformat(),
+            )
             for p in p_flex
             if p.itinerary and p.itinerary.departure_date
         ]
-        assert len(flex_deps) >= 2
-        assert flex_deps == sorted(flex_deps), flex_deps
-        assert flex_deps[0] == "2027-02-08"
-        assert "2027-02-10" in flex_deps and "2027-05-05" in flex_deps
+        two_way_deps = [d for cov, d in flex_items if cov == "BOTH_DIRECTIONS"]
+        one_way_deps = [d for cov, d in flex_items if cov != "BOTH_DIRECTIONS"]
+        assert two_way_deps == ["2027-02-10", "2027-05-05"], flex_items
+        assert one_way_deps == ["2027-02-08"], flex_items
+        # All BOTH_DIRECTIONS MUST appear before any one-way fallback
+        assert [cov for cov, _ in flex_items] == [
+            "BOTH_DIRECTIONS",
+            "BOTH_DIRECTIONS",
+            "OUTBOUND_ONLY",
+        ], flex_items
+        assert planner.last_two_way_proposals_before_cap == 2
 
         p_ow = planner.search_vacations(
             {
@@ -865,6 +877,260 @@ def test_flexible_range_and_one_way_sort_by_date_asc() -> None:
             if p.itinerary and (p.itinerary.flight_date or p.itinerary.departure_date)
         ]
         assert ow_dates == ["2027-02-08", "2027-02-10"], ow_dates
+        assert planner.last_two_way_proposals_before_cap == 0
+    finally:
+        repo.close()
+
+
+# ---------------------------------------------------------------------------
+# 10. Tiered Two-Way Priority (DATE_ASC, RECOMMENDED) & two_way_proposals_before_cap
+# ---------------------------------------------------------------------------
+
+
+def _sync_rows_to_client(client: VacationPlannerTestClient, rows: list[dict]) -> None:
+    _clear_bonus_rows(client)
+    dests = sorted({r["destination_iata"] for r in rows})
+    r = client.post(
+        "/api/v1/elal-bonus/sync",
+        json={
+            "origin": "TLV",
+            "destinations": dests,
+            "start_date": "2027-01-01",
+            "end_date": "2027-12-31",
+            "force_refresh": True,
+            "rbd_payload": rows,
+        },
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_weekend_date_asc_prioritizes_two_way_before_cap_and_reports_counter() -> None:
+    """Verify WEEKEND_GETAWAY + DATE_ASC prioritizes BOTH_DIRECTIONS before [:36] cap
+    across three scenarios:
+      A. Partial (<36) later two-way + 40+ earlier one-way: two-way first, one-way fills remainder.
+      B. >=40 two-way across >=2 destinations (bypassing live_cap_wk=24) + 40 earlier one-way:
+         exact 36 two-way returned, 0 one-way, two_way_proposals_before_cap >= 40.
+      C. 0 two-way + 50 one-way: two_way_proposals_before_cap == 0, 36 soonest one-way returned.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        client = VacationPlannerTestClient(db_path=Path(tmpdir) / "wknd_tiered.db")
+        try:
+            # --- Scenario A: 42 earlier one-way + 4 later two-way ---
+            rows_a: list[dict] = []
+            # 14 earlier Thursdays x 3 destinations (MAD, VIE, PRG) = 42 earlier OUTBOUND_ONLY
+            first_thu_a = date(2027, 1, 14)
+            for w in range(14):
+                thu_iso = (first_thu_a + timedelta(days=7 * w)).isoformat()
+                for idx_d, dest in enumerate(("MAD", "VIE", "PRG")):
+                    rows_a.append(
+                        _flight_row(
+                            dest,
+                            thu_iso,
+                            "OUTBOUND",
+                            flight_number=f"LY3{idx_d}{w:02d}",
+                            dep_time="08:00",
+                            arr_time="11:30",
+                        )
+                    )
+            # 4 later two-way weekends on ATH (Sep-Oct 2027, Thu -> Sat Motzaei Shabbat)
+            later_thu_a = date(2027, 9, 2)
+            expected_rt_a: list[str] = []
+            for w in range(4):
+                thu = later_thu_a + timedelta(days=7 * w)
+                sat = thu + timedelta(days=2)
+                expected_rt_a.append(thu.isoformat())
+                rows_a.append(
+                    _flight_row("ATH", thu.isoformat(), "OUTBOUND", flight_number=f"LY54{w}", dep_time="08:00", arr_time="10:15")
+                )
+                rows_a.append(
+                    _flight_row("ATH", sat.isoformat(), "INBOUND", flight_number=f"LY55{w}", dep_time="21:45", arr_time="00:15")
+                )
+            _sync_rows_to_client(client, rows_a)
+
+            res_a = client.post(
+                "/api/v1/vacations/search",
+                json={
+                    "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                    "direct_holiday_code": "WEEKEND_GETAWAY",
+                    "destination_iatas": ["ATH", "MAD", "VIE", "PRG"],
+                    "flex_days_plus_minus": 0,
+                    "sort_by": "DATE_ASC",
+                    "as_of_date": "2027-01-10",
+                },
+            )
+            assert res_a.status_code == 200, res_a.text
+            body_a = res_a.json()
+            props_a = body_a["proposals"]
+            assert len(props_a) == 36
+            assert body_a["two_way_proposals_before_cap"] == 4, body_a
+            assert body_a["total_proposals_before_cap"] >= 46, body_a
+
+            covs_a = [p["itinerary"]["bonus_direction_coverage"] for p in props_a]
+            assert covs_a[:4] == ["BOTH_DIRECTIONS"] * 4, covs_a[:8]
+            assert all(c != "BOTH_DIRECTIONS" for c in covs_a[4:]), covs_a[4:]
+            rt_deps_a = [p["itinerary"]["departure_date"] for p in props_a[:4]]
+            assert rt_deps_a == expected_rt_a, rt_deps_a
+            ow_deps_a = [p["itinerary"]["departure_date"] for p in props_a[4:]]
+            assert ow_deps_a == sorted(ow_deps_a), ow_deps_a
+
+            # --- Scenario B: >=40 two-way across ATH & FCO (22 weekends <= live_cap_wk=24) + 40 earlier one-way ---
+            rows_b: list[dict] = []
+            # 10 earlier Thursdays x 4 destinations = 40 earlier OUTBOUND_ONLY
+            first_thu_b_ow = date(2027, 1, 14)
+            for w in range(10):
+                thu_iso = (first_thu_b_ow + timedelta(days=7 * w)).isoformat()
+                for idx_d, dest in enumerate(("MAD", "VIE", "PRG", "BUD")):
+                    rows_b.append(
+                        _flight_row(
+                            dest,
+                            thu_iso,
+                            "OUTBOUND",
+                            flight_number=f"LY4{idx_d}{w:02d}",
+                            dep_time="08:00",
+                            arr_time="11:30",
+                        )
+                    )
+            # 22 later Thu->Sat weekends x 2 destinations (ATH, FCO) = 44 BOTH_DIRECTIONS
+            first_thu_b_rt = date(2027, 4, 8)
+            for w in range(22):
+                thu = first_thu_b_rt + timedelta(days=7 * w)
+                sat = thu + timedelta(days=2)
+                for dest, flt_out, flt_in in (("ATH", "LY541", "LY542"), ("FCO", "LY385", "LY386")):
+                    rows_b.append(
+                        _flight_row(dest, thu.isoformat(), "OUTBOUND", flight_number=flt_out, dep_time="08:00", arr_time="10:30")
+                    )
+                    rows_b.append(
+                        _flight_row(dest, sat.isoformat(), "INBOUND", flight_number=flt_in, dep_time="21:45", arr_time="01:15")
+                    )
+            _sync_rows_to_client(client, rows_b)
+
+            res_b = client.post(
+                "/api/v1/vacations/search",
+                json={
+                    "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                    "direct_holiday_code": "WEEKEND_GETAWAY",
+                    "destination_iatas": ["ATH", "FCO", "MAD", "VIE", "PRG", "BUD"],
+                    "flex_days_plus_minus": 0,
+                    "sort_by": "DATE_ASC",
+                    "as_of_date": "2027-01-10",
+                },
+            )
+            assert res_b.status_code == 200, res_b.text
+            body_b = res_b.json()
+            props_b = body_b["proposals"]
+            assert len(props_b) == 36
+            assert body_b["two_way_proposals_before_cap"] >= 40, body_b
+            assert body_b["two_way_proposals_before_cap"] <= body_b["total_proposals_before_cap"]
+            assert all(p["itinerary"]["bonus_direction_coverage"] == "BOTH_DIRECTIONS" for p in props_b), (
+                "One-way proposals must not crowd out 44 two-way proposals"
+            )
+            deps_b = [
+                (p["itinerary"]["departure_date"], p["itinerary"]["return_date"])
+                for p in props_b
+            ]
+            assert deps_b == sorted(deps_b), deps_b[:10]
+
+            # --- Scenario C: 0 two-way + 50 one-way ---
+            rows_c: list[dict] = []
+            # 17 Thursdays x 3 destinations = 51 one-way proposals
+            first_thu_c = date(2027, 1, 14)
+            for w in range(17):
+                thu_iso = (first_thu_c + timedelta(days=7 * w)).isoformat()
+                for idx_d, dest in enumerate(("MAD", "VIE", "PRG")):
+                    rows_c.append(
+                        _flight_row(
+                            dest,
+                            thu_iso,
+                            "OUTBOUND",
+                            flight_number=f"LY6{idx_d}{w:02d}",
+                            dep_time="08:00",
+                            arr_time="11:30",
+                        )
+                    )
+            _sync_rows_to_client(client, rows_c)
+
+            res_c = client.post(
+                "/api/v1/vacations/search",
+                json={
+                    "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                    "direct_holiday_code": "WEEKEND_GETAWAY",
+                    "destination_iatas": ["MAD", "VIE", "PRG"],
+                    "flex_days_plus_minus": 0,
+                    "sort_by": "DATE_ASC",
+                    "as_of_date": "2027-01-10",
+                },
+            )
+            assert res_c.status_code == 200, res_c.text
+            body_c = res_c.json()
+            props_c = body_c["proposals"]
+            assert len(props_c) == 36
+            assert body_c["two_way_proposals_before_cap"] == 0, body_c
+            assert body_c["total_proposals_before_cap"] >= 50, body_c
+            assert all(p["itinerary"]["bonus_direction_coverage"] == "OUTBOUND_ONLY" for p in props_c)
+            deps_c = [p["itinerary"]["departure_date"] for p in props_c]
+            assert deps_c == sorted(deps_c), deps_c[:10]
+        finally:
+            client.router.repository.close()
+
+
+def test_recommended_diversity_pass_does_not_starve_two_way_proposals() -> None:
+    """In RECOMMENDED mode, Pass 1 destination diversity across 38 distinct one-way destinations
+    MUST NOT starve >=36 BOTH_DIRECTIONS proposals concentrated in just 2 destinations (ATH, FCO).
+    """
+    from backend.app.storage_cache.seed_data import DESTINATION_CATALOG
+
+    rows: list[dict] = []
+    # 20 Thu->Sat weekends x 2 destinations (ATH, FCO) = 40 BOTH_DIRECTIONS proposals
+    first_thu_rt = date(2027, 4, 8)
+    for w in range(20):
+        thu = first_thu_rt + timedelta(days=7 * w)
+        sat = thu + timedelta(days=2)
+        for dest, flt_out, flt_in in (("ATH", "LY541", "LY542"), ("FCO", "LY385", "LY386")):
+            rows.append(
+                _flight_row(dest, thu.isoformat(), "OUTBOUND", flight_number=flt_out, dep_time="08:00", arr_time="10:30")
+            )
+            rows.append(
+                _flight_row(dest, sat.isoformat(), "INBOUND", flight_number=flt_in, dep_time="21:45", arr_time="01:15")
+            )
+
+    # 38 distinct short-haul destinations (excluding ATH, FCO) each with a one-way Thursday outbound
+    other_dests = [
+        code
+        for code, meta in sorted(DESTINATION_CATALOG.items())
+        if code not in ("ATH", "FCO") and int(meta.get("duration_minutes") or 999) <= 360
+    ][:38]
+    assert len(other_dests) >= 35, f"Expected >=35 distinct short-haul destinations, got {len(other_dests)}"
+    for idx, dest in enumerate(other_dests):
+        thu_iso = (date(2027, 5, 6) + timedelta(days=7 * (idx % 6))).isoformat()
+        rows.append(
+            _flight_row(dest, thu_iso, "OUTBOUND", flight_number=f"LY7{idx:02d}", dep_time="08:00", arr_time="11:30")
+        )
+
+    repo, _cal, _max, planner = _make_live_stack(rows)
+    try:
+        proposals = planner.search_vacations(
+            {
+                "date_selection_mode": "HOLIDAY_DIRECT_INTENT",
+                "direct_holiday_code": "WEEKEND_GETAWAY",
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["ANYWHERE"],
+                "flex_days_plus_minus": 0,
+                "sort_by": "RECOMMENDED",
+                "as_of_date": "2027-01-10",
+            },
+            profile=_couple_profile(),
+            persist_results=False,
+        )
+        assert len(proposals) == 36
+        assert planner.last_two_way_proposals_before_cap >= 36, (
+            f"Expected >=36 pre-cap two-way proposals, got {planner.last_two_way_proposals_before_cap}"
+        )
+        non_rt = [
+            (p.itinerary.destination_iata, p.itinerary.bonus_direction_coverage)
+            for p in proposals
+            if p.itinerary.bonus_direction_coverage != "BOTH_DIRECTIONS"
+        ]
+        assert non_rt == [], f"One-way proposals starved two-way proposals in RECOMMENDED mode: {non_rt[:10]}"
     finally:
         repo.close()
 

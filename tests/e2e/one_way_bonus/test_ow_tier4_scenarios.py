@@ -12,6 +12,7 @@ When `FVP_ONEWAY_SCREENSHOT_DIR` is set, emits all 8 validated high-resolution P
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 import json
 from urllib.parse import unquote_plus
 
@@ -120,16 +121,23 @@ def test_t4_s01_desktop_rtl_mixed_stream_variation_b_and_ctos_tooltip() -> None:
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t4_s01_capture")
             capture_oneway_screenshot(browser, "01_desktop_rtl_oneway_cards", full_page=False)
 
-            # Verify interactive CTOS tooltip on BKK one-way card omits fabricated calendar/workday/school metrics
-            bkk_sel = card_selector_for("BKK", "inbound")
-            cdp_hover_selector(browser, f"{bkk_sel} .stub-ctos-badge", after_ms=250)
-            tip_txt = browser.eval(
-                f"(() => {{ const t = document.querySelector({json.dumps(f'{bkk_sel} .stub-ctos-badge .kpi-tooltip, {bkk_sel} .kpi-tooltip')}); return t ? (t.innerText || t.textContent || '') : ''; }})()"
-            )
-            assert tip_txt.strip(), "Expected CTOS tooltip text on BKK one-way card"
-            assert not has_zero_of_100(tip_txt), f"Standalone 0/100 leaked in CTOS tooltip: {tip_txt!r}"
+            # Option A: BKK one-way card shows calm .stub-oneway-status-pill without .stub-ctos-badge or fabricated metrics,
+            # while ATH round-trip retains .stub-ctos-badge with a valid interactive hover tooltip.
+            bkk_info = inspect_oneway_card_dom(browser, dest_iata="BKK", bonus_direction="inbound")
+            assert bkk_info["hasCtosBadge"] is False, "Option A: BKK one-way card must NOT show .stub-ctos-badge"
+            assert bkk_info["statusPillVisible"] is True, "Option A: BKK one-way card must show .stub-oneway-status-pill"
+            assert bkk_info["statusPillAttr"] == "missing-outbound", bkk_info["statusPillAttr"]
+            assert "בונוס בכיוון אחד" in bkk_info["statusPillText"] and "ללא הלוך" in bkk_info["statusPillText"]
+            assert not has_zero_of_100(bkk_info["stubText"]), f"Standalone 0/100 leaked in BKK stub: {bkk_info['stubText']!r}"
             for bad in ("ימי חופש", "חיסור מבי״ס", "טיסה רגילה", "LY_CASH"):
-                assert bad not in tip_txt, f"Forbidden {bad!r} in CTOS tooltip: {tip_txt!r}"
+                assert bad not in bkk_info["stubText"], f"Forbidden {bad!r} in BKK stub: {bkk_info['stubText']!r}"
+
+            ath_sel = card_selector_for("ATH", "both")
+            cdp_hover_selector(browser, f"{ath_sel} .stub-ctos-badge", after_ms=250)
+            ath_tip_txt = browser.eval(
+                f"(() => {{ const t = document.querySelector({json.dumps(f'{ath_sel} .stub-ctos-badge .kpi-tooltip, {ath_sel} .kpi-tooltip')}); return t ? (t.innerText || t.textContent || '') : ''; }})()"
+            )
+            assert ath_tip_txt.strip(), "Expected valid CTOS tooltip text on ATH round-trip card"
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t4_s01_end")
 
 
@@ -407,3 +415,205 @@ def test_t4_s07_guest_auth_gate_and_full_followup_flows_e2e() -> None:
                 timeout_ms=8000,
             )
             settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t4_s07_end")
+
+
+def test_t4_s08_oneway_only_top_banner_suppression_and_display() -> None:
+    """Scenario 8: Browser verification of `[data-results-divider='oneway-only']` top notice rule:
+      A. WEEKEND_GETAWAY + DATE_ASC with 40+ earlier one-way legs and later two-way weekends ->
+         two-way cards appear first with .stub-ctos-badge and top notice is SUPPRESSED.
+      B. Edge case: API returns `two_way_proposals_before_cap > 0` with `twoWayList.length === 0` ->
+         top notice is STILL SUPPRESSED, while one-way cards show .stub-oneway-status-pill.
+      C. Pure one-way fallback (`two_way_proposals_before_cap === 0`) ->
+         top notice IS VISIBLE above one-way cards showing .stub-oneway-status-pill (and 0 .stub-ctos-badge).
+    """
+    with M7TestEnv() as env:
+        guest = env.make_guest_client()
+        env.clear_all_bonus_rows()
+        today = datetime.now(UTC).date()
+        days_until_thu = (3 - today.weekday()) % 7
+        first_thu = today + timedelta(days=days_until_thu + 14)
+
+        rows = []
+        # 14 earlier Thursdays x 3 destinations (MAD, VIE, PRG) = 42 earlier OUTBOUND_ONLY weekend legs
+        for w in range(14):
+            thu_iso = (first_thu + timedelta(days=7 * w)).isoformat()
+            for idx_d, dest in enumerate(("MAD", "VIE", "PRG")):
+                rows.append(
+                    env.flight_row(
+                        dest,
+                        thu_iso,
+                        "OUTBOUND",
+                        flight_number=f"LY3{idx_d}{w:02d}",
+                        dep_time="08:00",
+                        arr_time="11:30",
+                    )
+                )
+        # 4 later two-way weekends on ATH (Thu -> Motzaei Shabbat 21:45)
+        for w in range(4):
+            thu = first_thu + timedelta(days=7 * (20 + w))
+            sat = thu + timedelta(days=2)
+            rows.append(
+                env.flight_row(
+                    "ATH",
+                    thu.isoformat(),
+                    "OUTBOUND",
+                    flight_number=f"LY54{w}",
+                    dep_time="08:00",
+                    arr_time="10:15",
+                )
+            )
+            rows.append(
+                env.flight_row(
+                    "ATH",
+                    sat.isoformat(),
+                    "INBOUND",
+                    flight_number=f"LY55{w}",
+                    dep_time="21:45",
+                    arr_time="00:15",
+                )
+            )
+        sync_resp = env.sync_flights(
+            rows,
+            destinations=["ATH", "MAD", "VIE", "PRG"],
+            start_date=(first_thu - timedelta(days=2)).isoformat(),
+            end_date=(first_thu + timedelta(days=7 * 25)).isoformat(),
+            client=guest,
+        )
+        assert sync_resp.status_code == 200, sync_resp.text
+
+        base_url, _ = env.start_live_server()
+        with OneWayDesktopCDPSession(width=1440, height=900) as browser:
+            browser.reset_for_test(base_url, width=1440, height=900, mobile=False, dpr=1)
+            wait_spa_boot(browser)
+
+            # Part A: WEEKEND_GETAWAY + DATE_ASC -> two-way ATH cards first, NO oneway-only top notice
+            browser.real_click("#tab-mode-holiday", after_ms=200)
+            browser.real_click("#btn-smart-weekends", after_ms=200)
+            if browser.vis("#btn-dest-clear-all"):
+                browser.real_click("#btn-dest-clear-all", after_ms=160)
+            browser.real_click("#btn-run-search", after_ms=350)
+            browser.wait_until(
+                "document.querySelectorAll('#proposals-container .proposal-card').length >= 4",
+                "t4_s08 weekend cards rendered",
+                timeout_ms=12000,
+            )
+            browser.real_click("#results-sort-bar [data-sort-by='DATE_ASC']", after_ms=350)
+            browser.wait_until(
+                "document.querySelector('#results-sort-bar [data-sort-by=\"DATE_ASC\"]')?.getAttribute('aria-checked') === 'true' && document.querySelectorAll('#proposals-container .proposal-card').length >= 4",
+                "t4_s08 DATE_ASC weekend cards settled",
+                timeout_ms=12000,
+            )
+            browser.pump(300)
+
+            part_a = browser.eval(
+                """
+                (() => {
+                  const cards = Array.from(document.querySelectorAll('#proposals-container .proposal-card'));
+                  return {
+                    total: cards.length,
+                    firstFourDirs: cards.slice(0, 4).map((c) => c.getAttribute('data-bonus-directions')),
+                    firstFourCtos: cards.slice(0, 4).map((c) => Boolean(c.querySelector('.stub-ctos-badge'))),
+                    oneWayOnlyBannerCount: document.querySelectorAll('[data-results-divider="oneway-only"]').length,
+                  };
+                })()
+                """
+            )
+            assert part_a["firstFourDirs"] == ["both", "both", "both", "both"], part_a
+            assert part_a["firstFourCtos"] == [True, True, True, True], part_a
+            assert part_a["oneWayOnlyBannerCount"] == 0, (
+                f"oneway-only top notice must be suppressed when two_way_proposals_before_cap > 0: {part_a}"
+            )
+            settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t4_s08_part_a")
+
+            # Part B: Direct edge case — API reports two_way_proposals_before_cap > 0 with 0 two-way in payload
+            browser.eval(
+                """
+                (() => {
+                  if (!window.__origFetchT4S08) {
+                    window.__origFetchT4S08 = window.fetch.bind(window);
+                  }
+                  window.__edgeCaseIntercepted = false;
+                  window.fetch = async (...args) => {
+                    const res = await window.__origFetchT4S08(...args);
+                    const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                    if (url.includes('/api/v1/vacations/search') && !window.__edgeCaseIntercepted) {
+                      window.__edgeCaseIntercepted = true;
+                      const clone = res.clone();
+                      const body = await clone.json();
+                      const owOnly = (body.proposals || []).filter(
+                        (p) => String(p?.itinerary?.bonus_direction_coverage || '').toUpperCase() !== 'BOTH_DIRECTIONS'
+                      );
+                      const modified = {
+                        ...body,
+                        proposals: owOnly.slice(0, 6),
+                        two_way_proposals_before_cap: 5,
+                      };
+                      return new Response(JSON.stringify(modified), {
+                        status: res.status,
+                        headers: { 'Content-Type': 'application/json' },
+                      });
+                    }
+                    return res;
+                  };
+                  return true;
+                })()
+                """
+            )
+            browser.real_click("#results-sort-bar [data-sort-by='RECOMMENDED']", after_ms=350)
+            browser.wait_until(
+                "window.__edgeCaseIntercepted === true && document.querySelectorAll('#proposals-container .proposal-card').length >= 1 && document.querySelectorAll('#proposals-container .proposal-card[data-bonus-directions=\"both\"]').length === 0",
+                "t4_s08 edge-case one-way-only list with two_way_proposals_before_cap=5 rendered",
+                timeout_ms=12000,
+            )
+            browser.pump(250)
+
+            part_b = browser.eval(
+                """
+                (() => {
+                  const cards = Array.from(document.querySelectorAll('#proposals-container .proposal-card'));
+                  return {
+                    total: cards.length,
+                    bothCount: cards.filter((c) => c.getAttribute('data-bonus-directions') === 'both').length,
+                    ctosCount: cards.filter((c) => Boolean(c.querySelector('.stub-ctos-badge'))).length,
+                    pillCount: cards.filter((c) => Boolean(c.querySelector('.stub-oneway-status-pill'))).length,
+                    oneWayOnlyBannerCount: document.querySelectorAll('[data-results-divider="oneway-only"]').length,
+                  };
+                })()
+                """
+            )
+            assert part_b["total"] >= 1 and part_b["bothCount"] == 0, part_b
+            assert part_b["ctosCount"] == 0 and part_b["pillCount"] == part_b["total"], part_b
+            assert part_b["oneWayOnlyBannerCount"] == 0, (
+                f"oneway-only banner must stay suppressed when two_way_proposals_before_cap > 0 even if twoWayList is empty: {part_b}"
+            )
+
+            # Restore native fetch for Part C
+            browser.eval("if (window.__origFetchT4S08) { window.fetch = window.__origFetchT4S08; } true")
+
+            # Part C: True zero two-way (two_way_proposals_before_cap === 0) -> banner IS shown + .stub-oneway-status-pill
+            env.clear_all_bonus_rows()
+            sync_one_way_leg(env, "FCO", CLEAN_DEP, "OUTBOUND", flight_number="LY385", client=guest)
+            sync_one_way_leg(env, "BKK", CLEAN_RET, "INBOUND", flight_number="LY084", client=guest)
+
+            run_browser_search_and_wait_cards(
+                browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ANYWHERE", min_cards=2
+            )
+            part_c = browser.eval(
+                """
+                (() => {
+                  const banner = document.querySelector('[data-results-divider="oneway-only"]');
+                  const cards = Array.from(document.querySelectorAll('#proposals-container .proposal-card'));
+                  return {
+                    bannerVisible: Boolean(banner && window.__fvpTest.vis('[data-results-divider="oneway-only"]')),
+                    bannerText: banner ? (banner.innerText || '').trim() : '',
+                    total: cards.length,
+                    ctosCount: cards.filter((c) => Boolean(c.querySelector('.stub-ctos-badge'))).length,
+                    pillCount: cards.filter((c) => Boolean(c.querySelector('.stub-oneway-status-pill'))).length,
+                  };
+                })()
+                """
+            )
+            assert part_c["bannerVisible"] is True, f"Expected [data-results-divider='oneway-only'] visible when 0 two-way: {part_c}"
+            assert "לא נמצא בונוס בשני הכיוונים" in part_c["bannerText"], part_c
+            assert part_c["total"] >= 2 and part_c["ctosCount"] == 0 and part_c["pillCount"] == part_c["total"], part_c
+            settle_and_assert_clean_ow(browser, expected_dir="rtl", expected_lang="he", context="t4_s08_part_c")

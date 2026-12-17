@@ -1203,6 +1203,7 @@ _CARD_REDESIGN_AUDIT_JS = r"""
       } : null,
       stub: {
         rating: stubPart('.stub-ctos-badge'),
+        oneWayStatus: stubPart('.stub-oneway-status-pill'),
         weather: stubPart('.stub-weather-card'),
         book: stubPart('a.btn-elal-book[data-elal-book-link]'),
         kpiCells: stub ? stub.querySelectorAll('.kpi-cell').length : -1,
@@ -1390,7 +1391,13 @@ def _assert_redesigned_card(
     official_pricing = itinerary.get("elal_award_pricing")
     has_official_pricing = isinstance(official_pricing, dict) and int(official_pricing.get("active_points") or 0) > 0
     stub = card["stub"]
-    for part in ("rating", "weather", "book"):
+    if is_one_way:
+        assert stub["rating"]["total"] == 0, f"{where}: one-way fallback card must not render .stub-ctos-badge: {stub['rating']}"
+        expected_stub_parts = ("oneWayStatus", "weather", "book")
+    else:
+        assert stub["oneWayStatus"]["total"] == 0, f"{where}: two-way card must not render .stub-oneway-status-pill: {stub['oneWayStatus']}"
+        expected_stub_parts = ("rating", "weather", "book")
+    for part in expected_stub_parts:
         info = stub[part]
         assert info["total"] >= 1 and info["inStub"] == info["total"] == info["visible"], (
             f"{where}: {part} must be visible inside the stub: {info}"

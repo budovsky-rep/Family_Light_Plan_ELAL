@@ -3055,6 +3055,30 @@ class VacationPlannerAPIRouter:
                         or 0
                     ),
                 )
+                returned_two_way_count = sum(
+                    1
+                    for p in proposals
+                    if getattr(p, "itinerary", None) is not None
+                    and not bool(getattr(p.itinerary, "is_one_way", False))
+                    and str(getattr(p.itinerary, "bonus_direction_coverage", "") or "")
+                    .strip()
+                    .upper()
+                    == "BOTH_DIRECTIONS"
+                )
+                two_way_proposals_before_cap = min(
+                    total_proposals_before_cap,
+                    max(
+                        returned_two_way_count,
+                        int(
+                            getattr(
+                                self.planner_service,
+                                "last_two_way_proposals_before_cap",
+                                returned_two_way_count,
+                            )
+                            or 0
+                        ),
+                    ),
+                )
                 weather_fallback_he = getattr(
                     self.planner_service, "last_weather_fallback_message_he", None
                 )
@@ -3265,6 +3289,7 @@ class VacationPlannerAPIRouter:
                     "expanded_destinations": expanded_dests,
                     "count": len(proposals),
                     "total_proposals_before_cap": total_proposals_before_cap,
+                    "two_way_proposals_before_cap": two_way_proposals_before_cap,
                     "live_fetch_mode": live_mode,
                     "workdays_budget_exceeded": workdays_budget_exceeded,
                     "points_budget_filtered_count": points_budget_filtered_count,

@@ -1619,8 +1619,15 @@ def inspect_oneway_card_dom(
       const minPointsText = minPointsEl ? norm(minPointsEl.innerText) : '';
 
       const stub = card.querySelector('.proposal-pass-stub');
+      const hasCtosBadge = Boolean(card.querySelector('.stub-ctos-badge'));
       const ctosValEl = card.querySelector('.stub-ctos-badge .stub-ctos-score-val, .stub-ctos-score-val');
       const ctosText = ctosValEl ? norm(ctosValEl.innerText) : '';
+      const statusPillEl = card.querySelector('.stub-oneway-status-pill');
+      const statusPillText = statusPillEl ? norm(statusPillEl.innerText) : '';
+      const statusPillVisible = Boolean(statusPillEl && isVis(statusPillEl));
+      const statusPillAttr = statusPillEl ? (statusPillEl.getAttribute('data-oneway-status') || '') : '';
+      const weatherEl = stub ? stub.querySelector('.stub-weather-card') : null;
+      const weatherCardVisible = Boolean(weatherEl && isVis(weatherEl));
       const stubText = stub ? norm(stub.innerText) : '';
       const bookBtn = card.querySelector('a.btn-elal-book[data-elal-book-link="true"]');
 
@@ -1650,7 +1657,12 @@ def inspect_oneway_card_dom(
         hasSchoolKpi,
         minPointsScope,
         minPointsText,
+        hasCtosBadge,
         ctosText,
+        statusPillText,
+        statusPillVisible,
+        statusPillAttr,
+        weatherCardVisible,
         stubText,
         bookHref: bookBtn ? (bookBtn.getAttribute('href') || '') : '',
       }};
@@ -2179,15 +2191,40 @@ def assert_variation_b_card(
             f"{prefix}Expected holiday context {expected_holiday_substr!r} on card, got {card_txt!r}"
         )
 
-    # Stage 0: estimated points pill is not rendered on one-way cards; keep numeric CTOS score check
+    # Stage 0: estimated points pill is not rendered on one-way cards
     mp_scope = str(info.get("minPointsScope") or "").strip().lower()
     mp_txt = str(info.get("minPointsText") or "").strip()
     assert mp_scope == "" and mp_txt == "", (
         f"{prefix}Estimated points metric must not render on one-way card, got scope={mp_scope!r}, txt={mp_txt!r}"
     )
-    ctos_match = re.search(r"\d+(?:\.\d+)?", str(info["ctosText"]))
-    assert ctos_match is not None and float(ctos_match.group(0)) > 0, (
-        f"{prefix}Expected positive numeric CTOS score in stub, got {info['ctosText']!r}"
+
+    # Option A: one-way fallback cards hide numeric .stub-ctos-badge and render calm .stub-oneway-status-pill
+    assert info["hasCtosBadge"] is False, (
+        f"{prefix}One-way fallback card must NOT render .stub-ctos-badge (Option A), got ctosText={info['ctosText']!r}"
+    )
+    assert info["ctosText"] == "", (
+        f"{prefix}One-way fallback card must NOT render numeric CTOS score, got {info['ctosText']!r}"
+    )
+    assert info["statusPillVisible"] is True, (
+        f"{prefix}Expected visible .stub-oneway-status-pill on one-way fallback card, got {info!r}"
+    )
+    expected_status_attr = "missing-outbound" if bonus_direction == "inbound" else "missing-return"
+    assert info["statusPillAttr"] == expected_status_attr, (
+        f"{prefix}Expected data-oneway-status={expected_status_attr!r}, got {info['statusPillAttr']!r}"
+    )
+    status_pill_txt = str(info.get("statusPillText") or "")
+    if lang == "he":
+        expected_sub = "ללא הלוך" if bonus_direction == "inbound" else "ללא חזור"
+        assert "בונוס בכיוון אחד" in status_pill_txt and expected_sub in status_pill_txt, (
+            f"{prefix}Expected HE status pill copy ('בונוס בכיוון אחד' + {expected_sub!r}), got {status_pill_txt!r}"
+        )
+    else:
+        expected_sub = "no outbound" if bonus_direction == "inbound" else "no return"
+        assert "one-way bonus" in status_pill_txt.lower() and expected_sub in status_pill_txt.lower(), (
+            f"{prefix}Expected EN status pill copy ('One-way bonus' + {expected_sub!r}), got {status_pill_txt!r}"
+        )
+    assert info["weatherCardVisible"] is True, (
+        f"{prefix}Expected weather card (.stub-weather-card) to remain visible on one-way fallback card"
     )
     return info
 

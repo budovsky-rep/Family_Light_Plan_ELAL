@@ -1112,3 +1112,103 @@ def test_regression_concurrent_threading_http_server_budget_diagnostics_isolatio
                 assert payload["points_budget_filtered_count"] == 0, payload
                 assert payload["flycard_unlockable_count"] == 0, payload
 
+
+# ---------------------------------------------------------------------------
+# 13. Tiered POINTS_LOW_TO_HIGH: Two-Way Before Cheaper One-Way & Before-Cap Counter
+# ---------------------------------------------------------------------------
+def test_points_low_to_high_prioritizes_two_way_before_cheaper_one_way_and_reports_before_cap() -> None:
+    """In ROUND_TRIP search with sort_by='POINTS_LOW_TO_HIGH', BOTH_DIRECTIONS proposals
+    (including unpriced destinations at the end of tier 0) MUST always sort ahead of >36
+    cheaper one-way fallback proposals, and `two_way_proposals_before_cap` must report
+    the true pre-cap two-way count.
+    """
+    with M7TestEnv() as env:
+        user, _ = env.make_user_client("tiered.points@gmail.com")
+        env.clear_all_bonus_rows()
+        repo = user.router.repository
+
+        rows: list[ElAlBonusAvailability] = [
+            # 4 Summer two-way itineraries (7 nights: 2027-05-03 .. 2027-05-10):
+            # ATH: 25,500 Matmid, FCO: 48,000, CDG: 60,000, CFU: unpriced (None)
+            _make_live_row(flight_number="LY541", dest_iata="ATH", direction="OUTBOUND", flight_date="2027-05-03"),
+            _make_live_row(flight_number="LY544", dest_iata="ATH", direction="INBOUND", flight_date="2027-05-10"),
+            _make_live_row(flight_number="LY381", dest_iata="FCO", direction="OUTBOUND", flight_date="2027-05-03"),
+            _make_live_row(flight_number="LY384", dest_iata="FCO", direction="INBOUND", flight_date="2027-05-10"),
+            _make_live_row(flight_number="LY323", dest_iata="CDG", direction="OUTBOUND", flight_date="2027-05-03"),
+            _make_live_row(flight_number="LY324", dest_iata="CDG", direction="INBOUND", flight_date="2027-05-10"),
+            _make_live_row(flight_number="LY5101", dest_iata="CFU", direction="OUTBOUND", flight_date="2027-05-03"),
+            _make_live_row(flight_number="LY5102", dest_iata="CFU", direction="INBOUND", flight_date="2027-05-10"),
+        ]
+        # 40 cheaper one-way flights (> 36 cap), skipping Fri/Sat Shabbat windows:
+        # 20 LCA OUTBOUND_ONLY (Summer one-way = 11,500 Matmid)
+        lca_dates: list[str] = []
+        cursor = date(2027, 5, 1)
+        while len(lca_dates) < 20:
+            if cursor.weekday() not in (4, 5):
+                lca_dates.append(cursor.isoformat())
+            cursor += timedelta(days=1)
+        for idx, d_out in enumerate(lca_dates):
+            rows.append(
+                _make_live_row(
+                    flight_number=f"LY24{idx:02d}",
+                    dest_iata="LCA",
+                    direction="OUTBOUND",
+                    flight_date=d_out,
+                )
+            )
+        # 20 BEG INBOUND_ONLY (Summer one-way = 18,750 Matmid)
+        beg_dates: list[str] = []
+        cursor = date(2027, 6, 1)
+        while len(beg_dates) < 20:
+            if cursor.weekday() not in (4, 5):
+                beg_dates.append(cursor.isoformat())
+            cursor += timedelta(days=1)
+        for idx, d_in in enumerate(beg_dates):
+            rows.append(
+                _make_live_row(
+                    flight_number=f"LY25{idx:02d}",
+                    dest_iata="BEG",
+                    direction="INBOUND",
+                    flight_date=d_in,
+                )
+            )
+        repo.upsert_elal_bonus(rows)
+
+        r = user.post(
+            "/api/v1/vacations/search",
+            json={
+                "date_selection_mode": "SPECIFIC_DATES",
+                "date_window_mode": "FLEXIBLE_RANGE",
+                "specific_departure_date": "2027-05-01",
+                "specific_return_date": "2027-07-15",
+                "min_trip_nights": 7,
+                "max_trip_nights": 7,
+                "airline_selection_mode": "EL_AL_ONLY",
+                "destination_iatas": ["CDG", "FCO", "ATH", "CFU", "LCA", "BEG"],
+                "sort_by": "POINTS_LOW_TO_HIGH",
+            },
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        props = data["proposals"]
+        assert len(props) == 36
+        assert data["two_way_proposals_before_cap"] == 4, data
+        assert data["total_proposals_before_cap"] >= 44, data
+
+        # Tier 0: All 4 BOTH_DIRECTIONS come first, sorted ascending by points with unpriced CFU last in tier 0
+        tier0 = props[:4]
+        assert [p["itinerary"]["bonus_direction_coverage"] for p in tier0] == ["BOTH_DIRECTIONS"] * 4
+        assert [
+            (p["itinerary"]["destination_iata"], p["itinerary"]["min_points_per_bonus_ticket"])
+            for p in tier0
+        ] == [("ATH", 25500), ("FCO", 48000), ("CDG", 60000), ("CFU", None)]
+
+        # Tier 1: Remaining 32 slots are cheaper one-way fallbacks sorted ascending (11,500 LCA before 18,750 BEG)
+        tier1 = props[4:]
+        assert all(p["itinerary"]["bonus_direction_coverage"] in ("OUTBOUND_ONLY", "INBOUND_ONLY") for p in tier1)
+        tier1_pts = [p["itinerary"]["min_points_per_bonus_ticket"] for p in tier1]
+        assert all(isinstance(v, int) and v > 0 for v in tier1_pts), tier1_pts[:10]
+        assert tier1_pts == sorted(tier1_pts), tier1_pts
+        assert tier1_pts[0] == 11500
+        assert 18750 in tier1_pts
+

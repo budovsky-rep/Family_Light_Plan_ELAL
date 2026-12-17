@@ -1257,6 +1257,7 @@
     oneWayTargetDate: null,
     oneWayFlexDays: DEFAULT_ONE_WAY_FLEX_DAYS,
     totalProposalsBeforeCap: 0,
+    twoWayProposalsBeforeCap: 0,
     airlineSelectionMode: 'EL_AL_ONLY',
     selectedVacationTypes: [],
     selectedCabins: [],
@@ -12316,7 +12317,25 @@
                 ${
                   options && options.hideScore === true
                     ? ''
-                    : `<div class="stub-score-header">
+                    : ow.isOneWay
+                      ? `<div class="stub-score-header">
+                  <div
+                    class="stub-oneway-status-pill"
+                    data-oneway-status="${escapeHtml(ow.isInboundOnly ? 'missing-outbound' : 'missing-return')}"
+                    data-oneway-direction="${escapeHtml(ow.oneWayDir || '')}"
+                  >
+                    <span class="stub-oneway-status-icon" aria-hidden="true">${ow.isInboundOnly ? '🛬' : '🛫'}</span>
+                    <span class="stub-oneway-status-text">
+                      <strong class="stub-oneway-status-title">${escapeHtml(isHe ? 'בונוס בכיוון אחד' : 'One-way bonus')}</strong>
+                      <span class="stub-oneway-status-sub">${escapeHtml(
+                        ow.isInboundOnly
+                          ? (isHe ? 'ללא הלוך' : 'No outbound')
+                          : (isHe ? 'ללא חזור' : 'No return')
+                      )}</span>
+                    </span>
+                  </div>
+                </div>`
+                      : `<div class="stub-score-header">
                   <div
                     class="stub-ctos-badge rating-tier-${escapeHtml(rating.tierCss)}"
                     role="button"
@@ -13026,7 +13045,7 @@
       : '';
 
     const oneWayOnlyTopNoticeHtml =
-      !isOneWayResults && twoWayList.length === 0 && visibleList.length > 0
+      !isOneWayResults && twoWayList.length === 0 && Number(state.twoWayProposalsBeforeCap || 0) === 0 && visibleList.length > 0
         ? `
           <div class="results-group-divider is-top-notice${dividerActionsClass}" data-results-divider="oneway-only" role="status">
             <div class="results-group-divider-head">
@@ -13766,6 +13785,7 @@
     state.calendarData = null;
     state.proposals = [];
     state.totalProposalsBeforeCap = 0;
+    state.twoWayProposalsBeforeCap = 0;
     state.hasExecutedSearch = false;
     state.lastExecutedSearchSnapshot = null;
     state.isSearchDirty = false;
@@ -13820,6 +13840,7 @@
       state.validationErrorEn = null;
       state.proposals = [];
       state.totalProposalsBeforeCap = 0;
+      state.twoWayProposalsBeforeCap = 0;
       state.lastSearchProfile = null;
       state.showAllProposals = false;
       state.ignorePointsBudget = false;
@@ -13982,6 +14003,7 @@
     state.validationErrorEn = null;
     state.proposals = [];
     state.totalProposalsBeforeCap = 0;
+    state.twoWayProposalsBeforeCap = 0;
     state.lastSearchProfile = null;
     state.showAllProposals = false;
     state.profile = createCleanGuestProfile();
@@ -14477,6 +14499,13 @@
           ? res.total_proposals_before_cap
           : state.proposals.length
       );
+      state.twoWayProposalsBeforeCap = Number(
+        res.two_way_proposals_before_cap !== undefined && res.two_way_proposals_before_cap !== null
+          ? res.two_way_proposals_before_cap
+          : state.proposals.filter(
+              (p) => resolveBonusDirectionInfo(p && p.itinerary).coverage === 'BOTH_DIRECTIONS'
+            ).length
+      );
       state.zeroBonusAlertSuggestion = res.zero_bonus_alert_suggestion || null;
       state.lastSearchDemandContext = res.demand_context || null;
       state.showAllProposals = false;
@@ -14496,6 +14525,7 @@
       const detailSuffixHe = detail && /[\u0590-\u05FF]/.test(detail) ? ` (${detail})` : '';
       state.proposals = [];
       state.totalProposalsBeforeCap = 0;
+      state.twoWayProposalsBeforeCap = 0;
       state.pointsBudgetFilteredCount = 0;
       state.flycardUnlockableCount = 0;
       state.lastSearchProfile = null;
@@ -15652,6 +15682,8 @@
             const detailSuffixEn = detail && !/[\u0590-\u05FF]/.test(detail) ? ` (${detail})` : '';
             const detailSuffixHe = detail && /[\u0590-\u05FF]/.test(detail) ? ` (${detail})` : '';
             state.proposals = [];
+            state.totalProposalsBeforeCap = 0;
+            state.twoWayProposalsBeforeCap = 0;
             state.lastSearchProfile = null;
             state.showAllProposals = false;
             const isWpErr = isWorkplaceModeProfile(state.profile);
