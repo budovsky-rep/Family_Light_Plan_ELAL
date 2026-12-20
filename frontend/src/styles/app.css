@@ -6451,13 +6451,21 @@ body.is-keyboard-open .profile-sheet-footer {
   text-align: center;
 }
 
+.site-footer-nav-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px 18px;
+  margin-block-start: 8px;
+}
+
 .site-footer-links {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   gap: 14px;
-  margin-block-start: 6px;
 }
 
 .site-footer-link {
@@ -6470,7 +6478,48 @@ body.is-keyboard-open .profile-sheet-footer {
 
 .site-footer-link:hover,
 .site-footer-link:focus-visible {
-  color: var(--navy-deep);
+  color: var(--azure-elal-hover);
+}
+
+.site-footer-social {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.site-footer-social-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-block: 3px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.site-footer-social-link:hover,
+.site-footer-social-link:focus-visible {
+  border-color: var(--azure-border);
+  background: var(--azure-tint);
+  color: var(--azure-elal-hover);
+}
+
+.site-footer-social-link:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.site-footer-social-icon {
+  flex-shrink: 0;
+  color: var(--azure-elal);
 }
 
 /* Mobile "More" Bottom Sheet (Calendar, Bonus Seat Alerts, Language) */
