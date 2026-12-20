@@ -325,8 +325,44 @@ def test_t4_s04_desktop_and_mobile_ctos_tooltip() -> None:
                 f"document.querySelector({json.dumps(badge_sel)})?.scrollIntoView({{block: 'center', inline: 'center'}}); true"
             )
             browser.pump(200)
-            browser.real_click(badge_sel, after_ms=250)
-            assert browser.vis(tip_sel), "Mobile tap failed to open .kpi-tooltip"
+
+            # Negative assertions: tapping tile bodies outside ⓘ MUST NOT open tooltips on mobile
+            badge_body_sel = f"{badge_sel} .stub-ctos-score-val"
+            badge_trig_sel = f"{badge_sel} [data-tooltip-trigger='true']"
+            browser.real_click(badge_body_sel, after_ms=200)
+            mob_body_state = browser.eval(
+                f"""
+                (() => {{
+                  const b = document.querySelector({json.dumps(badge_sel)});
+                  const t = b ? b.querySelector('.kpi-tooltip') : null;
+                  return {{
+                    isOpen: Boolean(b && b.classList.contains('is-tooltip-open')),
+                    ariaExpanded: b ? b.getAttribute('aria-expanded') : null,
+                    display: t ? getComputedStyle(t).display : null,
+                  }};
+                }})()
+                """
+            )
+            assert not mob_body_state["isOpen"] and mob_body_state["display"] != "flex" and not browser.vis(tip_sel), (
+                f"Mobile body click on .stub-ctos-score-val unexpectedly opened tooltip: {mob_body_state}"
+            )
+            assert mob_body_state["ariaExpanded"] == "false", mob_body_state
+
+            weather_sel = "#proposals-container .proposal-card .stub-weather-card"
+            weather_tip_sel = f"{weather_sel} > .kpi-tooltip"
+            browser.real_click(f"{weather_sel} .stub-weather-temp", after_ms=180)
+            assert not browser.vis(weather_tip_sel), (
+                "Mobile body click on .stub-weather-temp unexpectedly opened weather tooltip"
+            )
+
+            # Positive assertion: explicit tap on ⓘ trigger opens tooltip cleanly for screenshot 05
+            browser.eval(
+                f"document.querySelector({json.dumps(badge_sel)})?.scrollIntoView({{block: 'center', inline: 'center'}}); true"
+            )
+            browser.pump(120)
+            browser.real_click(badge_trig_sel, after_ms=250)
+            assert browser.vis(tip_sel), "Mobile tap on ⓘ failed to open .kpi-tooltip"
+            assert browser.eval(f"document.querySelector({json.dumps(badge_sel)})?.getAttribute('aria-expanded')") == "true"
             mob_tip_rect = browser.rect(tip_sel)
             assert mob_tip_rect and mob_tip_rect["x"] >= -1.0 and mob_tip_rect["right"] <= 391.0, (
                 f"Mobile tooltip overflowed 390px viewport: {mob_tip_rect}"
@@ -342,6 +378,29 @@ def test_t4_s04_desktop_and_mobile_ctos_tooltip() -> None:
             browser.real_click("#zone-results-title", after_ms=200)
             assert browser.eval(f"document.querySelector({json.dumps(badge_sel)})?.getAttribute('aria-expanded')") == "false"
             assert not browser.vis(tip_sel), "Outside tap failed to visually dismiss mobile .kpi-tooltip"
+
+            # Re-open via ⓘ and dismiss via page scroll (> 16px)
+            browser.eval(
+                f"document.querySelector({json.dumps(badge_sel)})?.scrollIntoView({{block: 'center', inline: 'center'}}); true"
+            )
+            browser.pump(120)
+            browser.real_click(badge_trig_sel, after_ms=220)
+            assert browser.vis(tip_sel), "Mobile re-open tap on ⓘ failed to open .kpi-tooltip"
+            scroll_delta = browser.eval(
+                """
+                (() => {
+                  const prevY = window.scrollY;
+                  const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+                  const delta = (maxY - prevY) >= 60 ? 60 : -60;
+                  window.scrollBy(0, delta);
+                  return Math.abs(window.scrollY - prevY);
+                })()
+                """
+            )
+            browser.pump(150)
+            assert float(scroll_delta or 0.0) > 16.0, f"Expected mobile scroll > 16px, got {scroll_delta}"
+            assert browser.eval(f"document.querySelector({json.dumps(badge_sel)})?.getAttribute('aria-expanded')") == "false"
+            assert not browser.vis(tip_sel), "Page scroll (>16px) failed to visually dismiss mobile .kpi-tooltip"
 
 
 # ===========================================================================

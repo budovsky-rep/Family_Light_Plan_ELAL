@@ -2944,6 +2944,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Emulation.setDeviceMetricsOverride",
             {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True},
         )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": True, "maxTouchPoints": 5},
+        )
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
             if _cdp_eval(
@@ -3147,6 +3151,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+        )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": False, "maxTouchPoints": 5},
         )
         resize_post = _cdp_eval(
             """(async () => {
@@ -3581,6 +3589,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+        )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": False, "maxTouchPoints": 5},
         )
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
@@ -4149,6 +4161,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+        )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": False, "maxTouchPoints": 5},
         )
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
@@ -4973,6 +4989,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Emulation.setDeviceMetricsOverride",
             {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
         )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": False, "maxTouchPoints": 5},
+        )
         _cdp_call("Page.setDocumentContent", {"frameId": frame_id, "html": mounted_doc})
         for _ in range(80):
             if _cdp_eval(
@@ -5413,6 +5433,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             "Emulation.setDeviceMetricsOverride",
             {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True},
         )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": True, "maxTouchPoints": 5},
+        )
         # Below 900px the cards re-render in the drawer layout: no facts strip, facts back on the stub.
         for _ in range(80):
             if _cdp_eval(
@@ -5487,12 +5511,22 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     f"""(() => {{
                       const docEl = document.documentElement;
                       const cell = document.querySelector('.proposal-card {sel}');
-                      cell.click();
                       const tip = cell.querySelector('.kpi-tooltip');
+                      const trig = cell.querySelector('[data-tooltip-trigger="true"]');
+                      // Negative check: tapping tile body outside ⓘ must NOT open tooltip on mobile
+                      cell.click();
+                      const bodyIsOpen = cell.classList.contains('is-tooltip-open');
+                      const bodyDisplay = getComputedStyle(tip).display;
+                      // Positive check: tapping ⓘ trigger opens tooltip cleanly within viewport
+                      if (trig) trig.click();
                       const tr = tip.getBoundingClientRect();
                       return {{
+                        hasTrigger: Boolean(trig),
+                        bodyIsOpen,
+                        bodyDisplay,
                         isOpen: cell.classList.contains('is-tooltip-open'),
                         display: getComputedStyle(tip).display,
+                        ariaExpanded: trig ? trig.getAttribute('aria-expanded') : null,
                         left: tr.left,
                         right: tr.right,
                         innerW: window.innerWidth,
@@ -5503,17 +5537,50 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       }};
                     }})()"""
                 )
-                self.assertTrue(tap_res["isOpen"])
-                self.assertEqual(tap_res["display"], "flex")
-                self.assertGreaterEqual(tap_res["left"], 0.0)
-                self.assertLessEqual(tap_res["right"], tap_res["innerW"])
-                self.assertLessEqual(tap_res["scrollH"], tap_res["clientH"] + 2)
-                self.assertLessEqual(tap_res["scrollWidth"], tap_res["clientWidth"])
+                self.assertTrue(tap_res["hasTrigger"], sel)
+                self.assertFalse(tap_res["bodyIsOpen"], f"Mobile body click unexpectedly opened {sel}")
+                self.assertEqual(tap_res["bodyDisplay"], "none", f"Mobile body click unexpectedly displayed {sel}")
+                self.assertTrue(tap_res["isOpen"], sel)
+                self.assertEqual(tap_res["display"], "flex", sel)
+                self.assertEqual(tap_res["ariaExpanded"], "true", sel)
+                self.assertGreaterEqual(tap_res["left"], 0.0, sel)
+                self.assertLessEqual(tap_res["right"], tap_res["innerW"], sel)
+                self.assertLessEqual(tap_res["scrollH"], tap_res["clientH"] + 2, sel)
+                self.assertLessEqual(tap_res["scrollWidth"], tap_res["clientWidth"], sel)
 
             # Escape closes open tooltip cleanly
             _cdp_eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true;")
             open_cnt = _cdp_eval("document.querySelectorAll('.kpi-cell.is-tooltip-open, .stub-weather-card.is-tooltip-open').length")
             self.assertEqual(open_cnt, 0)
+
+            # Page scroll (> 16px) dismisses an open mobile tooltip cleanly
+            scroll_dismiss = _cdp_eval(
+                """(async () => {
+                  const cell = document.querySelector('.proposal-card .stub-weather-card');
+                  const trig = cell.querySelector('[data-tooltip-trigger="true"]');
+                  const tip = cell.querySelector('.kpi-tooltip');
+                  cell.scrollIntoView({ behavior: 'instant', block: 'center' });
+                  trig.click();
+                  const openBefore = cell.classList.contains('is-tooltip-open') && getComputedStyle(tip).display === 'flex';
+                  const prevY = window.scrollY;
+                  const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+                  const delta = (maxY - prevY) >= 60 ? 60 : -60;
+                  window.scrollBy(0, delta);
+                  await new Promise((r) => setTimeout(r, 60));
+                  return {
+                    openBefore,
+                    moved: Math.abs(window.scrollY - prevY),
+                    openAfter: cell.classList.contains('is-tooltip-open'),
+                    displayAfter: getComputedStyle(tip).display,
+                    ariaAfter: trig.getAttribute('aria-expanded'),
+                  };
+                })()"""
+            )
+            self.assertTrue(scroll_dismiss["openBefore"])
+            self.assertGreater(scroll_dismiss["moved"], 16.0)
+            self.assertFalse(scroll_dismiss["openAfter"])
+            self.assertEqual(scroll_dismiss["displayAfter"], "none")
+            self.assertEqual(scroll_dismiss["ariaAfter"], "false")
 
         # Verify `390x844` `firstCardY < 900` in default Holiday Mode (`ANYWHERE`) in both `he` RTL & `en` LTR
         active_browser_client = seeded_client
@@ -5565,29 +5632,65 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 "Emulation.setDeviceMetricsOverride",
                 {"width": bp_w, "height": bp_h, "deviceScaleFactor": 1, "mobile": is_mob},
             )
+            _cdp_call(
+                "Emulation.setTouchEmulationEnabled",
+                {"enabled": is_mob, "maxTouchPoints": 5},
+            )
             _cdp_eval("document.querySelector('.proposal-card').scrollIntoView({ behavior: 'instant', block: 'center' }); true;")
             for sel in ('.stub-weather-card', '.kpi-cell[data-kpi="school-fit"]'):
                 bp_chk = _cdp_eval(
                     f"""(() => {{
+                      const isMob = {'true' if is_mob else 'false'};
                       const docEl = document.documentElement;
                       const cell = document.querySelector('.proposal-card {sel}');
-                      cell.click();
                       const tip = cell.querySelector('.kpi-tooltip');
+                      const trig = cell.querySelector('[data-tooltip-trigger="true"]');
+                      let bodyIsOpen = false;
+                      let bodyDisplay = 'none';
+                      if (isMob) {{
+                        cell.click();
+                        bodyIsOpen = cell.classList.contains('is-tooltip-open');
+                        bodyDisplay = getComputedStyle(tip).display;
+                        if (trig) trig.click();
+                      }} else {{
+                        cell.click();
+                      }}
                       const tr = tip.getBoundingClientRect();
                       const out = {{
+                        bodyIsOpen,
+                        bodyDisplay,
+                        isOpen: cell.classList.contains('is-tooltip-open'),
+                        openDisplay: getComputedStyle(tip).display,
+                        openExpanded: trig ? trig.getAttribute('aria-expanded') : null,
                         left: tr.left,
                         right: tr.right,
                         innerW: window.innerWidth,
                         scrollWidth: docEl.scrollWidth,
                         clientWidth: docEl.clientWidth
                       }};
-                      cell.click();
+                      if (isMob) {{
+                        if (trig) trig.click();
+                      }} else {{
+                        cell.click();
+                      }}
+                      out.closedOpen = cell.classList.contains('is-tooltip-open');
+                      out.closedDisplay = getComputedStyle(tip).display;
+                      out.closedExpanded = trig ? trig.getAttribute('aria-expanded') : null;
                       return out;
                     }})()"""
                 )
+                if is_mob:
+                    self.assertFalse(bp_chk["bodyIsOpen"], f"bp={bp_w} {sel} body click opened")
+                    self.assertEqual(bp_chk["bodyDisplay"], "none", f"bp={bp_w} {sel} body click displayed")
+                    self.assertEqual(bp_chk["openExpanded"], "true", f"bp={bp_w} {sel}")
+                    self.assertEqual(bp_chk["closedExpanded"], "false", f"bp={bp_w} {sel}")
+                self.assertTrue(bp_chk["isOpen"], f"bp={bp_w} {sel}")
+                self.assertEqual(bp_chk["openDisplay"], "flex", f"bp={bp_w} {sel}")
                 self.assertGreaterEqual(bp_chk["left"], 0.0, f"bp={bp_w} {sel}")
                 self.assertLessEqual(bp_chk["right"], bp_chk["innerW"], f"bp={bp_w} {sel}")
                 self.assertLessEqual(bp_chk["scrollWidth"], bp_chk["clientWidth"], f"bp={bp_w} {sel}")
+                self.assertFalse(bp_chk["closedOpen"], f"bp={bp_w} {sel}")
+                self.assertEqual(bp_chk["closedDisplay"], "none", f"bp={bp_w} {sel}")
 
         # Switch back to Hebrew RTL and verify seeded same-city `FCO` (`2+`/`2+`) + 1-direction `ATH` (`2026-12-06..12`) have zero contradictory badges
         _cdp_eval(
@@ -5602,6 +5705,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+        )
+        _cdp_call(
+            "Emulation.setTouchEmulationEnabled",
+            {"enabled": False, "maxTouchPoints": 5},
         )
         active_browser_client = seeded_client
         active_live_flag = "0"
@@ -6300,6 +6407,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 "Emulation.setDeviceMetricsOverride",
                 {"width": w, "height": h, "deviceScaleFactor": 2, "mobile": is_mob},
             )
+            browser.call(
+                "Emulation.setTouchEmulationEnabled",
+                {"enabled": is_mob, "maxTouchPoints": 5},
+            )
             browser.pump(80)
 
         # Authoritative card widths (exact pixel widths) and measured 0-child heights for non-inflation delta check
@@ -6333,6 +6444,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     browser.pump(60)
                 snap0 = browser.eval(
                     """(() => {
+                      const isMob = __IS_MOB__;
                       window.scrollTo(0, 0);
                       const docEl = document.documentElement;
                       const hdr = document.getElementById('app-header').getBoundingClientRect();
@@ -6347,12 +6459,28 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const routeBottom = c0.querySelector('.boarding-route-bar').getBoundingClientRect().bottom;
                       const wCell = factsHost.querySelector(':scope > [data-kpi="workdays-cost"]');
                       const tip = wCell ? wCell.querySelector('.kpi-tooltip[role="tooltip"]') : null;
+                      const trig = wCell ? wCell.querySelector('[data-tooltip-trigger="true"]') : null;
                       c0.scrollIntoView({ behavior: 'instant', block: 'center' });
-                      wCell.click();
+                      let bodyTipOpen = false;
+                      let bodyTipDisplay = 'none';
+                      if (isMob) {
+                        wCell.click();
+                        bodyTipOpen = wCell.classList.contains('is-tooltip-open');
+                        bodyTipDisplay = getComputedStyle(tip).display;
+                        if (trig) trig.click();
+                      } else {
+                        wCell.click();
+                      }
                       const tr = tip.getBoundingClientRect();
                       const tipOpenDisplay = getComputedStyle(tip).display;
                       const tipTxt = tip.textContent.replace(/\\s+/g, ' ').trim();
-                      wCell.click();
+                      const trigExpanded = trig ? trig.getAttribute('aria-expanded') : null;
+                      if (isMob) {
+                        if (trig) trig.click();
+                      } else {
+                        wCell.click();
+                      }
+                      const closedExpanded = trig ? trig.getAttribute('aria-expanded') : null;
                       window.scrollTo(0, 0);
                       const stripTops = stripEl ? Array.from(stripEl.children).map((el) => el.getBoundingClientRect().top) : [];
                       return {
@@ -6381,6 +6509,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         resultsAria: Array.from(resZone.querySelectorAll('[title], [aria-label]')).map((e) => (e.getAttribute('title') || '') + ' ' + (e.getAttribute('aria-label') || '')).join(' '),
                         workLabel: wCell.querySelector('.kpi-cell-label').textContent.trim(),
                         workVal: wCell.querySelector('.kpi-cell-val').textContent.replace(/\\s+/g, ' ').trim(),
+                        bodyTipOpen,
+                        bodyTipDisplay,
+                        trigExpanded,
+                        closedExpanded,
                         tipOpenDisplay,
                         tipTxt,
                         tipLeft: tr.left,
@@ -6388,8 +6520,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         innerW: window.innerWidth,
                         bodyTxt: document.body.textContent || ''
                       };
-                    })()"""
+                    })()""".replace("__IS_MOB__", "true" if is_mob else "false")
                 )
+                if is_mob:
+                    self.assertFalse(snap0["bodyTipOpen"])
+                    self.assertEqual(snap0["bodyTipDisplay"], "none")
+                    self.assertEqual(snap0["trigExpanded"], "true")
+                    self.assertEqual(snap0["closedExpanded"], "false")
                 self.assertEqual(snap0["dir"], target_dir)
                 self.assertLessEqual(snap0["scrollW"], snap0["clientW"])
                 if vp_w == 390:
@@ -6494,6 +6631,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                     browser.pump(60)
                 snap1 = browser.eval(
                     """(() => {
+                      const isMob = __IS_MOB__;
                       window.scrollTo(0, 0);
                       const docEl = document.documentElement;
                       const c0 = document.querySelector('.proposal-card');
@@ -6510,13 +6648,29 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                       const wCardR = wCard.getBoundingClientRect();
                       const wr = wCell.getBoundingClientRect();
                       const fr = fitCell.getBoundingClientRect();
-                      c0.scrollIntoView({ behavior: 'instant', block: 'center' });
-                      wCell.click();
                       const wTip = wCell.querySelector('.kpi-tooltip[role="tooltip"]');
+                      const wTrig = wCell.querySelector('[data-tooltip-trigger="true"]');
+                      c0.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      let bodyWTipOpen = false;
+                      let bodyWTipDisplay = 'none';
+                      if (isMob) {
+                        wCell.click();
+                        bodyWTipOpen = wCell.classList.contains('is-tooltip-open');
+                        bodyWTipDisplay = getComputedStyle(wTip).display;
+                        if (wTrig) wTrig.click();
+                      } else {
+                        wCell.click();
+                      }
                       const wtr = wTip.getBoundingClientRect();
                       const wTipDisplay = getComputedStyle(wTip).display;
                       const wTipTxt = wTip.textContent.replace(/\\s+/g, ' ').trim();
-                      wCell.click();
+                      const wTrigExpanded = wTrig ? wTrig.getAttribute('aria-expanded') : null;
+                      if (isMob) {
+                        if (wTrig) wTrig.click();
+                      } else {
+                        wCell.click();
+                      }
+                      const wClosedExpanded = wTrig ? wTrig.getAttribute('aria-expanded') : null;
                       window.scrollTo(0, 0);
                       return {
                         hasStrip: Boolean(stripEl),
@@ -6540,6 +6694,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         workValBelowHead: wCell.querySelector('.kpi-cell-val').getBoundingClientRect().top >= wCell.querySelector('.kpi-cell-head').getBoundingClientRect().bottom - 1.0,
                         adjacentToSchoolFit: Math.abs(fr.top - wr.bottom) <= 6.0 && Math.abs(wr.left - fr.left) <= 2.0,
                         hasFitCell: Boolean(fitCell),
+                        bodyWTipOpen,
+                        bodyWTipDisplay,
+                        wTrigExpanded,
+                        wClosedExpanded,
                         wTipDisplay,
                         wTipTxt,
                         wTipLeft: wtr.left,
@@ -6549,8 +6707,13 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                         workCellTxt: wCell.textContent || '',
                         cardTxt: c0.textContent || ''
                       };
-                    })()"""
+                    })()""".replace("__IS_MOB__", "true" if is_mob else "false")
                 )
+                if is_mob:
+                    self.assertFalse(snap1["bodyWTipOpen"])
+                    self.assertEqual(snap1["bodyWTipDisplay"], "none")
+                    self.assertEqual(snap1["wTrigExpanded"], "true")
+                    self.assertEqual(snap1["wClosedExpanded"], "false")
                 self.assertEqual(snap1["dir"], target_dir)
                 self.assertLessEqual(snap1["scrollW"], snap1["clientW"])
                 self.assertEqual(snap1["paxSummaryCount"], 0)
@@ -7130,6 +7293,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 "Emulation.setDeviceMetricsOverride",
                 {"width": w, "height": h, "deviceScaleFactor": 2, "mobile": is_mob},
             )
+            browser.call(
+                "Emulation.setTouchEmulationEnabled",
+                {"enabled": is_mob, "maxTouchPoints": 5},
+            )
             browser.pump(80)
 
         def assert_cleanly_closed(label: str) -> None:
@@ -7559,6 +7726,10 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 "Emulation.setDeviceMetricsOverride",
                 {"width": w, "height": h, "deviceScaleFactor": 2, "mobile": is_mob},
             )
+            browser.call(
+                "Emulation.setTouchEmulationEnabled",
+                {"enabled": is_mob, "maxTouchPoints": 5},
+            )
             browser.pump(80)
 
         forbidden_he = (
@@ -7889,25 +8060,51 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 # Open workdays-cost tooltip on card 0, verify viewport bounds & content, then close
                 tip_snap = browser.eval(
                     """(() => {
+                      const isMob = __IS_MOB__;
                       const c0 = document.querySelector('#zone-results .proposal-card');
                       c0.scrollIntoView({ behavior: 'instant', block: 'center' });
                       const wCell = c0.querySelector('[data-kpi="workdays-cost"]');
-                      wCell.click();
                       const tip = wCell.querySelector('.kpi-tooltip[role="tooltip"]');
+                      const trig = wCell.querySelector('[data-tooltip-trigger="true"]');
+                      let bodyOpen = false;
+                      let bodyDisplay = 'none';
+                      if (isMob) {
+                        wCell.click();
+                        bodyOpen = wCell.classList.contains('is-tooltip-open');
+                        bodyDisplay = tip ? getComputedStyle(tip).display : '';
+                        if (trig) trig.click();
+                      } else {
+                        wCell.click();
+                      }
                       const cs = tip ? getComputedStyle(tip) : null;
                       const rect = tip ? tip.getBoundingClientRect() : null;
                       const res = {
+                        bodyOpen,
+                        bodyDisplay,
+                        trigExpanded: trig ? trig.getAttribute('aria-expanded') : null,
                         display: cs ? cs.display : '',
                         left: rect ? rect.left : -1,
                         right: rect ? rect.right : 99999,
                         innerWidth: window.innerWidth,
                         text: tip ? (tip.innerText || tip.textContent || '') : '',
                       };
-                      wCell.click();
+                      if (isMob) {
+                        if (trig) trig.click();
+                      } else {
+                        wCell.click();
+                      }
+                      res.closedDisplay = tip ? getComputedStyle(tip).display : '';
+                      res.closedExpanded = trig ? trig.getAttribute('aria-expanded') : null;
                       return res;
-                    })()"""
+                    })()""".replace("__IS_MOB__", "true" if is_mob else "false")
                 )
+                if is_mob:
+                    self.assertFalse(tip_snap["bodyOpen"], f"mobile body click opened tooltip in {ctx_label}")
+                    self.assertEqual(tip_snap["bodyDisplay"], "none", f"mobile body click displayed tooltip in {ctx_label}")
+                    self.assertEqual(tip_snap["trigExpanded"], "true", ctx_label)
+                    self.assertEqual(tip_snap["closedExpanded"], "false", ctx_label)
                 self.assertEqual(tip_snap["display"], "flex", f"tooltip did not open in {ctx_label}")
+                self.assertEqual(tip_snap["closedDisplay"], "none", f"tooltip did not close in {ctx_label}")
                 self.assertGreaterEqual(tip_snap["left"], 0, f"tooltip clipped start in {ctx_label}")
                 self.assertLessEqual(
                     tip_snap["right"],

@@ -725,6 +725,53 @@ def test_t2_f4_multi_style_snow_and_festive_on_dxb_december_labels_vs_none_contr
         assert p_zzz.get("climate_status_label_he") is None and p_zzz.get("climate_status_label_en") is None
 
 
+def _scroll_page_for_tooltip_dismiss(browser: ChromeCDPSession, step_px: int = 60) -> float:
+    """Scroll the page by >16px in whichever vertical direction has room, returning actual |deltaY|."""
+    moved = browser.eval(
+        f"""
+        (() => {{
+          const prevY = window.scrollY;
+          const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          const delta = (maxY - prevY) >= {int(step_px)} ? {int(step_px)} : -{int(step_px)};
+          window.scrollBy(0, delta);
+          return Math.abs(window.scrollY - prevY);
+        }})()
+        """
+    )
+    browser.pump(150)
+    return float(moved or 0.0)
+
+
+def _read_tooltip_host_state(browser: ChromeCDPSession, host_sel: str) -> dict:
+    return browser.eval(
+        f"""
+        (() => {{
+          const host = document.querySelector({json.dumps(host_sel)});
+          const tip = host ? host.querySelector(':scope > .kpi-tooltip') : null;
+          const trig = host ? host.querySelector('[data-tooltip-trigger="true"]') : null;
+          const ariaEl = host && host.classList.contains('stub-ctos-badge')
+            ? host
+            : (host ? host.querySelector('button.kpi-info-trigger[aria-expanded]') : null);
+          const tr = tip ? tip.getBoundingClientRect() : null;
+          return {{
+            hasHost: Boolean(host),
+            hasTip: Boolean(tip),
+            hasTrigger: Boolean(trig),
+            isOpen: Boolean(host && host.classList.contains('is-tooltip-open')),
+            tipDisplay: tip ? getComputedStyle(tip).display : null,
+            ariaExpanded: ariaEl ? ariaEl.getAttribute('aria-expanded') : null,
+            triggerBg: trig ? getComputedStyle(trig).backgroundColor : null,
+            triggerDisplay: trig ? getComputedStyle(trig).display : null,
+            rect: tr ? {{ x: tr.x, right: tr.right, y: tr.y, bottom: tr.bottom, width: tr.width, height: tr.height }} : null,
+            scrollW: document.documentElement.scrollWidth,
+            clientW: document.documentElement.clientWidth,
+            innerW: window.innerWidth,
+          }};
+        }})()
+        """
+    )
+
+
 def test_t2_f4_mobile_390x844_ctos_badge_touch_tap_clamping_and_dismiss() -> None:
     with M7TestEnv() as env:
         guest = env.make_guest_client()
@@ -739,30 +786,239 @@ def test_t2_f4_mobile_390x844_ctos_badge_touch_tap_clamping_and_dismiss() -> Non
             wait_spa_boot(browser)
             run_specific_search_in_browser(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ROM")
 
-            badge_sel = "#proposals-container .proposal-card .stub-ctos-badge"
-            tip_sel = f"{badge_sel} .kpi-tooltip"
+            card_sel = "#proposals-container .proposal-card"
+            badge_sel = f"{card_sel} .stub-ctos-badge"
+            badge_trig_sel = f"{badge_sel} [data-tooltip-trigger='true']"
+            badge_tip_sel = f"{badge_sel} > .kpi-tooltip"
             browser.wait_until(f"window.__fvpTest.vis({json.dumps(badge_sel)})", "mobile .stub-ctos-badge", timeout_ms=8000)
             assert browser.eval(f"document.querySelector({json.dumps(badge_sel)})?.hasAttribute('title')") is False
 
-            browser.real_click(badge_sel, after_ms=250)
-            assert browser.vis(tip_sel), "Tap on mobile .stub-ctos-badge did not open .kpi-tooltip"
-            tr = browser.rect(tip_sel)
-            assert tr is not None and tr["x"] >= -1.0 and tr["right"] <= 391.0, (
-                f"Mobile .kpi-tooltip overflowed 390px viewport: {tr}"
-            )
-            # Dismiss via Escape (move pointer away first so :hover cannot keep it open)
-            cdp_move_mouse(browser, 10, 10, after_ms=100)
-            browser.real_key("Escape", after_ms=200)
-            assert browser.eval(f"document.querySelector({json.dumps(badge_sel)})?.getAttribute('aria-expanded')") == "false"
-            assert not browser.vis(tip_sel), "Escape must visually dismiss mobile .kpi-tooltip"
+            # Verify across mobile viewports (390x844 RTL & 360x800 LTR) that:
+            # 1) tapping tile bodies outside ⓘ NEVER opens .kpi-tooltip
+            # 2) tapping [data-tooltip-trigger="true"] opens within viewport, syncs aria-expanded,
+            #    highlights the active trigger, and closes cleanly via 2nd tap, Escape, outside tap, and scroll.
+            for vw, vh, expected_dir, expected_lang in (
+                (390, 844, "rtl", "he"),
+                (360, 800, "ltr", "en"),
+            ):
+                browser.set_viewport(vw, vh, mobile=True)
+                cdp_enable_touch(browser, True)
+                if browser.eval("document.documentElement.dir") != expected_dir:
+                    toggle_locale_via_ui(browser, after_ms=250)
+                    browser.wait_until(
+                        f"document.documentElement.dir === {json.dumps(expected_dir)}",
+                        f"dir switched to {expected_dir}",
+                        timeout_ms=8000,
+                    )
+                browser.pump(180)
 
-            # Re-open and dismiss via outside tap
-            browser.real_click(badge_sel, after_ms=200)
-            assert browser.vis(tip_sel)
-            browser.real_click("#zone-results-title", after_ms=200)
-            assert browser.eval(f"document.querySelector({json.dumps(badge_sel)})?.getAttribute('aria-expanded')") == "false"
-            assert not browser.vis(tip_sel), "Outside tap must visually dismiss mobile .kpi-tooltip"
-            cdp_settle_and_assert_clean(browser, expected_dir="rtl", context="t2_f4_mobile_tooltip")
+                tile_specs = [
+                    (badge_sel, f"{badge_sel} .stub-ctos-score-val"),
+                    (f"{card_sel} .stub-weather-card", f"{card_sel} .stub-weather-card .stub-weather-temp"),
+                ]
+                kpi_keys = browser.eval(
+                    f"Array.from(document.querySelectorAll({json.dumps(card_sel + ' .kpi-cell[data-kpi]')})).map((el) => el.getAttribute('data-kpi'))"
+                )
+                assert len(kpi_keys) >= 1, f"Expected at least one .kpi-cell on card at {vw}x{vh}"
+                for kpi_key in kpi_keys:
+                    k_host = f'{card_sel} .kpi-cell[data-kpi="{kpi_key}"]'
+                    tile_specs.append((k_host, f"{k_host} .kpi-cell-val"))
+
+                for host_sel, body_sel in tile_specs:
+                    trig_sel = f"{host_sel} [data-tooltip-trigger='true']"
+                    tip_sel = f"{host_sel} > .kpi-tooltip"
+                    browser.eval(
+                        f"document.querySelector({json.dumps(host_sel)})?.scrollIntoView({{block: 'center', inline: 'nearest'}}); true"
+                    )
+                    browser.pump(100)
+
+                    before = _read_tooltip_host_state(browser, host_sel)
+                    assert before["hasHost"] and before["hasTip"] and before["hasTrigger"], (vw, host_sel, before)
+                    assert before["ariaExpanded"] == "false", (vw, host_sel, before)
+
+                    # Negative check: tapping the tile body outside ⓘ must NOT open .kpi-tooltip
+                    browser.real_click(body_sel, after_ms=180)
+                    after_body = _read_tooltip_host_state(browser, host_sel)
+                    assert not after_body["isOpen"], f"Body tap unexpectedly set .is-tooltip-open on {host_sel} ({vw}x{vh})"
+                    assert after_body["tipDisplay"] != "flex", f"Body tap unexpectedly showed tooltip on {host_sel} ({vw}x{vh})"
+                    assert not browser.vis(tip_sel), f"Body tap unexpectedly made tooltip visible on {host_sel} ({vw}x{vh})"
+                    assert after_body["ariaExpanded"] == "false", (vw, host_sel, after_body)
+
+                    # Positive check: tapping ⓘ trigger opens tooltip cleanly within viewport & highlights trigger
+                    browser.real_click(trig_sel, after_ms=220)
+                    opened = _read_tooltip_host_state(browser, host_sel)
+                    assert opened["isOpen"], f"Trigger tap did not set .is-tooltip-open on {host_sel} ({vw}x{vh})"
+                    assert opened["tipDisplay"] == "flex" and browser.vis(tip_sel), (vw, host_sel, opened)
+                    assert opened["ariaExpanded"] == "true", f"aria-expanded not synced to true on {host_sel} ({vw}x{vh})"
+                    assert opened["triggerBg"] != before["triggerBg"], (
+                        f"Active trigger highlight did not change background on {host_sel}: {before['triggerBg']} vs {opened['triggerBg']}"
+                    )
+                    tr = opened["rect"]
+                    assert tr is not None and tr["x"] >= -1.0 and tr["right"] <= vw + 1.0, (
+                        f"Mobile .kpi-tooltip overflowed {vw}px viewport for {host_sel}: {tr}"
+                    )
+                    assert opened["scrollW"] <= opened["clientW"], (
+                        f"Horizontal overflow while tooltip open for {host_sel} at {vw}x{vh}: {opened}"
+                    )
+
+                    # Close path (a): second tap on ⓘ
+                    browser.real_click(trig_sel, after_ms=180)
+                    closed_2nd = _read_tooltip_host_state(browser, host_sel)
+                    assert not closed_2nd["isOpen"] and closed_2nd["tipDisplay"] != "flex" and not browser.vis(tip_sel)
+                    assert closed_2nd["ariaExpanded"] == "false", (vw, host_sel, closed_2nd)
+
+                # Close paths (b) Escape, (c) outside tap, and (d) page scroll (> 16px) on .stub-ctos-badge
+                browser.eval(
+                    f"document.querySelector({json.dumps(badge_sel)})?.scrollIntoView({{block: 'center', inline: 'nearest'}}); true"
+                )
+                browser.pump(100)
+
+                # (b) Escape
+                browser.real_click(badge_trig_sel, after_ms=200)
+                assert browser.vis(badge_tip_sel)
+                cdp_move_mouse(browser, 10, 10, after_ms=80)
+                browser.real_key("Escape", after_ms=200)
+                st_esc = _read_tooltip_host_state(browser, badge_sel)
+                assert not st_esc["isOpen"] and st_esc["ariaExpanded"] == "false" and not browser.vis(badge_tip_sel), (
+                    f"Escape must visually dismiss mobile .kpi-tooltip ({vw}x{vh}): {st_esc}"
+                )
+
+                # (c) Outside tap
+                browser.real_click(badge_trig_sel, after_ms=200)
+                assert browser.vis(badge_tip_sel)
+                browser.real_click("#zone-results-title", after_ms=200)
+                st_out = _read_tooltip_host_state(browser, badge_sel)
+                assert not st_out["isOpen"] and st_out["ariaExpanded"] == "false" and not browser.vis(badge_tip_sel), (
+                    f"Outside tap must visually dismiss mobile .kpi-tooltip ({vw}x{vh}): {st_out}"
+                )
+
+                # (d) Page scroll (> 16px)
+                browser.eval(
+                    f"document.querySelector({json.dumps(badge_sel)})?.scrollIntoView({{block: 'center', inline: 'nearest'}}); true"
+                )
+                browser.pump(100)
+                browser.real_click(badge_trig_sel, after_ms=200)
+                assert browser.vis(badge_tip_sel)
+                moved_px = _scroll_page_for_tooltip_dismiss(browser, step_px=60)
+                assert moved_px > 16.0, f"Expected page scroll > 16px, got {moved_px}"
+                st_scr = _read_tooltip_host_state(browser, badge_sel)
+                assert not st_scr["isOpen"] and st_scr["ariaExpanded"] == "false" and not browser.vis(badge_tip_sel), (
+                    f"Page scroll (>16px) must dismiss mobile .kpi-tooltip ({vw}x{vh}): {st_scr}"
+                )
+
+                cdp_settle_and_assert_clean(
+                    browser,
+                    expected_dir=expected_dir,
+                    expected_lang=expected_lang,
+                    context=f"t2_f4_mobile_tooltip_{vw}x{vh}_{expected_dir}",
+                )
+
+
+def test_t2_f4_mobile_bonus_points_chip_matmid_and_desktop_trigger_visibility() -> None:
+    """Verify `.points-chip-matmid` clicks on mobile are never stolen by `ⓘ` and never open
+    the bonus-points tooltip, while desktop hides the 4 non-CTOS `ⓘ` triggers and keeps hover/click.
+    """
+    with M7TestEnv() as env:
+        user, _ = env.make_user_client(
+            "matmid.tooltip.t2@gmail.com",
+            profile={
+                "has_flycard": False,
+                "adults_count": 2,
+                "children": [{"child_name": "נועם", "child_age_years": 9}],
+            },
+        )
+        env.clear_all_bonus_rows()
+        assert env.sync_roundtrip("FCO", CLEAN_DEP, CLEAN_RET, out_econ="2+", in_econ="2+", client=user).status_code == 200
+        base_url, _ = env.start_live_server()
+
+        with ChromeCDPSession(width=390, height=844) as browser:
+            browser.set_viewport(390, 844, mobile=True)
+            cdp_enable_touch(browser, True)
+            browser.inject_session_cookie(base_url, user)
+            browser.navigate(f"{base_url}/")
+            wait_spa_boot(browser, "matmid.tooltip.t2@gmail.com")
+            run_specific_search_in_browser(browser, dep_date=CLEAN_DEP, ret_date=CLEAN_RET, dest_value="ROM")
+
+            pts_sel = '#proposals-container .proposal-card .kpi-cell[data-kpi="bonus-points"]'
+            pts_val_sel = f"{pts_sel} .kpi-cell-val"
+            pts_chip_sel = f'{pts_sel} button.points-chip-matmid[data-open-profile-flycard="true"]'
+            pts_trig_sel = f"{pts_sel} [data-tooltip-trigger='true']"
+            pts_tip_sel = f"{pts_sel} > .kpi-tooltip"
+
+            browser.wait_until(f"window.__fvpTest.vis({json.dumps(pts_chip_sel)})", "mobile .points-chip-matmid", timeout_ms=8000)
+            browser.eval(
+                f"document.querySelector({json.dumps(pts_sel)})?.scrollIntoView({{block: 'center', inline: 'nearest'}}); true"
+            )
+            browser.pump(120)
+
+            # 1) Tile body tap on bonus-points must NOT open tooltip
+            browser.real_click(pts_val_sel, after_ms=180)
+            st_body = _read_tooltip_host_state(browser, pts_sel)
+            assert not st_body["isOpen"] and st_body["tipDisplay"] != "flex" and not browser.vis(pts_tip_sel)
+
+            # 2) Tapping .points-chip-matmid must open #zone-profile (not stolen by ⓘ) and NOT open bonus-points tooltip
+            browser.real_click(pts_chip_sel, after_ms=300)
+            browser.wait_until(
+                "window.__fvpTest.vis('#zone-profile')",
+                "Clicking .points-chip-matmid on mobile opened profile sheet",
+                timeout_ms=8000,
+            )
+            st_during = _read_tooltip_host_state(browser, pts_sel)
+            assert not st_during["isOpen"] and st_during["tipDisplay"] != "flex", (
+                f"Clicking .points-chip-matmid inadvertently opened bonus-points tooltip: {st_during}"
+            )
+            browser.real_click("#btn-close-profile-sheet", after_ms=220)
+            browser.wait_until("!window.__fvpTest.vis('#zone-profile')", "Profile sheet closed", timeout_ms=8000)
+            st_after = _read_tooltip_host_state(browser, pts_sel)
+            assert not st_after["isOpen"] and st_after["tipDisplay"] != "flex" and not browser.vis(pts_tip_sel)
+
+            # 3) Tapping ⓘ on bonus-points opens tooltip cleanly (without opening #zone-profile) and closes on scroll
+            browser.eval(
+                f"document.querySelector({json.dumps(pts_sel)})?.scrollIntoView({{block: 'center', inline: 'nearest'}}); true"
+            )
+            browser.pump(100)
+            browser.real_click(pts_trig_sel, after_ms=220)
+            assert not browser.vis("#zone-profile"), "Tapping ⓘ must not trigger .points-chip-matmid profile sheet"
+            st_open = _read_tooltip_host_state(browser, pts_sel)
+            assert st_open["isOpen"] and st_open["tipDisplay"] == "flex" and browser.vis(pts_tip_sel)
+            assert st_open["ariaExpanded"] == "true"
+            assert st_open["rect"] and st_open["rect"]["x"] >= -1.0 and st_open["rect"]["right"] <= 391.0
+
+            moved_px = _scroll_page_for_tooltip_dismiss(browser, step_px=60)
+            assert moved_px > 16.0
+            st_scr = _read_tooltip_host_state(browser, pts_sel)
+            assert not st_scr["isOpen"] and st_scr["ariaExpanded"] == "false" and not browser.vis(pts_tip_sel)
+            cdp_settle_and_assert_clean(browser, expected_dir="rtl", context="t2_f4_mobile_points_chip_iso")
+
+            # 4) Desktop 1440x900: non-CTOS ⓘ triggers are hidden while CTOS ⓘ stays visible and tile click opens tooltip
+            browser.set_viewport(1440, 900, mobile=False)
+            cdp_enable_touch(browser, False)
+            browser.pump(220)
+            desk_triggers = browser.eval(
+                """
+                (() => {
+                  const card = document.querySelector('#proposals-container .proposal-card');
+                  const ctos = card ? card.querySelector('.stub-ctos-info-hint') : null;
+                  const others = card ? Array.from(card.querySelectorAll('.kpi-info-trigger:not(.stub-ctos-info-hint)')) : [];
+                  return {
+                    ctosDisplay: ctos ? getComputedStyle(ctos).display : null,
+                    otherCount: others.length,
+                    otherDisplays: others.map((el) => getComputedStyle(el).display),
+                  };
+                })()
+                """
+            )
+            assert desk_triggers["ctosDisplay"] != "none", desk_triggers
+            assert desk_triggers["otherCount"] >= 4, desk_triggers
+            assert all(d == "none" for d in desk_triggers["otherDisplays"]), (
+                f"Non-CTOS ⓘ triggers must stay hidden on desktop: {desk_triggers}"
+            )
+            browser.real_click(pts_sel, after_ms=220)
+            assert browser.vis(pts_tip_sel), "Desktop click on bonus-points tile body must still open .kpi-tooltip"
+            cdp_move_mouse(browser, 10, 10, after_ms=80)
+            browser.real_key("Escape", after_ms=180)
+            assert not browser.vis(pts_tip_sel)
+            cdp_settle_and_assert_clean(browser, expected_dir="rtl", context="t2_f4_desktop_trigger_vis")
 
 
 # ===========================================================================

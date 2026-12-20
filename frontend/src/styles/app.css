@@ -4451,10 +4451,15 @@ html[dir="ltr"] .proposal-pass-stub {
   min-width: 0;
 }
 
-.stub-score-header:hover,
-.stub-score-header:focus-within,
 .stub-score-header.has-open-inline-kpi {
   z-index: 38;
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .stub-score-header:hover,
+  .stub-score-header:focus-within {
+    z-index: 38;
+  }
 }
 
 /* F8: Booking.com-style 1-10 Rating Badge (4 Tiers — framed full-width stub tile) */
@@ -4502,31 +4507,47 @@ html[dir="ltr"] .proposal-pass-stub {
   border-color: #CBD5E1;
 }
 
-.stub-ctos-badge:hover,
-.stub-ctos-badge:focus-visible,
-.stub-ctos-badge:focus-within,
 .stub-ctos-badge.is-tooltip-open {
   z-index: 39;
   border-color: #6B9CE0;
   box-shadow: 0 3px 10px rgba(11, 110, 181, 0.12);
 }
 
-.stub-ctos-badge[data-rating-tier="excellent"]:hover,
-.stub-ctos-badge.rating-tier-excellent:hover,
 .stub-ctos-badge[data-rating-tier="excellent"].is-tooltip-open {
   border-color: #0C7A60;
 }
 
-.stub-ctos-badge[data-rating-tier="good"]:hover,
-.stub-ctos-badge.rating-tier-good:hover,
 .stub-ctos-badge[data-rating-tier="good"].is-tooltip-open {
   border-color: #B46308;
 }
 
-.stub-ctos-badge[data-rating-tier="basic"]:hover,
-.stub-ctos-badge.rating-tier-basic:hover,
 .stub-ctos-badge[data-rating-tier="basic"].is-tooltip-open {
   border-color: #556982;
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .stub-ctos-badge:hover,
+  .stub-ctos-badge:focus-visible,
+  .stub-ctos-badge:focus-within {
+    z-index: 39;
+    border-color: #6B9CE0;
+    box-shadow: 0 3px 10px rgba(11, 110, 181, 0.12);
+  }
+
+  .stub-ctos-badge[data-rating-tier="excellent"]:hover,
+  .stub-ctos-badge.rating-tier-excellent:hover {
+    border-color: #0C7A60;
+  }
+
+  .stub-ctos-badge[data-rating-tier="good"]:hover,
+  .stub-ctos-badge.rating-tier-good:hover {
+    border-color: #B46308;
+  }
+
+  .stub-ctos-badge[data-rating-tier="basic"]:hover,
+  .stub-ctos-badge.rating-tier-basic:hover {
+    border-color: #556982;
+  }
 }
 
 .stub-ctos-badge:focus-visible {
@@ -4582,21 +4603,52 @@ html[dir="ltr"] .proposal-pass-stub {
   line-height: 1.15;
 }
 
-.stub-ctos-info-hint {
+.stub-ctos-info-hint,
+.kpi-info-trigger {
+  appearance: none;
+  position: relative;
+  z-index: 1;
   margin-inline-start: auto;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-height: 0;
+  min-width: 20px;
   width: 20px;
   height: 20px;
+  padding-block: 0;
+  padding-inline: 0;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(15, 39, 71, 0.12);
-  color: #556982;
+  border: 1px solid rgba(15, 39, 71, 0.16);
+  color: var(--ink-muted);
+  font-family: inherit;
   font-size: 0.72rem;
   font-weight: 700;
   line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease-out;
+}
+
+.kpi-info-trigger:active {
+  transform: scale(0.92);
+}
+
+.kpi-info-trigger:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.is-tooltip-open .kpi-info-trigger,
+.is-tooltip-open .stub-ctos-info-hint {
+  background: var(--azure-elal);
+  border-color: var(--azure-elal);
+  color: #FFFFFF;
 }
 
 .stub-ctos-word {
@@ -6774,12 +6826,18 @@ body.is-keyboard-open .profile-sheet-footer {
   outline-offset: 2px;
 }
 
-.stub-weather-card:hover,
-.stub-weather-card:focus-visible,
-.stub-weather-card:focus-within,
 .stub-weather-card.is-tooltip-open {
   z-index: 34;
   border-color: var(--azure-border);
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .stub-weather-card:hover,
+  .stub-weather-card:focus-visible,
+  .stub-weather-card:focus-within {
+    z-index: 34;
+    border-color: var(--azure-border);
+  }
 }
 
 .stub-weather-main {
@@ -6789,6 +6847,18 @@ body.is-keyboard-open .profile-sheet-footer {
   align-items: center;
   justify-content: space-between;
   gap: 4px 6px;
+}
+
+.stub-weather-main-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+.stub-weather-main-end .kpi-info-trigger {
+  margin-inline-start: 0;
 }
 
 .stub-weather-temp {
@@ -6879,12 +6949,18 @@ body.is-keyboard-open .profile-sheet-footer {
   cursor: help;
 }
 
-.stub-kpi-grid > .kpi-cell:hover,
-.stub-kpi-grid > .kpi-cell:focus-visible,
-.stub-kpi-grid > .kpi-cell:focus-within,
 .stub-kpi-grid > .kpi-cell.is-tooltip-open {
   z-index: 30;
   border-color: var(--azure-border);
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .stub-kpi-grid > .kpi-cell:hover,
+  .stub-kpi-grid > .kpi-cell:focus-visible,
+  .stub-kpi-grid > .kpi-cell:focus-within {
+    z-index: 30;
+    border-color: var(--azure-border);
+  }
 }
 
 .stub-kpi-grid .kpi-cell-head {
@@ -6991,6 +7067,22 @@ body.is-keyboard-open .profile-sheet-footer {
   min-width: 0;
 }
 
+.kpi-cell-head-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+.kpi-cell-head-end .kpi-info-trigger {
+  margin-inline-start: 0;
+}
+
+.kpi-cell-points .kpi-cell-head-end {
+  gap: 10px;
+}
+
 .kpi-tooltip {
   display: none;
   position: absolute;
@@ -7022,19 +7114,25 @@ body.is-keyboard-open .profile-sheet-footer {
   pointer-events: none;
 }
 
-.kpi-cell:hover > .kpi-tooltip,
-.kpi-cell:focus-visible > .kpi-tooltip,
-.kpi-cell:focus-within > .kpi-tooltip,
+/* Touch & coarse-pointer devices open tooltips ONLY via explicit .is-tooltip-open toggle on info trigger */
 .kpi-cell.is-tooltip-open > .kpi-tooltip,
-.stub-weather-card:hover > .kpi-tooltip,
-.stub-weather-card:focus-visible > .kpi-tooltip,
-.stub-weather-card:focus-within > .kpi-tooltip,
 .stub-weather-card.is-tooltip-open > .kpi-tooltip,
-.stub-ctos-badge:hover > .kpi-tooltip,
-.stub-ctos-badge:focus-visible > .kpi-tooltip,
-.stub-ctos-badge:focus-within > .kpi-tooltip,
 .stub-ctos-badge.is-tooltip-open > .kpi-tooltip {
   display: flex;
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .kpi-cell:hover > .kpi-tooltip,
+  .kpi-cell:focus-visible > .kpi-tooltip,
+  .kpi-cell:focus-within > .kpi-tooltip,
+  .stub-weather-card:hover > .kpi-tooltip,
+  .stub-weather-card:focus-visible > .kpi-tooltip,
+  .stub-weather-card:focus-within > .kpi-tooltip,
+  .stub-ctos-badge:hover > .kpi-tooltip,
+  .stub-ctos-badge:focus-visible > .kpi-tooltip,
+  .stub-ctos-badge:focus-within > .kpi-tooltip {
+    display: flex;
+  }
 }
 
 /* WCAG 1.4.13: Explicit Escape dismissal overrides :hover / :focus-within immediately */
@@ -7145,10 +7243,15 @@ body.is-keyboard-open .profile-sheet-footer {
   white-space: nowrap;
 }
 
-.stub-kpi-grid:hover,
-.stub-kpi-grid:focus-within,
 .stub-kpi-grid:has(.is-tooltip-open) {
   z-index: 35;
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .stub-kpi-grid:hover,
+  .stub-kpi-grid:focus-within {
+    z-index: 35;
+  }
 }
 
 .stub-kpi-grid > .kpi-cell {
@@ -7175,11 +7278,16 @@ body.is-keyboard-open .profile-sheet-footer {
   border-block-start: 1px dashed var(--border-subtle);
 }
 
-.stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell:hover,
-.stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell:focus-visible,
-.stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell:focus-within,
 .stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell.is-tooltip-open {
   background: var(--azure-tint);
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell:hover,
+  .stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell:focus-visible,
+  .stub-kpi-grid[data-paired-vacation="true"] > .kpi-cell:focus-within {
+    background: var(--azure-tint);
+  }
 }
 
 .kpi-workdays-unit {
@@ -10956,13 +11064,6 @@ html[dir="ltr"] .tuesday-deal-modal-header {
     padding-block: 7px;
   }
 
-  .stub-kpi-grid > .kpi-cell:hover,
-  .stub-weather-card:hover {
-    border-color: #93B5E1;
-    background: #FFFFFF;
-    transform: translateY(-1px);
-  }
-
   .boarding-route-bar {
     padding-block: 10px;
     gap: 5px 12px;
@@ -11971,10 +12072,15 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   border-end-end-radius: 0;
 }
 
-.proposal-card.has-facts-strip .pass-facts-strip:hover,
-.proposal-card.has-facts-strip .pass-facts-strip:focus-within,
 .proposal-card.has-facts-strip .pass-facts-strip:has(.is-tooltip-open) {
   z-index: 35;
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .proposal-card.has-facts-strip .pass-facts-strip:hover,
+  .proposal-card.has-facts-strip .pass-facts-strip:focus-within {
+    z-index: 35;
+  }
 }
 
 .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell,
@@ -12020,12 +12126,18 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   cursor: help;
 }
 
-.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:hover,
-.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-visible,
-.proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-within,
 .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell.is-tooltip-open {
   z-index: 30;
   background: var(--azure-tint);
+}
+
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:hover,
+  .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-visible,
+  .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-within {
+    z-index: 30;
+    background: var(--azure-tint);
+  }
 }
 
 .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:focus-visible {
@@ -12033,6 +12145,7 @@ html[dir="ltr"] .tuesday-deal-modal-header {
 }
 
 .proposal-card.has-facts-strip .pass-facts-strip .kpi-cell-head {
+  width: 100%;
   justify-content: flex-start;
   gap: 6px;
 }
@@ -12368,6 +12481,11 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   min-width: 0;
 }
 
+.oneway-narrow-facts-grid > .kpi-cell-points.is-tooltip-open {
+  z-index: 30;
+  border-color: var(--azure-border);
+}
+
 .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell-points {
   flex: 1 1 220px;
   min-width: 0;
@@ -12421,10 +12539,12 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.points-chip-matmid:hover {
-  background: var(--azure-tint);
-  border-color: var(--azure-border);
-  color: var(--azure-elal);
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .points-chip-matmid:hover {
+    background: var(--azure-tint);
+    border-color: var(--azure-border);
+    color: var(--azure-elal);
+  }
 }
 
 .points-chip-matmid:focus-visible {
@@ -13022,6 +13142,58 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   outline-offset: 2px;
 }
 
+/* Fine-pointer desktop hover rules & hidden extra info triggers (top-level @media only) */
+@media (hover: hover) and (pointer: fine), (pointer: none) {
+  .kpi-info-trigger:not(.stub-ctos-info-hint) {
+    display: none;
+  }
+
+  .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:not(.kpi-cell-points) .kpi-cell-head-end {
+    margin-inline-start: 0;
+  }
+
+  .oneway-narrow-facts-grid > .kpi-cell-points:hover,
+  .oneway-narrow-facts-grid > .kpi-cell-points:focus-visible,
+  .oneway-narrow-facts-grid > .kpi-cell-points:focus-within {
+    z-index: 30;
+    border-color: var(--azure-border);
+  }
+
+  .stub-kpi-grid > .kpi-cell:hover,
+  .stub-weather-card:hover {
+    border-color: #93B5E1;
+    background: #FFFFFF;
+    transform: translateY(-1px);
+  }
+}
+
+/* Coarse-pointer & touch devices: quiet tile bodies + 40x40px expanded hit area on info trigger */
+@media (pointer: coarse) {
+  .stub-ctos-badge,
+  .stub-weather-card,
+  .stub-kpi-grid > .kpi-cell,
+  .pass-kpi-grid > .kpi-cell,
+  .oneway-narrow-facts-grid > .kpi-cell-points,
+  .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell {
+    cursor: default;
+  }
+
+  .kpi-info-trigger {
+    cursor: pointer;
+  }
+
+  .kpi-info-trigger::after {
+    content: '';
+    position: absolute;
+    inset: -10px;
+  }
+
+  .points-chip-matmid {
+    position: relative;
+    z-index: 2;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -13044,7 +13216,11 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   .brand-emblem svg,
   .header-brand:hover .brand-emblem svg,
   .presearch-preset-btn,
-  .presearch-preset-btn:hover {
+  .presearch-preset-btn:hover,
+  .kpi-info-trigger,
+  .kpi-info-trigger:active,
+  .stub-kpi-grid > .kpi-cell:hover,
+  .stub-weather-card:hover {
     transform: none !important;
     transition: none !important;
   }

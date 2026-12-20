@@ -1764,6 +1764,44 @@
   let tuesdayDealScrollbarPx = 0;
   let tuesdayPrefillPulseTimer = null;
   const KPI_TOOLTIP_HOST_SELECTOR = '.kpi-cell, .stub-weather-card, .stub-ctos-badge';
+  let lastKpiPointerType = '';
+  let kpiTooltipOpenedScrollY = null;
+
+  function hasFineHoverPointer() {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      return true;
+    }
+    const hasTouchPoints =
+      typeof navigator !== 'undefined' && Number(navigator.maxTouchPoints || 0) > 0;
+    return (
+      !hasTouchPoints &&
+      window.matchMedia('(pointer: none)').matches &&
+      !window.matchMedia('(pointer: coarse)').matches
+    );
+  }
+
+  function isTouchOnlyTooltipClick(ev) {
+    if (!hasFineHoverPointer()) return true;
+    const ptrType =
+      (ev && typeof ev.pointerType === 'string' && ev.pointerType) ||
+      lastKpiPointerType;
+    return ptrType === 'touch' || ptrType === 'pen';
+  }
+
+  function syncKpiTooltipAriaExpanded(hostEl, expanded) {
+    if (!hostEl) return;
+    const val = expanded ? 'true' : 'false';
+    if (hostEl.classList.contains('stub-ctos-badge')) {
+      hostEl.setAttribute('aria-expanded', val);
+    }
+    const triggerBtn = hostEl.querySelector('button.kpi-info-trigger[aria-expanded]');
+    if (triggerBtn) {
+      triggerBtn.setAttribute('aria-expanded', val);
+    }
+  }
 
   const proposalRegistry = new Map();
   function registerProposal(key, proposal) {
@@ -2044,9 +2082,8 @@
   function clearOpenKpiTooltips() {
     document.querySelectorAll(KPI_TOOLTIP_HOST_SELECTOR).forEach((el) => {
       el.classList.remove('is-tooltip-open');
-      if (el.classList.contains('stub-ctos-badge')) {
-        el.setAttribute('aria-expanded', 'false');
-      }
+      el.classList.remove('is-tooltip-dismissed');
+      syncKpiTooltipAriaExpanded(el, false);
     });
     document.querySelectorAll('.stub-score-header.has-open-inline-kpi').forEach((hdrEl) => {
       hdrEl.classList.remove('has-open-inline-kpi');
@@ -2054,6 +2091,7 @@
     document.querySelectorAll('.proposal-card.has-open-tooltip').forEach((cardEl) => {
       cardEl.classList.remove('has-open-tooltip');
     });
+    kpiTooltipOpenedScrollY = null;
   }
 
   function closeAllCardMoreMenus(exceptWrap) {
@@ -10921,6 +10959,10 @@
     `;
   }
 
+  function renderKpiInfoTriggerHtml(tooltipId, ariaLabel) {
+    return `<button type="button" class="kpi-info-trigger" data-tooltip-trigger="true" aria-expanded="false" aria-controls="${escapeHtml(tooltipId)}" aria-label="${escapeHtml(ariaLabel)}"><span aria-hidden="true">ⓘ</span></button>`;
+  }
+
   function renderCtosTooltipHtml(tooltipId, p, hasValNum, fbvsValNum, climatePres, isWorkplaceCard, isHe) {
     const bd = p && p.ctos_breakdown && typeof p.ctos_breakdown === 'object' ? p.ctos_breakdown : null;
     const modeRaw = bd
@@ -11641,12 +11683,16 @@
       tipMeaning,
       isHe
     );
+    const pointsInfoTriggerHtml = renderKpiInfoTriggerHtml(
+      tipIdPts,
+      isHe ? 'מידע על נקודות בונוס' : 'Bonus points details'
+    );
 
     return `
                   <div class="score-pill kpi-cell kpi-cell-points" data-kpi="bonus-points" data-points-tier="${escapeHtml(tier)}" data-active-points="${activePts}" tabindex="0" aria-describedby="${escapeHtml(tipIdPts)}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">${escapeHtml(labelText)}</span>
-                      ${chipHtml}
+                      <span class="kpi-cell-head-end">${chipHtml}${pointsInfoTriggerHtml}</span>
                     </div>${primaryValHtml}${stripHtml}
                     ${pointsTooltipHtml}
                   </div>`;
@@ -11757,6 +11803,10 @@
         climatePres.mode === 'STYLE_MISMATCH'
           ? 'data-weather-status="STYLE_MISMATCH"'
           : `data-weather-status="SCORE" data-weather-score="${wssVal.toFixed(0)}"`;
+      const weatherInfoTriggerHtml = renderKpiInfoTriggerHtml(
+        tipIdWeather,
+        isHe ? 'מידע על מזג האוויר' : 'Weather details'
+      );
       stubWeatherHtml = `
                 <div class="stub-weather-card" data-weather-compact="true" ${weatherDataAttr} tabindex="0" aria-describedby="${tipIdWeather}">
                   <div class="stub-weather-main">
@@ -11764,7 +11814,7 @@
                       <span aria-hidden="true">${wIcon}</span>
                       <strong class="num" dir="ltr">${highC}°/${lowC}°C</strong>
                     </span>
-                    ${weatherScorePillHtml}
+                    <span class="stub-weather-main-end">${weatherScorePillHtml}${weatherInfoTriggerHtml}</span>
                   </div>
                   <div class="stub-weather-meta">
                     <span class="stub-weather-datum">☀️ <span class="num" dir="ltr">${sunH}h</span></span>
@@ -11904,11 +11954,18 @@
       const savedParenHtml = isWorkplaceCard
         ? ` <span class="${savedParenCls}" data-workdays-saved="${escapeHtml(savedStr)}">(${escapeHtml(savedParenText)})</span>`
         : '';
+      const workInfoTriggerHtml = renderKpiInfoTriggerHtml(
+        tipIdWork,
+        isHe ? 'מידע על חופשת עבודה' : 'Workdays breakdown'
+      );
+      const workHeadEndHtml = effPillHtml
+        ? `<span class="kpi-cell-head-end">${effPillHtml}${workInfoTriggerHtml}</span>`
+        : workInfoTriggerHtml;
       const workdaysCellHtml = `
                   <div class="score-pill kpi-cell" data-kpi="workdays-cost" data-workdays="${escapeHtml(workdaysStr)}" tabindex="0" aria-describedby="${tipIdWork}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">💼 ${isHe ? 'חופשת עבודה' : 'Workdays Off'}</span>
-                      ${effPillHtml}
+                      ${workHeadEndHtml}
                     </div>
                     <strong class="kpi-cell-val"><span class="num" dir="ltr">${escapeHtml(workdaysStr)}</span> <span class="kpi-workdays-unit">${escapeHtml(workUnitTxt)}</span>${savedParenHtml}</strong>
                     ${workdaysTooltipHtml}
@@ -11935,10 +11992,15 @@
               : schoolMissed === 1
                 ? '1 school day missed'
                 : `${schoolMissed} school days missed`);
+        const schoolInfoTriggerHtml = renderKpiInfoTriggerHtml(
+          tipIdFit,
+          isHe ? 'מידע על התאמה לחופשת בי״ס' : 'School break breakdown'
+        );
         factCellsHtml += `
                   <div class="score-pill kpi-cell" data-kpi="school-fit" data-school-missed="${schoolMissed}" tabindex="0" aria-describedby="${tipIdFit}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">🏫 ${isHe ? 'התאמה לחופשת בי״ס' : 'School Break Fit'}</span>
+                      ${schoolInfoTriggerHtml}
                     </div>
                     <strong class="kpi-cell-val"><span class="${missedParenCls}">${escapeHtml(schoolFrontText)}</span></strong>
                     ${schoolFitTooltipHtml}
@@ -12351,7 +12413,7 @@
                       <strong class="stub-ctos-word">${escapeHtml(rating.word)}</strong>
                       <span class="stub-ctos-sub">${escapeHtml(rating.subtitle)}</span>
                     </span>
-                    <span class="stub-ctos-info-hint" aria-hidden="true">ⓘ</span>
+                    <span class="stub-ctos-info-hint kpi-info-trigger" data-tooltip-trigger="true" aria-hidden="true">ⓘ</span>
                     ${ctosTooltipHtml}
                   </div>
                 </div>`
@@ -15848,9 +15910,7 @@
         if (el !== exceptCell) {
           el.classList.remove('is-tooltip-open');
           el.classList.remove('is-tooltip-dismissed');
-          if (el.classList.contains('stub-ctos-badge')) {
-            el.setAttribute('aria-expanded', 'false');
-          }
+          syncKpiTooltipAriaExpanded(el, false);
         }
       });
       document.querySelectorAll('.stub-score-header.has-open-inline-kpi').forEach((hdrEl) => {
@@ -15863,6 +15923,9 @@
           cardEl.classList.remove('has-open-tooltip');
         }
       });
+      if (!exceptCell) {
+        kpiTooltipOpenedScrollY = null;
+      }
     }
 
     document.addEventListener('keydown', (ev) => {
@@ -15880,7 +15943,7 @@
           closeAllKpiTooltips(willOpen ? badgeEl : null);
           badgeEl.classList.toggle('is-tooltip-dismissed', !willOpen);
           badgeEl.classList.toggle('is-tooltip-open', willOpen);
-          badgeEl.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+          syncKpiTooltipAriaExpanded(badgeEl, willOpen);
           const parentScoreHdr = badgeEl.closest('.stub-score-header');
           if (parentScoreHdr) {
             parentScoreHdr.classList.toggle('has-open-inline-kpi', willOpen);
@@ -15889,6 +15952,7 @@
           if (parentCard) {
             parentCard.classList.toggle('has-open-tooltip', willOpen);
           }
+          kpiTooltipOpenedScrollY = willOpen ? window.scrollY : null;
           if (willOpen) {
             syncKpiTooltipDirection(badgeEl);
           }
@@ -15964,10 +16028,9 @@
           .forEach((el) => {
             el.classList.add('is-tooltip-dismissed');
             el.classList.remove('is-tooltip-open');
-            if (el.classList.contains('stub-ctos-badge')) {
-              el.setAttribute('aria-expanded', 'false');
-            }
+            syncKpiTooltipAriaExpanded(el, false);
           });
+        kpiTooltipOpenedScrollY = null;
       }
     });
 
@@ -16954,6 +17017,61 @@
           ? target.closest(KPI_TOOLTIP_HOST_SELECTOR)
           : null;
       if (kpiCellEl) {
+        const triggerEl =
+          typeof target.closest === 'function'
+            ? target.closest('[data-tooltip-trigger="true"]')
+            : null;
+        if (isTouchOnlyTooltipClick(ev)) {
+          if (!triggerEl) {
+            closeAllKpiTooltips(null);
+            if (
+              document.activeElement &&
+              typeof document.activeElement.closest === 'function' &&
+              document.activeElement.closest(KPI_TOOLTIP_HOST_SELECTOR)
+            ) {
+              document.activeElement.blur();
+            }
+            if (
+              hasFineHoverPointer() &&
+              typeof kpiCellEl.matches === 'function' &&
+              kpiCellEl.matches(':hover, :focus-within')
+            ) {
+              kpiCellEl.classList.add('is-tooltip-dismissed');
+            }
+            return;
+          }
+          const wasDismissed = kpiCellEl.classList.contains('is-tooltip-dismissed');
+          const willOpen = wasDismissed || !kpiCellEl.classList.contains('is-tooltip-open');
+          closeAllKpiTooltips(willOpen ? kpiCellEl : null);
+          const shouldDismissSelf =
+            !willOpen &&
+            hasFineHoverPointer() &&
+            typeof kpiCellEl.matches === 'function' &&
+            kpiCellEl.matches(':hover, :focus-within');
+          kpiCellEl.classList.toggle('is-tooltip-dismissed', shouldDismissSelf);
+          kpiCellEl.classList.toggle('is-tooltip-open', willOpen);
+          syncKpiTooltipAriaExpanded(kpiCellEl, willOpen);
+          if (
+            !willOpen &&
+            document.activeElement &&
+            kpiCellEl.contains(document.activeElement)
+          ) {
+            document.activeElement.blur();
+          }
+          const parentScoreHdr = kpiCellEl.closest('.stub-score-header');
+          if (parentScoreHdr) {
+            parentScoreHdr.classList.toggle('has-open-inline-kpi', willOpen);
+          }
+          const parentCard = kpiCellEl.closest('.proposal-card');
+          if (parentCard) {
+            parentCard.classList.toggle('has-open-tooltip', willOpen);
+          }
+          kpiTooltipOpenedScrollY = willOpen ? window.scrollY : null;
+          if (willOpen) {
+            syncKpiTooltipDirection(kpiCellEl);
+          }
+          return;
+        }
         const wasDismissed = kpiCellEl.classList.contains('is-tooltip-dismissed');
         const willOpen = wasDismissed || !kpiCellEl.classList.contains('is-tooltip-open');
         closeAllKpiTooltips(willOpen ? kpiCellEl : null);
@@ -16962,9 +17080,7 @@
           (typeof kpiCellEl.matches !== 'function' || kpiCellEl.matches(':hover, :focus-within'));
         kpiCellEl.classList.toggle('is-tooltip-dismissed', shouldDismissSelf);
         kpiCellEl.classList.toggle('is-tooltip-open', willOpen);
-        if (kpiCellEl.classList.contains('stub-ctos-badge')) {
-          kpiCellEl.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        }
+        syncKpiTooltipAriaExpanded(kpiCellEl, willOpen);
         const parentScoreHdr = kpiCellEl.closest('.stub-score-header');
         if (parentScoreHdr) {
           parentScoreHdr.classList.toggle('has-open-inline-kpi', willOpen);
@@ -16973,6 +17089,7 @@
         if (parentCard) {
           parentCard.classList.toggle('has-open-tooltip', willOpen);
         }
+        kpiTooltipOpenedScrollY = willOpen ? window.scrollY : null;
         if (willOpen) {
           syncKpiTooltipDirection(kpiCellEl);
         }
@@ -16981,8 +17098,8 @@
       closeAllKpiTooltips(null);
       if (
         document.activeElement &&
-        document.activeElement.classList &&
-        document.activeElement.classList.contains('stub-ctos-badge')
+        typeof document.activeElement.closest === 'function' &&
+        document.activeElement.closest(KPI_TOOLTIP_HOST_SELECTOR)
       ) {
         document.activeElement.blur();
       }
@@ -17027,7 +17144,47 @@
       }
     });
 
+    document.addEventListener(
+      'pointerdown',
+      (ev) => {
+        if (ev && typeof ev.pointerType === 'string') {
+          lastKpiPointerType = ev.pointerType;
+        }
+      },
+      { capture: true, passive: true }
+    );
+
+    window.addEventListener(
+      'scroll',
+      () => {
+        if (kpiTooltipOpenedScrollY === null) return;
+        if (Math.abs(window.scrollY - kpiTooltipOpenedScrollY) > 16) {
+          closeAllKpiTooltips(null);
+          if (
+            document.activeElement &&
+            typeof document.activeElement.closest === 'function' &&
+            document.activeElement.closest(KPI_TOOLTIP_HOST_SELECTOR)
+          ) {
+            document.activeElement.blur();
+          }
+          if (hasFineHoverPointer()) {
+            document
+              .querySelectorAll(
+                '.stub-ctos-badge:hover, .stub-ctos-badge:focus-within, .kpi-cell:hover, .kpi-cell:focus-within, .stub-weather-card:hover, .stub-weather-card:focus-within'
+              )
+              .forEach((el) => {
+                el.classList.add('is-tooltip-dismissed');
+                el.classList.remove('is-tooltip-open');
+                syncKpiTooltipAriaExpanded(el, false);
+              });
+          }
+        }
+      },
+      { passive: true }
+    );
+
     document.body.addEventListener('pointerover', (ev) => {
+      if (!hasFineHoverPointer()) return;
       if (ev.pointerType && ev.pointerType !== 'mouse') return;
       const target = ev.target;
       if (!target || typeof target.closest !== 'function') return;
@@ -17048,6 +17205,7 @@
     });
 
     document.body.addEventListener('focusin', (ev) => {
+      if (!hasFineHoverPointer()) return;
       const target = ev.target;
       if (!target || typeof target.closest !== 'function') return;
       const focusedKpi = target.closest(KPI_TOOLTIP_HOST_SELECTOR);
