@@ -13809,6 +13809,11 @@
         // Ignore sessionStorage quota/privacy restrictions
       }
     }
+    try {
+      sessionStorage.setItem('bf_meta_oauth_pending', String(Date.now()));
+    } catch (_mErr) {
+      // Ignore sessionStorage restrictions
+    }
     const loginUrl = `/api/v1/auth/google/login?lang=${encodeURIComponent(state.locale)}`;
     window.location.assign(loginUrl);
   }
@@ -14106,6 +14111,20 @@
         state.adminBonusSync =
           sess.is_admin && sess.admin_bonus_sync ? sess.admin_bonus_sync : null;
         state.notificationsOptIn = Boolean(sess.user.notifications_enabled);
+
+        try {
+          const metaOauthTs = Number(sessionStorage.getItem('bf_meta_oauth_pending') || 0);
+          sessionStorage.removeItem('bf_meta_oauth_pending');
+          if (
+            metaOauthTs &&
+            Date.now() - metaOauthTs < 10 * 60 * 1000 &&
+            typeof window.bfMetaTrack === 'function'
+          ) {
+            window.bfMetaTrack('CompleteRegistration', { status: 'google_oauth' });
+          }
+        } catch (_mErr) {
+          // Ignore sessionStorage restrictions
+        }
 
         const loadedProfile = await apiGet('/api/v1/profile');
         loadedProfile.passenger_loyalty_wallets = [];
@@ -14556,6 +14575,16 @@
         children: inlineChildren.map((c) => ({ ...c }))
       };
       state.proposals = res.proposals || [];
+      if (!isAutoLoad && typeof window.bfMetaTrack === 'function') {
+        window.bfMetaTrack('Search', {
+          search_string:
+            Array.isArray(destCodes) && destCodes.length > 0
+              ? destCodes.slice(0, 8).join(',')
+              : 'ALL',
+          content_category: searchLoadingKind,
+          num_items: state.proposals.length
+        });
+      }
       state.totalProposalsBeforeCap = Number(
         res.total_proposals_before_cap !== undefined && res.total_proposals_before_cap !== null
           ? res.total_proposals_before_cap

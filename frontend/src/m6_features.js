@@ -603,6 +603,17 @@
       err.payload = parsed;
       throw err;
     }
+    if (
+      method === 'POST' &&
+      path === '/api/v1/alerts' &&
+      typeof window.bfMetaTrack === 'function'
+    ) {
+      window.bfMetaTrack('Lead', {
+        content_name: 'bonus_seat_alert',
+        content_category:
+          body && body.destination_iata ? String(body.destination_iata) : 'ANY'
+      });
+    }
     return parsed;
   }
 
@@ -984,6 +995,12 @@
         : undefined,
       metadata: { trigger: String(trigger || 'expand') }
     });
+    if (typeof window.bfMetaTrack === 'function') {
+      window.bfMetaTrack('ViewContent', {
+        content_type: 'flight_proposal',
+        content_ids: it.destination_iata ? [String(it.destination_iata)] : undefined
+      });
+    }
   }
 
   function recordOutboundBookingBeacon(proposal, target, variant, extraOpts) {
@@ -1047,6 +1064,16 @@
       outbound_target: target || 'ELAL_BOOKING',
       metadata: meta
     });
+    if (typeof window.bfMetaTrack === 'function') {
+      window.bfMetaTrack(
+        'OutboundElAlClick',
+        {
+          destination_iata: destIata || undefined,
+          source: resolvedSource
+        },
+        true
+      );
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -1125,6 +1152,11 @@
       return;
     }
     savePendingOAuthIntent(pendingAction);
+    try {
+      sessionStorage.setItem('bf_meta_oauth_pending', String(Date.now()));
+    } catch (_mErr) {
+      // Ignore sessionStorage restrictions
+    }
     const lang = isHe() ? 'he' : 'en';
     const loginUrl = `/api/v1/auth/google/login?lang=${encodeURIComponent(lang)}&return_to=${encodeURIComponent('/?resume_intent=1')}`;
     window.location.assign(loginUrl);

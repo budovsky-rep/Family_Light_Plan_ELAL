@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#092747" />
+  <meta name="facebook-domain-verification" content="vzmal51act0ty3pqdxdw1772ukf5qp" />
   <meta name="description" content="מתכנן חופשות חכם המוצא כרטיסי בונוס באל על וממקסם כל חופשה סביב חגי המשק, גשרים ואם צריך — גם חופשות משרד החינוך." />
   <title>BonusFlights | מתכנן חופשות חכם סביב כרטיסי בונוס, חגי המשק וחופשות</title>
   <meta property="og:type" content="website" />
@@ -54,8 +55,44 @@
   <script src="/src/m6_features.js" defer></script>
   <script src="/src/whats_new.js" defer></script>
   <script src="/src/feedback.js" defer></script>
+  <!-- Meta Pixel (Bonusflights Website) — active on production domain only -->
+  <script>
+    (function () {
+      var host = ((window.location && window.location.hostname) || '').toLowerCase();
+      var isProd = host === 'bonusflights.co.il' || host === 'www.bonusflights.co.il';
+      var isAdminPath = function () {
+        var p = ((window.location && window.location.pathname) || '').toLowerCase();
+        return p === '/admin/analytics' || p.indexOf('/admin/') === 0;
+      };
+      window.bfMetaTrack = function (eventName, params, isCustom) {
+        try {
+          if (!isProd || isAdminPath() || typeof window.fbq !== 'function') return;
+          var cmd = isCustom ? 'trackCustom' : 'track';
+          if (params && typeof params === 'object') {
+            window.fbq(cmd, eventName, params);
+          } else {
+            window.fbq(cmd, eventName);
+          }
+        } catch (_e) {
+          // Telemetry must never disrupt user flows
+        }
+      };
+      if (!isProd || isAdminPath()) return;
+      !function(f,b,e,v,n,t,s)
+      {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+      n.callMethod.apply(n,arguments):n.queue.push(arguments)};
+      if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
+      n.queue=[];t=b.createElement(e);t.async=!0;
+      t.src=v;s=b.getElementsByTagName(e)[0];
+      s.parentNode.insertBefore(t,s)}(window, document,'script',
+      'https://connect.facebook.net/en_US/fbevents.js');
+      window.fbq('init', '2175426339779447');
+      window.fbq('track', 'PageView');
+    })();
+  </script>
 </head>
 <body>
+  <noscript><img height="1" width="1" style="display:none" alt="" src="https://www.facebook.com/tr?id=2175426339779447&amp;ev=PageView&amp;noscript=1" /></noscript>
   <!-- Top App Header -->
   <header class="app-header" id="app-header">
     <div class="header-brand" id="header-brand" role="button" tabindex="0" title="BonusFlights — חזרה לדף הבית" aria-label="BonusFlights — חזרה למסך החיפוש" data-aria-he="BonusFlights — חזרה למסך החיפוש" data-aria-en="BonusFlights — Return to search">
