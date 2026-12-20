@@ -15,9 +15,12 @@
   const INTENT_KEY = 'fvp_pending_oauth_intent_v2';
   const IGNORE_ANALYTICS_KEY = 'fvp_ignore_analytics_v1';
   const PAGE_VISIT_SENT_KEY = 'fvp_page_visit_sent_v1';
+  const UTM_CONTEXT_KEY = 'fvp_utm_ctx_v1';
   const ALERT_OPENED_SESSION_KEY = 'fvp_alert_opened_ids_v1';
   const ALERT_ATTR_CONTEXT_KEY = 'fvp_alert_attr_ctx_v1';
   const HUNTER_SEARCH_HANDOFF_KEY = 'fvp_hunter_search_handoff_v1';
+  const UTM_CONTEXT_TTL_MS = 24 * 60 * 60 * 1000;
+  const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
   const ALERT_ATTR_TTL_MS = 60 * 60 * 1000;
   const HUNTER_HANDOFF_TTL_MS = 20 * 60 * 1000;
   const INTENT_TTL_MS = 10 * 60 * 1000;
@@ -109,6 +112,7 @@
     adminRenderSeq: 0,
     adminCrossFilter: null,
     pageVisitSent: false,
+    utmContext: null,
     alertOpenedIds: new Set(),
     alertAttrContext: null,
     hunterSearchHandoff: null,
@@ -757,6 +761,74 @@
     }
   }
 
+  function sanitizeUtmVal(raw) {
+    const s = String(raw || '')
+      .replace(/[\x00-\x1f\x7f<>"'`]+/g, '')
+      .trim()
+      .toLowerCase();
+    if (!s) return '';
+    if (s.includes('@') && s.includes('.')) return '';
+    return s.replace(/\s+/g, '_').slice(0, 80);
+  }
+
+  function captureUtmFromLocation() {
+    try {
+      const search = (window.location && window.location.search) || '';
+      if (!search) return getActiveUtmContext();
+      const params = new URLSearchParams(search);
+      const found = {};
+      UTM_KEYS.forEach((k) => {
+        const val = sanitizeUtmVal(params.get(k));
+        if (val) found[k] = val;
+      });
+      if (found.utm_source || found.utm_campaign) {
+        const ctx = Object.assign({ ts: Date.now() }, found);
+        m6State.utmContext = ctx;
+        writeSessionJson(UTM_CONTEXT_KEY, ctx);
+        return found;
+      }
+      return getActiveUtmContext();
+    } catch (_e) {
+      return getActiveUtmContext();
+    }
+  }
+
+  function getActiveUtmContext() {
+    try {
+      const now = Date.now();
+      let ctx = m6State.utmContext;
+      if (!ctx || typeof ctx !== 'object') {
+        ctx = readSessionJson(UTM_CONTEXT_KEY);
+        if (ctx && typeof ctx === 'object') {
+          m6State.utmContext = ctx;
+        }
+      }
+      if (!ctx || typeof ctx !== 'object') return null;
+      if (now - Number(ctx.ts || 0) > UTM_CONTEXT_TTL_MS) {
+        m6State.utmContext = null;
+        removeSessionKey(UTM_CONTEXT_KEY);
+        return null;
+      }
+      const clean = {};
+      UTM_KEYS.forEach((k) => {
+        const val = sanitizeUtmVal(ctx[k]);
+        if (val) clean[k] = val;
+      });
+      if (!clean.utm_source && !clean.utm_campaign) return null;
+      return clean;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function buildPageVisitDedupToken(todayUtc, utmCtx) {
+    if (!utmCtx) return todayUtc;
+    const sig = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content']
+      .map((k) => sanitizeUtmVal(utmCtx[k]))
+      .join('|');
+    return sig && sig !== '|||' ? `${todayUtc}|${sig}` : todayUtc;
+  }
+
   function hasSentAlertOpenedInSession(alertId) {
     const key = String(alertId || '__generic__');
     if (m6State.alertOpenedIds.has(key)) return true;
@@ -877,8 +949,13 @@
       );
       if (!hasTrustedGesture) return false;
       const todayUtc = new Date().toISOString().slice(0, 10);
+      const utmCtx = captureUtmFromLocation();
+      const visitDedupToken = buildPageVisitDedupToken(todayUtc, utmCtx);
       try {
-        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === todayUtc) {
+        if (
+          typeof sessionStorage !== 'undefined' &&
+          sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === visitDedupToken
+        ) {
           m6State.pageVisitSent = true;
           return false;
         }
@@ -893,23 +970,27 @@
       m6State.pageVisitSent = true;
       try {
         if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem(PAGE_VISIT_SENT_KEY, todayUtc);
+          sessionStorage.setItem(PAGE_VISIT_SENT_KEY, visitDedupToken);
         }
       } catch (_ssWriteErr) {
         // Ignore sessionStorage restrictions
       }
       const refHost = extractClientReferrerHost() || 'direct';
       const dispMode = detectDisplayMode();
+      const pvMeta = Object.assign(
+        {
+          path: currPath,
+          source: 'client_js',
+          display_mode: dispMode
+        },
+        utmCtx || {}
+      );
       return sendBeaconEvent(
         'page_visit',
         {
           referrer_host: refHost,
           display_mode: dispMode,
-          metadata: {
-            path: currPath,
-            source: 'client_js',
-            display_mode: dispMode
-          }
+          metadata: pvMeta
         },
         { preferFetch: true }
       );
@@ -926,7 +1007,12 @@
     if (typeof navigator !== 'undefined' && navigator.webdriver) return;
     try {
       const todayUtc = new Date().toISOString().slice(0, 10);
-      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === todayUtc) {
+      const utmCtx = captureUtmFromLocation();
+      const visitDedupToken = buildPageVisitDedupToken(todayUtc, utmCtx);
+      if (
+        typeof sessionStorage !== 'undefined' &&
+        sessionStorage.getItem(PAGE_VISIT_SENT_KEY) === visitDedupToken
+      ) {
         m6State.pageVisitSent = true;
         return;
       }
@@ -986,6 +1072,13 @@
       (proposal && proposal.flight_date) ||
       it.flight_date ||
       '';
+    const activeUtm = getActiveUtmContext();
+    const opMeta = { trigger: String(trigger || 'expand') };
+    if (activeUtm) {
+      if (activeUtm.utm_source) opMeta.utm_source = activeUtm.utm_source;
+      if (activeUtm.utm_campaign) opMeta.utm_campaign = activeUtm.utm_campaign;
+      if (activeUtm.utm_content) opMeta.utm_content = activeUtm.utm_content;
+    }
     sendBeaconEvent('open_proposal', {
       proposal_id: pid || undefined,
       destination_iata: it.destination_iata || undefined,
@@ -993,7 +1086,7 @@
       holiday_code: Array.isArray(proposal.associated_holiday_codes) && proposal.associated_holiday_codes[0]
         ? String(proposal.associated_holiday_codes[0])
         : undefined,
-      metadata: { trigger: String(trigger || 'expand') }
+      metadata: opMeta
     });
     if (typeof window.bfMetaTrack === 'function') {
       window.bfMetaTrack('ViewContent', {
@@ -1043,6 +1136,12 @@
       bonus_coverage: String(it.bonus_direction_coverage || 'NONE'),
       source: resolvedSource
     };
+    const activeUtmOut = getActiveUtmContext();
+    if (activeUtmOut) {
+      if (activeUtmOut.utm_source) meta.utm_source = activeUtmOut.utm_source;
+      if (activeUtmOut.utm_campaign) meta.utm_campaign = activeUtmOut.utm_campaign;
+      if (activeUtmOut.utm_content) meta.utm_content = activeUtmOut.utm_content;
+    }
     if (resolvedSource === 'hunter_alert') {
       if (resolvedAlertId) {
         meta.alert_id = String(resolvedAlertId);
@@ -6090,6 +6189,20 @@
         good: 'Helps spot which communities or channels drive qualified visitors.'
       }
     },
+    utm_campaigns: {
+      he: {
+        title: 'קמפיינים ומודעות (UTM Attribution)',
+        what: 'מדידת משפך מלאה לכל קמפיין ומודעה (Meta Ads, פייסבוק אורגני ועוד) ללא קוקיז וללא חסימות פיקסל.',
+        how: 'לוכד utm_source / utm_medium / utm_campaign / utm_content בכניסה ומייחס למודעה האחרונה באותו יום חיפושים יזומים, התחברויות, יצירת ציידים וקליקים לאל על.',
+        good: 'מאפשר להצליב ישירות מול Meta Ads Manager ולראות איזו מודעה באמת מייצרת חיפושים וציידים — גם כשחוסמי פרסומות או iOS מסתירים אירועים.'
+      },
+      en: {
+        title: 'Campaigns & ads (UTM attribution)',
+        what: 'Cookie-free first-party funnel attribution per UTM campaign and ad creative (Meta Ads, organic social, etc.).',
+        how: 'Captures utm_source / utm_medium / utm_campaign / utm_content on landing and attributes same-day manual searches, Gmail sign-ins, Bonus Hunter alerts, and EL AL clicks to each visitor’s latest UTM touch.',
+        good: 'Cross-checks Meta Ads Manager directly so you can see which ad truly drives searches and alerts even under Safari/iOS or ad-blocker restrictions.'
+      }
+    },
     calendar_mode_split: {
       he: {
         title: 'לוח חופשות (עבודה מול בתי ספר)',
@@ -7371,9 +7484,97 @@
       // --- Tab 3: Audience, Sources & Operations Data Preparation ---
       const audUsers = (audienceData && audienceData.users) || {};
       const audRef = (audienceData && audienceData.referrer_split) || { tracked_visits: 0, untracked_historical_visits: 0, items: [] };
+      const audUtm = (audienceData && audienceData.utm_campaigns) || {
+        tracked_utm_visits: 0,
+        unique_utm_visitors: 0,
+        total_page_visits: 0,
+        utm_share_pct: 0,
+        items: []
+      };
       const audSearchProf = (audienceData && audienceData.search_profile) || { total_searches: 0, calendar_mode_split: [], party_size_split: [] };
       const audTime = (audienceData && audienceData.activity_israel_time) || { by_weekday: [], by_hour: [], tuesday_comparison: {} };
       const audHealth = (audienceData && audienceData.system_health) || { feedback: { total_in_range: 0, by_category: {}, failed_deliveries: 0 } };
+
+      const formatUtmSourceMedium = (srcRaw, medRaw) => {
+        const src = String(srcRaw || '').trim().toLowerCase();
+        const med = String(medRaw || '').trim().toLowerCase();
+        const rawCode = [src, med].filter(Boolean).join(' · ') || '—';
+        let friendly = '';
+        if (src === 'meta' && med === 'paid_social') {
+          friendly = he ? '🎯 מודעות Meta (ממומן)' : '🎯 Meta Ads (Paid)';
+        } else if (src === 'facebook' && med === 'page') {
+          friendly = he ? '📘 עמוד פייסבוק (כפתור)' : '📘 Facebook Page (CTA)';
+        } else if (src === 'facebook' && (med === 'organic' || med === 'social')) {
+          friendly = he ? '📘 פייסבוק (אורגני)' : '📘 Facebook (Organic)';
+        } else if (src === 'facebook' && med === 'paid_social') {
+          friendly = he ? '🎯 פייסבוק (ממומן)' : '🎯 Facebook (Paid)';
+        } else if (src === 'instagram' && (med === 'organic' || med === 'bio' || med === 'profile')) {
+          friendly = he ? '📸 אינסטגרם (אורגני)' : '📸 Instagram (Organic)';
+        } else if (src === 'instagram' && med === 'paid_social') {
+          friendly = he ? '🎯 אינסטגרם (ממומן)' : '🎯 Instagram (Paid)';
+        } else if (src === 'whatsapp') {
+          friendly = he ? '💬 וואטסאפ' : '💬 WhatsApp';
+        } else if (src === 'google' && (med === 'cpc' || med === 'paid')) {
+          friendly = he ? '🔎 Google Ads (ממומן)' : '🔎 Google Ads (Paid)';
+        }
+        if (friendly) {
+          return `<div><strong>${esc(friendly)}</strong></div><div class="atc-mini-sub"><span class="m6-num" dir="ltr">${esc(rawCode)}</span></div>`;
+        }
+        return `<span class="m6-num" dir="ltr">${esc(rawCode)}</span>`;
+      };
+
+      const formatUtmCampaign = (campRaw) => {
+        const camp = String(campRaw || '').trim().toLowerCase();
+        if (!camp) return '—';
+        const campMap = {
+          elal_bonus_launch_v1: he ? 'קמפיין השקה V1 (אל על)' : 'EL AL Launch Campaign V1',
+          cta_button: he ? 'כפתור פעולה בראש העמוד' : 'Page Top CTA Button',
+          launch_posts: he ? 'פוסטי השקה אורגניים' : 'Organic Launch Posts'
+        };
+        if (campMap[camp]) {
+          return `<div><strong>${esc(campMap[camp])}</strong></div><div class="atc-mini-sub"><span class="m6-num" dir="ltr">${esc(camp)}</span></div>`;
+        }
+        return `<span class="m6-num" dir="ltr">${esc(camp)}</span>`;
+      };
+
+      const formatUtmContent = (contentRaw) => {
+        const content = String(contentRaw || '').trim().toLowerCase();
+        if (!content) return '—';
+        const contentMap = {
+          ad1_launch_pain: he ? 'מודעה #1 · השקה וכאב החיפוש' : 'Ad #1 · Launch & Pain',
+          ad2_holidays_bridges: he ? 'מודעה #2 · חגים וגשרים' : 'Ad #2 · Holidays & Bridges',
+          ad3_oneway_hunter: he ? 'מודעה #3 · כיוון אחד וצייד' : 'Ad #3 · One-Way & Hunter',
+          ad4_flycard_points: he ? 'מודעה #4 · FLY CARD ויתרה' : 'Ad #4 · FLY CARD Points',
+          ad5_demo_reel_15s: he ? 'מודעה #5 · Reels הדגמה (15 שנ׳)' : 'Ad #5 · 15s Demo Reel'
+        };
+        if (contentMap[content]) {
+          return `<div><strong>${esc(contentMap[content])}</strong></div><div class="atc-mini-sub"><span class="m6-num" dir="ltr">${esc(content)}</span></div>`;
+        }
+        const postMatch = content.match(/^post(\d+)$/);
+        if (postMatch) {
+          const postTitle = he ? `פוסט אורגני #${postMatch[1]}` : `Organic Post #${postMatch[1]}`;
+          return `<div><strong>${esc(postTitle)}</strong></div><div class="atc-mini-sub"><span class="m6-num" dir="ltr">${esc(content)}</span></div>`;
+        }
+        return `<span class="m6-num" dir="ltr">${esc(content)}</span>`;
+      };
+
+      const utmItems = Array.isArray(audUtm.items) ? audUtm.items : [];
+      const utmRowsHtml = utmItems
+        .map((row) => {
+          return `
+            <tr>
+              <td>${formatUtmSourceMedium(row.utm_source, row.utm_medium)}</td>
+              <td>${formatUtmCampaign(row.utm_campaign)}</td>
+              <td>${formatUtmContent(row.utm_content)}</td>
+              <td><strong class="m6-num" dir="ltr">${Number(row.unique_visitors || 0)}</strong> <span class="atc-mini-sub m6-num" dir="ltr">(${Number(row.visits || 0)})</span></td>
+              <td><span class="m6-num" dir="ltr">${Number(row.search_visitors || 0)} (${Number(row.search_rate_pct || 0)}%)</span></td>
+              <td><span class="m6-num" dir="ltr">${Number(row.signin_visitors || 0)}</span></td>
+              <td><strong class="m6-num" dir="ltr">${Number(row.alerts_created || 0)}</strong> <span class="atc-mini-sub m6-num" dir="ltr">(${Number(row.alert_rate_pct || 0)}%)</span></td>
+              <td><span class="m6-num" dir="ltr">${Number(row.outbound_clicks || 0)}</span></td>
+            </tr>
+          `;
+        })
+        .join('');
 
       const formatReferrerDisplayLabel = (rawHost) => {
         const host = String(rawHost || '').trim().toLowerCase();
@@ -7483,6 +7684,40 @@
             <div class="atc-kpi-val" style="color:var(--m6-atc-signal-green);"><span class="m6-num" dir="ltr">${Number(audUsers.notifications_opt_in_pct || 0)}%</span></div>
             <div class="atc-kpi-sub">${he ? 'תמונת מצב חיה ·' : 'Live snapshot ·'} <span class="m6-num" dir="ltr">${Number(audUsers.notifications_enabled_count || 0).toLocaleString()}</span> ${he ? 'מתוך' : 'of'} <span class="m6-num" dir="ltr">${Number(audUsers.total_registered || 0).toLocaleString()}</span> ${he ? 'משתמשים' : 'users'}</div>
           </div>
+        </section>
+
+        <section class="atc-panel" id="atc-utm-campaigns-panel">
+          <div class="atc-panel-header-row">
+            <h3 class="atc-panel-title">📣 ${he ? 'קמפיינים ומודעות (UTM Attribution)' : 'Campaigns & Ads (UTM Attribution)'}${renderAtcTipBtn('utm_campaigns', he)}</h3>
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span class="atc-telemetry-pill">${he ? 'ביקורי UTM:' : 'UTM visits:'} <strong class="m6-num" dir="ltr">${Number(audUtm.tracked_utm_visits || 0).toLocaleString()} (${Number(audUtm.utm_share_pct || 0)}%)</strong></span>
+              <a class="atc-btn atc-btn-sm" id="atc-export-utm-csv-link" href="/api/v1/admin/analytics/export.csv?range=${encodeURIComponent(r)}&dataset=utm&exclude_admin=${exAdm}">${he ? 'ייצוא UTM CSV ⬇' : 'UTM CSV ⬇'}</a>
+            </div>
+          </div>
+          ${
+            utmItems.length
+              ? `
+                <p class="atc-panel-sub">${he ? 'ייחוס צד־ראשון ללא קוקיז: מבקרים ייחודיים ← חיפוש יזום (Search) ← התחברות Gmail ← יצירת צייד (Lead) ← קליק לאל על.' : 'Cookie-free first-party attribution: unique visitors → manual search → Gmail sign-in → Bonus Hunter alert (Lead) → EL AL click.'}</p>
+                <div style="overflow-x:auto;">
+                  <table class="atc-zero-table" id="atc-utm-table">
+                    <thead>
+                      <tr>
+                        <th>${he ? 'מקור / מדיום' : 'Source / Medium'}</th>
+                        <th>${he ? 'קמפיין' : 'Campaign'}</th>
+                        <th>${he ? 'מודעה / תוכן' : 'Ad / Content'}</th>
+                        <th>${he ? 'מבקרים (ביקורים)' : 'Visitors (Visits)'}</th>
+                        <th>${he ? 'חיפשו (Search)' : 'Searched'}</th>
+                        <th>${he ? 'התחברו' : 'Sign-ins'}</th>
+                        <th>${he ? 'ציידים (Lead)' : 'Alerts (Lead)'}</th>
+                        <th>${he ? 'קליקים לאל על' : 'EL AL Clicks'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>${utmRowsHtml}</tbody>
+                  </table>
+                </div>
+              `
+              : `<div class="atc-empty-callout">${he ? 'טרם התקבלו ביקורים עם תגיות UTM בטווח זה — ברגע שגולשים ילחצו על מודעות Meta או כפתור העמוד (?utm_source=meta&utm_campaign=...), פילוח ההמרות לכל מודעה יופיע כאן אוטומטית.' : 'No UTM-tagged visits recorded in this range yet — once visitors click Meta Ads or tagged social links (?utm_source=meta&utm_campaign=...), per-ad funnel attribution will appear here automatically.'}</div>`
+          }
         </section>
 
         <section class="atc-grid-equal">
@@ -9920,10 +10155,12 @@
     isDeviceAnalyticsIgnored,
     setDeviceAnalyticsIgnored,
     triggerPageVisitCheck,
+    getActiveUtmContext,
     clearHunterSearchAttribution
   };
 
   document.addEventListener('DOMContentLoaded', () => {
+    captureUtmFromLocation();
     bindGlobalUi();
     routeFromLocation();
     scheduleOrganicPageVisit();

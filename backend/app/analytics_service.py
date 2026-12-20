@@ -83,6 +83,38 @@ _VALID_UA_FAMILIES: frozenset[str] = frozenset(
 
 _VALID_DISPLAY_MODES: frozenset[str] = frozenset({"pwa", "browser"})
 
+_UTM_KEYS: tuple[str, ...] = (
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_content",
+    "utm_term",
+)
+_UTM_DISALLOWED_CHARS_RE = re.compile(r"[\x00-\x1f\x7f<>\"'`]+")
+
+
+def normalize_utm_value(raw: Any, *, strict_reject_pii: bool = False) -> Optional[str]:
+    """Normalize a single UTM parameter value without ever accepting PII."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        if strict_reject_pii:
+            raise AnalyticsError(400, "UTM parameters must be strings.", error_code="invalid_utm")
+        return None
+    cleaned = _UTM_DISALLOWED_CHARS_RE.sub("", raw).strip().lower()
+    if not cleaned:
+        return None
+    if "@" in cleaned and "." in cleaned:
+        if strict_reject_pii:
+            raise AnalyticsError(
+                400,
+                "Email-like values are not allowed in UTM parameters.",
+                error_code="pii_forbidden",
+            )
+        return None
+    cleaned = re.sub(r"\s+", "_", cleaned)
+    return cleaned[:80]
+
 _REFERRER_SELF_HOSTS: frozenset[str] = frozenset(
     {"bonusflights.co.il", "www.bonusflights.co.il", "localhost", "testserver"}
 )
@@ -955,6 +987,29 @@ class AnalyticsService:
             meta_to_store["display_mode"] = validated_display_mode
             self._sanitize_metadata(meta_to_store, strict_reject_pii=True)
 
+        validated_utms: dict[str, str] = {}
+        for utm_key in _UTM_KEYS:
+            utm_candidate = (
+                body.get(utm_key)
+                if (utm_key in body and body.get(utm_key) is not None)
+                else (
+                    meta_to_store.get(utm_key)
+                    if (utm_key in meta_to_store and meta_to_store.get(utm_key) is not None)
+                    else None
+                )
+            )
+            if utm_candidate is None:
+                meta_to_store.pop(utm_key, None)
+                continue
+            norm_utm = normalize_utm_value(utm_candidate, strict_reject_pii=True)
+            if norm_utm:
+                validated_utms[utm_key] = norm_utm
+                meta_to_store[utm_key] = norm_utm
+            else:
+                meta_to_store.pop(utm_key, None)
+        if validated_utms:
+            self._sanitize_metadata(meta_to_store, strict_reject_pii=True)
+
         # 2. Server-side browser header verification (403): Sec-Fetch-Site + matching Origin/Referer
         norm_hdrs = _normalize_headers(request_headers)
         sec_fetch_site = norm_hdrs.get("sec-fetch-site", "").strip().lower()
@@ -1070,9 +1125,15 @@ class AnalyticsService:
         self._check_beacon_rate_limit(v_hash)
 
         # Deduplicate bursty headless/scanner page_visit floods from the same visitor within 30 minutes
+        # per UTM signature so a visitor clicking a tagged campaign link after an earlier organic visit
+        # is still attributed cleanly while identical repeat floods remain deduplicated.
         if ev_type == "page_visit":
             cutoff_iso = (_utc_now() - timedelta(minutes=_PAGE_VISIT_DEDUPE_MINUTES)).isoformat().replace(
                 "+00:00", "Z"
+            )
+            incoming_utm_sig = "|".join(
+                validated_utms.get(k, "")
+                for k in ("utm_source", "utm_medium", "utm_campaign", "utm_content")
             )
             with self.repository.connection() as conn:
                 dup_row = conn.execute(
@@ -1082,9 +1143,18 @@ class AnalyticsService:
                       AND event_date = ?
                       AND visitor_day_hash = ?
                       AND datetime(created_at) >= datetime(?)
+                      AND (
+                          CASE WHEN json_valid(metadata_json) THEN
+                              LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_source'), ''))) || '|' ||
+                              LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_medium'), ''))) || '|' ||
+                              LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_campaign'), ''))) || '|' ||
+                              LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_content'), '')))
+                          ELSE '|||'
+                          END
+                      ) = ?
                     LIMIT 1
                     """,
-                    (ev_date, v_hash, cutoff_iso),
+                    (ev_date, v_hash, cutoff_iso, incoming_utm_sig),
                 ).fetchone()
             if dup_row is not None:
                 return None
@@ -2703,6 +2773,154 @@ class AnalyticsService:
                 q_args,
             ).fetchall()
 
+            # 2b. First-party cookie-free UTM campaign & ad attribution (page_visit -> full funnel)
+            utm_totals_row = conn.execute(
+                f"""
+                WITH parsed AS (
+                    SELECT
+                        event_date,
+                        visitor_day_hash,
+                        CASE WHEN json_valid(metadata_json)
+                             THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_source'), '')))
+                             ELSE ''
+                        END AS utm_source,
+                        CASE WHEN json_valid(metadata_json)
+                             THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_campaign'), '')))
+                             ELSE ''
+                        END AS utm_campaign
+                    FROM usage_events
+                    WHERE event_type = 'page_visit'
+                      {ev_date_sql}
+                      {adm_sql}
+                )
+                SELECT
+                    COUNT(*) AS total_page_visits,
+                    SUM(CASE WHEN utm_source != '' OR utm_campaign != '' THEN 1 ELSE 0 END) AS tracked_utm_visits,
+                    COUNT(DISTINCT CASE WHEN utm_source != '' OR utm_campaign != ''
+                        THEN event_date || ':' || visitor_day_hash END) AS unique_utm_visitors
+                FROM parsed
+                """,
+                q_args,
+            ).fetchone()
+            utm_item_rows = conn.execute(
+                f"""
+                WITH utm_visits AS (
+                    SELECT
+                        id,
+                        event_date,
+                        visitor_day_hash,
+                        CASE WHEN json_valid(metadata_json)
+                             THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_source'), '')))
+                             ELSE ''
+                        END AS utm_source,
+                        CASE WHEN json_valid(metadata_json)
+                             THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_medium'), '')))
+                             ELSE ''
+                        END AS utm_medium,
+                        CASE WHEN json_valid(metadata_json)
+                             THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_campaign'), '')))
+                             ELSE ''
+                        END AS utm_campaign,
+                        CASE WHEN json_valid(metadata_json)
+                             THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_content'), '')))
+                             ELSE ''
+                        END AS utm_content
+                    FROM usage_events
+                    WHERE event_type = 'page_visit'
+                      {ev_date_sql}
+                      {adm_sql}
+                ),
+                tagged_visits AS (
+                    SELECT *
+                    FROM utm_visits
+                    WHERE utm_source != '' OR utm_campaign != ''
+                ),
+                visit_counts AS (
+                    SELECT
+                        utm_source,
+                        utm_medium,
+                        utm_campaign,
+                        utm_content,
+                        COUNT(*) AS visits,
+                        COUNT(DISTINCT event_date || ':' || visitor_day_hash) AS raw_unique_visitors
+                    FROM tagged_visits
+                    GROUP BY utm_source, utm_medium, utm_campaign, utm_content
+                ),
+                visitor_last_utm AS (
+                    SELECT
+                        tv.event_date,
+                        tv.visitor_day_hash,
+                        tv.utm_source,
+                        tv.utm_medium,
+                        tv.utm_campaign,
+                        tv.utm_content
+                    FROM tagged_visits tv
+                    INNER JOIN (
+                        SELECT event_date, visitor_day_hash, MAX(id) AS max_id
+                        FROM tagged_visits
+                        GROUP BY event_date, visitor_day_hash
+                    ) latest ON latest.max_id = tv.id
+                ),
+                visitor_day_actions AS (
+                    SELECT
+                        event_date,
+                        visitor_day_hash,
+                        SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} THEN 1 ELSE 0 END) AS searches_count,
+                        MAX(CASE WHEN event_type = 'gmail_signin' THEN 1 ELSE 0 END) AS did_signin,
+                        SUM(CASE WHEN event_type = 'alert_created' THEN 1 ELSE 0 END) AS alerts_created,
+                        SUM(CASE WHEN event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS outbound_clicks
+                    FROM usage_events
+                    WHERE event_type IN ('search_executed', 'gmail_signin', 'alert_created', 'outbound_booking_click')
+                      {ev_date_sql}
+                      {adm_sql}
+                    GROUP BY event_date, visitor_day_hash
+                ),
+                attributed_funnel AS (
+                    SELECT
+                        vlu.utm_source,
+                        vlu.utm_medium,
+                        vlu.utm_campaign,
+                        vlu.utm_content,
+                        COUNT(*) AS attributed_visitors,
+                        SUM(CASE WHEN COALESCE(vda.searches_count, 0) > 0 THEN 1 ELSE 0 END) AS search_visitors,
+                        SUM(COALESCE(vda.searches_count, 0)) AS searches_count,
+                        SUM(CASE WHEN COALESCE(vda.did_signin, 0) > 0 THEN 1 ELSE 0 END) AS signin_visitors,
+                        SUM(CASE WHEN COALESCE(vda.alerts_created, 0) > 0 THEN 1 ELSE 0 END) AS alert_visitors,
+                        SUM(COALESCE(vda.alerts_created, 0)) AS alerts_created,
+                        SUM(CASE WHEN COALESCE(vda.outbound_clicks, 0) > 0 THEN 1 ELSE 0 END) AS outbound_visitors,
+                        SUM(COALESCE(vda.outbound_clicks, 0)) AS outbound_clicks
+                    FROM visitor_last_utm vlu
+                    LEFT JOIN visitor_day_actions vda
+                      ON vda.event_date = vlu.event_date
+                     AND vda.visitor_day_hash = vlu.visitor_day_hash
+                    GROUP BY vlu.utm_source, vlu.utm_medium, vlu.utm_campaign, vlu.utm_content
+                )
+                SELECT
+                    vc.utm_source,
+                    vc.utm_medium,
+                    vc.utm_campaign,
+                    vc.utm_content,
+                    vc.visits,
+                    vc.raw_unique_visitors AS unique_visitors,
+                    COALESCE(af.search_visitors, 0) AS search_visitors,
+                    COALESCE(af.searches_count, 0) AS searches_count,
+                    COALESCE(af.signin_visitors, 0) AS signin_visitors,
+                    COALESCE(af.alert_visitors, 0) AS alert_visitors,
+                    COALESCE(af.alerts_created, 0) AS alerts_created,
+                    COALESCE(af.outbound_visitors, 0) AS outbound_visitors,
+                    COALESCE(af.outbound_clicks, 0) AS outbound_clicks
+                FROM visit_counts vc
+                LEFT JOIN attributed_funnel af
+                  ON af.utm_source = vc.utm_source
+                 AND af.utm_medium = vc.utm_medium
+                 AND af.utm_campaign = vc.utm_campaign
+                 AND af.utm_content = vc.utm_content
+                ORDER BY vc.raw_unique_visitors DESC, vc.visits DESC, vc.utm_campaign ASC, vc.utm_content ASC
+                LIMIT 25
+                """,
+                q_args,
+            ).fetchall()
+
             # 3. Browser / UA family split (page_visit only)
             ua_counts_row = conn.execute(
                 f"""
@@ -2879,6 +3097,46 @@ class AnalyticsService:
             for r in ref_item_rows
         ]
 
+        # UTM campaign attribution post-processing
+        utm_total_page_visits = int((utm_totals_row["total_page_visits"] if utm_totals_row else 0) or 0)
+        utm_tracked_visits = int((utm_totals_row["tracked_utm_visits"] if utm_totals_row else 0) or 0)
+        utm_unique_visitors = int((utm_totals_row["unique_utm_visitors"] if utm_totals_row else 0) or 0)
+        utm_share_pct = (
+            round(100.0 * utm_tracked_visits / utm_total_page_visits, 1)
+            if utm_total_page_visits > 0
+            else 0.0
+        )
+        utm_items = []
+        for r in utm_item_rows:
+            u_visits = int(r["visits"] or 0)
+            u_uniq = int(r["unique_visitors"] or 0)
+            u_search_vis = int(r["search_visitors"] or 0)
+            u_alert_vis = int(r["alert_visitors"] or 0)
+            u_out_vis = int(r["outbound_visitors"] or 0)
+            utm_items.append(
+                {
+                    "utm_source": str(r["utm_source"] or ""),
+                    "utm_medium": str(r["utm_medium"] or ""),
+                    "utm_campaign": str(r["utm_campaign"] or ""),
+                    "utm_content": str(r["utm_content"] or ""),
+                    "visits": u_visits,
+                    "unique_visitors": u_uniq,
+                    "share_pct": round(100.0 * u_visits / utm_tracked_visits, 1)
+                    if utm_tracked_visits > 0
+                    else 0.0,
+                    "search_visitors": u_search_vis,
+                    "searches_count": int(r["searches_count"] or 0),
+                    "search_rate_pct": round(100.0 * u_search_vis / u_uniq, 1) if u_uniq > 0 else 0.0,
+                    "signin_visitors": int(r["signin_visitors"] or 0),
+                    "alert_visitors": u_alert_vis,
+                    "alerts_created": int(r["alerts_created"] or 0),
+                    "alert_rate_pct": round(100.0 * u_alert_vis / u_uniq, 1) if u_uniq > 0 else 0.0,
+                    "outbound_visitors": u_out_vis,
+                    "outbound_clicks": int(r["outbound_clicks"] or 0),
+                    "outbound_rate_pct": round(100.0 * u_out_vis / u_uniq, 1) if u_uniq > 0 else 0.0,
+                }
+            )
+
         # Browser post-processing
         ua_tracked = int((ua_counts_row["tracked_visits"] if ua_counts_row else 0) or 0)
         ua_untracked = int((ua_counts_row["untracked_visits"] if ua_counts_row else 0) or 0)
@@ -3011,6 +3269,13 @@ class AnalyticsService:
                 "untracked_historical_visits": ref_untracked,
                 "items": ref_items,
             },
+            "utm_campaigns": {
+                "tracked_utm_visits": utm_tracked_visits,
+                "unique_utm_visitors": utm_unique_visitors,
+                "total_page_visits": utm_total_page_visits,
+                "utm_share_pct": utm_share_pct,
+                "items": utm_items,
+            },
             "browser_split": {
                 "tracked_visits": ua_tracked,
                 "untracked_historical_visits": ua_untracked,
@@ -3063,10 +3328,10 @@ class AnalyticsService:
         """Return `(filename, utf8_bom_csv_string)` with zero PII and formula-injection protection."""
         params = query_params or {}
         dataset = str(params.get("dataset") or "daily").strip().lower()
-        if dataset not in ("daily", "zero_results", "funnel", "alerts"):
+        if dataset not in ("daily", "zero_results", "funnel", "alerts", "utm"):
             raise AnalyticsError(
                 422,
-                f"Invalid dataset {dataset!r}. Allowed: daily, zero_results, funnel, alerts.",
+                f"Invalid dataset {dataset!r}. Allowed: daily, zero_results, funnel, alerts, utm.",
             )
         self.parse_date_range(params)
         buf = io.StringIO()
@@ -3237,6 +3502,52 @@ class AnalyticsService:
                         hol_row["alerts_count"],
                         hol_row["active_alerts_count"],
                         hol_row["triggered_alerts_count"],
+                    ]
+                )
+        elif dataset == "utm":
+            aud = self.get_audience_analytics(params)
+            range_info = aud["range"]
+            writer.writerow(
+                [
+                    "utm_source",
+                    "utm_medium",
+                    "utm_campaign",
+                    "utm_content",
+                    "visits",
+                    "unique_visitors",
+                    "share_pct",
+                    "search_visitors",
+                    "searches_count",
+                    "search_rate_pct",
+                    "signin_visitors",
+                    "alert_visitors",
+                    "alerts_created",
+                    "alert_rate_pct",
+                    "outbound_visitors",
+                    "outbound_clicks",
+                    "outbound_rate_pct",
+                ]
+            )
+            for row in aud["utm_campaigns"]["items"]:
+                writer.writerow(
+                    [
+                        _csv_safe_cell(row["utm_source"]),
+                        _csv_safe_cell(row["utm_medium"]),
+                        _csv_safe_cell(row["utm_campaign"]),
+                        _csv_safe_cell(row["utm_content"]),
+                        row["visits"],
+                        row["unique_visitors"],
+                        row["share_pct"],
+                        row["search_visitors"],
+                        row["searches_count"],
+                        row["search_rate_pct"],
+                        row["signin_visitors"],
+                        row["alert_visitors"],
+                        row["alerts_created"],
+                        row["alert_rate_pct"],
+                        row["outbound_visitors"],
+                        row["outbound_clicks"],
+                        row["outbound_rate_pct"],
                     ]
                 )
         else:

@@ -3928,6 +3928,228 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 aud_1d = owner.get("/api/v1/admin/analytics/audience?range=1d&exclude_admin=1").json()
                 self.assertIsNone(aud_1d["activity_israel_time"]["tuesday_comparison"]["tuesday_lift_pct"])
 
+    def test_utm_attribution_ingestion_dedupe_audience_and_csv(self) -> None:
+        """Verify first-party cookie-free UTM capture, PII guard, per-UTM dedupe, funnel attribution, and CSV export."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "m6_utm.db"
+            owner = VacationPlannerTestClient(db_path=db_path)
+            vis_ad1 = VacationPlannerTestClient(db_path=db_path)
+            vis_ad2 = VacationPlannerTestClient(db_path=db_path)
+            vis_org = VacationPlannerTestClient(db_path=db_path)
+
+            with _EnvCtx(
+                {
+                    "VACATION_PLANNER_ADMIN_EMAILS": "owner@gmail.com",
+                    "VACATION_PLANNER_AUTH_TEST_MODE": "1",
+                    "ELAL_LIVE_FETCH_ENABLED": "0",
+                }
+            ):
+                self._login_user(owner, "owner@gmail.com")
+
+                # 1. PII & type validation on UTM parameters
+                r_bad_type = vis_ad1.post(
+                    "/api/v1/analytics/events",
+                    json={"event_type": "page_visit", "utm_source": 12345},
+                    headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.11"}),
+                    remote_addr="127.0.0.1",
+                )
+                self.assertEqual(r_bad_type.status_code, 400)
+                self.assertEqual(r_bad_type.json().get("error"), "invalid_utm")
+
+                r_pii = vis_ad1.post(
+                    "/api/v1/analytics/events",
+                    json={
+                        "event_type": "page_visit",
+                        "metadata": {"utm_source": "meta", "utm_content": "user@example.com"},
+                    },
+                    headers=_same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.11"}),
+                    remote_addr="127.0.0.1",
+                )
+                self.assertEqual(r_pii.status_code, 400)
+                self.assertEqual(r_pii.json().get("error"), "pii_forbidden")
+
+                # 2. Visitor 1 arrives organically FIRST, then clicks Ad #1 (must record UTM visit!)
+                #    and repeats Ad #1 immediately (must dedupe identical UTM within 30 min!)
+                hdr_v1 = _same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.11"})
+                self.assertEqual(
+                    vis_ad1.post(
+                        "/api/v1/analytics/events",
+                        json={"event_type": "page_visit", "referrer_host": "direct", "metadata": {"path": "/"}},
+                        headers=hdr_v1,
+                        remote_addr="127.0.0.1",
+                    ).status_code,
+                    204,
+                )
+                self.assertEqual(
+                    vis_ad1.post(
+                        "/api/v1/analytics/events",
+                        json={
+                            "event_type": "page_visit",
+                            "referrer_host": "l.facebook.com",
+                            "metadata": {
+                                "path": "/",
+                                "utm_source": "Meta",
+                                "utm_medium": "Paid_Social",
+                                "utm_campaign": "elal_bonus_launch_v1",
+                                "utm_content": "ad1_launch_pain",
+                            },
+                        },
+                        headers=hdr_v1,
+                        remote_addr="127.0.0.1",
+                    ).status_code,
+                    204,
+                )
+                # Repeat exact same UTM within 30 min -> silently deduplicated
+                self.assertEqual(
+                    vis_ad1.post(
+                        "/api/v1/analytics/events",
+                        json={
+                            "event_type": "page_visit",
+                            "referrer_host": "l.facebook.com",
+                            "metadata": {
+                                "path": "/",
+                                "utm_source": "meta",
+                                "utm_medium": "paid_social",
+                                "utm_campaign": "elal_bonus_launch_v1",
+                                "utm_content": "ad1_launch_pain",
+                            },
+                        },
+                        headers=hdr_v1,
+                        remote_addr="127.0.0.1",
+                    ).status_code,
+                    204,
+                )
+
+                # Visitor 1 completes downstream funnel: search -> signin -> alert -> outbound EL AL click
+                an = owner.router.analytics_service
+                v1_hash = an.compute_visitor_day_hash(
+                    remote_addr="127.0.0.1", request_headers=hdr_v1
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    visitor_day_hash_override=v1_hash,
+                    destination_iata="ROM",
+                    metadata={"trigger": "user"},
+                    skip_bots=False,
+                )
+                an.record_event(
+                    event_type="gmail_signin",
+                    visitor_day_hash_override=v1_hash,
+                    skip_bots=False,
+                )
+                an.record_event(
+                    event_type="alert_created",
+                    visitor_day_hash_override=v1_hash,
+                    destination_iata="ROM",
+                    skip_bots=False,
+                )
+                self.assertEqual(
+                    vis_ad1.post(
+                        "/api/v1/analytics/events",
+                        json={
+                            "event_type": "outbound_booking_click",
+                            "destination_iata": "ROM",
+                            "outbound_target": "ELAL_BOOKING",
+                            "metadata": {
+                                "utm_source": "meta",
+                                "utm_campaign": "elal_bonus_launch_v1",
+                                "utm_content": "ad1_launch_pain",
+                            },
+                        },
+                        headers=hdr_v1,
+                        remote_addr="127.0.0.1",
+                    ).status_code,
+                    204,
+                )
+
+                # 3. Visitor 2 arrives via Ad #2 -> runs manual search only
+                hdr_v2 = _same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.22"})
+                self.assertEqual(
+                    vis_ad2.post(
+                        "/api/v1/analytics/events",
+                        json={
+                            "event_type": "page_visit",
+                            "referrer_host": "l.instagram.com",
+                            "metadata": {
+                                "path": "/",
+                                "utm_source": "meta",
+                                "utm_medium": "paid_social",
+                                "utm_campaign": "elal_bonus_launch_v1",
+                                "utm_content": "ad2_holidays_bridges",
+                            },
+                        },
+                        headers=hdr_v2,
+                        remote_addr="127.0.0.1",
+                    ).status_code,
+                    204,
+                )
+                v2_hash = an.compute_visitor_day_hash(
+                    remote_addr="127.0.0.1", request_headers=hdr_v2
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    visitor_day_hash_override=v2_hash,
+                    destination_iata="LAX",
+                    metadata={"trigger": "user"},
+                    skip_bots=False,
+                )
+
+                # 4. Visitor 3 arrives organically without UTM
+                hdr_v3 = _same_origin_beacon_headers(extra={"X-Forwarded-For": "198.51.100.33"})
+                self.assertEqual(
+                    vis_org.post(
+                        "/api/v1/analytics/events",
+                        json={"event_type": "page_visit", "referrer_host": "google.com", "metadata": {"path": "/"}},
+                        headers=hdr_v3,
+                        remote_addr="127.0.0.1",
+                    ).status_code,
+                    204,
+                )
+
+                # 5. Query /api/v1/admin/analytics/audience and verify full UTM attribution
+                aud_resp = owner.get("/api/v1/admin/analytics/audience?range=7d&exclude_admin=1")
+                self.assertEqual(aud_resp.status_code, 200, aud_resp.text)
+                utm_data = aud_resp.json()["utm_campaigns"]
+                # Total page_visits: v1 organic (1) + v1 ad1 (1, dup skipped) + v2 ad2 (1) + v3 org (1) = 4
+                self.assertEqual(utm_data["total_page_visits"], 4)
+                self.assertEqual(utm_data["tracked_utm_visits"], 2)
+                self.assertEqual(utm_data["unique_utm_visitors"], 2)
+                self.assertEqual(utm_data["utm_share_pct"], 50.0)
+
+                by_content = {it["utm_content"]: it for it in utm_data["items"]}
+                self.assertIn("ad1_launch_pain", by_content)
+                self.assertIn("ad2_holidays_bridges", by_content)
+
+                ad1 = by_content["ad1_launch_pain"]
+                self.assertEqual(ad1["utm_source"], "meta")
+                self.assertEqual(ad1["utm_medium"], "paid_social")
+                self.assertEqual(ad1["utm_campaign"], "elal_bonus_launch_v1")
+                self.assertEqual(ad1["visits"], 1)
+                self.assertEqual(ad1["unique_visitors"], 1)
+                self.assertEqual(ad1["search_visitors"], 1)
+                self.assertEqual(ad1["search_rate_pct"], 100.0)
+                self.assertEqual(ad1["signin_visitors"], 1)
+                self.assertEqual(ad1["alert_visitors"], 1)
+                self.assertEqual(ad1["alerts_created"], 1)
+                self.assertEqual(ad1["alert_rate_pct"], 100.0)
+                self.assertEqual(ad1["outbound_clicks"], 1)
+
+                ad2 = by_content["ad2_holidays_bridges"]
+                self.assertEqual(ad2["visits"], 1)
+                self.assertEqual(ad2["search_visitors"], 1)
+                self.assertEqual(ad2["signin_visitors"], 0)
+                self.assertEqual(ad2["alerts_created"], 0)
+                self.assertEqual(ad2["outbound_clicks"], 0)
+
+                # 6. Verify UTM CSV export endpoint
+                csv_resp = owner.get("/api/v1/admin/analytics/export.csv?range=7d&dataset=utm&exclude_admin=1")
+                self.assertEqual(csv_resp.status_code, 200, csv_resp.text)
+                rows = list(csv.DictReader(io.StringIO(csv_resp.text.lstrip("\ufeff"))))
+                self.assertEqual(len(rows), 2)
+                csv_contents = {r["utm_content"]: r for r in rows}
+                self.assertEqual(csv_contents["ad1_launch_pain"]["alerts_created"], "1")
+                self.assertEqual(csv_contents["ad2_holidays_bridges"]["search_visitors"], "1")
+
 
 if __name__ == "__main__":
     unittest.main()
