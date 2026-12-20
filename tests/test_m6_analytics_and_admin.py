@@ -4150,6 +4150,57 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 self.assertEqual(csv_contents["ad1_launch_pain"]["alerts_created"], "1")
                 self.assertEqual(csv_contents["ad2_holidays_bridges"]["search_visitors"], "1")
 
+                # 7. Chronological guard: an earlier organic EL AL click BEFORE a UTM visit MUST NOT
+                #    be retroactively attributed to the later UTM visit, and Google Flights clicks are excluded.
+                today_iso = datetime.now(UTC).date().isoformat()
+                v_chron = "c" * 32
+                an.record_event(
+                    event_type="outbound_booking_click",
+                    visitor_day_hash_override=v_chron,
+                    destination_iata="ROM",
+                    outbound_target="ELAL_BOOKING",
+                    event_date_override=today_iso,
+                    created_at_override=f"{today_iso}T08:00:00Z",
+                    skip_bots=False,
+                )
+                an.record_event(
+                    event_type="page_visit",
+                    visitor_day_hash_override=v_chron,
+                    referrer_host="facebook.com",
+                    metadata={
+                        "utm_source": "meta",
+                        "utm_medium": "paid_social",
+                        "utm_campaign": "elal_bonus_launch_v1",
+                        "utm_content": "ad3_oneway_hunter",
+                    },
+                    event_date_override=today_iso,
+                    created_at_override=f"{today_iso}T10:00:00Z",
+                    skip_bots=False,
+                )
+                an.record_event(
+                    event_type="search_executed",
+                    visitor_day_hash_override=v_chron,
+                    destination_iata="ROM",
+                    metadata={"trigger": "user"},
+                    event_date_override=today_iso,
+                    created_at_override=f"{today_iso}T10:01:00Z",
+                    skip_bots=False,
+                )
+                an.record_event(
+                    event_type="outbound_booking_click",
+                    visitor_day_hash_override=v_chron,
+                    destination_iata="ROM",
+                    outbound_target="GOOGLE_FLIGHTS",
+                    event_date_override=today_iso,
+                    created_at_override=f"{today_iso}T10:02:00Z",
+                    skip_bots=False,
+                )
+                aud_chron = owner.get("/api/v1/admin/analytics/audience?range=7d&exclude_admin=1").json()
+                ad3 = {it["utm_content"]: it for it in aud_chron["utm_campaigns"]["items"]}["ad3_oneway_hunter"]
+                self.assertEqual(ad3["unique_visitors"], 1)
+                self.assertEqual(ad3["search_visitors"], 1)
+                self.assertEqual(ad3["outbound_clicks"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

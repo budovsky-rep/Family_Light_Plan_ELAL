@@ -2809,6 +2809,7 @@ class AnalyticsService:
                         id,
                         event_date,
                         visitor_day_hash,
+                        created_at,
                         CASE WHEN json_valid(metadata_json)
                              THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.utm_source'), '')))
                              ELSE ''
@@ -2846,54 +2847,63 @@ class AnalyticsService:
                     FROM tagged_visits
                     GROUP BY utm_source, utm_medium, utm_campaign, utm_content
                 ),
-                visitor_last_utm AS (
+                candidate_actions AS (
                     SELECT
-                        tv.event_date,
-                        tv.visitor_day_hash,
-                        tv.utm_source,
-                        tv.utm_medium,
-                        tv.utm_campaign,
-                        tv.utm_content
-                    FROM tagged_visits tv
-                    INNER JOIN (
-                        SELECT event_date, visitor_day_hash, MAX(id) AS max_id
-                        FROM tagged_visits
-                        GROUP BY event_date, visitor_day_hash
-                    ) latest ON latest.max_id = tv.id
-                ),
-                visitor_day_actions AS (
-                    SELECT
+                        id,
                         event_date,
                         visitor_day_hash,
-                        SUM(CASE WHEN event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL} THEN 1 ELSE 0 END) AS searches_count,
-                        MAX(CASE WHEN event_type = 'gmail_signin' THEN 1 ELSE 0 END) AS did_signin,
-                        SUM(CASE WHEN event_type = 'alert_created' THEN 1 ELSE 0 END) AS alerts_created,
-                        SUM(CASE WHEN event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS outbound_clicks
+                        event_type,
+                        outbound_target,
+                        created_at
                     FROM usage_events
-                    WHERE event_type IN ('search_executed', 'gmail_signin', 'alert_created', 'outbound_booking_click')
+                    WHERE (
+                        (event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL})
+                        OR event_type IN ('gmail_signin', 'alert_created')
+                        OR (
+                            event_type = 'outbound_booking_click'
+                            AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
+                        )
+                    )
                       {ev_date_sql}
                       {adm_sql}
-                    GROUP BY event_date, visitor_day_hash
+                ),
+                matched_action_utm AS (
+                    SELECT
+                        ca.id AS action_id,
+                        ca.event_date,
+                        ca.visitor_day_hash,
+                        ca.event_type,
+                        (
+                            SELECT tv.id
+                            FROM tagged_visits tv
+                            WHERE tv.event_date = ca.event_date
+                              AND tv.visitor_day_hash = ca.visitor_day_hash
+                              AND datetime(tv.created_at) <= datetime(ca.created_at, '+10 seconds')
+                            ORDER BY datetime(tv.created_at) DESC, tv.id DESC
+                            LIMIT 1
+                        ) AS matched_visit_id
+                    FROM candidate_actions ca
                 ),
                 attributed_funnel AS (
                     SELECT
-                        vlu.utm_source,
-                        vlu.utm_medium,
-                        vlu.utm_campaign,
-                        vlu.utm_content,
-                        COUNT(*) AS attributed_visitors,
-                        SUM(CASE WHEN COALESCE(vda.searches_count, 0) > 0 THEN 1 ELSE 0 END) AS search_visitors,
-                        SUM(COALESCE(vda.searches_count, 0)) AS searches_count,
-                        SUM(CASE WHEN COALESCE(vda.did_signin, 0) > 0 THEN 1 ELSE 0 END) AS signin_visitors,
-                        SUM(CASE WHEN COALESCE(vda.alerts_created, 0) > 0 THEN 1 ELSE 0 END) AS alert_visitors,
-                        SUM(COALESCE(vda.alerts_created, 0)) AS alerts_created,
-                        SUM(CASE WHEN COALESCE(vda.outbound_clicks, 0) > 0 THEN 1 ELSE 0 END) AS outbound_visitors,
-                        SUM(COALESCE(vda.outbound_clicks, 0)) AS outbound_clicks
-                    FROM visitor_last_utm vlu
-                    LEFT JOIN visitor_day_actions vda
-                      ON vda.event_date = vlu.event_date
-                     AND vda.visitor_day_hash = vlu.visitor_day_hash
-                    GROUP BY vlu.utm_source, vlu.utm_medium, vlu.utm_campaign, vlu.utm_content
+                        tv.utm_source,
+                        tv.utm_medium,
+                        tv.utm_campaign,
+                        tv.utm_content,
+                        COUNT(DISTINCT CASE WHEN mau.event_type = 'search_executed'
+                            THEN mau.event_date || ':' || mau.visitor_day_hash END) AS search_visitors,
+                        SUM(CASE WHEN mau.event_type = 'search_executed' THEN 1 ELSE 0 END) AS searches_count,
+                        COUNT(DISTINCT CASE WHEN mau.event_type = 'gmail_signin'
+                            THEN mau.event_date || ':' || mau.visitor_day_hash END) AS signin_visitors,
+                        COUNT(DISTINCT CASE WHEN mau.event_type = 'alert_created'
+                            THEN mau.event_date || ':' || mau.visitor_day_hash END) AS alert_visitors,
+                        SUM(CASE WHEN mau.event_type = 'alert_created' THEN 1 ELSE 0 END) AS alerts_created,
+                        COUNT(DISTINCT CASE WHEN mau.event_type = 'outbound_booking_click'
+                            THEN mau.event_date || ':' || mau.visitor_day_hash END) AS outbound_visitors,
+                        SUM(CASE WHEN mau.event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS outbound_clicks
+                    FROM matched_action_utm mau
+                    INNER JOIN tagged_visits tv ON tv.id = mau.matched_visit_id
+                    GROUP BY tv.utm_source, tv.utm_medium, tv.utm_campaign, tv.utm_content
                 )
                 SELECT
                     vc.utm_source,

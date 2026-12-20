@@ -6193,13 +6193,13 @@
       he: {
         title: 'קמפיינים ומודעות (UTM Attribution)',
         what: 'מדידת משפך מלאה לכל קמפיין ומודעה (Meta Ads, פייסבוק אורגני ועוד) ללא קוקיז וללא חסימות פיקסל.',
-        how: 'לוכד utm_source / utm_medium / utm_campaign / utm_content בכניסה ומייחס למודעה האחרונה באותו יום חיפושים יזומים, התחברויות, יצירת ציידים וקליקים לאל על.',
+        how: 'לוכד utm_source / utm_medium / utm_campaign / utm_content בכניסה ומייחס למודעה האחרונה רק פעולות שבוצעו אחרי הכניסה באותו יום: חיפושים יזומים, התחברויות, יצירת ציידים וקליקים אמיתיים ליציאה לאל על (לא פתיחת חלון ההזמנה ולא Google Flights).',
         good: 'מאפשר להצליב ישירות מול Meta Ads Manager ולראות איזו מודעה באמת מייצרת חיפושים וציידים — גם כשחוסמי פרסומות או iOS מסתירים אירועים.'
       },
       en: {
         title: 'Campaigns & ads (UTM attribution)',
         what: 'Cookie-free first-party funnel attribution per UTM campaign and ad creative (Meta Ads, organic social, etc.).',
-        how: 'Captures utm_source / utm_medium / utm_campaign / utm_content on landing and attributes same-day manual searches, Gmail sign-ins, Bonus Hunter alerts, and EL AL clicks to each visitor’s latest UTM touch.',
+        how: 'Captures utm_source / utm_medium / utm_campaign / utm_content on landing and chronologically attributes only post-landing same-day actions (manual searches, Gmail sign-ins, Bonus Hunter alerts, and outbound EL AL clicks, excluding modal opens and Google Flights).',
         good: 'Cross-checks Meta Ads Manager directly so you can see which ad truly drives searches and alerts even under Safari/iOS or ad-blocker restrictions.'
       }
     },
