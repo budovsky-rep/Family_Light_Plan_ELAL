@@ -1617,19 +1617,19 @@ class NewsletterService:
         return {
             "utm_medium": CAMPAIGN_UTM_MEDIUM["opt_in_invite"],
             "utm_campaign": f"opt_in_invite_{ref_date.isoformat()}",
-            "subject_he": "רוצה שנתריע לך על מבצעי שלישי ויעדים חמים שהתפנו?",
-            "subject_en": "Want Tuesday 50% deals & hot bonus-seat alerts by email?",
-            "preview_text_he": "עד 2 מיילים ממוקדים בשבוע, בלי ספאם — מצטרפים או מסירים בלחיצה אחת.",
-            "preview_text_en": "Up to 2 focused emails per week, zero spam — join or opt out in 1 click.",
+            "subject_he": "המושבים הכי מבוקשים נחטפים מהר — רוצה שנתריע לך לפני כולם?",
+            "subject_en": "The best bonus seats go fast — want early alerts by email?",
+            "preview_text_he": "מבצעי 50% של שלישי ויעדים חמים שהתפנו — עד 2 מיילים בשבוע, הצטרפות בלחיצה אחת.",
+            "preview_text_en": "Tuesday 50% points deals + hot bonus-seat drops — max 2 emails/week, 1-click opt-in.",
             "intro_he": (
-                "השקנו ב-bonusflights עדכון קצר וממוקד לחברי האתר על מבצעי 50% הנקודות של יום שלישי "
-                "ויעדים מבוקשים שמתפנים בהם מושבי בונוס. אנחנו לא מצרפים אף אחד בלי אישור מפורש — "
-                "אם זה נשמע לך שימושי, אפשר להצטרף כאן בלחיצה אחת:"
+                "במקום להיכנס כל יום ולבדוק אם נפתח מושב בונוס, אנחנו עושים את הסינון בשבילך "
+                "ושולחים רק כשיש באמת משהו ששווה לפתוח. אנחנו לא מצרפים אף אחד בלי אישור מפורש — "
+                "אם זה נשמע לך שימושי, הנה מה שמחכה לך בפנים:"
             ),
             "intro_en": (
-                "We just launched short, curated bonusflights email updates covering Tuesday 50% points deals "
-                "and sought-after destinations that open up Classic Award seats. We never subscribe anyone without explicit consent — "
-                "if this sounds useful, you can opt in below in one click:"
+                "Instead of checking manually every day for open Classic Award seats, we filter the noise "
+                "and email you only when something is truly worth opening. We never opt anyone in without "
+                "explicit permission — here is what you'll get if you join:"
             ),
             "candidates": [],
         }
