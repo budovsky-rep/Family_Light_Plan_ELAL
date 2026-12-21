@@ -2340,6 +2340,104 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 )
                 self.assertEqual(len(json.loads(c_wk_2["metadata_json"]).get("picks") or []), 2)
 
+    def test_single_draft_per_type_upsert_delete_draft_api_and_stale_pruning(self) -> None:
+        """Verify 1 active DRAFT per campaign_type, CSRF-protected DELETE (409 on SENT), and 14-day stale pruning."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "draft_hygiene.db"
+            with _EnvCtx(_base_test_env()):
+                admin_cli = VacationPlannerTestClient(db_path=db_path)
+                sess_adm = _login_user(admin_cli, ADMIN_EMAIL)
+                csrf = sess_adm["csrf_token"]
+                repo = admin_cli.router.repository
+
+                # 1. Generating opt_in -> tuesday -> opt_in reuses the SAME opt_in DRAFT id (no duplicate rows)
+                d_opt1 = admin_cli.post(
+                    "/api/v1/admin/mailing/draft",
+                    json={"campaign_type": "opt_in_invite"},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(d_opt1.status_code, 200)
+                opt_id_1 = d_opt1.json()["campaign"]["id"]
+
+                d_tue = admin_cli.post(
+                    "/api/v1/admin/mailing/draft",
+                    json={"campaign_type": "tuesday_deal", "as_of": "2026-11-24"},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(d_tue.status_code, 200)
+                tue_id = d_tue.json()["campaign"]["id"]
+                self.assertNotEqual(opt_id_1, tue_id)
+
+                d_opt2 = admin_cli.post(
+                    "/api/v1/admin/mailing/draft",
+                    json={"campaign_type": "opt_in_invite"},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(d_opt2.status_code, 200)
+                self.assertEqual(d_opt2.json()["campaign"]["id"], opt_id_1)
+
+                # 2. DELETE without CSRF is rejected (403); DELETE with CSRF removes DRAFT
+                del_no_csrf = admin_cli.delete(f"/api/v1/admin/mailing/campaigns/{tue_id}")
+                self.assertEqual(del_no_csrf.status_code, 403)
+
+                del_ok = admin_cli.delete(
+                    f"/api/v1/admin/mailing/campaigns/{tue_id}",
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(del_ok.status_code, 200, del_ok.text)
+                self.assertTrue(del_ok.json().get("deleted"))
+                self.assertIsNone(repo.get_email_campaign(tue_id))
+
+                # 3. Sending opt_in turns it into SENT; DELETE on SENT returns 409 and preserves campaign
+                _create_opted_in_user(db_path, "draft_hygiene_unset@gmail.com", opt_in=False)
+                send_res = admin_cli.post(
+                    f"/api/v1/admin/mailing/campaigns/{opt_id_1}/send",
+                    json={"confirm": True, "sync": True},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(send_res.status_code, 200)
+                self.assertEqual(send_res.json()["campaign"]["status"], "SENT")
+
+                del_sent = admin_cli.delete(
+                    f"/api/v1/admin/mailing/campaigns/{opt_id_1}",
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(del_sent.status_code, 409)
+                self.assertIsNotNone(repo.get_email_campaign(opt_id_1))
+
+                # 4. Pre-existing duplicate drafts & >14-day abandoned drafts are pruned automatically on overview
+                old_ts = (datetime.now(UTC) - timedelta(days=20)).isoformat().replace("+00:00", "Z")
+                c_old = repo.create_email_campaign(
+                    {"campaign_type": "weekend_escape", "status": "DRAFT", "subject_he": "טיוטה ישנה"}
+                )
+                c_dup1 = repo.create_email_campaign(
+                    {"campaign_type": "holiday_radar", "status": "DRAFT", "subject_he": "טיוטה כפולה 1"}
+                )
+                c_dup2 = repo.create_email_campaign(
+                    {"campaign_type": "holiday_radar", "status": "DRAFT", "subject_he": "טיוטה כפולה 2"}
+                )
+                with repo.connection() as conn:
+                    conn.execute(
+                        "UPDATE email_campaigns SET created_at = ?, updated_at = ? WHERE id = ?",
+                        (old_ts, old_ts, c_old["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE email_campaigns SET updated_at = '2026-12-20T10:00:00Z' WHERE id = ?",
+                        (c_dup1["id"],),
+                    )
+                    conn.execute(
+                        "UPDATE email_campaigns SET updated_at = '2026-12-21T10:00:00Z' WHERE id = ?",
+                        (c_dup2["id"],),
+                    )
+
+                ov = admin_cli.get("/api/v1/admin/mailing/overview")
+                self.assertEqual(ov.status_code, 200)
+                remaining_ids = {c["id"] for c in ov.json()["recent_campaigns"]}
+                self.assertIn(opt_id_1, remaining_ids)      # SENT preserved
+                self.assertIn(c_dup2["id"], remaining_ids)  # Newest holiday_radar DRAFT preserved
+                self.assertNotIn(c_dup1["id"], remaining_ids)  # Older duplicate holiday_radar DRAFT pruned
+                self.assertNotIn(c_old["id"], remaining_ids)   # >14d abandoned DRAFT pruned
+
 
 if __name__ == "__main__":
     unittest.main()

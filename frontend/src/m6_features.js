@@ -117,6 +117,7 @@
     adminMailingIntroDirty: false,
     adminMailingPreviewLocale: 'he',
     adminMailingPreviewViewport: 'desktop',
+    adminMailingHistoryFilter: 'all',
     adminMailingDraftLoading: false,
     adminMailingTestSending: false,
     adminMailingSendConfirmOpen: false,
@@ -8390,14 +8391,22 @@
           `
           : '';
 
-      const campaignHistoryRowsHtml = mailRecentCampaigns.length
-        ? mailRecentCampaigns
+      const historyFilter = m6State.adminMailingHistoryFilter === 'sent' ? 'sent' : 'all';
+      const filteredRecentCampaigns =
+        historyFilter === 'sent'
+          ? mailRecentCampaigns.filter((camp) => camp && camp.status !== 'DRAFT')
+          : mailRecentCampaigns;
+
+      const campaignHistoryRowsHtml = filteredRecentCampaigns.length
+        ? filteredRecentCampaigns
             .map((camp) => {
               const stInfo = campaignStatusLabelMap[camp.status] || { cls: 'is-muted', he: camp.status || '—', en: camp.status || '—' };
               const typeLbl = mailingTypeLabelMap[camp.campaign_type] || camp.campaign_type || '—';
               const subj = he ? camp.subject_he || camp.subject_en || '—' : camp.subject_en || camp.subject_he || '—';
-              const createdDisplay = camp.created_at ? formatTimestampLocal(camp.created_at) : '—';
+              const tsRaw = camp.completed_at || camp.updated_at || camp.created_at;
+              const createdDisplay = tsRaw ? formatTimestampLocal(tsRaw) : '—';
               const isSelectedDraft = activeDraft && activeDraft.id === camp.id;
+              const isDraftRow = camp.status === 'DRAFT';
               return `
                 <tr class="${isSelectedDraft ? 'is-selected-campaign' : ''}">
                   <td><span class="m6-num" dir="ltr">${esc(createdDisplay)}</span></td>
@@ -8411,15 +8420,26 @@
                   <td><span class="m6-num" dir="ltr">${Number(camp.skipped_count || 0).toLocaleString()}</span></td>
                   <td><span class="m6-num" dir="ltr">${Number(camp.failed_count || 0).toLocaleString()}</span></td>
                   <td>
-                    <button type="button" class="atc-btn atc-btn-sm" data-load-campaign-id="${esc(camp.id)}">
-                      ${camp.status === 'DRAFT' || camp.status === 'PARTIAL' ? (he ? 'פתח בטיוטה' : 'Load') : (he ? 'צפה' : 'View')}
-                    </button>
+                    <div style="display:inline-flex;gap:0.35rem;align-items:center;flex-wrap:wrap;">
+                      <button type="button" class="atc-btn atc-btn-sm" data-load-campaign-id="${esc(camp.id)}">
+                        ${isDraftRow || camp.status === 'PARTIAL' ? (he ? 'פתח בטיוטה' : 'Load') : (he ? 'צפה' : 'View')}
+                      </button>
+                      ${
+                        isDraftRow
+                          ? `<button type="button" class="atc-btn atc-btn-sm atc-btn-danger-outline" data-delete-draft-id="${esc(camp.id)}" aria-label="${esc(he ? 'מחק טיוטה' : 'Delete draft')}">🗑️ ${he ? 'מחק' : 'Delete'}</button>`
+                          : ''
+                      }
+                    </div>
                   </td>
                 </tr>
               `;
             })
             .join('')
-        : `<tr><td colspan="8" class="atc-table-empty">${he ? 'טרם נוצרו קמפייני דיוור. צרו טיוטה ראשונה בסטודיו למעלה.' : 'No broadcast campaigns yet. Generate your first draft in the studio above.'}</td></tr>`;
+        : `<tr><td colspan="8" class="atc-table-empty">${
+            historyFilter === 'sent'
+              ? (he ? 'טרם נשלחו קמפיינים ללקוחות.' : 'No sent broadcast campaigns yet.')
+              : (he ? 'טרם נוצרו קמפייני דיוור. צרו טיוטה ראשונה בסטודיו למעלה.' : 'No broadcast campaigns yet. Generate your first draft in the studio above.')
+          }</td></tr>`;
 
       const mailingTabHtml = `
         <section class="atc-kpi-strip atc-mailing-kpi-strip" aria-label="${he ? 'מדדי דיוור ותפוצה' : 'Mailing & audience KPIs'}">
@@ -8436,7 +8456,7 @@
           <div class="atc-kpi-card" id="atc-kpi-mail-optout">
             <div class="atc-kpi-label">${he ? 'הוסרו מדיוור (Opted-Out)' : 'Opted-Out'}</div>
             <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${mailOptedOutCount.toLocaleString()}</span></div>
-            <div class="atc-kpi-sub">${he ? 'התראות צייד הבונוסים מופרדות לחלוטין' : 'Bonus Hunter alerts stay isolated'}</div>
+            <div class="atc-kpi-sub">${he ? 'התראות על מושבי בונוס מופרדות לחלוטין' : 'Bonus Seat Alerts stay isolated'}</div>
           </div>
           <div class="atc-kpi-card is-engaged" id="atc-kpi-mail-quota">
             <div class="atc-kpi-label">${he ? 'מכסת Resend יומית לקמפיינים' : 'Resend Daily Campaign Quota'}</div>
@@ -8594,7 +8614,7 @@
             </div>
             <div class="atc-onboarding-step-box">
               <div class="atc-onboarding-step-tag">${he ? 'שלב 2 · יום 3 (מותנה)' : 'Step 2 · Day 3 (conditional)'}</div>
-              <div class="atc-onboarding-step-title">${he ? 'היכרות עם צייד הבונוסים (רק אם 0 התראות)' : 'Bonus Hunter intro (only if 0 alerts)'}</div>
+              <div class="atc-onboarding-step-title">${he ? 'היכרות עם התראות על מושבי בונוס (רק אם 0 התראות)' : 'Bonus Seat Alerts intro (only if 0 alerts)'}</div>
               <div class="atc-onboarding-step-val">
                 <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.step_2_sent || 0).toLocaleString()}</span> ${he ? 'נשלחו' : 'sent'}
                 · <span class="atc-mini-sub"><span class="m6-num" dir="ltr">${Number(mailOnboardingStats.step_2_skipped || 0).toLocaleString()}</span> ${he ? 'דולגו (כבר יצרו התראה)' : 'skipped (already had alert)'}</span>
@@ -8613,8 +8633,17 @@
 
         <section class="atc-panel" id="atc-mailing-history-panel">
           <div class="atc-panel-header-row">
-            <h3 class="atc-panel-title">📋 ${he ? 'היסטוריית קמפייני דיוור' : 'Broadcast Campaign History'}</h3>
-            <button type="button" class="atc-btn atc-btn-sm" id="atc-mailing-refresh-history-btn">↻ ${he ? 'רענן היסטוריה' : 'Refresh History'}</button>
+            <div>
+              <h3 class="atc-panel-title" style="margin-bottom:0.15rem;">📋 ${he ? 'היסטוריית קמפייני דיוור' : 'Broadcast Campaign History'}</h3>
+              <p class="atc-panel-sub" style="margin:0;">${he ? 'טיוטה פעילה אחת לכל סוג קמפיין · טיוטות שלא נשלחו מתנקות אוטומטית אחרי 14 יום.' : 'One active draft per campaign type · unsent drafts auto-clean after 14 days.'}</p>
+            </div>
+            <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+              <div class="atc-preview-toggle-group" role="group" aria-label="${he ? 'סינון היסטוריית קמפיינים' : 'Filter campaign history'}">
+                <button type="button" class="atc-btn atc-btn-sm ${historyFilter === 'all' ? 'is-active' : ''}" id="atc-mailing-history-filter-all" aria-pressed="${historyFilter === 'all' ? 'true' : 'false'}">${he ? 'הכל' : 'All'}</button>
+                <button type="button" class="atc-btn atc-btn-sm ${historyFilter === 'sent' ? 'is-active' : ''}" id="atc-mailing-history-filter-sent" aria-pressed="${historyFilter === 'sent' ? 'true' : 'false'}">${he ? 'נשלחו בלבד' : 'Sent only'}</button>
+              </div>
+              <button type="button" class="atc-btn atc-btn-sm" id="atc-mailing-refresh-history-btn">↻ ${he ? 'רענן היסטוריה' : 'Refresh History'}</button>
+            </div>
           </div>
           <div style="overflow-x:auto;">
             <table class="atc-zero-table atc-mailing-history-table">
@@ -9790,6 +9819,22 @@
         });
       }
 
+      const histFilterAllBtn = viewEl.querySelector('#atc-mailing-history-filter-all');
+      if (histFilterAllBtn) {
+        histFilterAllBtn.addEventListener('click', () => {
+          m6State.adminMailingHistoryFilter = 'all';
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const histFilterSentBtn = viewEl.querySelector('#atc-mailing-history-filter-sent');
+      if (histFilterSentBtn) {
+        histFilterSentBtn.addEventListener('click', () => {
+          m6State.adminMailingHistoryFilter = 'sent';
+          renderAdminAnalyticsView();
+        });
+      }
+
       const refreshHistoryBtn = viewEl.querySelector('#atc-mailing-refresh-history-btn');
       if (refreshHistoryBtn) {
         refreshHistoryBtn.addEventListener('click', async () => {
@@ -9802,6 +9847,37 @@
           renderAdminAnalyticsView();
         });
       }
+
+      viewEl.querySelectorAll('[data-delete-draft-id]').forEach((delBtn) => {
+        delBtn.addEventListener('click', async () => {
+          const cid = delBtn.getAttribute('data-delete-draft-id');
+          if (!cid) return;
+          delBtn.disabled = true;
+          try {
+            await ensureCsrfTokenForAdmin();
+            await apiReq('DELETE', `/api/v1/admin/mailing/campaigns/${encodeURIComponent(cid)}`);
+            if (m6State.adminMailingDraft && m6State.adminMailingDraft.id === cid) {
+              m6State.adminMailingDraft = null;
+              m6State.adminMailingSendConfirmOpen = false;
+            }
+            const refreshedOv = await apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null);
+            if (refreshedOv && typeof refreshedOv === 'object') {
+              m6State.adminMailingOverview = refreshedOv;
+              if (m6State.adminDataCache) m6State.adminDataCache.mailOverview = refreshedOv;
+            }
+            showToast(he ? 'הטיוטה נמחקה.' : 'Draft deleted.', false);
+            renderAdminAnalyticsView();
+          } catch (delErr) {
+            delBtn.disabled = false;
+            showToast(
+              he
+                ? `מחיקת הטיוטה נכשלה: ${delErr.message || 'שגיאת שרת'}`
+                : `Failed to delete draft: ${delErr.message || 'Server error'}`,
+              true
+            );
+          }
+        });
+      });
 
       viewEl.querySelectorAll('[data-load-campaign-id]').forEach((loadBtn) => {
         loadBtn.addEventListener('click', async () => {

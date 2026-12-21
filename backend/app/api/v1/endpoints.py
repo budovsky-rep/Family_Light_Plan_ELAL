@@ -2479,6 +2479,23 @@ class VacationPlannerAPIRouter:
                     json.dumps({"status": "ok", **detail}, ensure_ascii=False),
                 )
 
+            if (
+                method_u == "DELETE"
+                and path.startswith("/api/v1/admin/mailing/campaigns/")
+                and path.count("/") == 6
+            ):
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                camp_id = urllib.parse.unquote(
+                    path[len("/api/v1/admin/mailing/campaigns/") :]
+                ).strip()
+                del_res = self.newsletter_service.delete_draft(camp_id)
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps({"status": "ok", **del_res}, ensure_ascii=False),
+                )
+
             if method_u == "GET" and path == "/api/v1/auth/google/login":
                 return self.auth_service.start_login(
                     request_headers=request_headers, query_params=q_params

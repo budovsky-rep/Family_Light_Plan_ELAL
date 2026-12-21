@@ -3923,12 +3923,111 @@ class SQLiteRepository:
                 f"""
                 SELECT * FROM email_campaigns
                 {where_sql}
-                ORDER BY created_at DESC, id DESC
+                ORDER BY COALESCE(updated_at, created_at) DESC, id DESC
                 LIMIT ?
                 """,
                 (safe_limit,),
             ).fetchall()
         return [self._row_to_email_campaign(r) for r in rows]
+
+    def find_latest_draft_by_type(self, campaign_type: str) -> Optional[dict[str, Any]]:
+        """Find the single most-recent unsent `DRAFT` campaign for `campaign_type` (with 0 deliveries)."""
+        c_type = str(campaign_type or "").strip()
+        if not c_type:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM email_campaigns
+                WHERE campaign_type = ?
+                  AND status = 'DRAFT'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM email_deliveries d WHERE d.campaign_id = email_campaigns.id
+                  )
+                ORDER BY updated_at DESC, created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (c_type,),
+            ).fetchone()
+        return self._row_to_email_campaign(row) if row is not None else None
+
+    def delete_email_campaign_draft(self, campaign_id: str) -> bool:
+        """Delete an unsent `DRAFT` campaign only if it has zero delivery records. Never deletes sent campaigns."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return False
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                DELETE FROM email_campaigns
+                WHERE id = ?
+                  AND status = 'DRAFT'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM email_deliveries d WHERE d.campaign_id = email_campaigns.id
+                  )
+                """,
+                (cid,),
+            )
+            return int(cur.rowcount or 0) > 0
+
+    def prune_stale_email_drafts(
+        self,
+        *,
+        older_than_days: int = 14,
+        keep_latest_per_type: bool = True,
+        now_dt: Optional[datetime] = None,
+    ) -> int:
+        """Remove duplicate unsent `DRAFT` rows per campaign_type and abandoned drafts older than `older_than_days`.
+
+        Never touches `SENT`, `PARTIAL`, `SENDING`, `CANCELLED`, onboarding rows, or any campaign with deliveries.
+        """
+        days = max(1, int(older_than_days))
+        ref_now = (now_dt or datetime.now(UTC)).astimezone(UTC)
+        cutoff_iso = (ref_now - timedelta(days=days)).isoformat().replace("+00:00", "Z")
+        removed = 0
+        with self.connection() as conn:
+            if keep_latest_per_type:
+                rows = conn.execute(
+                    """
+                    SELECT id, campaign_type FROM email_campaigns
+                    WHERE status = 'DRAFT'
+                      AND campaign_type NOT LIKE 'onboarding_step_%'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM email_deliveries d WHERE d.campaign_id = email_campaigns.id
+                      )
+                    ORDER BY updated_at DESC, created_at DESC, id DESC
+                    """
+                ).fetchall()
+                seen_types: set[str] = set()
+                dup_ids: list[str] = []
+                for r in rows:
+                    ct = str(r["campaign_type"] or "")
+                    if ct in seen_types:
+                        dup_ids.append(str(r["id"]))
+                    else:
+                        seen_types.add(ct)
+                if dup_ids:
+                    placeholders = ",".join("?" for _ in dup_ids)
+                    cur = conn.execute(
+                        f"DELETE FROM email_campaigns WHERE status = 'DRAFT' AND id IN ({placeholders})",
+                        dup_ids,
+                    )
+                    removed += int(cur.rowcount or 0)
+
+            cur_old = conn.execute(
+                """
+                DELETE FROM email_campaigns
+                WHERE status = 'DRAFT'
+                  AND campaign_type NOT LIKE 'onboarding_step_%'
+                  AND COALESCE(updated_at, created_at) < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM email_deliveries d WHERE d.campaign_id = email_campaigns.id
+                  )
+                """,
+                (cutoff_iso,),
+            )
+            removed += int(cur_old.rowcount or 0)
+        return removed
 
     def find_latest_campaign_by_type_and_utm(
         self, campaign_type: str, utm_campaign: str

@@ -1126,6 +1126,7 @@ class NewsletterService:
         request_headers: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         """Return Admin Mailing tab overview payload (audience, quota, onboarding, campaigns)."""
+        self.repository.prune_stale_email_drafts(older_than_days=14)
         settings = self.repository.get_admin_settings()
         audience = self.repository.get_mailing_audience_stats()
         quota = self.compute_daily_quota_summary()
@@ -1145,6 +1146,28 @@ class NewsletterService:
             "recent_campaigns": recent_campaigns,
             "email_configured": self.share_email_service.is_configured(request_headers),
         }
+
+    def delete_draft(self, campaign_id: str) -> dict[str, Any]:
+        """Delete an unsent `DRAFT` campaign (`404` if missing, `409` if already sent or has deliveries)."""
+        camp = self.repository.get_email_campaign(campaign_id)
+        if camp is None:
+            raise NewsletterError(
+                404, f"Campaign {campaign_id!r} not found.", error_code="campaign_not_found"
+            )
+        if str(camp.get("status") or "").upper() != "DRAFT":
+            raise NewsletterError(
+                409,
+                "Only unsent draft campaigns can be deleted.",
+                error_code="cannot_delete_non_draft",
+            )
+        deleted = self.repository.delete_email_campaign_draft(campaign_id)
+        if not deleted:
+            raise NewsletterError(
+                409,
+                "Draft cannot be deleted because deliveries were already recorded.",
+                error_code="cannot_delete_non_draft",
+            )
+        return {"deleted": True, "campaign_id": str(campaign_id)}
 
     def get_campaign_detail(self, campaign_id: str) -> dict[str, Any]:
         """Return a campaign plus its recent delivery rows (`404` if not found)."""
@@ -1910,8 +1933,18 @@ class NewsletterService:
                     existing_draft_id, campaign_fields
                 )
 
+        # Keep a single active DRAFT per campaign_type instead of piling up duplicates on every preview
+        if saved is None:
+            latest_same_type = self.repository.find_latest_draft_by_type(c_type)
+            if latest_same_type is not None and latest_same_type.get("id"):
+                saved = self.repository.update_email_campaign(
+                    str(latest_same_type["id"]), campaign_fields
+                )
+
         if saved is None:
             saved = self.repository.create_email_campaign(campaign_fields)
+
+        self.repository.prune_stale_email_drafts(older_than_days=14)
 
         return {
             "campaign": saved,
