@@ -2,6 +2,16 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "optional-deals-and-hot-drops-emails",
+      "published_on": "2026-12-21",
+      "kind": "NEW",
+      "major": true,
+      "title_he": "חדש: עדכוני מייל על מבצעי שלישי ויעדים חמים שהתפנו",
+      "title_en": "New: Optional email digests for Tuesday deals and hot drops",
+      "body_he": "משתמשים רשומים יכולים עכשיו להצטרף בלחיצה אחת מתפריט החשבון לקבלת עדכונים ממוקדים במייל — סיכום יעדי מבצע יום שלישי (50% הנחה על נקודות), יעדים מבוקשים ממפת הביקושים שהתפנו בהם מושבי בונוס, והצעות לחגים וסופ״שים. אפשר לבחור בדיוק אילו נושאים לקבל ולהסיר בלחיצה אחת בלי לפגוע בהתראות על מושבי בונוס.",
+      "body_en": "Signed-in users can now opt in from the Account menu to receive focused email digests — EL AL Tuesday 50% points deal roundups, high-demand destinations with newly opened bonus seats, and holiday or weekend picks. Choose exactly which topics you want and unsubscribe in one click without affecting your Bonus Seat Alerts."
+    },
+    {
       "id": "soonest-sort-weekend-months-and-card-weekdays",
       "published_on": "2026-12-16",
       "kind": "NEW",

@@ -396,6 +396,74 @@ html[dir="ltr"] .app-header {
   margin-inline-start: auto;
 }
 
+.desktop-zone-nav .desktop-menu-dropdown .desktop-menu-item[hidden],
+.desktop-menu-dropdown .desktop-menu-item[hidden],
+.mobile-more-item[hidden] {
+  display: none !important;
+}
+
+.desktop-menu-item-admin,
+.mobile-more-item-admin {
+  order: 99;
+  position: relative;
+  margin-block-start: 7px;
+}
+
+.desktop-menu-item-admin::before,
+.mobile-more-item-admin::before {
+  content: '';
+  position: absolute;
+  inset-block-start: -4px;
+  inset-inline: 8px;
+  height: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.desktop-zone-nav .desktop-menu-dropdown .desktop-menu-item-admin:hover,
+.desktop-menu-dropdown .desktop-menu-item-admin:hover,
+.desktop-menu-dropdown .desktop-menu-item-admin.active,
+.mobile-more-item-admin:hover,
+.mobile-more-item-admin.active {
+  background: var(--brass-tint);
+  border-color: var(--brass-border);
+  color: var(--ink-flightdeck);
+}
+
+.menu-admin-health-pill {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  padding-block: 2px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 0.69rem;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--pine-tint);
+  border: 1px solid var(--pine-border);
+  color: var(--pine-ink);
+}
+
+.menu-admin-health-pill[hidden] {
+  display: none !important;
+}
+
+.menu-admin-health-pill[data-tone="warn"] {
+  background: var(--brass-tint);
+  border-color: var(--brass-border);
+  color: var(--brass-ink);
+}
+
+.menu-admin-health-pill[data-tone="danger"] {
+  background: var(--danger-tint);
+  border-color: var(--danger-border);
+  color: var(--danger-ink);
+}
+
 /* Inside a dedicated workspace (favourites, bonus seat alerts, admin analytics) the brand keeps only the emblem and the
    wordmark because the workspace carries its own title bar. This state rule holds at every width and language. */
 body.m6-dedicated-active .brand-title-sep,
@@ -6037,6 +6105,77 @@ html[dir="ltr"] .auth-account-item-arrow {
   cursor: pointer;
 }
 
+.auth-marketing-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-block-start: 8px;
+  margin-block-start: 2px;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.auth-marketing-master-label input[type="checkbox"] {
+  accent-color: var(--azure-elal);
+}
+
+.auth-marketing-topics {
+  padding-inline-start: 26px;
+}
+
+.auth-marketing-topics-summary {
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  padding-block: 2px;
+  text-align: start;
+  list-style-position: outside;
+}
+
+.auth-marketing-topics-summary:hover {
+  color: var(--azure-elal);
+}
+
+.auth-marketing-topics-summary:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.auth-marketing-topics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block-start: 6px;
+  padding-block-end: 2px;
+  transition: opacity 0.14s ease;
+}
+
+.auth-marketing-topics-list.is-muted {
+  opacity: 0.72;
+}
+
+.auth-marketing-topic-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  text-align: start;
+}
+
+.auth-marketing-topic-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--azure-elal);
+  cursor: pointer;
+}
+
 .children-empty-hint {
   margin: 0;
   padding-block: 8px;
@@ -8150,6 +8289,20 @@ body.is-keyboard-open .profile-sheet-footer {
   font-size: 0.72rem;
   line-height: 1.32;
   min-width: 0;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.auth-admin-sync-mini:hover {
+  background: var(--surface-recessed);
+  border-color: var(--azure-border);
+}
+
+.auth-admin-mini-link {
+  margin-block-start: 2px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: var(--azure-elal);
 }
 
 .auth-admin-sync-mini[data-health="PARTIAL"],
@@ -9507,6 +9660,125 @@ body.is-keyboard-open .profile-sheet-footer {
 }
 
 /* ============================================================================
+ * Subtle One-Time Newsletter Opt-In Banner (Golden Hour & Riviera Blue, Logical CSS)
+ * ============================================================================ */
+.marketing-optin-banner {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--brass-border);
+  background: var(--golden-cream);
+  color: var(--ink-flightdeck);
+  box-shadow: none;
+}
+
+.marketing-optin-banner[hidden] {
+  display: none !important;
+}
+
+.marketing-optin-banner-text {
+  margin: 0;
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  font-weight: 500;
+  color: var(--ink-flightdeck);
+  text-align: start;
+}
+
+.marketing-optin-banner-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn-marketing-banner-accept {
+  min-height: 32px;
+  padding-block: 4px;
+  padding-inline: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--azure-elal-hover);
+  background: var(--azure-elal);
+  color: #FFFFFF;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.btn-marketing-banner-accept:hover {
+  background: var(--azure-elal-hover);
+}
+
+.btn-marketing-banner-decline {
+  min-height: 32px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-boarding);
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.btn-marketing-banner-decline:hover {
+  border-color: var(--ink-secondary);
+  color: var(--ink-flightdeck);
+}
+
+.btn-marketing-banner-close {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.btn-marketing-banner-close:hover {
+  color: var(--ink-flightdeck);
+  background: rgba(12, 46, 84, 0.06);
+}
+
+.btn-marketing-banner-accept:focus-visible,
+.btn-marketing-banner-decline:focus-visible,
+.btn-marketing-banner-close:focus-visible {
+  outline: 2px solid var(--azure-elal);
+  outline-offset: 2px;
+}
+
+.btn-marketing-banner-accept:disabled,
+.btn-marketing-banner-decline:disabled,
+.btn-marketing-banner-close:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ============================================================================
  * El Al Tuesday 50% Points Deal Gate Strip & Modal (Mobile-First, Logical CSS)
  * ============================================================================ */
 .tuesday-deal-strip {
@@ -10532,6 +10804,12 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   .handoff-flight-sep {
     display: inline;
     white-space: pre;
+  }
+
+  .marketing-optin-banner {
+    padding-block: 7px;
+    padding-inline: 14px;
+    border-radius: var(--radius-lg);
   }
 
   .tuesday-deal-strip {

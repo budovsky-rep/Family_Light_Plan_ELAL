@@ -103,6 +103,26 @@
     adminTab: 'overview',
     adminBriefingFilter: 'all',
     adminDataCache: null,
+    adminSettingsLoaded: false,
+    adminSettingsData: null,
+    adminSettingsSaving: false,
+    adminMailingOverview: null,
+    adminMailingDraft: null,
+    adminMailingCandidates: [],
+    adminMailingType: 'tuesday_deal',
+    adminMailingOverride: '',
+    adminMailingSubjectHe: '',
+    adminMailingIntroHe: '',
+    adminMailingSubjectDirty: false,
+    adminMailingIntroDirty: false,
+    adminMailingPreviewLocale: 'he',
+    adminMailingPreviewViewport: 'desktop',
+    adminMailingDraftLoading: false,
+    adminMailingTestSending: false,
+    adminMailingSendConfirmOpen: false,
+    adminMailingSending: false,
+    adminMailingPollTimer: null,
+    adminMailingPollFailures: 0,
     adminExcludeAdmin: true,
     adminResetPanelOpen: false,
     adminResetMode: 'before',
@@ -1644,6 +1664,7 @@
     const isFav = m6State.dedicatedView === 'favorites';
     const isHunt = m6State.dedicatedView === 'hunter';
     const isDemand = m6State.dedicatedView === 'demand_heatmap';
+    const isAdminView = m6State.dedicatedView === 'admin_analytics';
     const isWs = isFav || isHunt;
 
     const favBtn = document.getElementById('btn-open-favorites');
@@ -1652,6 +1673,8 @@
     const mobMoreAlertsBtn = document.getElementById('btn-mobile-more-alerts');
     const menuDemandBtn = document.getElementById('btn-menu-demand-heatmap');
     const mobMoreDemandBtn = document.getElementById('btn-mobile-more-demand-heatmap');
+    const menuAdminBtn = document.getElementById('btn-menu-admin');
+    const mobMoreAdminBtn = document.getElementById('btn-mobile-more-admin');
     const mobSavedBtn = document.getElementById('btn-mobile-dock-saved');
     const mobBtn = document.getElementById('btn-mobile-dock-dossier');
 
@@ -1679,11 +1702,19 @@
       mobMoreDemandBtn.classList.toggle('active', isDemand);
       mobMoreDemandBtn.setAttribute('aria-current', isDemand ? 'page' : 'false');
     }
+    if (menuAdminBtn) {
+      menuAdminBtn.classList.toggle('active', isAdminView);
+      menuAdminBtn.setAttribute('aria-current', isAdminView ? 'page' : 'false');
+    }
+    if (mobMoreAdminBtn) {
+      mobMoreAdminBtn.classList.toggle('active', isAdminView);
+      mobMoreAdminBtn.setAttribute('aria-current', isAdminView ? 'page' : 'false');
+    }
     if (mobSavedBtn) {
       mobSavedBtn.classList.toggle('active', isFav);
       mobSavedBtn.setAttribute('aria-current', isFav ? 'page' : 'false');
     }
-    if (isWs || isDemand) {
+    if (isWs || isDemand || isAdminView) {
       ['btn-mobile-dock-search', 'btn-mobile-dock-results', 'btn-mobile-dock-more'].forEach((id) => {
         const bEl = document.getElementById(id);
         if (bEl) {
@@ -6770,6 +6801,13 @@
     `;
   }
 
+  function stopAdminMailingPoll() {
+    if (m6State.adminMailingPollTimer) {
+      clearTimeout(m6State.adminMailingPollTimer);
+      m6State.adminMailingPollTimer = null;
+    }
+  }
+
   async function renderAdminAnalyticsView(opts) {
     const viewEl = document.getElementById('m6-dedicated-view');
     if (!viewEl) return;
@@ -6786,24 +6824,61 @@
     syncNavActiveStates();
 
     const r = m6State.adminRange || '1d';
-    const exAdm = m6State.adminExcludeAdmin ? '1' : '0';
     const urlParams = new URLSearchParams(window.location.search || '');
     const tueAsOf = urlParams.get('tuesday_now') || urlParams.get('as_of') || '';
     const tueQs = tueAsOf ? `?as_of=${encodeURIComponent(tueAsOf)}` : '';
-    const cacheKey = `${r}|${exAdm}|${tueAsOf}`;
-    const canUseCache = !forceFetch && m6State.adminDataCache && m6State.adminDataCache.key === cacheKey;
 
     const alreadyMounted = Boolean(viewEl.querySelector('#admin-analytics-view'));
-    if (!canUseCache) {
-      if (!alreadyMounted) {
-        viewEl.innerHTML = `<div class="admin-analytics-shell"><div class="atc-container"><div class="atc-panel">${he ? 'טוען טלמטריית ניהול...' : 'Loading admin telemetry...'}</div></div></div>`;
-      } else {
-        const refBtn = viewEl.querySelector('#atc-refresh-btn');
-        if (refBtn) refBtn.disabled = true;
-      }
-    }
+    const initialSettingsNeeded = !m6State.adminSettingsLoaded;
 
     try {
+      // Zero race condition: hydrate persisted admin settings FIRST before issuing analytics GETs
+      let settingsResp = m6State.adminSettingsData;
+      if (initialSettingsNeeded || forceFetch) {
+        if (!alreadyMounted) {
+          viewEl.innerHTML = `<div class="admin-analytics-shell"><div class="atc-container"><div class="atc-panel">${he ? 'טוען טלמטריית ניהול...' : 'Loading admin telemetry...'}</div></div></div>`;
+        } else {
+          const refBtn = viewEl.querySelector('#atc-refresh-btn');
+          if (refBtn) refBtn.disabled = true;
+        }
+        try {
+          const fetchedSettings = await apiReq('GET', '/api/v1/admin/settings');
+          if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
+          if (fetchedSettings && typeof fetchedSettings === 'object') {
+            settingsResp = fetchedSettings;
+            m6State.adminSettingsData = fetchedSettings;
+            const sObj = fetchedSettings.settings && typeof fetchedSettings.settings === 'object' ? fetchedSettings.settings : null;
+            if (sObj && typeof sObj.analytics_default_exclude_admin === 'boolean') {
+              m6State.adminExcludeAdmin = Boolean(sObj.analytics_default_exclude_admin);
+            } else if (initialSettingsNeeded) {
+              m6State.adminExcludeAdmin = true;
+            }
+            m6State.adminSettingsLoaded = true;
+          }
+        } catch (sErr) {
+          if (sErr && (sErr.status === 401 || sErr.status === 403)) {
+            throw sErr;
+          }
+          if (initialSettingsNeeded) {
+            m6State.adminExcludeAdmin = true;
+            m6State.adminSettingsLoaded = true;
+          }
+        }
+      }
+
+      const exAdm = m6State.adminExcludeAdmin ? '1' : '0';
+      const cacheKey = `${r}|${exAdm}|${tueAsOf}`;
+      const canUseCache = !forceFetch && m6State.adminDataCache && m6State.adminDataCache.key === cacheKey;
+
+      if (!canUseCache) {
+        if (!alreadyMounted) {
+          viewEl.innerHTML = `<div class="admin-analytics-shell"><div class="atc-container"><div class="atc-panel">${he ? 'טוען טלמטריית ניהול...' : 'Loading admin telemetry...'}</div></div></div>`;
+        } else {
+          const refBtn = viewEl.querySelector('#atc-refresh-btn');
+          if (refBtn) refBtn.disabled = true;
+        }
+      }
+
       let summary;
       let funnel;
       let zr;
@@ -6811,22 +6886,32 @@
       let audienceData;
       let briefingData;
       let tuesdayFeat;
+      let mailOverview;
+      let bonusSyncResp;
       let updatedTimeStr;
 
       if (canUseCache) {
-        ({ summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat, updatedTimeStr } = m6State.adminDataCache);
+        ({ summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat, mailOverview, bonusSyncResp, updatedTimeStr } = m6State.adminDataCache);
+        if (m6State.adminMailingOverview) {
+          mailOverview = m6State.adminMailingOverview;
+        }
       } else {
-        // Never swallow 401/403 on the 6 core analytics endpoints; only tuesday-deal-feature is optional
-        [summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat] = await Promise.all([
+        // Never swallow 401/403 on the 6 core analytics endpoints; auxiliary endpoints fail gracefully
+        [summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat, mailOverview, bonusSyncResp] = await Promise.all([
           apiReq('GET', `/api/v1/admin/analytics/summary?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/funnel?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}&limit=25`),
           apiReq('GET', `/api/v1/admin/analytics/alerts?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/audience?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/briefing?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
-          apiReq('GET', `/api/v1/admin/tuesday-deal-feature${tueQs}`).catch(() => null)
+          apiReq('GET', `/api/v1/admin/tuesday-deal-feature${tueQs}`).catch(() => null),
+          apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null),
+          apiReq('GET', `/api/v1/admin/bonus-sync-status${tueQs}`).catch(() => null)
         ]);
         if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
+        if (mailOverview && typeof mailOverview === 'object') {
+          m6State.adminMailingOverview = mailOverview;
+        }
         updatedTimeStr = (() => {
           try {
             return new Intl.DateTimeFormat(he ? 'he-IL' : 'en-GB', {
@@ -6848,17 +6933,46 @@
           audienceData,
           briefingData,
           tuesdayFeat,
+          mailOverview,
+          bonusSyncResp,
           updatedTimeStr
         };
       }
       if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
 
-      const activeTab = ['overview', 'alerts', 'audience', 'briefing'].includes(m6State.adminTab) ? m6State.adminTab : 'overview';
+      const activeTab = ['overview', 'alerts', 'audience', 'briefing', 'mailing', 'settings'].includes(m6State.adminTab)
+        ? m6State.adminTab
+        : 'overview';
       m6State.adminTab = activeTab;
 
-      const tuesdayFeatureEnabled = !(tuesdayFeat && tuesdayFeat.feature_enabled === false);
-      const tuesdayIsTue = Boolean(tuesdayFeat && tuesdayFeat.is_tuesday);
-      const tuesdaySyncedToday = Boolean(tuesdayFeat && tuesdayFeat.has_deal_for_today);
+      const adminSettingsRaw =
+        (settingsResp && settingsResp.settings && typeof settingsResp.settings === 'object' && settingsResp.settings) ||
+        (mailOverview && mailOverview.settings && typeof mailOverview.settings === 'object' && mailOverview.settings) ||
+        {};
+      const effectiveTuesdayFeat =
+        tuesdayFeat ||
+        (settingsResp && settingsResp.tuesday_deal_feature && typeof settingsResp.tuesday_deal_feature === 'object'
+          ? settingsResp.tuesday_deal_feature
+          : null);
+      const tuesdayFeatureEnabled =
+        effectiveTuesdayFeat && typeof effectiveTuesdayFeat.feature_enabled === 'boolean'
+          ? effectiveTuesdayFeat.feature_enabled
+          : adminSettingsRaw.tuesday_deal_feature_enabled !== false;
+      const tuesdayIsTue = Boolean(effectiveTuesdayFeat && effectiveTuesdayFeat.is_tuesday);
+      const tuesdaySyncedToday = Boolean(effectiveTuesdayFeat && effectiveTuesdayFeat.has_deal_for_today);
+      const adminEnvExcludedCount = Number((settingsResp && settingsResp.admin_env_excluded_count) || 0);
+      const extraExcludedEmails = Array.isArray(adminSettingsRaw.analytics_extra_excluded_emails)
+        ? adminSettingsRaw.analytics_extra_excluded_emails.map((em) => String(em || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const mailingEnabledSetting = adminSettingsRaw.mailing_enabled !== false;
+      const onboardingEnabledSetting =
+        mailOverview && mailOverview.onboarding && typeof mailOverview.onboarding.enabled === 'boolean'
+          ? mailOverview.onboarding.enabled
+          : adminSettingsRaw.mailing_onboarding_enabled !== false;
+      const tuesdayAutoSendSetting = Boolean(adminSettingsRaw.mailing_tuesday_auto_send);
+      const mailingDailyCap = Number(adminSettingsRaw.mailing_daily_cap != null ? adminSettingsRaw.mailing_daily_cap : 100);
+      const mailingAlertsReserve = Number(adminSettingsRaw.mailing_alerts_reserve != null ? adminSettingsRaw.mailing_alerts_reserve : 20);
+      const mailingWeeklyCap = Number(adminSettingsRaw.mailing_weekly_user_cap != null ? adminSettingsRaw.mailing_weekly_user_cap : 2);
       const tuesdayStatusSummary = !tuesdayFeatureEnabled
         ? (he ? 'הפיצ׳ר מושבת — באנר מבצע יום שלישי מוסתר מכל המשתמשים.' : 'Feature disabled — the Tuesday deal banner is hidden for all users.')
         : tuesdayIsTue && tuesdaySyncedToday
@@ -7516,6 +7630,20 @@
           friendly = he ? '💬 וואטסאפ' : '💬 WhatsApp';
         } else if (src === 'google' && (med === 'cpc' || med === 'paid')) {
           friendly = he ? '🔎 Google Ads (ממומן)' : '🔎 Google Ads (Paid)';
+        } else if (src === 'email' && med === 'email_tuesday') {
+          friendly = he ? '🏷️ מייל מבצע יום שלישי' : '🏷️ Tuesday Deal Email';
+        } else if (src === 'email' && med === 'email_heatmap') {
+          friendly = he ? '🔥 מייל רדאר מפת החום' : '🔥 Demand Heatmap Email';
+        } else if (src === 'email' && med === 'email_holiday') {
+          friendly = he ? '📅 מייל רדאר חגים וגשרים' : '📅 Holiday & Bridges Email';
+        } else if (src === 'email' && med === 'email_weekend') {
+          friendly = he ? '✈️ מייל סופ״ש ספונטני' : '✈️ Weekend Escape Email';
+        } else if (src === 'email' && med === 'email_optin') {
+          friendly = he ? '✉️ מייל הזמנת הצטרפות (Opt-In)' : '✉️ Opt-In Invite Email';
+        } else if (src === 'email' && med === 'email_onboarding') {
+          friendly = he ? '👋 מייל קליטה (Onboarding)' : '👋 Onboarding Drip Email';
+        } else if (src === 'email') {
+          friendly = he ? '✉️ דיוור במייל' : '✉️ Email Campaign';
         }
         if (friendly) {
           return `<div><strong>${esc(friendly)}</strong></div><div class="atc-mini-sub"><span class="m6-num" dir="ltr">${esc(rawCode)}</span></div>`;
@@ -8130,6 +8258,584 @@
         </div>
       `;
 
+      // --- Tab 5: Mailing (Newsletter Studio, Quota, Onboarding & History) ---
+      const mailOverviewSafe = mailOverview && typeof mailOverview === 'object' ? mailOverview : {};
+      const mailAudience = mailOverviewSafe.audience || mailOverviewSafe.audience_stats || {};
+      const mailQuotaRaw = mailOverviewSafe.quota || {};
+      const mailOnboardingObj = mailOverviewSafe.onboarding || {};
+      const mailOnboardingStats = mailOnboardingObj.stats || {};
+      const mailRecentCampaigns = Array.isArray(mailOverviewSafe.recent_campaigns) ? mailOverviewSafe.recent_campaigns : [];
+      const mailEmailConfigured = mailOverviewSafe.email_configured !== false;
+
+      const qDailyCap = Number(mailQuotaRaw.daily_cap != null ? mailQuotaRaw.daily_cap : mailingDailyCap);
+      const qAlertsReserve = Number(mailQuotaRaw.alerts_reserve != null ? mailQuotaRaw.alerts_reserve : mailingAlertsReserve);
+      const qAlertsSentToday = Number(mailQuotaRaw.alerts_sent_today || 0);
+      const qCampaignsSentToday = Number(mailQuotaRaw.campaigns_sent_today || 0);
+      const qEffectiveAlertsReserved =
+        mailQuotaRaw.effective_alerts_reserved != null
+          ? Number(mailQuotaRaw.effective_alerts_reserved)
+          : Math.max(qAlertsReserve, qAlertsSentToday);
+      const qCampaignBudgetToday =
+        mailQuotaRaw.campaign_budget_today != null
+          ? Number(mailQuotaRaw.campaign_budget_today)
+          : Math.max(0, qDailyCap - qEffectiveAlertsReserved);
+      const qAvailableForCampaigns =
+        mailQuotaRaw.available_for_campaigns != null
+          ? Number(mailQuotaRaw.available_for_campaigns)
+          : Math.max(0, qCampaignBudgetToday - qCampaignsSentToday);
+      const qUsedPct = qCampaignBudgetToday > 0 ? Math.min(100, Math.round((qCampaignsSentToday / qCampaignBudgetToday) * 100)) : 100;
+
+      const mailOptedInCount = Number(mailAudience.opted_in_count || 0);
+      const mailUnsetCount = Number(mailAudience.unset_count || 0);
+      const mailOptedOutCount = Number(mailAudience.opted_out_count || 0);
+      const mailTotalVerified = Number(mailAudience.total_verified_users || 0);
+
+      const mailingTypeOptions = [
+        ['tuesday_deal', he ? '🏷️ מבצע יום שלישי (50% נקודות + דיל חם)' : '🏷️ Tuesday 50% Points Deal + Hot Pick'],
+        ['heatmap_hot_drop', he ? '🔥 רדאר מפת החום (יעד מבוקש שהתפנה)' : '🔥 Demand Heatmap Hot Drop'],
+        ['holiday_radar', he ? '📅 רדאר חגים וגשרים עונתי' : '📅 Seasonal Holiday & Bridges Radar'],
+        ['weekend_escape', he ? '✈️ סופ״ש ספונטני בבונוס (יעדים קרובים)' : '✈️ Spontaneous Bonus Weekend Escape'],
+        ['opt_in_invite', he ? '✉️ הזמנת הצטרפות חד-פעמית (Opt-In)' : '✉️ One-Time Opt-In Invite']
+      ];
+      const mailingTypeLabelMap = {
+        tuesday_deal: he ? 'מבצע יום שלישי' : 'Tuesday Deal',
+        heatmap_hot_drop: he ? 'רדאר מפת החום' : 'Heatmap Hot Drop',
+        holiday_radar: he ? 'רדאר חגים וגשרים' : 'Holiday Radar',
+        weekend_escape: he ? 'סופ״ש ספונטני' : 'Weekend Escape',
+        opt_in_invite: he ? 'הזמנת Opt-In' : 'Opt-In Invite',
+        onboarding_step_1: he ? 'Onboarding יום 0' : 'Onboarding Day 0',
+        onboarding_step_2: he ? 'Onboarding יום 3' : 'Onboarding Day 3',
+        onboarding_step_3: he ? 'Onboarding יום 7' : 'Onboarding Day 7'
+      };
+      const campaignStatusLabelMap = {
+        DRAFT: { cls: 'is-draft', he: 'טיוטה', en: 'Draft' },
+        SENDING: { cls: 'is-sending', he: 'שולח...', en: 'Sending...' },
+        SENT: { cls: 'is-sent', he: 'נשלח', en: 'Sent' },
+        PARTIAL: { cls: 'is-partial', he: 'חלקי (מכסה/שגיאה)', en: 'Partial' },
+        FAILED: { cls: 'is-failed', he: 'נכשל', en: 'Failed' },
+        CANCELLED: { cls: 'is-muted', he: 'בוטל', en: 'Cancelled' }
+      };
+
+      const selectedMailType = mailingTypeOptions.some(([kType]) => kType === m6State.adminMailingType)
+        ? m6State.adminMailingType
+        : 'tuesday_deal';
+      m6State.adminMailingType = selectedMailType;
+      const activeDraft = m6State.adminMailingDraft && typeof m6State.adminMailingDraft === 'object' ? m6State.adminMailingDraft : null;
+      const overrideCandidates = Array.isArray(m6State.adminMailingCandidates) ? m6State.adminMailingCandidates : [];
+      const supportsOverride = selectedMailType === 'heatmap_hot_drop' || selectedMailType === 'holiday_radar' || selectedMailType === 'tuesday_deal';
+      const overrideLabelText =
+        selectedMailType === 'holiday_radar'
+          ? (he ? 'חג מועדף (אופציונלי)' : 'Target Holiday (optional)')
+          : (he ? 'יעד מועדף (אופציונלי)' : 'Target Destination (optional)');
+
+      const overrideOptionsHtml = [
+        `<option value="">${he ? 'אוטומטי (המומלץ ביותר מהנתונים החיים)' : 'Automatic (best live match)'}</option>`,
+        ...overrideCandidates.map((cand) => {
+          const val = String(
+            typeof cand === 'string'
+              ? cand
+              : (cand && (cand.code || cand.destination_iata || cand.holiday_code || cand.value || cand.id)) || ''
+          ).trim();
+          if (!val) return '';
+          const rawLbl =
+            typeof cand === 'string'
+              ? cand
+              : he
+                ? (cand.label_he || cand.city_he || cand.name_he || cand.label || val)
+                : (cand.label_en || cand.city_en || cand.name_en || cand.label || val);
+          const tierSuffix =
+            cand && typeof cand === 'object' && (cand.heat_tier || cand.tier)
+              ? ` · ${String(cand.heat_tier || cand.tier)}`
+              : '';
+          const displayLbl = String(rawLbl).includes(val) ? `${rawLbl}${tierSuffix}` : `${rawLbl} (${val})${tierSuffix}`;
+          return `<option value="${esc(val)}" ${m6State.adminMailingOverride === val ? 'selected' : ''}>${esc(displayLbl)}</option>`;
+        })
+      ].join('');
+
+      const draftCanSend = Boolean(
+        activeDraft &&
+          activeDraft.id &&
+          (activeDraft.status === 'DRAFT' || activeDraft.status === 'PARTIAL') &&
+          mailingEnabledSetting &&
+          !m6State.adminMailingSending
+      );
+      const draftEstimatedRecipients = activeDraft ? Number(activeDraft.estimated_recipients || 0) : 0;
+      const draftStatusInfo = activeDraft ? campaignStatusLabelMap[activeDraft.status] || campaignStatusLabelMap.DRAFT : null;
+      const previewLocale = m6State.adminMailingPreviewLocale === 'en' ? 'en' : 'he';
+      const previewViewport = m6State.adminMailingPreviewViewport === 'mobile' ? 'mobile' : 'desktop';
+
+      const sendConfirmBarHtml =
+        m6State.adminMailingSendConfirmOpen && activeDraft && activeDraft.id
+          ? `
+            <div class="atc-mailing-confirm-bar" id="atc-mailing-send-confirm-bar" role="alertdialog" aria-live="assertive" aria-labelledby="atc-mailing-confirm-title">
+              <div class="atc-mailing-confirm-copy">
+                <strong id="atc-mailing-confirm-title">⚠️ ${he ? 'אישור שליחת קמפיין ללקוחות' : 'Confirm Broadcast Email Dispatch'}</strong>
+                <p>
+                  ${
+                    he
+                      ? `הקמפיין <strong>${esc(activeDraft.subject_he || activeDraft.subject_en || activeDraft.campaign_type)}</strong> יישלח 1-ל-1 לעד <strong class="m6-num" dir="ltr">${draftEstimatedRecipients.toLocaleString()}</strong> נמענים זכאים. מכסת Resend פנויה לקמפיינים היום: <strong class="m6-num" dir="ltr">${qAvailableForCampaigns.toLocaleString()}</strong> (מתוך <span class="m6-num" dir="ltr">${qCampaignBudgetToday.toLocaleString()}</span> לאחר שמירת רזרבת התראות).`
+                      : `Campaign <strong>${esc(activeDraft.subject_en || activeDraft.subject_he || activeDraft.campaign_type)}</strong> will send 1-to-1 to up to <strong class="m6-num" dir="ltr">${draftEstimatedRecipients.toLocaleString()}</strong> eligible recipients. Resend campaign quota left today: <strong class="m6-num" dir="ltr">${qAvailableForCampaigns.toLocaleString()}</strong> (of <span class="m6-num" dir="ltr">${qCampaignBudgetToday.toLocaleString()}</span> after alerts reserve).`
+                  }
+                </p>
+              </div>
+              <div class="atc-mailing-confirm-actions">
+                <button type="button" class="atc-btn atc-btn-primary-gold" id="atc-btn-confirm-send" ${m6State.adminMailingSending ? 'disabled' : ''}>
+                  ${m6State.adminMailingSending ? (he ? 'מתחיל שליחה...' : 'Starting send...') : (he ? 'כן, שלח עכשיו לנמענים' : 'Yes, Send to Recipients Now')}
+                </button>
+                <button type="button" class="atc-btn" id="atc-btn-cancel-send" ${m6State.adminMailingSending ? 'disabled' : ''}>
+                  ${he ? 'ביטול' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          `
+          : '';
+
+      const campaignHistoryRowsHtml = mailRecentCampaigns.length
+        ? mailRecentCampaigns
+            .map((camp) => {
+              const stInfo = campaignStatusLabelMap[camp.status] || { cls: 'is-muted', he: camp.status || '—', en: camp.status || '—' };
+              const typeLbl = mailingTypeLabelMap[camp.campaign_type] || camp.campaign_type || '—';
+              const subj = he ? camp.subject_he || camp.subject_en || '—' : camp.subject_en || camp.subject_he || '—';
+              const createdDisplay = camp.created_at ? formatTimestampLocal(camp.created_at) : '—';
+              const isSelectedDraft = activeDraft && activeDraft.id === camp.id;
+              return `
+                <tr class="${isSelectedDraft ? 'is-selected-campaign' : ''}">
+                  <td><span class="m6-num" dir="ltr">${esc(createdDisplay)}</span></td>
+                  <td>
+                    <div><strong>${esc(typeLbl)}</strong></div>
+                    ${camp.utm_campaign ? `<div class="atc-mini-sub"><span class="m6-num" dir="ltr">${esc(camp.utm_campaign)}</span></div>` : ''}
+                  </td>
+                  <td>${esc(subj)}</td>
+                  <td><span class="atc-mail-status-pill ${stInfo.cls}">${esc(he ? stInfo.he : stInfo.en)}</span></td>
+                  <td><span class="m6-num" dir="ltr">${Number(camp.sent_count || 0).toLocaleString()}</span></td>
+                  <td><span class="m6-num" dir="ltr">${Number(camp.skipped_count || 0).toLocaleString()}</span></td>
+                  <td><span class="m6-num" dir="ltr">${Number(camp.failed_count || 0).toLocaleString()}</span></td>
+                  <td>
+                    <button type="button" class="atc-btn atc-btn-sm" data-load-campaign-id="${esc(camp.id)}">
+                      ${camp.status === 'DRAFT' || camp.status === 'PARTIAL' ? (he ? 'פתח בטיוטה' : 'Load') : (he ? 'צפה' : 'View')}
+                    </button>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')
+        : `<tr><td colspan="8" class="atc-table-empty">${he ? 'טרם נוצרו קמפייני דיוור. צרו טיוטה ראשונה בסטודיו למעלה.' : 'No broadcast campaigns yet. Generate your first draft in the studio above.'}</td></tr>`;
+
+      const mailingTabHtml = `
+        <section class="atc-kpi-strip atc-mailing-kpi-strip" aria-label="${he ? 'מדדי דיוור ותפוצה' : 'Mailing & audience KPIs'}">
+          <div class="atc-kpi-card is-signal" id="atc-kpi-mail-optin">
+            <div class="atc-kpi-label">${he ? 'מנויי Opt-In פעילים' : 'Active Opt-In Subscribers'}</div>
+            <div class="atc-kpi-val" style="color:var(--m6-atc-signal-green);"><span class="m6-num" dir="ltr">${mailOptedInCount.toLocaleString()}</span></div>
+            <div class="atc-kpi-sub">${he ? 'מתוך' : 'Of'} <span class="m6-num" dir="ltr">${mailTotalVerified.toLocaleString()}</span> ${he ? 'משתמשים מאומתים' : 'verified users'}</div>
+          </div>
+          <div class="atc-kpi-card is-brass" id="atc-kpi-mail-unset">
+            <div class="atc-kpi-label">${he ? 'ממתינים להחלטה (UNSET)' : 'Pending Decision (UNSET)'}</div>
+            <div class="atc-kpi-val" style="color:var(--m6-brass-sun);"><span class="m6-num" dir="ltr">${mailUnsetCount.toLocaleString()}</span></div>
+            <div class="atc-kpi-sub">${he ? 'זכאים להזמנת Opt-In חד-פעמית' : 'Eligible for 1-time opt-in invite'}</div>
+          </div>
+          <div class="atc-kpi-card" id="atc-kpi-mail-optout">
+            <div class="atc-kpi-label">${he ? 'הוסרו מדיוור (Opted-Out)' : 'Opted-Out'}</div>
+            <div class="atc-kpi-val"><span class="m6-num" dir="ltr">${mailOptedOutCount.toLocaleString()}</span></div>
+            <div class="atc-kpi-sub">${he ? 'התראות צייד הבונוסים מופרדות לחלוטין' : 'Bonus Hunter alerts stay isolated'}</div>
+          </div>
+          <div class="atc-kpi-card is-engaged" id="atc-kpi-mail-quota">
+            <div class="atc-kpi-label">${he ? 'מכסת Resend יומית לקמפיינים' : 'Resend Daily Campaign Quota'}</div>
+            <div class="atc-kpi-val" style="color:var(--m6-guest-cyan);"><span class="m6-num" dir="ltr">${qCampaignsSentToday.toLocaleString()} / ${qCampaignBudgetToday.toLocaleString()}</span></div>
+            <div class="atc-quota-bar" aria-hidden="true"><div class="atc-quota-bar-fill ${qUsedPct >= 90 ? 'is-high' : ''}" style="width:${qUsedPct}%"></div></div>
+            <div class="atc-kpi-sub">${
+              he
+                ? `פנוי היום: <strong class="m6-num" dir="ltr">${qAvailableForCampaigns.toLocaleString()}</strong> · רזרבה להתראות: <span class="m6-num" dir="ltr">${qAlertsReserve.toLocaleString()}</span> (נשלחו <span class="m6-num" dir="ltr">${qAlertsSentToday.toLocaleString()}</span>)`
+                : `Left today: <strong class="m6-num" dir="ltr">${qAvailableForCampaigns.toLocaleString()}</strong> · Alerts reserve: <span class="m6-num" dir="ltr">${qAlertsReserve.toLocaleString()}</span> (<span class="m6-num" dir="ltr">${qAlertsSentToday.toLocaleString()}</span> sent)`
+            }</div>
+          </div>
+          <div class="atc-kpi-card" id="atc-kpi-mail-onboarding">
+            <div class="atc-kpi-label">${he ? 'סדרת קליטה (Onboarding Drip)' : 'Onboarding Drip'}</div>
+            <div class="atc-kpi-val">
+              <span class="atc-feature-pill ${onboardingEnabledSetting && mailingEnabledSetting ? 'is-on' : 'is-off'}">
+                ${onboardingEnabledSetting && mailingEnabledSetting ? (he ? 'פעיל (ON)' : 'Active (ON)') : (he ? 'כבוי (OFF)' : 'Paused (OFF)')}
+              </span>
+            </div>
+            <div class="atc-kpi-sub">${
+              he
+                ? `רשומים: <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.enrolled_total || 0).toLocaleString()}</span> · פעילים: <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.active_count || 0).toLocaleString()}</span>`
+                : `Enrolled: <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.enrolled_total || 0).toLocaleString()}</span> · Active: <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.active_count || 0).toLocaleString()}</span>`
+            }</div>
+          </div>
+        </section>
+
+        ${
+          !mailingEnabledSetting || !mailEmailConfigured
+            ? `
+              <section class="atc-panel atc-mailing-notice" role="status">
+                <strong>${!mailingEnabledSetting ? (he ? '⏸️ הדיוור הכללי כבוי כרגע בהגדרות' : '⏸️ Global mailing is currently disabled in Settings') : (he ? '⚠️ שרת SMTP (Resend) אינו מוגדר בסביבה זו' : '⚠️ SMTP (Resend) is not configured in this environment')}</strong>
+                <span>${he ? 'ניתן ליצור טיוטות ולצפות בתצוגה מקדימה; להפעלת שליחה עברו ללשונית ניהול והגדרות.' : 'You can still generate drafts and preview emails; enable sending under Management & Settings.'}</span>
+              </section>
+            `
+            : ''
+        }
+
+        <section class="atc-panel atc-mailing-studio" id="atc-mailing-studio">
+          <div class="atc-panel-header-row">
+            <div>
+              <h3 class="atc-panel-title" style="margin-bottom:0.2rem;">✉️ ${he ? 'סטודיו קמפיינים ותצוגה מקדימה חיה' : 'Campaign Studio & Live Preview'}</h3>
+              <p class="atc-panel-sub" style="margin:0;">${he ? 'מייצר טיוטה חיה מנתוני מבצע שלישי, מפת החום ומלאי הבונוס עם התאמת אורך חופשה למרחק הטיסה ו-UTM מופרד.' : 'Generates a live draft from Tuesday Deals, Demand Heatmap & live bonus inventory with distance-matched stays and separated UTMs.'}</p>
+            </div>
+            ${
+              activeDraft && draftStatusInfo
+                ? `<span class="atc-mail-status-pill ${draftStatusInfo.cls}">${esc(he ? draftStatusInfo.he : draftStatusInfo.en)}</span>`
+                : ''
+            }
+          </div>
+
+          <div class="atc-mailing-studio-grid">
+            <div class="atc-mailing-controls-col">
+              <div class="atc-form-field">
+                <label class="atc-form-label" for="atc-mailing-type">${he ? 'סוג קמפיין' : 'Campaign Type'}</label>
+                <select id="atc-mailing-type" class="atc-select-input">
+                  ${mailingTypeOptions.map(([val, lbl]) => `<option value="${esc(val)}" ${selectedMailType === val ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+                </select>
+              </div>
+
+              <div class="atc-form-field ${supportsOverride ? '' : 'is-muted-field'}">
+                <label class="atc-form-label" for="atc-mailing-override">${esc(overrideLabelText)}</label>
+                <select id="atc-mailing-override" class="atc-select-input" ${supportsOverride ? '' : 'disabled'}>
+                  ${overrideOptionsHtml}
+                </select>
+                <span class="atc-field-hint">${
+                  supportsOverride
+                    ? (he ? 'לאחר יצירת טיוטה ראשונה הרשימה מתמלאת אוטומטית במועמדים החמים מהשרת.' : 'Populates automatically from live server candidates after generating a draft.')
+                    : (he ? 'סוג קמפיין זה בוחר אוטומטית את היעדים והקהל המתאים.' : 'This campaign type selects targets automatically.')
+                }</span>
+              </div>
+
+              <div class="atc-form-field">
+                <label class="atc-form-label" for="atc-mailing-subject-he">${he ? 'שורת נושא בעברית (אופציונלי לעריכה)' : 'Hebrew Subject Line (optional override)'}</label>
+                <input type="text" id="atc-mailing-subject-he" class="atc-text-input" value="${esc(m6State.adminMailingSubjectHe)}" placeholder="${he ? 'יופק אוטומטית מהנתונים החיים...' : 'Auto-generated from live data...'}" />
+              </div>
+
+              <div class="atc-form-field">
+                <label class="atc-form-label" for="atc-mailing-intro-he">${he ? 'פתיח אישי בעברית (אופציונלי לעריכה)' : 'Hebrew Intro Copy (optional override)'}</label>
+                <textarea id="atc-mailing-intro-he" class="atc-textarea-input" rows="3" placeholder="${he ? 'יופק אוטומטית בטון המותג של bonusflights...' : 'Auto-generated in bonusflights brand voice...'}">${esc(m6State.adminMailingIntroHe)}</textarea>
+              </div>
+
+              <div class="atc-studio-generate-row">
+                <button type="button" class="atc-btn atc-btn-primary-azure" id="atc-btn-generate-draft" ${m6State.adminMailingDraftLoading ? 'disabled' : ''}>
+                  ${m6State.adminMailingDraftLoading ? (he ? '⏳ מייצר טיוטה חיה...' : '⏳ Generating live draft...') : (he ? '✨ צור / רענן טיוטה מהנתונים החיים' : '✨ Generate / Refresh Live Draft')}
+                </button>
+              </div>
+
+              ${
+                activeDraft
+                  ? `
+                    <div class="atc-draft-meta-card">
+                      <div class="atc-draft-meta-row">
+                        <span>${he ? 'קהל משוער זכאי:' : 'Estimated eligible recipients:'}</span>
+                        <strong class="m6-num" dir="ltr">${draftEstimatedRecipients.toLocaleString()}</strong>
+                      </div>
+                      <div class="atc-draft-meta-row">
+                        <span>${he ? 'תיוג UTM:' : 'UTM tagging:'}</span>
+                        <span class="m6-num" dir="ltr">${esc([activeDraft.utm_medium, activeDraft.utm_campaign].filter(Boolean).join(' · ') || '—')}</span>
+                      </div>
+                    </div>
+                  `
+                  : ''
+              }
+
+              <div class="atc-mailing-action-bar">
+                <button type="button" class="atc-btn" id="atc-btn-send-test" ${!activeDraft || !activeDraft.id || m6State.adminMailingTestSending ? 'disabled' : ''}>
+                  ${m6State.adminMailingTestSending ? (he ? '⏳ שולח בדיקה...' : '⏳ Sending test...') : (he ? '🧪 שלח מייל בדיקה אליי' : '🧪 Send Test Email to Me')}
+                </button>
+                <button type="button" class="atc-btn atc-btn-primary-gold" id="atc-btn-open-send-confirm" ${!draftCanSend ? 'disabled' : ''}>
+                  🚀 ${he ? `אשר ושלח לנמענים (${draftEstimatedRecipients.toLocaleString()})` : `Approve & Send (${draftEstimatedRecipients.toLocaleString()})`}
+                </button>
+              </div>
+              ${sendConfirmBarHtml}
+            </div>
+
+            <div class="atc-mailing-preview-col">
+              <div class="atc-preview-toolbar">
+                <div class="atc-preview-toggle-group" role="group" aria-label="${he ? 'שפת תצוגה מקדימה' : 'Preview language'}">
+                  <button type="button" class="atc-btn atc-btn-sm ${previewLocale === 'he' ? 'is-active' : ''}" id="atc-mailing-preview-he" aria-pressed="${previewLocale === 'he' ? 'true' : 'false'}">עברית (RTL)</button>
+                  <button type="button" class="atc-btn atc-btn-sm ${previewLocale === 'en' ? 'is-active' : ''}" id="atc-mailing-preview-en" aria-pressed="${previewLocale === 'en' ? 'true' : 'false'}">English (LTR)</button>
+                </div>
+                <div class="atc-preview-toggle-group" role="group" aria-label="${he ? 'רוחב תצוגה מקדימה' : 'Preview viewport'}">
+                  <button type="button" class="atc-btn atc-btn-sm ${previewViewport === 'desktop' ? 'is-active' : ''}" id="atc-mailing-preview-desktop" aria-pressed="${previewViewport === 'desktop' ? 'true' : 'false'}">🖥️ ${he ? 'דסקטופ 600px' : 'Desktop 600px'}</button>
+                  <button type="button" class="atc-btn atc-btn-sm ${previewViewport === 'mobile' ? 'is-active' : ''}" id="atc-mailing-preview-mobile" aria-pressed="${previewViewport === 'mobile' ? 'true' : 'false'}">📱 ${he ? 'מובייל 375px' : 'Mobile 375px'}</button>
+                </div>
+              </div>
+              <div class="atc-preview-stage is-${previewViewport}">
+                <iframe
+                  id="atc-mailing-preview-frame"
+                  class="atc-mailing-preview-frame is-${previewViewport}"
+                  sandbox=""
+                  title="${he ? 'תצוגה מקדימה של המייל' : 'Email live preview'}"
+                ></iframe>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="atc-panel atc-mailing-onboarding-card" id="atc-mailing-onboarding-card">
+          <div class="atc-panel-header-row">
+            <div>
+              <h3 class="atc-panel-title" style="margin-bottom:0.2rem;">👋 ${he ? 'סדרת קליטה אוטומטית לנרשמים חדשים (Onboarding Drip)' : 'Automated New-User Onboarding Drip'}</h3>
+              <p class="atc-panel-sub" style="margin:0;">${he ? 'פועלת אוטומטית ברקע בשעות 08:00–20:00 (שעון ישראל), מכבדת מכסת Resend ומוציאה משתמש שהסיר עצמו בלחיצה.' : 'Runs automatically 08:00–20:00 Israel time, respects Resend quota, and exits immediately on opt-out.'}</p>
+            </div>
+            <label class="atc-switch-label" for="atc-toggle-onboarding-quick">
+              <input type="checkbox" id="atc-toggle-onboarding-quick" role="switch" ${onboardingEnabledSetting ? 'checked' : ''} />
+              <span>${onboardingEnabledSetting ? (he ? 'פעיל אוטומטית' : 'Auto-running') : (he ? 'מושהה' : 'Paused')}</span>
+            </label>
+          </div>
+          <div class="atc-onboarding-steps-grid">
+            <div class="atc-onboarding-step-box">
+              <div class="atc-onboarding-step-tag">${he ? 'שלב 1 · יום 0' : 'Step 1 · Day 0'}</div>
+              <div class="atc-onboarding-step-title">${he ? 'ברוכים הבאים ומדריך 30 שניות' : 'Welcome & 30-second guide'}</div>
+              <div class="atc-onboarding-step-val"><span class="m6-num" dir="ltr">${Number(mailOnboardingStats.step_1_sent || 0).toLocaleString()}</span> ${he ? 'נשלחו' : 'sent'}</div>
+            </div>
+            <div class="atc-onboarding-step-box">
+              <div class="atc-onboarding-step-tag">${he ? 'שלב 2 · יום 3 (מותנה)' : 'Step 2 · Day 3 (conditional)'}</div>
+              <div class="atc-onboarding-step-title">${he ? 'היכרות עם צייד הבונוסים (רק אם 0 התראות)' : 'Bonus Hunter intro (only if 0 alerts)'}</div>
+              <div class="atc-onboarding-step-val">
+                <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.step_2_sent || 0).toLocaleString()}</span> ${he ? 'נשלחו' : 'sent'}
+                · <span class="atc-mini-sub"><span class="m6-num" dir="ltr">${Number(mailOnboardingStats.step_2_skipped || 0).toLocaleString()}</span> ${he ? 'דולגו (כבר יצרו התראה)' : 'skipped (already had alert)'}</span>
+              </div>
+            </div>
+            <div class="atc-onboarding-step-box">
+              <div class="atc-onboarding-step-tag">${he ? 'שלב 3 · יום 7' : 'Step 3 · Day 7'}</div>
+              <div class="atc-onboarding-step-title">${he ? 'טריק הגשרים ומיקסום ימי חופש' : 'Bridges & workday maximizer'}</div>
+              <div class="atc-onboarding-step-val">
+                <span class="m6-num" dir="ltr">${Number(mailOnboardingStats.step_3_sent || 0).toLocaleString()}</span> ${he ? 'נשלחו' : 'sent'}
+                · <span class="atc-mini-sub"><span class="m6-num" dir="ltr">${Number(mailOnboardingStats.exited_count || 0).toLocaleString()}</span> ${he ? 'סיימו/יצאו' : 'completed/exited'}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="atc-panel" id="atc-mailing-history-panel">
+          <div class="atc-panel-header-row">
+            <h3 class="atc-panel-title">📋 ${he ? 'היסטוריית קמפייני דיוור' : 'Broadcast Campaign History'}</h3>
+            <button type="button" class="atc-btn atc-btn-sm" id="atc-mailing-refresh-history-btn">↻ ${he ? 'רענן היסטוריה' : 'Refresh History'}</button>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="atc-zero-table atc-mailing-history-table">
+              <thead>
+                <tr>
+                  <th>${he ? 'תאריך' : 'Date'}</th>
+                  <th>${he ? 'סוג קמפיין' : 'Campaign Type'}</th>
+                  <th>${he ? 'נושא' : 'Subject'}</th>
+                  <th>${he ? 'סטטוס' : 'Status'}</th>
+                  <th>${he ? 'נשלחו' : 'Sent'}</th>
+                  <th>${he ? 'דולגו' : 'Skipped'}</th>
+                  <th>${he ? 'נכשלו' : 'Failed'}</th>
+                  <th>${he ? 'פעולה' : 'Action'}</th>
+                </tr>
+              </thead>
+              <tbody>${campaignHistoryRowsHtml}</tbody>
+            </table>
+          </div>
+        </section>
+      `;
+
+      // --- Tab 6: Management & Settings (4 Organized Cards) ---
+      const extraEmailsListHtml = extraExcludedEmails.length
+        ? extraExcludedEmails
+            .map(
+              (email) => `
+                <li class="atc-excluded-email-chip">
+                  <span class="m6-num" dir="ltr">${esc(email)}</span>
+                  <button
+                    type="button"
+                    class="atc-excluded-remove-btn"
+                    data-remove-excluded-email="${esc(email)}"
+                    aria-label="${esc(he ? `הסר את ${email} מרשימת ההחרגה` : `Remove ${email} from exclusion list`)}"
+                    title="${he ? 'הסר כתובת' : 'Remove email'}"
+                  >×</button>
+                </li>
+              `
+            )
+            .join('')
+        : `<li class="atc-excluded-empty">${he ? 'אין כתובות מייל נוספות מוחרגות מעבר לרשימת המנהלים בשרת.' : 'No extra excluded emails beyond server admin accounts.'}</li>`;
+
+      const settingsTabHtml = `
+        <div class="atc-settings-grid">
+          <section class="atc-panel atc-settings-card atc-settings-sync-card" id="atc-settings-sync-card" aria-label="${he ? 'סטטוס סנכרון מלאי בונוס וכיסוי שנתי' : 'Award inventory sync status and 12-month coverage'}">
+            <div id="atc-admin-bonus-sync-mount" class="atc-admin-bonus-sync-mount"></div>
+          </section>
+
+          <section class="atc-panel atc-settings-card" id="atc-settings-features-card" aria-label="${he ? 'פיצ׳רים באתר' : 'Site features'}">
+            <h3 class="atc-panel-title">🏷️ ${he ? 'פיצ׳רים באתר' : 'Site Features'}</h3>
+            <div class="atc-settings-feature-row" id="atc-tuesday-feature-bar">
+              <div class="atc-feature-info">
+                <div class="atc-feature-title-row">
+                  <span class="atc-feature-title">${he ? 'מבצע יום שלישי של אל על (50% הנחה על נקודות)' : 'EL AL Tuesday 50% Points Deal'}</span>
+                  <span class="atc-feature-pill ${tuesdayFeatureEnabled ? 'is-on' : 'is-off'}" id="atc-tuesday-feature-pill">
+                    ${tuesdayFeatureEnabled ? (he ? 'פעיל' : 'Enabled') : (he ? 'מושבת' : 'Disabled')}
+                  </span>
+                </div>
+                <p class="atc-feature-sub" id="atc-tuesday-feature-status">${esc(tuesdayStatusSummary)}</p>
+              </div>
+              <button
+                type="button"
+                class="atc-btn atc-tuesday-toggle-btn ${tuesdayFeatureEnabled ? 'is-on' : 'is-off'}"
+                id="atc-toggle-tuesday-deal"
+                role="switch"
+                aria-checked="${tuesdayFeatureEnabled ? 'true' : 'false'}"
+              >
+                ${
+                  tuesdayFeatureEnabled
+                    ? (he ? '⏸️ כבה פיצ׳ר מבצע שלישי' : '⏸️ Disable Tuesday Deal')
+                    : (he ? '▶️ הפעל פיצ׳ר מבצע שלישי' : '▶️ Enable Tuesday Deal')
+                }
+              </button>
+            </div>
+          </section>
+
+          <section class="atc-panel atc-settings-card" id="atc-settings-exclusion-card" aria-label="${he ? 'החרגת תנועה ופרטיות אנליטיקס' : 'Traffic exclusion and analytics privacy'}">
+            <h3 class="atc-panel-title">🛡️ ${he ? 'החרגת תנועה ופרטיות אנליטיקס' : 'Traffic Exclusion & Analytics Privacy'}</h3>
+            <p class="atc-panel-sub">${he ? 'הגדרות החרגת המנהלים והכתובות הנוספות נשמרות בשרת וחלות אוטומטית גם על דוחות האנליטיקס וגם על מפת החום.' : 'Admin & extra excluded emails are persisted server-side and apply automatically to both Analytics and the Demand Heatmap.'}</p>
+
+            <div class="atc-settings-control-block">
+              <label class="atc-switch-label" for="atc-toggle-exclude-admins">
+                <input type="checkbox" id="atc-toggle-exclude-admins" role="switch" ${m6State.adminExcludeAdmin ? 'checked' : ''} />
+                <span>${he ? 'החרגת תנועת בעל האתר ומנהלים (ברירת מחדל קבועה בשרת)' : 'Exclude owner & admin traffic (server-persisted default)'}</span>
+              </label>
+              <span class="atc-field-hint">${
+                he
+                  ? `כולל <span class="m6-num" dir="ltr">${adminEnvExcludedCount}</span> כתובות מנהל מוגדרות בסביבת השרת (ADMIN_EMAILS) + <span class="m6-num" dir="ltr">${extraExcludedEmails.length}</span> כתובות נוספות למטה.`
+                  : `Includes <span class="m6-num" dir="ltr">${adminEnvExcludedCount}</span> server env admin accounts (ADMIN_EMAILS) + <span class="m6-num" dir="ltr">${extraExcludedEmails.length}</span> extra emails below.`
+              }</span>
+            </div>
+
+            <div class="atc-settings-divider"></div>
+
+            <div class="atc-settings-control-block">
+              <label class="atc-form-label" for="atc-extra-excluded-input">${he ? 'כתובות מייל נוספות להחרגה (אנליטיקס + מפת החום)' : 'Extra Excluded Emails (Analytics + Demand Heatmap)'}</label>
+              <div class="atc-inline-input-row">
+                <input
+                  type="email"
+                  id="atc-extra-excluded-input"
+                  class="atc-text-input"
+                  dir="ltr"
+                  placeholder="name@example.com"
+                  autocomplete="off"
+                />
+                <button type="button" class="atc-btn atc-btn-primary-azure" id="atc-btn-add-excluded-email">
+                  + ${he ? 'הוסף להחרגה' : 'Add Exclusion'}
+                </button>
+              </div>
+              <ul class="atc-excluded-email-list" id="atc-extra-excluded-list">
+                ${extraEmailsListHtml}
+              </ul>
+            </div>
+
+            <div class="atc-settings-divider"></div>
+
+            <div class="atc-settings-control-block">
+              <div class="atc-device-ignore-group">
+                <button type="button" class="atc-btn atc-ignore-btn ${deviceIgnored ? 'is-ignored' : ''}" id="atc-toggle-ignore-device" aria-pressed="${deviceIgnored ? 'true' : 'false'}">
+                  ${
+                    deviceIgnored
+                      ? (he ? '🚫 המכשיר שלי מוחרג מאנליטיקס (פעיל)' : '🚫 My Device Ignored (Active)')
+                      : (he ? 'התעלם מהמכשיר שלי' : 'Ignore My Device')
+                  }
+                </button>
+                <span class="atc-ignore-status" id="atc-ignore-device-status">
+                  ${
+                    deviceIgnored
+                      ? (he ? 'נשמר מקומית ב-localStorage (ללא עוגיות) — חוסם מעקב גם בגלישה אנונימית.' : 'Saved in localStorage (no cookies) — blocks tracking even while signed out.')
+                      : (he ? 'ללא עוגיות · חוסם מעקב מדפדפן זה גם בגלישה אנונימית' : 'No cookies · excludes this browser even while signed out')
+                  }
+                </span>
+              </div>
+            </div>
+          </section>
+
+          <section class="atc-panel atc-settings-card" id="atc-settings-mailing-card" aria-label="${he ? 'הגדרות דיוור ומכסות Resend' : 'Mailing and Resend quotas'}">
+            <h3 class="atc-panel-title">✉️ ${he ? 'הגדרות דיוור ומכסות Resend' : 'Mailing & Resend Quotas'}</h3>
+            <p class="atc-panel-sub">${he ? 'שמירת רזרבה יומית להתראות צייד הבונוסים ומגבלת עייפות למניעת עומס מיילים למשתמש.' : 'Protects daily Bonus Hunter alert capacity and prevents subscriber fatigue.'}</p>
+
+            <div class="atc-settings-switches-col">
+              <label class="atc-switch-label" for="atc-setting-mailing-enabled">
+                <input type="checkbox" id="atc-setting-mailing-enabled" role="switch" ${mailingEnabledSetting ? 'checked' : ''} />
+                <span>${he ? 'הפעלת מנוע הדיוור הכללי (מתג ראשי)' : 'Enable global mailing engine (master switch)'}</span>
+              </label>
+              <label class="atc-switch-label" for="atc-setting-onboarding-enabled">
+                <input type="checkbox" id="atc-setting-onboarding-enabled" role="switch" ${onboardingEnabledSetting ? 'checked' : ''} />
+                <span>${he ? 'סדרת קליטה אוטומטית לנרשמים חדשים (Onboarding Drip)' : 'Automated new-user Onboarding Drip'}</span>
+              </label>
+              <label class="atc-switch-label" for="atc-setting-tuesday-auto">
+                <input type="checkbox" id="atc-setting-tuesday-auto" role="switch" ${tuesdayAutoSendSetting ? 'checked' : ''} />
+                <span>${he ? 'שליחה אוטומטית של מייל מבצע יום שלישי מיד לאחר סנכרון (כבוי = טיוטה בלבד)' : 'Auto-send Tuesday Deal email immediately on sync (OFF = draft only)'}</span>
+              </label>
+            </div>
+
+            <div class="atc-settings-quotas-grid">
+              <div class="atc-form-field">
+                <label class="atc-form-label" for="atc-setting-daily-cap">${he ? 'מכסה יומית כוללת (Resend)' : 'Daily Global Cap (Resend)'}</label>
+                <input type="number" id="atc-setting-daily-cap" class="atc-text-input m6-num" dir="ltr" min="1" max="10000" value="${esc(mailingDailyCap)}" />
+              </div>
+              <div class="atc-form-field">
+                <label class="atc-form-label" for="atc-setting-alerts-reserve">${he ? 'רזרבה יומית להתראות צייד' : 'Daily Alerts Reserve'}</label>
+                <input type="number" id="atc-setting-alerts-reserve" class="atc-text-input m6-num" dir="ltr" min="0" max="5000" value="${esc(mailingAlertsReserve)}" />
+              </div>
+              <div class="atc-form-field">
+                <label class="atc-form-label" for="atc-setting-weekly-cap">${he ? 'מקסימום מיילים שיווקיים בשבוע למשתמש' : 'Weekly Marketing Cap / User'}</label>
+                <input type="number" id="atc-setting-weekly-cap" class="atc-text-input m6-num" dir="ltr" min="1" max="14" value="${esc(mailingWeeklyCap)}" />
+              </div>
+            </div>
+
+            <div class="atc-settings-save-row">
+              <button type="button" class="atc-btn atc-btn-primary-gold" id="atc-btn-save-mailing-settings" ${m6State.adminSettingsSaving ? 'disabled' : ''}>
+                💾 ${m6State.adminSettingsSaving ? (he ? 'שומר הגדרות...' : 'Saving settings...') : (he ? 'שמור הגדרות דיוור ומכסות' : 'Save Mailing & Quota Settings')}
+              </button>
+            </div>
+          </section>
+
+          <section class="atc-panel atc-settings-card atc-settings-danger-card" id="atc-settings-danger-card" aria-label="${he ? 'אזור מסוכן — איפוס נתוני אנליטיקס' : 'Danger zone — reset analytics data'}">
+            <div class="atc-danger-card-head">
+              <div>
+                <h3 class="atc-panel-title" style="margin-bottom:0.2rem;">⚠️ ${he ? 'אזור מסוכן · איפוס / מחיקת נתוני אנליטיקס' : 'Danger Zone · Reset / Delete Analytics Data'}</h3>
+                <p class="atc-panel-sub" style="margin:0;">${he ? 'מחיקה קבועה של אירועי אנליטיקס לפני תאריך סף או איפוס מלא, עם אישור כפול.' : 'Permanently remove analytics events before a cutoff or perform a full reset, with double confirmation.'}</p>
+              </div>
+              <button type="button" class="atc-btn atc-btn-danger-outline" id="atc-btn-open-reset" aria-expanded="${m6State.adminResetPanelOpen ? 'true' : 'false'}">
+                🗑️ ${he ? 'איפוס / מחיקת נתונים' : 'Reset / Delete Data'}
+              </button>
+            </div>
+            ${resetPanelHtml}
+          </section>
+        </div>
+      `;
+
+      // --- Compact Top Status Strip (replaces bulky filter-bar + feature-bar) ---
+      const extraExcludedPillSuffix =
+        extraExcludedEmails.length > 0
+          ? (he ? ` (+${extraExcludedEmails.length})` : ` (+${extraExcludedEmails.length})`)
+          : '';
+      const statusStripHtml = `
+        <section class="atc-status-strip" id="atc-status-strip" aria-label="${he ? 'סיכום מצב והגדרות מהירות' : 'Quick status summary'}">
+          <button type="button" class="atc-status-pill ${m6State.adminExcludeAdmin ? 'is-ok' : 'is-warn'}" id="atc-status-pill-admins" data-atc-jump-tab="settings">
+            <span aria-hidden="true">${m6State.adminExcludeAdmin ? '🛡️' : '⚠️'}</span>
+            <span>${
+              m6State.adminExcludeAdmin
+                ? (he ? `מנהלים מוחרגים${extraExcludedPillSuffix}` : `Admins excluded${extraExcludedPillSuffix}`)
+                : (he ? 'תנועת מנהלים כלולה' : 'Admin traffic included')
+            }</span>
+          </button>
+          <button type="button" class="atc-status-pill ${tuesdayFeatureEnabled ? 'is-ok' : 'is-off'}" id="atc-status-pill-tuesday" data-atc-jump-tab="settings">
+            <span aria-hidden="true">🏷️</span>
+            <span>${
+              tuesdayFeatureEnabled
+                ? (he ? 'מבצע שלישי פעיל' : 'Tuesday Deal ON')
+                : (he ? 'מבצע שלישי מושבת' : 'Tuesday Deal OFF')
+            }</span>
+          </button>
+          <button type="button" class="atc-status-pill ${qAvailableForCampaigns > 0 && mailingEnabledSetting ? 'is-info' : 'is-warn'}" id="atc-status-pill-quota" data-atc-jump-tab="mailing">
+            <span aria-hidden="true">✉️</span>
+            <span>${he ? 'מכסת מייל יומית:' : 'Daily email quota:'} <strong class="m6-num" dir="ltr">${qCampaignsSentToday}/${qCampaignBudgetToday}</strong></span>
+          </button>
+        </section>
+      `;
+
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-view">
           <div class="atc-container">
@@ -8154,60 +8860,7 @@
               </div>
             </header>
 
-            <section class="atc-filter-bar" aria-label="${he ? 'מסנני פרטיות ובקרה' : 'Privacy and filter controls'}">
-              <label class="atc-switch-label" for="atc-toggle-exclude-admins">
-                <input type="checkbox" id="atc-toggle-exclude-admins" role="switch" ${m6State.adminExcludeAdmin ? 'checked' : ''} />
-                <span>${he ? 'החרגת תנועת בעל האתר ומנהלים (ADMIN_EMAILS)' : 'Exclude owner & admin traffic (ADMIN_EMAILS)'}</span>
-              </label>
-
-              <div class="atc-device-ignore-group">
-                <button type="button" class="atc-btn atc-ignore-btn ${deviceIgnored ? 'is-ignored' : ''}" id="atc-toggle-ignore-device" aria-pressed="${deviceIgnored ? 'true' : 'false'}">
-                  ${
-                    deviceIgnored
-                      ? (he ? '🚫 המכשיר שלי מוחרג מאנליטיקס (פעיל)' : '🚫 My Device Ignored (Active)')
-                      : (he ? 'התעלם מהמכשיר שלי' : 'Ignore My Device')
-                  }
-                </button>
-                <span class="atc-ignore-status" id="atc-ignore-device-status">
-                  ${
-                    deviceIgnored
-                      ? (he ? 'נשמר מקומית ב-localStorage (ללא עוגיות) — חוסם מעקב גם בגלישה אנונימית.' : 'Saved in localStorage (no cookies) — blocks tracking even while signed out.')
-                      : (he ? 'ללא עוגיות · חוסם מעקב מדפדפן זה גם בגלישה אנונימית' : 'No cookies · excludes this browser even while signed out')
-                  }
-                </span>
-              </div>
-
-              <button type="button" class="atc-btn atc-btn-danger-outline" id="atc-btn-open-reset" aria-expanded="${m6State.adminResetPanelOpen ? 'true' : 'false'}">
-                🗑️ ${he ? 'איפוס / מחיקת נתונים' : 'Reset / Delete Data'}
-              </button>
-            </section>
-
-            <section class="atc-feature-bar" id="atc-tuesday-feature-bar" aria-label="${he ? 'ניהול פיצ׳רים' : 'Feature controls'}">
-              <div class="atc-feature-info">
-                <div class="atc-feature-title-row">
-                  <span class="atc-feature-title">🏷️ ${he ? 'מבצע יום שלישי של אל על (50% הנחה על נקודות)' : 'EL AL Tuesday 50% Points Deal'}</span>
-                  <span class="atc-feature-pill ${tuesdayFeatureEnabled ? 'is-on' : 'is-off'}" id="atc-tuesday-feature-pill">
-                    ${tuesdayFeatureEnabled ? (he ? 'פעיל' : 'Enabled') : (he ? 'מושבת' : 'Disabled')}
-                  </span>
-                </div>
-                <p class="atc-feature-sub" id="atc-tuesday-feature-status">${esc(tuesdayStatusSummary)}</p>
-              </div>
-              <button
-                type="button"
-                class="atc-btn atc-tuesday-toggle-btn ${tuesdayFeatureEnabled ? 'is-on' : 'is-off'}"
-                id="atc-toggle-tuesday-deal"
-                role="switch"
-                aria-checked="${tuesdayFeatureEnabled ? 'true' : 'false'}"
-              >
-                ${
-                  tuesdayFeatureEnabled
-                    ? (he ? '⏸️ כבה פיצ׳ר מבצע שלישי' : '⏸️ Disable Tuesday Deal')
-                    : (he ? '▶️ הפעל פיצ׳ר מבצע שלישי' : '▶️ Enable Tuesday Deal')
-                }
-              </button>
-            </section>
-
-            ${resetPanelHtml}
+            ${statusStripHtml}
 
             <nav class="atc-tab-rail" role="tablist" aria-label="${he ? 'מדורי לוח הבקרה' : 'Control tower sections'}">
               <button
@@ -8259,6 +8912,31 @@
               >
                 <span>💡 ${he ? 'תובנות והמלצות' : 'Briefing & signals'}</span>
                 <span class="atc-tab-count ${briefingBadgeTone} m6-num" dir="ltr" id="atc-tab-briefing-count">${briefingTotal.toLocaleString()}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="atc-tab-btn ${activeTab === 'mailing' ? 'is-active' : ''}"
+                id="atc-tab-mailing"
+                data-atc-tab="mailing"
+                aria-selected="${activeTab === 'mailing' ? 'true' : 'false'}"
+                aria-controls="atc-tabpanel-mailing"
+                tabindex="${activeTab === 'mailing' ? '0' : '-1'}"
+              >
+                <span>✉️ ${he ? 'דיוור ללקוחות' : 'Customer Mailing'}</span>
+                <span class="atc-tab-count is-positive m6-num" dir="ltr" id="atc-tab-mailing-count">${mailOptedInCount.toLocaleString()}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="atc-tab-btn ${activeTab === 'settings' ? 'is-active' : ''}"
+                id="atc-tab-settings"
+                data-atc-tab="settings"
+                aria-selected="${activeTab === 'settings' ? 'true' : 'false'}"
+                aria-controls="atc-tabpanel-settings"
+                tabindex="${activeTab === 'settings' ? '0' : '-1'}"
+              >
+                <span>⚙️ ${he ? 'ניהול והגדרות' : 'Management & Settings'}</span>
               </button>
             </nav>
 
@@ -8438,12 +9116,55 @@
             <div class="atc-tab-panel" id="atc-tabpanel-briefing" role="tabpanel" aria-labelledby="atc-tab-briefing" ${activeTab !== 'briefing' ? 'hidden' : ''}>
               ${briefingTabHtml}
             </div>
+
+            <div class="atc-tab-panel" id="atc-tabpanel-mailing" role="tabpanel" aria-labelledby="atc-tab-mailing" ${activeTab !== 'mailing' ? 'hidden' : ''}>
+              ${mailingTabHtml}
+            </div>
+
+            <div class="atc-tab-panel" id="atc-tabpanel-settings" role="tabpanel" aria-labelledby="atc-tab-settings" ${activeTab !== 'settings' ? 'hidden' : ''}>
+              ${settingsTabHtml}
+            </div>
           </div>
         </div>
       `;
 
+      // Mount the 12-period Admin Bonus Sync Horizon Matrix inside Settings tab
+      const syncBridge = bridge();
+      if (syncBridge) {
+        if (bonusSyncResp && bonusSyncResp.admin_bonus_sync && typeof syncBridge.setAdminBonusSync === 'function') {
+          syncBridge.setAdminBonusSync(bonusSyncResp.admin_bonus_sync);
+        } else if (typeof syncBridge.renderAdminBonusSync === 'function') {
+          syncBridge.renderAdminBonusSync();
+        }
+      }
+
+      // Strictly populate sandboxed iframe preview via DOM property (NEVER via innerHTML attribute interpolation)
+      const previewFrame = viewEl.querySelector('#atc-mailing-preview-frame');
+      if (previewFrame) {
+        const htmlSnapshot = activeDraft
+          ? (previewLocale === 'en'
+              ? activeDraft.html_snapshot_en || activeDraft.html_snapshot_he || ''
+              : activeDraft.html_snapshot_he || activeDraft.html_snapshot_en || '')
+          : '';
+        if (htmlSnapshot) {
+          previewFrame.srcdoc = htmlSnapshot;
+        } else {
+          const emptyDir = previewLocale === 'en' ? 'ltr' : 'rtl';
+          const emptyLang = previewLocale === 'en' ? 'en' : 'he';
+          const emptyTitle =
+            previewLocale === 'en'
+              ? 'Live Email Preview'
+              : 'תצוגה מקדימה חיה של המייל';
+          const emptyBody =
+            previewLocale === 'en'
+              ? 'Select a campaign type and click "Generate / Refresh Live Draft" to render the branded Golden Hour & Riviera Blue email here.'
+              : 'בחרו סוג קמפיין ולחצו על "צור / רענן טיוטה מהנתונים החיים" כדי לצפות כאן במייל הממותג של bonusflights.';
+          previewFrame.srcdoc = `<!DOCTYPE html><html dir="${emptyDir}" lang="${emptyLang}"><head><meta charset="utf-8"><style>body{margin:0;padding:32px 20px;background:#F2F7FC;color:#0F253D;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:240px;box-sizing:border-box;}.box{max-width:440px;background:#FFFFFF;border:1px solid #D4E0EC;border-top:3px solid #FFD166;border-radius:12px;padding:24px;text-align:center;}h3{margin:0 0 8px;font-size:17px;color:#092747;}p{margin:0;font-size:14px;line-height:1.55;color:#354E68;}</style></head><body><div class="box"><h3>${esc(emptyTitle)}</h3><p>${esc(emptyBody)}</p></div></body></html>`;
+        }
+      }
+
       // Instant client-side tab switching with full RTL keyboard navigation (zero network requests)
-      const tabOrder = ['overview', 'alerts', 'audience', 'briefing'];
+      const tabOrder = ['overview', 'alerts', 'audience', 'briefing', 'mailing', 'settings'];
       const tabBtns = Array.from(viewEl.querySelectorAll('[data-atc-tab]'));
       const switchAdminTab = (nextTab, moveFocus) => {
         if (!tabOrder.includes(nextTab)) return;
@@ -8468,8 +9189,15 @@
         });
       };
 
+      viewEl.querySelectorAll('[data-atc-jump-tab]').forEach((pillBtn) => {
+        pillBtn.addEventListener('click', () => {
+          const destTab = pillBtn.getAttribute('data-atc-jump-tab');
+          if (destTab) switchAdminTab(destTab, false);
+        });
+      });
+
       const jumpToAdminPanel = (targetTab, targetElId) => {
-        if (!['overview', 'alerts', 'audience'].includes(targetTab)) return;
+        if (!tabOrder.includes(targetTab)) return;
         switchAdminTab(targetTab, false);
         const targetEl = targetElId ? document.getElementById(targetElId) : null;
         if (!targetEl) return;
@@ -8576,13 +9304,130 @@
         });
       });
 
+      // --- Tab 6 (Settings) Event Handlers ---
+      const saveAdminSettingsPatch = async (patchPayload, successMsgHe, successMsgEn, optsSave) => {
+        const shouldRefreshAnalytics = Boolean(optsSave && optsSave.refreshAnalytics);
+        await ensureCsrfTokenForAdmin();
+        const updated = await apiReq('PUT', '/api/v1/admin/settings', patchPayload);
+        if (updated && typeof updated === 'object') {
+          m6State.adminSettingsData = updated;
+          m6State.adminSettingsLoaded = true;
+          const sObj = updated.settings && typeof updated.settings === 'object' ? updated.settings : null;
+          if (sObj && typeof sObj.analytics_default_exclude_admin === 'boolean') {
+            m6State.adminExcludeAdmin = Boolean(sObj.analytics_default_exclude_admin);
+          }
+        }
+        if (successMsgHe || successMsgEn) {
+          showToast(he ? successMsgHe : successMsgEn, false);
+        }
+        if (shouldRefreshAnalytics) {
+          m6State.adminDataCache = null;
+          renderAdminAnalyticsView({ forceFetch: true });
+        } else {
+          renderAdminAnalyticsView({ forceFetch: true });
+        }
+        return updated;
+      };
+
       const excludeAdminsEl = viewEl.querySelector('#atc-toggle-exclude-admins');
       if (excludeAdminsEl) {
-        excludeAdminsEl.addEventListener('change', () => {
-          m6State.adminExcludeAdmin = Boolean(excludeAdminsEl.checked);
-          renderAdminAnalyticsView({ forceFetch: true });
+        excludeAdminsEl.addEventListener('change', async () => {
+          const nextChecked = Boolean(excludeAdminsEl.checked);
+          excludeAdminsEl.disabled = true;
+          m6State.adminExcludeAdmin = nextChecked;
+          try {
+            await saveAdminSettingsPatch(
+              { analytics_default_exclude_admin: nextChecked },
+              nextChecked
+                ? 'החרגת תנועת מנהלים נשמרה כברירת מחדל בשרת.'
+                : 'תנועת מנהלים כלולה כעת בברירת המחדל.',
+              nextChecked
+                ? 'Admin traffic exclusion saved as server default.'
+                : 'Admin traffic is now included by default.',
+              { refreshAnalytics: true }
+            );
+          } catch (exErr) {
+            excludeAdminsEl.disabled = false;
+            m6State.adminExcludeAdmin = !nextChecked;
+            excludeAdminsEl.checked = !nextChecked;
+            showToast(
+              he
+                ? `שמירת הגדרת החרגת המנהלים נכשלה: ${exErr.message || 'שגיאת שרת'}`
+                : `Failed to save admin exclusion setting: ${exErr.message || 'Server error'}`,
+              true
+            );
+          }
         });
       }
+
+      const extraEmailInputEl = viewEl.querySelector('#atc-extra-excluded-input');
+      const addExcludedEmailBtn = viewEl.querySelector('#atc-btn-add-excluded-email');
+      const handleAddExcludedEmail = async () => {
+        if (!extraEmailInputEl) return;
+        const rawEmail = String(extraEmailInputEl.value || '').trim().toLowerCase();
+        if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+          showToast(he ? 'נא להזין כתובת מייל תקינה.' : 'Please enter a valid email address.', true);
+          return;
+        }
+        if (extraExcludedEmails.includes(rawEmail)) {
+          showToast(he ? 'כתובת זו כבר מופיעה ברשימת ההחרגה.' : 'This email is already in the exclusion list.', false);
+          return;
+        }
+        const nextList = [...extraExcludedEmails, rawEmail];
+        if (addExcludedEmailBtn) addExcludedEmailBtn.disabled = true;
+        try {
+          await saveAdminSettingsPatch(
+            { analytics_extra_excluded_emails: nextList },
+            `הכתובת ${rawEmail} נוספה להחרגה (אנליטיקס + מפת החום).`,
+            `Added ${rawEmail} to exclusion list (Analytics + Demand Heatmap).`,
+            { refreshAnalytics: true }
+          );
+        } catch (emErr) {
+          if (addExcludedEmailBtn) addExcludedEmailBtn.disabled = false;
+          showToast(
+            he
+              ? `הוספת כתובת להחרגה נכשלה: ${emErr.message || 'שגיאת שרת'}`
+              : `Failed to add excluded email: ${emErr.message || 'Server error'}`,
+            true
+          );
+        }
+      };
+      if (addExcludedEmailBtn) {
+        addExcludedEmailBtn.addEventListener('click', handleAddExcludedEmail);
+      }
+      if (extraEmailInputEl) {
+        extraEmailInputEl.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            handleAddExcludedEmail();
+          }
+        });
+      }
+
+      viewEl.querySelectorAll('[data-remove-excluded-email]').forEach((rmBtn) => {
+        rmBtn.addEventListener('click', async () => {
+          const targetEmail = String(rmBtn.getAttribute('data-remove-excluded-email') || '').trim().toLowerCase();
+          if (!targetEmail) return;
+          rmBtn.disabled = true;
+          const nextList = extraExcludedEmails.filter((em) => em !== targetEmail);
+          try {
+            await saveAdminSettingsPatch(
+              { analytics_extra_excluded_emails: nextList },
+              `הכתובת ${targetEmail} הוסרה מרשימת ההחרגה.`,
+              `Removed ${targetEmail} from exclusion list.`,
+              { refreshAnalytics: true }
+            );
+          } catch (rmErr) {
+            rmBtn.disabled = false;
+            showToast(
+              he
+                ? `הסרת כתובת נכשלה: ${rmErr.message || 'שגיאת שרת'}`
+                : `Failed to remove excluded email: ${rmErr.message || 'Server error'}`,
+              true
+            );
+          }
+        });
+      });
 
       const ignoreDeviceBtn = viewEl.querySelector('#atc-toggle-ignore-device');
       if (ignoreDeviceBtn) {
@@ -8607,8 +9452,8 @@
           tuesdayToggleBtn.disabled = true;
           try {
             await ensureCsrfTokenForAdmin();
-            await apiReq('POST', `/api/v1/admin/tuesday-deal-feature${tueQs}`, {
-              enabled: nextEnabled
+            await apiReq('PUT', '/api/v1/admin/settings', {
+              tuesday_deal_feature_enabled: nextEnabled
             });
             showToast(
               nextEnabled
@@ -8630,6 +9475,408 @@
             );
           }
         });
+      }
+
+      const saveMailingSettingsBtn = viewEl.querySelector('#atc-btn-save-mailing-settings');
+      if (saveMailingSettingsBtn) {
+        saveMailingSettingsBtn.addEventListener('click', async () => {
+          if (m6State.adminSettingsSaving) return;
+          const mEnabledEl = viewEl.querySelector('#atc-setting-mailing-enabled');
+          const mOnboardEl = viewEl.querySelector('#atc-setting-onboarding-enabled');
+          const mTueAutoEl = viewEl.querySelector('#atc-setting-tuesday-auto');
+          const mDailyCapEl = viewEl.querySelector('#atc-setting-daily-cap');
+          const mReserveEl = viewEl.querySelector('#atc-setting-alerts-reserve');
+          const mWeeklyCapEl = viewEl.querySelector('#atc-setting-weekly-cap');
+
+          const dailyCapVal = Number.parseInt(mDailyCapEl ? mDailyCapEl.value : '', 10);
+          const reserveVal = Number.parseInt(mReserveEl ? mReserveEl.value : '', 10);
+          const weeklyCapVal = Number.parseInt(mWeeklyCapEl ? mWeeklyCapEl.value : '', 10);
+
+          if (!Number.isInteger(dailyCapVal) || dailyCapVal < 1 || dailyCapVal > 10000) {
+            showToast(he ? 'מכסה יומית חייבת להיות בין 1 ל-10,000.' : 'Daily cap must be between 1 and 10,000.', true);
+            return;
+          }
+          if (!Number.isInteger(reserveVal) || reserveVal < 0 || reserveVal > 5000 || reserveVal > dailyCapVal) {
+            showToast(he ? 'רזרבת ההתראות חייבת להיות בין 0 למכסה היומית.' : 'Alerts reserve must be between 0 and the daily cap.', true);
+            return;
+          }
+          if (!Number.isInteger(weeklyCapVal) || weeklyCapVal < 1 || weeklyCapVal > 14) {
+            showToast(he ? 'מגבלת מיילים שבועית למשתמש חייבת להיות בין 1 ל-14.' : 'Weekly user cap must be between 1 and 14.', true);
+            return;
+          }
+
+          m6State.adminSettingsSaving = true;
+          saveMailingSettingsBtn.disabled = true;
+          try {
+            await saveAdminSettingsPatch(
+              {
+                mailing_enabled: Boolean(mEnabledEl && mEnabledEl.checked),
+                mailing_onboarding_enabled: Boolean(mOnboardEl && mOnboardEl.checked),
+                mailing_tuesday_auto_send: Boolean(mTueAutoEl && mTueAutoEl.checked),
+                mailing_daily_cap: dailyCapVal,
+                mailing_alerts_reserve: reserveVal,
+                mailing_weekly_user_cap: weeklyCapVal
+              },
+              'הגדרות הדיוור ומכסות Resend נשמרו.',
+              'Mailing & Resend quota settings saved.'
+            );
+          } catch (msErr) {
+            showToast(
+              he
+                ? `שמירת הגדרות הדיוור נכשלה: ${msErr.message || 'שגיאת שרת'}`
+                : `Failed to save mailing settings: ${msErr.message || 'Server error'}`,
+              true
+            );
+          } finally {
+            m6State.adminSettingsSaving = false;
+            if (saveMailingSettingsBtn) saveMailingSettingsBtn.disabled = false;
+          }
+        });
+      }
+
+      // --- Tab 5 (Mailing) Event Handlers ---
+      const mailTypeSel = viewEl.querySelector('#atc-mailing-type');
+      if (mailTypeSel) {
+        mailTypeSel.addEventListener('change', () => {
+          m6State.adminMailingType = mailTypeSel.value || 'tuesday_deal';
+          m6State.adminMailingOverride = '';
+          m6State.adminMailingCandidates = [];
+          m6State.adminMailingSubjectHe = '';
+          m6State.adminMailingIntroHe = '';
+          m6State.adminMailingSubjectDirty = false;
+          m6State.adminMailingIntroDirty = false;
+          m6State.adminMailingSendConfirmOpen = false;
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const mailOverrideSel = viewEl.querySelector('#atc-mailing-override');
+      if (mailOverrideSel) {
+        mailOverrideSel.addEventListener('change', () => {
+          m6State.adminMailingOverride = mailOverrideSel.value || '';
+          m6State.adminMailingSubjectDirty = false;
+          m6State.adminMailingIntroDirty = false;
+        });
+      }
+
+      const mailSubjInput = viewEl.querySelector('#atc-mailing-subject-he');
+      if (mailSubjInput) {
+        mailSubjInput.addEventListener('input', () => {
+          m6State.adminMailingSubjectHe = mailSubjInput.value;
+          m6State.adminMailingSubjectDirty = true;
+        });
+      }
+
+      const mailIntroInput = viewEl.querySelector('#atc-mailing-intro-he');
+      if (mailIntroInput) {
+        mailIntroInput.addEventListener('input', () => {
+          m6State.adminMailingIntroHe = mailIntroInput.value;
+          m6State.adminMailingIntroDirty = true;
+        });
+      }
+
+      const genDraftBtn = viewEl.querySelector('#atc-btn-generate-draft');
+      if (genDraftBtn) {
+        genDraftBtn.addEventListener('click', async () => {
+          if (m6State.adminMailingDraftLoading) return;
+          m6State.adminMailingDraftLoading = true;
+          m6State.adminMailingSendConfirmOpen = false;
+          genDraftBtn.disabled = true;
+          genDraftBtn.textContent = he ? '⏳ מייצר טיוטה חיה...' : '⏳ Generating live draft...';
+          try {
+            await ensureCsrfTokenForAdmin();
+            const draftPayload = {
+              campaign_type: m6State.adminMailingType || 'tuesday_deal'
+            };
+            if (
+              activeDraft &&
+              activeDraft.id &&
+              activeDraft.status === 'DRAFT' &&
+              activeDraft.campaign_type === draftPayload.campaign_type
+            ) {
+              draftPayload.existing_draft_id = activeDraft.id;
+            }
+            const ovVal = mailOverrideSel ? mailOverrideSel.value : m6State.adminMailingOverride;
+            if (ovVal) {
+              if (draftPayload.campaign_type === 'holiday_radar') {
+                draftPayload.holiday_code = ovVal;
+              } else {
+                draftPayload.override_dest = ovVal;
+              }
+            }
+            const subjVal = String(mailSubjInput ? mailSubjInput.value : m6State.adminMailingSubjectHe || '').trim();
+            const introVal = String(mailIntroInput ? mailIntroInput.value : m6State.adminMailingIntroHe || '').trim();
+            if (m6State.adminMailingSubjectDirty && subjVal) draftPayload.subject_he = subjVal;
+            if (m6State.adminMailingIntroDirty && introVal) draftPayload.intro_he = introVal;
+            if (tueAsOf) draftPayload.as_of = tueAsOf;
+
+            const resp = await apiReq('POST', '/api/v1/admin/mailing/draft', draftPayload);
+            if (resp && resp.campaign) {
+              m6State.adminMailingDraft = resp.campaign;
+              m6State.adminMailingSubjectHe = resp.campaign.subject_he || '';
+              m6State.adminMailingIntroHe = resp.campaign.intro_he || '';
+              m6State.adminMailingSubjectDirty = false;
+              m6State.adminMailingIntroDirty = false;
+            }
+            if (resp && Array.isArray(resp.candidates)) {
+              m6State.adminMailingCandidates = resp.candidates;
+            }
+            const refreshedOv = await apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null);
+            if (refreshedOv && typeof refreshedOv === 'object') {
+              m6State.adminMailingOverview = refreshedOv;
+              if (m6State.adminDataCache) m6State.adminDataCache.mailOverview = refreshedOv;
+            }
+            showToast(he ? 'טיוטה חיה נוצרה ומוצגת בתצוגה המקדימה.' : 'Live draft generated and loaded into preview.', false);
+            m6State.adminMailingDraftLoading = false;
+            renderAdminAnalyticsView();
+          } catch (dErr) {
+            m6State.adminMailingDraftLoading = false;
+            showToast(
+              he
+                ? `יצירת הטיוטה נכשלה: ${dErr.message || 'שגיאת שרת'}`
+                : `Draft generation failed: ${dErr.message || 'Server error'}`,
+              true
+            );
+            renderAdminAnalyticsView();
+          }
+        });
+      }
+
+      const previewHeBtn = viewEl.querySelector('#atc-mailing-preview-he');
+      const previewEnBtn = viewEl.querySelector('#atc-mailing-preview-en');
+      if (previewHeBtn) {
+        previewHeBtn.addEventListener('click', () => {
+          m6State.adminMailingPreviewLocale = 'he';
+          renderAdminAnalyticsView();
+        });
+      }
+      if (previewEnBtn) {
+        previewEnBtn.addEventListener('click', () => {
+          m6State.adminMailingPreviewLocale = 'en';
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const previewDesktopBtn = viewEl.querySelector('#atc-mailing-preview-desktop');
+      const previewMobileBtn = viewEl.querySelector('#atc-mailing-preview-mobile');
+      if (previewDesktopBtn) {
+        previewDesktopBtn.addEventListener('click', () => {
+          m6State.adminMailingPreviewViewport = 'desktop';
+          renderAdminAnalyticsView();
+        });
+      }
+      if (previewMobileBtn) {
+        previewMobileBtn.addEventListener('click', () => {
+          m6State.adminMailingPreviewViewport = 'mobile';
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const sendTestBtn = viewEl.querySelector('#atc-btn-send-test');
+      if (sendTestBtn) {
+        sendTestBtn.addEventListener('click', async () => {
+          if (!activeDraft || !activeDraft.id || m6State.adminMailingTestSending) return;
+          m6State.adminMailingTestSending = true;
+          sendTestBtn.disabled = true;
+          sendTestBtn.textContent = he ? '⏳ שולח בדיקה...' : '⏳ Sending test...';
+          try {
+            await ensureCsrfTokenForAdmin();
+            const testRes = await apiReq('POST', `/api/v1/admin/mailing/campaigns/${encodeURIComponent(activeDraft.id)}/test`, {
+              locale: m6State.adminMailingPreviewLocale || 'he'
+            });
+            const rcpt = (testRes && testRes.recipient) || '';
+            showToast(
+              he
+                ? `מייל בדיקה נשלח בהצלחה אל ${rcpt || 'כתובת האדמין'}.`
+                : `Test email sent successfully to ${rcpt || 'admin email'}.`,
+              false
+            );
+          } catch (tErr) {
+            showToast(
+              he
+                ? `שליחת מייל הבדיקה נכשלה: ${tErr.message || 'שגיאת שרת'}`
+                : `Test email failed: ${tErr.message || 'Server error'}`,
+              true
+            );
+          } finally {
+            m6State.adminMailingTestSending = false;
+            renderAdminAnalyticsView();
+          }
+        });
+      }
+
+      const openSendConfirmBtn = viewEl.querySelector('#atc-btn-open-send-confirm');
+      if (openSendConfirmBtn) {
+        openSendConfirmBtn.addEventListener('click', () => {
+          if (!activeDraft || !activeDraft.id) return;
+          m6State.adminMailingSendConfirmOpen = !m6State.adminMailingSendConfirmOpen;
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const cancelSendBtn = viewEl.querySelector('#atc-btn-cancel-send');
+      if (cancelSendBtn) {
+        cancelSendBtn.addEventListener('click', () => {
+          m6State.adminMailingSendConfirmOpen = false;
+          renderAdminAnalyticsView();
+        });
+      }
+
+      const confirmSendBtn = viewEl.querySelector('#atc-btn-confirm-send');
+      if (confirmSendBtn) {
+        confirmSendBtn.addEventListener('click', async () => {
+          if (!activeDraft || !activeDraft.id || m6State.adminMailingSending) return;
+          m6State.adminMailingSending = true;
+          confirmSendBtn.disabled = true;
+          confirmSendBtn.textContent = he ? 'מתחיל שליחה...' : 'Starting send...';
+          try {
+            await ensureCsrfTokenForAdmin();
+            const sendRes = await apiReq('POST', `/api/v1/admin/mailing/campaigns/${encodeURIComponent(activeDraft.id)}/send`, {
+              confirm: true
+            });
+            if (sendRes && sendRes.campaign) {
+              m6State.adminMailingDraft = sendRes.campaign;
+            } else if (activeDraft) {
+              m6State.adminMailingDraft = Object.assign({}, activeDraft, { status: 'SENDING' });
+            }
+            m6State.adminMailingSendConfirmOpen = false;
+            m6State.adminMailingPollFailures = 0;
+            showToast(
+              he
+                ? 'שליחת הקמפיין יצאה לדרך ברקע — הסטטוס יתעדכן אוטומטית.'
+                : 'Campaign dispatch started in background — status will update live.',
+              false
+            );
+            const refreshedOv = await apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null);
+            if (refreshedOv && typeof refreshedOv === 'object') {
+              m6State.adminMailingOverview = refreshedOv;
+              if (m6State.adminDataCache) m6State.adminDataCache.mailOverview = refreshedOv;
+            }
+          } catch (sndErr) {
+            showToast(
+              he
+                ? `שליחת הקמפיין נכשלה: ${sndErr.message || 'שגיאת שרת'}`
+                : `Campaign send failed: ${sndErr.message || 'Server error'}`,
+              true
+            );
+          } finally {
+            m6State.adminMailingSending = false;
+            renderAdminAnalyticsView();
+          }
+        });
+      }
+
+      const onboardingQuickToggle = viewEl.querySelector('#atc-toggle-onboarding-quick');
+      if (onboardingQuickToggle) {
+        onboardingQuickToggle.addEventListener('change', async () => {
+          const nextOn = Boolean(onboardingQuickToggle.checked);
+          onboardingQuickToggle.disabled = true;
+          try {
+            await saveAdminSettingsPatch(
+              { mailing_onboarding_enabled: nextOn },
+              nextOn ? 'סדרת ה-Onboarding הופעלה.' : 'סדרת ה-Onboarding הושהתה.',
+              nextOn ? 'Onboarding Drip enabled.' : 'Onboarding Drip paused.'
+            );
+          } catch (obErr) {
+            onboardingQuickToggle.disabled = false;
+            onboardingQuickToggle.checked = !nextOn;
+            showToast(
+              he
+                ? `עדכון סטטוס Onboarding נכשל: ${obErr.message || 'שגיאת שרת'}`
+                : `Failed to update Onboarding toggle: ${obErr.message || 'Server error'}`,
+              true
+            );
+          }
+        });
+      }
+
+      const refreshHistoryBtn = viewEl.querySelector('#atc-mailing-refresh-history-btn');
+      if (refreshHistoryBtn) {
+        refreshHistoryBtn.addEventListener('click', async () => {
+          refreshHistoryBtn.disabled = true;
+          const refreshedOv = await apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null);
+          if (refreshedOv && typeof refreshedOv === 'object') {
+            m6State.adminMailingOverview = refreshedOv;
+            if (m6State.adminDataCache) m6State.adminDataCache.mailOverview = refreshedOv;
+          }
+          renderAdminAnalyticsView();
+        });
+      }
+
+      viewEl.querySelectorAll('[data-load-campaign-id]').forEach((loadBtn) => {
+        loadBtn.addEventListener('click', async () => {
+          const cid = loadBtn.getAttribute('data-load-campaign-id');
+          if (!cid) return;
+          loadBtn.disabled = true;
+          try {
+            const detail = await apiReq('GET', `/api/v1/admin/mailing/campaigns/${encodeURIComponent(cid)}`);
+            if (detail && detail.campaign) {
+              m6State.adminMailingDraft = detail.campaign;
+              if (mailingTypeOptions.some(([kType]) => kType === detail.campaign.campaign_type)) {
+                m6State.adminMailingType = detail.campaign.campaign_type;
+              }
+              let meta = detail.campaign.metadata && typeof detail.campaign.metadata === 'object' ? detail.campaign.metadata : null;
+              if (!meta && typeof detail.campaign.metadata_json === 'string' && detail.campaign.metadata_json) {
+                try {
+                  const parsedMeta = JSON.parse(detail.campaign.metadata_json);
+                  if (parsedMeta && typeof parsedMeta === 'object') meta = parsedMeta;
+                } catch (_mErr) {
+                  meta = null;
+                }
+              }
+              meta = meta || {};
+              m6State.adminMailingCandidates = Array.isArray(meta.candidates) ? meta.candidates : [];
+              m6State.adminMailingOverride = String(meta.override_dest || meta.holiday_code || '').trim();
+              m6State.adminMailingSubjectHe = detail.campaign.subject_he || '';
+              m6State.adminMailingIntroHe = detail.campaign.intro_he || '';
+              m6State.adminMailingSubjectDirty = false;
+              m6State.adminMailingIntroDirty = false;
+              m6State.adminMailingSendConfirmOpen = false;
+              renderAdminAnalyticsView();
+            }
+          } catch (cErr) {
+            loadBtn.disabled = false;
+            showToast(
+              he
+                ? `טעינת הקמפיין נכשלה: ${cErr.message || 'שגיאת שרת'}`
+                : `Failed to load campaign: ${cErr.message || 'Server error'}`,
+              true
+            );
+          }
+        });
+      });
+
+      // Live polling while any broadcast campaign is actively SENDING (tolerates up to 3 transient errors)
+      stopAdminMailingPoll();
+      const anySending =
+        mailRecentCampaigns.some((c) => c && c.status === 'SENDING') ||
+        Boolean(activeDraft && activeDraft.status === 'SENDING');
+      if (!anySending) {
+        m6State.adminMailingPollFailures = 0;
+      } else if (m6State.dedicatedView === 'admin_analytics' && (m6State.adminMailingPollFailures || 0) < 3) {
+        m6State.adminMailingPollTimer = setTimeout(async () => {
+          m6State.adminMailingPollTimer = null;
+          if (m6State.dedicatedView !== 'admin_analytics') return;
+          const polled = await apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null);
+          if (m6State.dedicatedView !== 'admin_analytics') return;
+          if (polled && typeof polled === 'object') {
+            m6State.adminMailingPollFailures = 0;
+            m6State.adminMailingOverview = polled;
+            if (m6State.adminDataCache) m6State.adminDataCache.mailOverview = polled;
+            if (m6State.adminMailingDraft && m6State.adminMailingDraft.id && Array.isArray(polled.recent_campaigns)) {
+              const updatedDraft = polled.recent_campaigns.find((c) => c && c.id === m6State.adminMailingDraft.id);
+              if (updatedDraft) {
+                m6State.adminMailingDraft = Object.assign({}, m6State.adminMailingDraft, updatedDraft);
+              }
+            }
+            renderAdminAnalyticsView();
+          } else {
+            m6State.adminMailingPollFailures = (m6State.adminMailingPollFailures || 0) + 1;
+            if (m6State.adminMailingPollFailures < 3) {
+              renderAdminAnalyticsView();
+            }
+          }
+        }, 3000);
       }
 
       const openResetBtn = viewEl.querySelector('#atc-btn-open-reset');
@@ -8771,6 +10018,7 @@
       });
     } catch (err) {
       if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
+      stopAdminMailingPoll();
       m6State.adminDataCache = null;
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-error-view">
@@ -9723,6 +10971,8 @@
       viewEl.innerHTML = '';
     }
     if (m6State.dedicatedView === 'admin_analytics') {
+      stopAdminMailingPoll();
+      m6State.adminMailingPollFailures = 0;
       m6State.adminDataCache = null;
     }
     m6State.dedicatedView = null;
@@ -9745,6 +10995,8 @@
     }
     if (m6State.dedicatedView === 'admin_analytics') {
       hideAtcTooltipImmediate();
+      stopAdminMailingPoll();
+      m6State.adminMailingPollFailures = 0;
       m6State.adminDataCache = null;
     }
     const params = new URLSearchParams(window.location.search || '');
@@ -10046,14 +11298,37 @@
         return;
       }
 
-      if (target.closest('#btn-open-admin-analytics')) {
+      if (
+        target.closest('#btn-open-admin-analytics') ||
+        target.closest('#btn-menu-admin') ||
+        target.closest('#btn-mobile-more-admin') ||
+        target.closest('#auth-admin-sync-mini')
+      ) {
         ev.preventDefault();
+        const b = bridge();
+        if (b && typeof b.closeAllOverlaysForHome === 'function') {
+          b.closeAllOverlaysForHome();
+        }
         navigateToUrl('/admin/analytics');
         return;
       }
     });
 
     document.addEventListener('keydown', (ev) => {
+      if (
+        (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') &&
+        ev.target &&
+        typeof ev.target.closest === 'function' &&
+        ev.target.closest('#auth-admin-sync-mini')
+      ) {
+        ev.preventDefault();
+        const b = bridge();
+        if (b && typeof b.closeAllOverlaysForHome === 'function') {
+          b.closeAllOverlaysForHome();
+        }
+        navigateToUrl('/admin/analytics');
+        return;
+      }
       if (
         (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') &&
         ev.target &&

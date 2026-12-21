@@ -1083,7 +1083,7 @@ def test_t2_f9_legacy_db_migration_preserves_existing_rows_on_repeated_init() ->
                 ).fetchall()
             ]
             assert "feedback_submissions" in tables
-            assert len(tables) == 20, f"Expected exact 20 tables after 3x init, got {len(tables)}: {sorted(tables)}"
+            assert len(tables) == 24, f"Expected exact 24 tables after 3x init, got {len(tables)}: {sorted(tables)}"
             assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM saved_proposals").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM saved_alerts").fetchone()[0] == 1

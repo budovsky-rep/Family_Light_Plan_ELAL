@@ -27,6 +27,7 @@ import json
 import math
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from typing import Any, Optional
@@ -1362,8 +1363,12 @@ class AnalyticsService:
         return f" AND {col_expr} BETWEEN :start_date AND :end_date"
 
     @staticmethod
-    def parse_exclude_admin(query_params: Optional[dict[str, str]] = None) -> bool:
-        """Parse `exclude_admin` (or alias `exclude_admins`) query flag; defaults to True."""
+    def parse_exclude_admin(
+        query_params: Optional[dict[str, str]] = None,
+        *,
+        default: bool = True,
+    ) -> bool:
+        """Parse `exclude_admin` (or alias `exclude_admins`) query flag; defaults to `default`."""
         params = query_params or {}
         raw: Optional[str] = None
         if "exclude_admin" in params and str(params.get("exclude_admin") or "").strip() != "":
@@ -1371,7 +1376,7 @@ class AnalyticsService:
         elif "exclude_admins" in params and str(params.get("exclude_admins") or "").strip() != "":
             raw = str(params["exclude_admins"]).strip().lower()
         if raw is None:
-            return True
+            return bool(default)
         if raw in ("1", "true", "yes", "on"):
             return True
         if raw in ("0", "false", "no", "off"):
@@ -1382,10 +1387,39 @@ class AnalyticsService:
             error_code="invalid_exclude_admin",
         )
 
+    def _resolve_exclude_admin(
+        self, query_params: Optional[dict[str, str]] = None
+    ) -> bool:
+        """Resolve `exclude_admin`, defaulting to persisted `app_admin_settings['analytics_default_exclude_admin']`."""
+        default_flag = True
+        try:
+            raw_default = self.repository.get_admin_setting(
+                "analytics_default_exclude_admin", True
+            )
+            if isinstance(raw_default, bool):
+                default_flag = raw_default
+        except Exception:
+            default_flag = True
+        return self.parse_exclude_admin(query_params, default=default_flag)
+
     @staticmethod
     def _resolve_admin_user_ids(conn: Any) -> list[str]:
-        """Resolve `users.id` values belonging to configured admin accounts via SHA-256 email hashes."""
-        admin_hashes = GoogleOAuthService.get_admin_email_hashes()
+        """Resolve `users.id` values belonging to configured admin accounts plus extra excluded emails."""
+        admin_hashes: set[str] = set(GoogleOAuthService.get_admin_email_hashes())
+        try:
+            extra_row = conn.execute(
+                "SELECT value_json FROM app_admin_settings WHERE key = 'analytics_extra_excluded_emails'"
+            ).fetchone()
+            if extra_row is not None and extra_row["value_json"]:
+                extra_emails = json.loads(str(extra_row["value_json"]))
+                if isinstance(extra_emails, list):
+                    for raw_email in extra_emails:
+                        if isinstance(raw_email, str):
+                            norm_extra = raw_email.strip().lower()
+                            if norm_extra and "@" in norm_extra:
+                                admin_hashes.add(sha256_hex(norm_extra))
+        except (sqlite3.OperationalError, ValueError, TypeError):
+            pass
         if not admin_hashes:
             return []
         rows = conn.execute(
@@ -1505,7 +1539,7 @@ class AnalyticsService:
 
     def get_summary(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Run verified Metrics 1, 2a, 2b, 3 and aggregate KPIs for the private admin dashboard."""
-        exclude_admin = self.parse_exclude_admin(query_params)
+        exclude_admin = self._resolve_exclude_admin(query_params)
 
         with self.repository.connection() as conn:
             spec = self._resolve_date_range(conn, query_params)
@@ -1972,7 +2006,7 @@ class AnalyticsService:
 
     def get_funnel(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Run verified Metric 5 (ordered chronological + raw 5-step funnel & outbound target/source breakdown)."""
-        exclude_admin = self.parse_exclude_admin(query_params)
+        exclude_admin = self._resolve_exclude_admin(query_params)
 
         with self.repository.connection() as conn:
             spec = self._resolve_date_range(conn, query_params)
@@ -2231,7 +2265,7 @@ class AnalyticsService:
 
     def get_zero_results(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Run verified Metric 4 (zero-result and zero-bonus-seat searches ranked for sync prioritization)."""
-        exclude_admin = self.parse_exclude_admin(query_params)
+        exclude_admin = self._resolve_exclude_admin(query_params)
         raw_limit = str((query_params or {}).get("limit") or "25").strip()
         try:
             limit = max(1, min(100, int(raw_limit)))
@@ -2326,7 +2360,7 @@ class AnalyticsService:
 
     def get_alerts_analytics(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Return Bonus-Seat Hunter delivery health, alert inventory, EL AL attribution funnel, and top tracked targets."""
-        exclude_admin = self.parse_exclude_admin(query_params)
+        exclude_admin = self._resolve_exclude_admin(query_params)
 
         def _delivery_summary(d_row: Any) -> dict[str, Any]:
             total = int((d_row["total"] if d_row else 0) or 0)
@@ -2668,7 +2702,7 @@ class AnalyticsService:
 
     def get_audience_analytics(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Return privacy-first audience, acquisition, search profile, Israel-time activity, and system health."""
-        exclude_admin = self.parse_exclude_admin(query_params)
+        exclude_admin = self._resolve_exclude_admin(query_params)
         freshness = self.repository.get_public_inventory_freshness()
         live_mode = self.repository.is_live_fetch_mode()
 
@@ -3343,6 +3377,7 @@ class AnalyticsService:
                 422,
                 f"Invalid dataset {dataset!r}. Allowed: daily, zero_results, funnel, alerts, utm.",
             )
+        self._resolve_exclude_admin(params)
         self.parse_date_range(params)
         buf = io.StringIO()
         writer = csv.writer(buf)
@@ -3601,7 +3636,7 @@ class AnalyticsService:
         """Compute deterministic bilingual diagnostic briefing signals from the 5 analytics datasets."""
         params = dict(query_params or {})
         # Validate date-range & admin-filter parameters upfront (raises AnalyticsError 422 on invalid input).
-        self.parse_exclude_admin(params)
+        self._resolve_exclude_admin(params)
         self.parse_date_range(params)
 
         summary = self.get_summary(params)

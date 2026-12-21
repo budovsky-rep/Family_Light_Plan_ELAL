@@ -1345,6 +1345,15 @@
     isAdminSyncExpanded: true,
     isAdminSyncRefreshing: false,
     notificationsOptIn: false,
+    marketingOptIn: false,
+    marketingStatus: 'UNSET',
+    marketingBannerDismissed: false,
+    marketingTopics: {
+      tuesday_deals: true,
+      hot_drops: true,
+      holidays_weekends: true
+    },
+    marketingBusy: false,
     authNoticeHe: null,
     authNoticeEn: null,
     saveFeedbackHe: null,
@@ -1740,6 +1749,7 @@
   // `#app-header` and `#mobile-thumb-dock` stay non-inert & uncovered so clicking the calendar trigger a 2nd time closes it!
   const CALENDAR_MODAL_INERT_SELECTORS = [
     '#vacation-hero',
+    '#marketing-optin-banner',
     '#tuesday-deal-strip',
     '.sidebar-column',
     '#zone-results',
@@ -2286,6 +2296,7 @@
   const DESKTOP_MODAL_INERT_SELECTORS = [
     '#app-header',
     '#vacation-hero',
+    '#marketing-optin-banner',
     '#tuesday-deal-strip',
     '#household-summary-bar',
     '#zone-search',
@@ -6051,22 +6062,81 @@
 
   function renderAdminBonusSync() {
     const slot = document.getElementById('admin-bonus-sync-slot');
+    const atcMount = document.getElementById('atc-admin-bonus-sync-mount');
     const mini = document.getElementById('auth-admin-sync-mini');
+    const desktopMenuAdminBtn = document.getElementById('btn-menu-admin');
+    const mobileMoreAdminBtn = document.getElementById('btn-mobile-more-admin');
+    const desktopMenuAdminLabel = document.getElementById('label-menu-admin');
+    const mobileMoreAdminLabel = document.getElementById('label-mobile-more-admin');
+    const desktopMenuAdminPill = document.getElementById('menu-admin-health-pill');
+    const mobileMoreAdminPill = document.getElementById('mobile-more-admin-health-pill');
     const isHe = state.locale === 'he';
-    const isAdmin = Boolean(
-      state.auth && state.auth.authenticated && state.auth.isAdmin && state.adminBonusSync
+    const isAdminSession = Boolean(
+      state.auth && state.auth.authenticated && state.auth.isAdmin
     );
+    const isAdminWithSync = Boolean(isAdminSession && state.adminBonusSync);
 
-    if (!isAdmin) {
-      if (slot) {
-        slot.innerHTML = '';
-        slot.setAttribute('hidden', '');
-        slot.style.display = 'none';
-      }
+    // Main consumer search screen stays 100% free of admin chrome at all times
+    if (slot) {
+      slot.innerHTML = '';
+      slot.setAttribute('hidden', '');
+      slot.style.display = 'none';
+    }
+
+    const hideAdminMenuControls = () => {
+      [desktopMenuAdminBtn, mobileMoreAdminBtn].forEach((btn) => {
+        if (!btn) return;
+        btn.setAttribute('hidden', '');
+        btn.style.display = 'none';
+      });
+      [desktopMenuAdminLabel, mobileMoreAdminLabel].forEach((lbl) => {
+        if (!lbl) return;
+        lbl.textContent = '';
+      });
+      [desktopMenuAdminPill, mobileMoreAdminPill].forEach((pill) => {
+        if (!pill) return;
+        pill.textContent = '';
+        pill.removeAttribute('data-tone');
+        pill.setAttribute('hidden', '');
+      });
+    };
+
+    if (!isAdminSession) {
+      hideAdminMenuControls();
       if (mini) {
         mini.innerHTML = '';
         mini.setAttribute('hidden', '');
         mini.style.display = 'none';
+      }
+      if (atcMount) {
+        atcMount.innerHTML = '';
+      }
+      return;
+    }
+
+    const adminMenuTxt = isHe ? 'ניהול ואדמין' : 'Admin Console';
+    if (desktopMenuAdminLabel) desktopMenuAdminLabel.textContent = adminMenuTxt;
+    if (mobileMoreAdminLabel) mobileMoreAdminLabel.textContent = adminMenuTxt;
+    [desktopMenuAdminBtn, mobileMoreAdminBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.removeAttribute('hidden');
+      btn.style.display = 'flex';
+    });
+
+    if (!isAdminWithSync) {
+      [desktopMenuAdminPill, mobileMoreAdminPill].forEach((pill) => {
+        if (!pill) return;
+        pill.textContent = '';
+        pill.removeAttribute('data-tone');
+        pill.setAttribute('hidden', '');
+      });
+      if (mini) {
+        mini.innerHTML = '';
+        mini.setAttribute('hidden', '');
+        mini.style.display = 'none';
+      }
+      if (atcMount) {
+        atcMount.innerHTML = '';
       }
       return;
     }
@@ -6092,6 +6162,35 @@
               ? (isHe ? 'נתונים מיושנים' : 'Sync Stale')
               : (isHe ? 'מאגר ריק' : 'Empty DB');
 
+    const chart = sync.award_chart_status && typeof sync.award_chart_status === 'object'
+      ? sync.award_chart_status
+      : null;
+    const chartLevel = chart
+      ? String(chart.alert_level || (chart.is_expired ? 'EXPIRED' : chart.is_expiring_soon ? 'WARNING' : 'OK')).toUpperCase()
+      : 'OK';
+
+    let menuPillText = isHe ? 'תקין' : 'OK';
+    let menuPillTone = 'healthy';
+    if (chartLevel === 'EXPIRED') {
+      menuPillText = isHe ? 'מחירון פג' : 'Chart expired';
+      menuPillTone = 'danger';
+    } else if (healthState === 'STALE' || healthState === 'EMPTY') {
+      menuPillText = healthState === 'EMPTY' ? (isHe ? 'מאגר ריק' : 'Empty') : (isHe ? 'מיושן' : 'Stale');
+      menuPillTone = 'danger';
+    } else if (chartLevel === 'WARNING') {
+      menuPillText = isHe ? 'מחירון פוקע' : 'Chart soon';
+      menuPillTone = 'warn';
+    } else if (healthState === 'PARTIAL' || healthState === 'DELAYED') {
+      menuPillText = healthState === 'PARTIAL' ? (isHe ? 'חלקי' : 'Partial') : (isHe ? 'רענון' : 'Refresh');
+      menuPillTone = 'warn';
+    }
+    [desktopMenuAdminPill, mobileMoreAdminPill].forEach((pill) => {
+      if (!pill) return;
+      pill.textContent = menuPillText;
+      pill.setAttribute('data-tone', menuPillTone);
+      pill.removeAttribute('hidden');
+    });
+
     const lastSyncIso = sync.last_synced_at_utc || sync.last_synced_at || null;
     const lastDtFull = lastSyncIso
       ? formatAdminIsraelDateTime(lastSyncIso, false)
@@ -6107,6 +6206,8 @@
 
     if (mini) {
       mini.setAttribute('data-health', healthState);
+      mini.setAttribute('role', 'button');
+      mini.setAttribute('tabindex', '0');
       mini.innerHTML = `
         <div class="auth-admin-mini-top">
           <span class="auth-admin-mini-title">🛡️ ${isHe ? 'סנכרון בונוס (אדמין)' : 'Award Sync (Admin)'}</span>
@@ -6117,12 +6218,13 @@
           <span class="num" dir="ltr">${escapeHtml(totalRowsFmt)}</span> ${isHe ? 'טיסות' : 'flights'} ·
           ${lastSyncIso ? `<span class="num" dir="ltr">${escapeHtml(lastDtShort)}</span>` : escapeHtml(lastDtShort)} (${escapeHtml(lastAgeTxt)})
         </div>
+        <span class="auth-admin-mini-link" id="btn-open-admin-analytics">${isHe ? 'פתיחת מרכז ניהול ואנליטיקס ‹' : 'Open Admin Console ›'}</span>
       `;
       mini.removeAttribute('hidden');
       mini.style.display = 'flex';
     }
 
-    if (!slot) return;
+    if (!atcMount) return;
 
     const maxPeriodRows = Math.max(1, ...periods.map((p) => p.rowsCount));
     const sparkHtml = periods
@@ -6203,19 +6305,6 @@
               ? 'לא נמצאו טיסות בונוס במסד הנתונים — הפעל סנכרון ידני מתוסף הכרום.'
               : 'No award flights in database — run manual sync from the Chrome extension.');
 
-    const tuesdayFeatureEnabled =
-      state.tuesdayDealStatus && typeof state.tuesdayDealStatus.feature_enabled === 'boolean'
-        ? state.tuesdayDealStatus.feature_enabled
-        : true;
-    const tuesdayToggleLabel = state.tuesdayDealFeatureToggleBusy
-      ? (isHe ? '⏳ מעדכן...' : '⏳ Saving...')
-      : tuesdayFeatureEnabled
-        ? (isHe ? '🏷️ מבצע שלישי: פעיל' : '🏷️ Tuesday Deal: ON')
-        : (isHe ? '🏷️ מבצע שלישי: מושבת' : '🏷️ Tuesday Deal: OFF');
-
-    const chart = sync.award_chart_status && typeof sync.award_chart_status === 'object'
-      ? sync.award_chart_status
-      : null;
     const formatChartDateDdMmYyyy = (isoStr) => {
       const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
       return m ? `${m[3]}.${m[2]}.${m[1]}` : String(isoStr || '');
@@ -6223,9 +6312,6 @@
     let chartSummaryBadgeHtml = '';
     let chartBannerHtml = '';
     if (chart) {
-      const chartLevel = String(
-        chart.alert_level || (chart.is_expired ? 'EXPIRED' : chart.is_expiring_soon ? 'WARNING' : 'OK')
-      ).toUpperCase();
       const chartEndFmt = formatChartDateDdMmYyyy(chart.sale_end_day);
       const chartDestCnt = Number(chart.destinations_count || 0);
       const chartDaysLeft = Math.max(0, Number(chart.days_until_expiry ?? 0));
@@ -6276,11 +6362,11 @@
       `;
     }
 
-    slot.innerHTML = `
+    atcMount.innerHTML = `
       <details class="admin-sync-telemetry" id="admin-bonus-sync-panel" data-health="${escapeHtml(healthState)}"${state.isAdminSyncExpanded ? ' open' : ''}>
         <summary class="admin-sync-summary">
           <div class="admin-sync-summary-main">
-            <span class="admin-sync-crest">🛡️ ${isHe ? 'אדמין' : 'Admin'}</span>
+            <span class="admin-sync-crest">🛡️ ${isHe ? 'אדמין · סנכרון מלאי' : 'Admin · Inventory Sync'}</span>
             <span class="admin-sync-health-pill">● ${escapeHtml(healthLabel)}</span>
             ${chartSummaryBadgeHtml}
             <span class="admin-sync-stat">
@@ -6308,15 +6394,11 @@
               <span class="admin-sync-mode-note">${escapeHtml(guidanceNote)}</span>
             </div>
             <button type="button" class="btn-admin-sync-refresh" id="btn-refresh-admin-sync"${state.isAdminSyncRefreshing ? ' disabled' : ''}>${state.isAdminSyncRefreshing ? (isHe ? '⏳ מרענן...' : '⏳ Refreshing...') : (isHe ? '↻ בדיקת סטטוס חיה' : '↻ Refresh Status')}</button>
-            <button type="button" class="btn-admin-tuesday-toggle ${tuesdayFeatureEnabled ? 'is-enabled' : 'is-disabled'}" id="btn-toggle-tuesday-deal-admin" aria-pressed="${tuesdayFeatureEnabled ? 'true' : 'false'}"${state.tuesdayDealFeatureToggleBusy ? ' disabled' : ''}>${tuesdayToggleLabel}</button>
-            <a class="btn-admin-analytics-entry" id="btn-open-admin-analytics" href="/admin/analytics">📊 ${isHe ? 'אנליטיקה' : 'Analytics'}</a>
           </div>
           <div class="admin-periods-grid" id="admin-periods-grid">${periodsHtml}</div>
         </div>
       </details>
     `;
-    slot.removeAttribute('hidden');
-    slot.style.display = 'block';
 
     const detailsEl = document.getElementById('admin-bonus-sync-panel');
     if (detailsEl) {
@@ -6332,13 +6414,179 @@
         refreshAdminBonusSync();
       });
     }
-    const tuesdayToggleBtn = document.getElementById('btn-toggle-tuesday-deal-admin');
-    if (tuesdayToggleBtn) {
-      tuesdayToggleBtn.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        toggleTuesdayDealFeatureAdmin();
+  }
+
+  function syncMarketingStateFromUser(user) {
+    if (!user || typeof user !== 'object') {
+      state.marketingOptIn = false;
+      state.marketingStatus = 'UNSET';
+      state.marketingBannerDismissed = false;
+      state.marketingTopics = {
+        tuesday_deals: true,
+        hot_drops: true,
+        holidays_weekends: true
+      };
+      return;
+    }
+    const prefs =
+      user.notification_preferences && typeof user.notification_preferences === 'object'
+        ? user.notification_preferences
+        : {};
+    const optIn = Boolean(prefs.marketing_opt_in);
+    const rawStatus = String(prefs.marketing_status || '').trim().toUpperCase();
+    let status = 'UNSET';
+    if (rawStatus === 'OPTED_IN' || rawStatus === 'OPTED_OUT' || rawStatus === 'UNSET') {
+      status = optIn ? 'OPTED_IN' : rawStatus;
+    } else {
+      status = optIn ? 'OPTED_IN' : 'UNSET';
+    }
+    const rawTopics =
+      prefs.marketing_topics && typeof prefs.marketing_topics === 'object'
+        ? prefs.marketing_topics
+        : {};
+    state.marketingOptIn = optIn;
+    state.marketingStatus = status;
+    state.marketingBannerDismissed = Boolean(prefs.marketing_banner_dismissed);
+    state.marketingTopics = {
+      tuesday_deals: rawTopics.tuesday_deals !== false,
+      hot_drops: rawTopics.hot_drops !== false,
+      holidays_weekends: rawTopics.holidays_weekends !== false
+    };
+  }
+
+  function renderMarketingControls() {
+    const isAuthed = Boolean(state.auth && state.auth.authenticated && state.auth.user);
+    const isVerified = Boolean(
+      isAuthed &&
+        state.auth.user &&
+        state.auth.user.email_verified !== false &&
+        String(state.auth.user.email || '').trim()
+    );
+    const busy = Boolean(state.marketingBusy);
+    const topics = state.marketingTopics || {
+      tuesday_deals: true,
+      hot_drops: true,
+      holidays_weekends: true
+    };
+
+    const masterEl = document.getElementById('input-marketing-opt-in');
+    if (masterEl) {
+      masterEl.checked = Boolean(state.marketingOptIn);
+      masterEl.disabled = busy;
+    }
+
+    const topicMap = [
+      ['input-marketing-topic-tuesday', topics.tuesday_deals !== false],
+      ['input-marketing-topic-hot', topics.hot_drops !== false],
+      ['input-marketing-topic-holidays', topics.holidays_weekends !== false]
+    ];
+    topicMap.forEach(([id, checkedVal]) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.checked = Boolean(checkedVal);
+        el.disabled = busy;
+      }
+    });
+
+    const topicsListEl = document.getElementById('auth-marketing-topics-list');
+    if (topicsListEl) {
+      topicsListEl.classList.toggle('is-muted', !state.marketingOptIn);
+    }
+
+    const bannerEl = document.getElementById('marketing-optin-banner');
+    if (bannerEl) {
+      const shouldShowBanner = Boolean(
+        isAuthed &&
+          isVerified &&
+          state.marketingStatus === 'UNSET' &&
+          !state.marketingOptIn &&
+          !state.marketingBannerDismissed
+      );
+      if (shouldShowBanner) {
+        bannerEl.removeAttribute('hidden');
+      } else {
+        bannerEl.setAttribute('hidden', '');
+      }
+      ['btn-marketing-banner-accept', 'btn-marketing-banner-decline', 'btn-marketing-banner-close'].forEach(
+        (btnId) => {
+          const btn = document.getElementById(btnId);
+          if (btn) btn.disabled = busy;
+        }
+      );
+    }
+  }
+
+  async function saveMarketingPreferences(patch, opts) {
+    if (!state.auth || !state.auth.authenticated || state.marketingBusy) return false;
+    const options = opts || {};
+    const prevOptIn = Boolean(state.marketingOptIn);
+    const prevStatus = state.marketingStatus;
+    const prevDismissed = Boolean(state.marketingBannerDismissed);
+    const prevTopics = { ...(state.marketingTopics || {}) };
+
+    const prefPayload = {
+      preferred_locale: state.locale === 'en' ? 'en' : 'he'
+    };
+    if (Object.prototype.hasOwnProperty.call(patch, 'marketing_opt_in')) {
+      const nextOptIn = Boolean(patch.marketing_opt_in);
+      prefPayload.marketing_opt_in = nextOptIn;
+      state.marketingOptIn = nextOptIn;
+      state.marketingStatus = nextOptIn ? 'OPTED_IN' : 'OPTED_OUT';
+      state.marketingBannerDismissed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'marketing_banner_dismissed')) {
+      prefPayload.marketing_banner_dismissed = Boolean(patch.marketing_banner_dismissed);
+      state.marketingBannerDismissed = Boolean(patch.marketing_banner_dismissed);
+    }
+    if (patch.marketing_topics && typeof patch.marketing_topics === 'object') {
+      const nextTopics = {
+        tuesday_deals:
+          patch.marketing_topics.tuesday_deals !== undefined
+            ? Boolean(patch.marketing_topics.tuesday_deals)
+            : prevTopics.tuesday_deals !== false,
+        hot_drops:
+          patch.marketing_topics.hot_drops !== undefined
+            ? Boolean(patch.marketing_topics.hot_drops)
+            : prevTopics.hot_drops !== false,
+        holidays_weekends:
+          patch.marketing_topics.holidays_weekends !== undefined
+            ? Boolean(patch.marketing_topics.holidays_weekends)
+            : prevTopics.holidays_weekends !== false
+      };
+      prefPayload.marketing_topics = nextTopics;
+      state.marketingTopics = nextTopics;
+    }
+
+    state.marketingBusy = true;
+    renderMarketingControls();
+    try {
+      const res = await apiSend('PUT', '/api/v1/auth/notifications', {
+        notifications_enabled: Boolean(state.notificationsOptIn),
+        notification_preferences: prefPayload
       });
+      if (res && res.user) {
+        state.auth.user = res.user;
+        syncMarketingStateFromUser(res.user);
+      }
+      if (options.feedbackHe || options.feedbackEn) {
+        state.saveFeedbackHe = options.feedbackHe || null;
+        state.saveFeedbackEn = options.feedbackEn || null;
+      }
+      state.marketingBusy = false;
+      renderAuthControls();
+      return true;
+    } catch (err) {
+      state.marketingOptIn = prevOptIn;
+      state.marketingStatus = prevStatus;
+      state.marketingBannerDismissed = prevDismissed;
+      state.marketingTopics = prevTopics;
+      state.marketingBusy = false;
+      if (err && err.status === 401) {
+        await handleSignOut();
+      } else {
+        renderAuthControls();
+      }
+      return false;
     }
   }
 
@@ -6424,6 +6672,7 @@
     if (notifCheckbox) {
       notifCheckbox.checked = Boolean(state.notificationsOptIn);
     }
+    renderMarketingControls();
 
     const confirmBar = document.getElementById('auth-delete-confirm-bar');
     if (confirmBar) {
@@ -13836,6 +14085,8 @@
     state.isAdminSyncExpanded = true;
     state.isAdminSyncRefreshing = false;
     state.notificationsOptIn = false;
+    syncMarketingStateFromUser(null);
+    renderMarketingControls();
     state.authNoticeHe = null;
     state.authNoticeEn = null;
     state.saveFeedbackHe = null;
@@ -14111,6 +14362,7 @@
         state.adminBonusSync =
           sess.is_admin && sess.admin_bonus_sync ? sess.admin_bonus_sync : null;
         state.notificationsOptIn = Boolean(sess.user.notifications_enabled);
+        syncMarketingStateFromUser(sess.user);
 
         try {
           const metaOauthTs = Number(sessionStorage.getItem('bf_meta_oauth_pending') || 0);
@@ -14252,6 +14504,7 @@
         };
         state.adminBonusSync = null;
         state.notificationsOptIn = false;
+        syncMarketingStateFromUser(null);
         state.flycardUndoState = null;
         state._pendingOAuthSearchSnapshot = null;
         state._pendingOAuthAutoSearch = false;
@@ -14284,11 +14537,109 @@
           return;
         }
       }
+      const deepLinkApplied = await applyEmailDeepLinkFromLocation();
+      if (deepLinkApplied) {
+        syncSearchFiltersSummary();
+        return;
+      }
       renderProposals();
       syncSearchFiltersSummary();
     } catch (err) {
       console.error('Initialization error:', err);
     }
+  }
+
+  async function applyEmailDeepLinkFromLocation() {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const rawPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (rawPath !== '/') return false;
+
+    const params = new URLSearchParams(window.location.search || '');
+    const viewParam = String(params.get('view') || '').trim().toLowerCase();
+    if (viewParam) {
+      // Dedicated views (e.g. ?view=heatmap, ?view=hunter, ?view=favorites) are routed by m6_features.js
+      return false;
+    }
+
+    const rawDest = String(params.get('dest') || '').trim();
+    const rawDep = String(params.get('dep') || '').trim().slice(0, 10);
+    const rawRet = String(params.get('ret') || '').trim().slice(0, 10);
+    const rawCabin = String(params.get('cabin') || '').trim();
+    const rawHoliday = String(params.get('holiday') || '').trim().toUpperCase();
+    const rawFlex = params.get('flex');
+
+    const depIso = drpIsIso(rawDep) ? rawDep : '';
+    const retIso = drpIsIso(rawRet) ? rawRet : '';
+
+    const normalizedDests = [];
+    if (rawDest) {
+      rawDest.split(',').forEach((part) => {
+        const norm = normalizeDestCodeForUiSelect(part);
+        if (norm && norm !== 'ANYWHERE' && !normalizedDests.includes(norm)) {
+          normalizedDests.push(norm);
+        }
+      });
+    }
+
+    const validCabins = [];
+    if (rawCabin) {
+      rawCabin.split(',').forEach((part) => {
+        const c = String(part || '').trim().toUpperCase();
+        if (
+          (c === 'ECONOMY' || c === 'PREMIUM' || c === 'BUSINESS') &&
+          !validCabins.includes(c)
+        ) {
+          validCabins.push(c);
+        }
+      });
+    }
+
+    let flexDays = null;
+    if (rawFlex !== null && String(rawFlex).trim() !== '') {
+      const parsedFlex = Number(rawFlex);
+      if (Number.isFinite(parsedFlex)) {
+        flexDays = Math.max(0, Math.min(7, Math.round(parsedFlex)));
+      }
+    }
+
+    const hasDeepLink = Boolean(rawDest || depIso || retIso || rawHoliday);
+    if (!hasDeepLink) return false;
+
+    const searchParams = {};
+    if (normalizedDests.length > 0) {
+      searchParams.destination_iatas = normalizedDests;
+    } else if (rawDest) {
+      state.selectedDestinations = [];
+      syncNativeSelectFromDestState();
+      renderDestinationMultiSelect();
+    }
+
+    if (rawHoliday && !(depIso && retIso)) {
+      searchParams.date_selection_mode = 'HOLIDAY_DIRECT_INTENT';
+      searchParams.holiday_code = rawHoliday;
+    } else if (depIso || retIso) {
+      if (depIso) searchParams.departure_date = depIso;
+      if (retIso) searchParams.return_date = retIso;
+      if (flexDays !== null) searchParams.flex_days = flexDays;
+    }
+
+    if (validCabins.length > 0) {
+      searchParams.preferred_cabins = validCabins;
+    }
+
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileActiveTab('results');
+    }
+
+    if (
+      window.FVP_BRIDGE &&
+      typeof window.FVP_BRIDGE.applySearchFromHuntOrMatch === 'function'
+    ) {
+      await window.FVP_BRIDGE.applySearchFromHuntOrMatch(searchParams);
+    } else {
+      await runVacationSearch({ isAutoLoad: false });
+    }
+    return true;
   }
 
   async function runVacationSearch(opts) {
@@ -16330,6 +16681,7 @@
             });
             if (res && res.user) {
               state.auth.user = res.user;
+              syncMarketingStateFromUser(res.user);
             }
             state.saveFeedbackHe = state.notificationsOptIn
               ? '✓ התראות המייל על מושבי בונוס הופעלו בחשבון.'
@@ -16349,6 +16701,91 @@
             }
           }
         }
+      });
+    }
+
+    const inputMarketingOptIn = document.getElementById('input-marketing-opt-in');
+    if (inputMarketingOptIn) {
+      inputMarketingOptIn.addEventListener('change', async () => {
+        const nextOptIn = Boolean(inputMarketingOptIn.checked);
+        await saveMarketingPreferences(
+          {
+            marketing_opt_in: nextOptIn,
+            marketing_topics: { ...(state.marketingTopics || {}) }
+          },
+          {
+            feedbackHe: nextOptIn
+              ? '✓ נרשמת לעדכוני מבצעי שלישי ויעדים חמים במייל.'
+              : '✓ עדכוני המבצעים במייל כובו (התראות צייד הבונוסים לא הושפעו).',
+            feedbackEn: nextOptIn
+              ? '✓ Subscribed to Tuesday deals & hot drops emails.'
+              : '✓ Marketing emails turned off (Bonus Hunter alerts unaffected).'
+          }
+        );
+      });
+    }
+
+    const marketingTopicInputs = [
+      ['input-marketing-topic-tuesday', 'tuesday_deals'],
+      ['input-marketing-topic-hot', 'hot_drops'],
+      ['input-marketing-topic-holidays', 'holidays_weekends']
+    ];
+    marketingTopicInputs.forEach(([elId, topicKey]) => {
+      const topicEl = document.getElementById(elId);
+      if (!topicEl) return;
+      topicEl.addEventListener('change', async () => {
+        const nextTopics = {
+          ...(state.marketingTopics || {
+            tuesday_deals: true,
+            hot_drops: true,
+            holidays_weekends: true
+          }),
+          [topicKey]: Boolean(topicEl.checked)
+        };
+        await saveMarketingPreferences(
+          {
+            marketing_topics: nextTopics
+          },
+          {
+            feedbackHe: '✓ העדפות נושאי הדיוור עודכנו.',
+            feedbackEn: '✓ Newsletter topic preferences updated.'
+          }
+        );
+      });
+    });
+
+    const btnMarketingBannerAccept = document.getElementById('btn-marketing-banner-accept');
+    if (btnMarketingBannerAccept) {
+      btnMarketingBannerAccept.addEventListener('click', async () => {
+        await saveMarketingPreferences(
+          {
+            marketing_opt_in: true,
+            marketing_banner_dismissed: true
+          },
+          {
+            feedbackHe: '✓ הצטרפת לעדכוני מבצעי שלישי ויעדים חמים במייל.',
+            feedbackEn: '✓ You are subscribed to Tuesday deals & hot drops emails.'
+          }
+        );
+      });
+    }
+
+    const btnMarketingBannerDecline = document.getElementById('btn-marketing-banner-decline');
+    if (btnMarketingBannerDecline) {
+      btnMarketingBannerDecline.addEventListener('click', async () => {
+        await saveMarketingPreferences({
+          marketing_opt_in: false,
+          marketing_banner_dismissed: true
+        });
+      });
+    }
+
+    const btnMarketingBannerClose = document.getElementById('btn-marketing-banner-close');
+    if (btnMarketingBannerClose) {
+      btnMarketingBannerClose.addEventListener('click', async () => {
+        await saveMarketingPreferences({
+          marketing_banner_dismissed: true
+        });
       });
     }
 
@@ -17705,7 +18142,10 @@
           }
           if (depEl) depEl.value = depIso;
           if (retEl) retEl.value = retIso;
-          if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
+          if (flexEl && p.flex_days !== undefined) {
+            flexEl.value = String(p.flex_days);
+            syncDateFlexPresetsUi();
+          }
           syncDateRangeTriggers();
         } else if (p.departure_date || p.return_date) {
           setDateMode('SPECIFIC_DATES');
@@ -17728,11 +18168,23 @@
           }
           if (depEl) depEl.value = depIso;
           if (retEl) retEl.value = retIso;
-          if (flexEl && p.flex_days !== undefined) flexEl.value = String(p.flex_days);
+          if (flexEl && p.flex_days !== undefined) {
+            flexEl.value = String(p.flex_days);
+            syncDateFlexPresetsUi();
+          }
           syncDateRangeTriggers();
         }
         applyCabinFilterForProgrammaticSearch(p.preferred_cabins);
         return runVacationSearch({ preserveHunterAttribution: Boolean(p.from_hunter_alert_id) });
+      },
+      applyEmailDeepLinkFromLocation,
+      renderMarketingControls,
+      renderAdminBonusSync,
+      setAdminBonusSync: (syncObj) => {
+        if (syncObj && typeof syncObj === 'object') {
+          state.adminBonusSync = syncObj;
+        }
+        renderAdminBonusSync();
       },
       selectSingleDestinationAndSearch: (code) => {
         if (!code) return;

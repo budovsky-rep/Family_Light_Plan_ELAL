@@ -201,6 +201,10 @@ class SQLiteRepository:
                 "feedback_submissions",
                 "elal_award_chart_snapshots",
                 "elal_award_chart_expiry_notifications",
+                "app_admin_settings",
+                "email_campaigns",
+                "email_deliveries",
+                "user_onboarding_state",
             }
             existing_indexes = {
                 str(r["name"])
@@ -230,6 +234,11 @@ class SQLiteRepository:
                 "idx_elal_tuesday_deals_scanned",
                 "idx_feedback_submissions_created",
                 "idx_elal_award_chart_snapshots_synced",
+                "idx_email_campaigns_type_created",
+                "idx_email_campaigns_status_created",
+                "idx_email_deliveries_user_sent",
+                "idx_email_deliveries_status_sent",
+                "idx_user_onboarding_active",
             }
             if not expected_tables.issubset(existing_tables) or not expected_indexes.issubset(
                 existing_indexes
@@ -2157,15 +2166,56 @@ class SQLiteRepository:
     # Gmail OIDC Users, Auth Sessions, PKCE Login States & Owner Scoping
     # ------------------------------------------------------------------
     @staticmethod
-    def _row_to_user_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
-        d = dict(row)
-        raw_prefs = d.get("notification_preferences_json") or "{}"
+    def _normalize_notification_preferences(raw_prefs: Any) -> dict[str, Any]:
+        """Normalize legacy or current `notification_preferences_json` payloads."""
         try:
-            prefs = json.loads(raw_prefs) if isinstance(raw_prefs, str) else dict(raw_prefs)
+            prefs = (
+                json.loads(raw_prefs)
+                if isinstance(raw_prefs, str)
+                else (dict(raw_prefs) if isinstance(raw_prefs, dict) else {})
+            )
             if not isinstance(prefs, dict):
                 prefs = {}
         except Exception:
             prefs = {}
+
+        marketing_opt_in = bool(prefs.get("marketing_opt_in", False))
+        raw_status = prefs.get("marketing_status")
+        if marketing_opt_in:
+            marketing_status = "OPTED_IN"
+        elif raw_status in ("UNSET", "OPTED_OUT"):
+            marketing_status = str(raw_status)
+        else:
+            marketing_status = "UNSET"
+
+        raw_topics = prefs.get("marketing_topics")
+        if not isinstance(raw_topics, dict):
+            raw_topics = {}
+        marketing_topics = {
+            "tuesday_deals": bool(raw_topics.get("tuesday_deals", True)),
+            "hot_drops": bool(raw_topics.get("hot_drops", True)),
+            "holidays_weekends": bool(raw_topics.get("holidays_weekends", True)),
+        }
+
+        return {
+            "award_seat_alerts": bool(prefs.get("award_seat_alerts", False)),
+            "holiday_reminders": bool(prefs.get("holiday_reminders", False)),
+            "preferred_locale": str(prefs.get("preferred_locale") or "he"),
+            "marketing_opt_in": marketing_opt_in,
+            "marketing_status": marketing_status,
+            "marketing_topics": marketing_topics,
+            "marketing_banner_dismissed": bool(
+                prefs.get("marketing_banner_dismissed", False)
+            ),
+            "onboarding_opt_out": bool(prefs.get("onboarding_opt_out", False)),
+        }
+
+    @staticmethod
+    def _row_to_user_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        d = dict(row)
+        norm_prefs = SQLiteRepository._normalize_notification_preferences(
+            d.get("notification_preferences_json") or "{}"
+        )
         email_verified = bool(int(d.get("email_verified", 1)))
         notif_email = str(d.get("notification_email") or d.get("email") or "")
         return {
@@ -2176,11 +2226,7 @@ class SQLiteRepository:
             "display_name": str(d.get("display_name") or ""),
             "notification_email": notif_email,
             "notifications_enabled": bool(int(d.get("notifications_enabled", 0))),
-            "notification_preferences": {
-                "award_seat_alerts": bool(prefs.get("award_seat_alerts", False)),
-                "holiday_reminders": bool(prefs.get("holiday_reminders", False)),
-                "preferred_locale": str(prefs.get("preferred_locale") or "he"),
-            },
+            "notification_preferences": norm_prefs,
             "notification_consent_updated_at": d.get("notification_consent_updated_at"),
             "notification_channel_ready": bool(email_verified and notif_email),
             "created_at": str(d.get("created_at") or ""),
@@ -2266,17 +2312,29 @@ class SQLiteRepository:
     def update_user_notifications(
         self,
         user_id: str,
-        notifications_enabled: bool,
+        notifications_enabled: Optional[bool] = None,
         preferences: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
-        """Update explicit opt-in notification consent and preferences for `user_id`."""
+        """Update explicit opt-in notification and/or marketing consent for `user_id`.
+
+        When `notifications_enabled` is `None`, the existing Bonus Hunter
+        `users.notifications_enabled` flag is preserved untouched.
+        """
         now = _now_iso()
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (str(user_id),)).fetchone()
             if row is None:
                 return None
             existing_user = self._row_to_user_dict(row)
+            effective_notifications_enabled = (
+                existing_user["notifications_enabled"]
+                if notifications_enabled is None
+                else bool(notifications_enabled)
+            )
             merged_prefs = dict(existing_user["notification_preferences"])
+            merged_prefs["marketing_topics"] = dict(
+                merged_prefs.get("marketing_topics") or {}
+            )
             if isinstance(preferences, dict):
                 if "award_seat_alerts" in preferences:
                     merged_prefs["award_seat_alerts"] = bool(preferences["award_seat_alerts"])
@@ -2284,7 +2342,30 @@ class SQLiteRepository:
                     merged_prefs["holiday_reminders"] = bool(preferences["holiday_reminders"])
                 if "preferred_locale" in preferences and preferences["preferred_locale"] in ("he", "en"):
                     merged_prefs["preferred_locale"] = str(preferences["preferred_locale"])
-            elif notifications_enabled:
+                if "marketing_opt_in" in preferences:
+                    opt_in_val = bool(preferences["marketing_opt_in"])
+                    merged_prefs["marketing_opt_in"] = opt_in_val
+                    merged_prefs["marketing_status"] = (
+                        "OPTED_IN" if opt_in_val else "OPTED_OUT"
+                    )
+                    merged_prefs["marketing_banner_dismissed"] = True
+                if "marketing_topics" in preferences and isinstance(
+                    preferences["marketing_topics"], dict
+                ):
+                    for topic_key in ("tuesday_deals", "hot_drops", "holidays_weekends"):
+                        if topic_key in preferences["marketing_topics"]:
+                            merged_prefs["marketing_topics"][topic_key] = bool(
+                                preferences["marketing_topics"][topic_key]
+                            )
+                if "marketing_banner_dismissed" in preferences:
+                    merged_prefs["marketing_banner_dismissed"] = bool(
+                        preferences["marketing_banner_dismissed"]
+                    )
+                if "onboarding_opt_out" in preferences:
+                    merged_prefs["onboarding_opt_out"] = bool(
+                        preferences["onboarding_opt_out"]
+                    )
+            elif notifications_enabled is True:
                 merged_prefs["award_seat_alerts"] = True
 
             conn.execute(
@@ -2298,7 +2379,7 @@ class SQLiteRepository:
                 WHERE id = ?
                 """,
                 (
-                    1 if notifications_enabled else 0,
+                    1 if effective_notifications_enabled else 0,
                     json.dumps(merged_prefs, separators=(",", ":")),
                     now,
                     now,
@@ -3443,3 +3524,840 @@ class SQLiteRepository:
                 (key,),
             ).fetchone()
         return self._row_to_award_chart_expiry_notification(row) if row is not None else None
+
+    # ------------------------------------------------------------------
+    # Admin Settings (Table #21: app_admin_settings)
+    # ------------------------------------------------------------------
+    DEFAULT_ADMIN_SETTINGS: dict[str, Any] = {
+        "analytics_default_exclude_admin": True,
+        "analytics_extra_excluded_emails": [],
+        "mailing_enabled": True,
+        "mailing_onboarding_enabled": True,
+        "mailing_tuesday_auto_send": False,
+        "mailing_daily_cap": 100,
+        "mailing_alerts_reserve": 20,
+        "mailing_weekly_user_cap": 2,
+    }
+
+    @classmethod
+    def _default_admin_settings_copy(cls) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in cls.DEFAULT_ADMIN_SETTINGS.items():
+            if isinstance(v, list):
+                out[k] = list(v)
+            elif isinstance(v, dict):
+                out[k] = dict(v)
+            else:
+                out[k] = v
+        return out
+
+    def get_admin_settings(self) -> dict[str, Any]:
+        """Return all server-persisted admin settings merged over canonical defaults."""
+        merged = self._default_admin_settings_copy()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT key, value_json FROM app_admin_settings"
+            ).fetchall()
+        for row in rows:
+            k = str(row["key"] or "").strip()
+            if not k:
+                continue
+            try:
+                merged[k] = json.loads(str(row["value_json"]))
+            except (ValueError, TypeError):
+                continue
+        return merged
+
+    def get_admin_setting(self, key: str, default: Any = None) -> Any:
+        """Return a single admin setting value, falling back to `default` or canonical default."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return default
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_admin_settings WHERE key = ?",
+                (clean_key,),
+            ).fetchone()
+        if row is not None:
+            try:
+                return json.loads(str(row["value_json"]))
+            except (ValueError, TypeError):
+                pass
+        if default is not None:
+            return default
+        if clean_key in self.DEFAULT_ADMIN_SETTINGS:
+            val = self.DEFAULT_ADMIN_SETTINGS[clean_key]
+            if isinstance(val, list):
+                return list(val)
+            if isinstance(val, dict):
+                return dict(val)
+            return val
+        return None
+
+    def set_admin_settings(
+        self,
+        updates: dict[str, Any],
+        *,
+        updated_by_user_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Atomically upsert one or more admin settings inside a single transaction."""
+        if not isinstance(updates, dict):
+            raise ValueError("updates must be a dict")
+        now_iso = _now_iso()
+        actor_uid = str(updated_by_user_id).strip() if updated_by_user_id else None
+        if updates:
+            with self.connection() as conn:
+                for raw_key, value in updates.items():
+                    key = str(raw_key or "").strip()
+                    if not key:
+                        continue
+                    value_json = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                    conn.execute(
+                        """
+                        INSERT INTO app_admin_settings (
+                            key, value_json, updated_at, updated_by_user_id
+                        ) VALUES (?, ?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value_json = excluded.value_json,
+                            updated_at = excluded.updated_at,
+                            updated_by_user_id = excluded.updated_by_user_id
+                        """,
+                        (key, value_json, now_iso, actor_uid),
+                    )
+        return self.get_admin_settings()
+
+    # ------------------------------------------------------------------
+    # Email Campaigns & Idempotent Delivery Ledger (Tables #22 & #23)
+    # ------------------------------------------------------------------
+    _TERMINAL_DELIVERY_STATUSES: tuple[str, ...] = (
+        "SENT",
+        "TEST_OUTBOX",
+        "SKIPPED_OPT_OUT",
+        "SKIPPED_FREQ_CAP",
+        "SKIPPED_ONBOARDING_GRACE",
+    )
+
+    _EMAIL_CAMPAIGN_UPDATABLE_COLUMNS: frozenset[str] = frozenset(
+        {
+            "status",
+            "subject_he",
+            "subject_en",
+            "preview_text_he",
+            "preview_text_en",
+            "intro_he",
+            "intro_en",
+            "html_snapshot_he",
+            "html_snapshot_en",
+            "plain_snapshot_he",
+            "plain_snapshot_en",
+            "metadata_json",
+            "utm_medium",
+            "utm_campaign",
+            "target_topic",
+            "estimated_recipients",
+            "sent_count",
+            "skipped_count",
+            "failed_count",
+            "started_at",
+            "completed_at",
+            "updated_at",
+        }
+    )
+
+    @staticmethod
+    def _row_to_email_campaign(row: sqlite3.Row) -> dict[str, Any]:
+        raw_meta = str(row["metadata_json"] or "{}")
+        try:
+            meta = json.loads(raw_meta)
+            if not isinstance(meta, dict):
+                meta = {}
+        except (ValueError, TypeError):
+            meta = {}
+        return {
+            "id": str(row["id"]),
+            "campaign_type": str(row["campaign_type"]),
+            "status": str(row["status"]),
+            "subject_he": str(row["subject_he"] or ""),
+            "subject_en": str(row["subject_en"] or ""),
+            "preview_text_he": str(row["preview_text_he"] or ""),
+            "preview_text_en": str(row["preview_text_en"] or ""),
+            "intro_he": str(row["intro_he"] or ""),
+            "intro_en": str(row["intro_en"] or ""),
+            "html_snapshot_he": str(row["html_snapshot_he"] or ""),
+            "html_snapshot_en": str(row["html_snapshot_en"] or ""),
+            "plain_snapshot_he": str(row["plain_snapshot_he"] or ""),
+            "plain_snapshot_en": str(row["plain_snapshot_en"] or ""),
+            "metadata": meta,
+            "metadata_json": raw_meta,
+            "utm_medium": str(row["utm_medium"] or ""),
+            "utm_campaign": str(row["utm_campaign"] or ""),
+            "target_topic": str(row["target_topic"] or ""),
+            "estimated_recipients": int(row["estimated_recipients"] or 0),
+            "sent_count": int(row["sent_count"] or 0),
+            "skipped_count": int(row["skipped_count"] or 0),
+            "failed_count": int(row["failed_count"] or 0),
+            "created_by_user_id": (
+                str(row["created_by_user_id"])
+                if row["created_by_user_id"] is not None
+                else None
+            ),
+            "created_at": str(row["created_at"] or ""),
+            "updated_at": str(row["updated_at"] or ""),
+            "started_at": str(row["started_at"]) if row["started_at"] is not None else None,
+            "completed_at": (
+                str(row["completed_at"]) if row["completed_at"] is not None else None
+            ),
+        }
+
+    @staticmethod
+    def _row_to_email_delivery(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "campaign_id": str(row["campaign_id"]),
+            "user_id": str(row["user_id"]),
+            "campaign_type": str(row["campaign_type"]),
+            "delivery_status": str(row["delivery_status"]),
+            "utm_medium": str(row["utm_medium"] or ""),
+            "utm_campaign": str(row["utm_campaign"] or ""),
+            "locale": str(row["locale"] or "he"),
+            "error_code": (
+                str(row["error_code"]) if row["error_code"] is not None else None
+            ),
+            "sent_at": str(row["sent_at"] or ""),
+        }
+
+    @staticmethod
+    def _serialize_campaign_metadata(
+        metadata: Any = None, metadata_json: Any = None
+    ) -> str:
+        if isinstance(metadata_json, str) and metadata_json.strip():
+            parsed = json.loads(metadata_json)
+            if not isinstance(parsed, dict):
+                raise ValueError("metadata_json must encode a JSON object")
+            return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+        if isinstance(metadata, dict):
+            return json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
+        return "{}"
+
+    def create_email_campaign(self, campaign: dict[str, Any]) -> dict[str, Any]:
+        """Insert a new `email_campaigns` row and return the normalized campaign dict."""
+        if not isinstance(campaign, dict):
+            raise ValueError("campaign must be a dict")
+        now_iso = _now_iso()
+        cid = str(campaign.get("id") or uuid.uuid4()).strip()
+        campaign_type = str(campaign["campaign_type"]).strip()
+        status = str(campaign.get("status") or "DRAFT").strip().upper()
+        meta_json = self._serialize_campaign_metadata(
+            campaign.get("metadata"), campaign.get("metadata_json")
+        )
+        created_by = (
+            str(campaign["created_by_user_id"]).strip()
+            if campaign.get("created_by_user_id")
+            else None
+        )
+        created_at = str(campaign.get("created_at") or now_iso)
+        updated_at = str(campaign.get("updated_at") or now_iso)
+        started_at = (
+            str(campaign["started_at"]) if campaign.get("started_at") is not None else None
+        )
+        completed_at = (
+            str(campaign["completed_at"])
+            if campaign.get("completed_at") is not None
+            else None
+        )
+
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO email_campaigns (
+                    id, campaign_type, status,
+                    subject_he, subject_en, preview_text_he, preview_text_en,
+                    intro_he, intro_en,
+                    html_snapshot_he, html_snapshot_en,
+                    plain_snapshot_he, plain_snapshot_en,
+                    metadata_json, utm_medium, utm_campaign, target_topic,
+                    estimated_recipients, sent_count, skipped_count, failed_count,
+                    created_by_user_id, created_at, updated_at, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    campaign_type,
+                    status,
+                    str(campaign.get("subject_he") or ""),
+                    str(campaign.get("subject_en") or ""),
+                    str(campaign.get("preview_text_he") or ""),
+                    str(campaign.get("preview_text_en") or ""),
+                    str(campaign.get("intro_he") or ""),
+                    str(campaign.get("intro_en") or ""),
+                    str(campaign.get("html_snapshot_he") or ""),
+                    str(campaign.get("html_snapshot_en") or ""),
+                    str(campaign.get("plain_snapshot_he") or ""),
+                    str(campaign.get("plain_snapshot_en") or ""),
+                    meta_json,
+                    str(campaign.get("utm_medium") or ""),
+                    str(campaign.get("utm_campaign") or ""),
+                    str(campaign.get("target_topic") or ""),
+                    max(0, int(campaign.get("estimated_recipients") or 0)),
+                    max(0, int(campaign.get("sent_count") or 0)),
+                    max(0, int(campaign.get("skipped_count") or 0)),
+                    max(0, int(campaign.get("failed_count") or 0)),
+                    created_by,
+                    created_at,
+                    updated_at,
+                    started_at,
+                    completed_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM email_campaigns WHERE id = ?", (cid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_email_campaign(row)
+
+    def update_email_campaign(
+        self, campaign_id: str, updates: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Update allowlisted fields on an existing `email_campaigns` row."""
+        cid = str(campaign_id or "").strip()
+        if not cid or not isinstance(updates, dict):
+            return None
+        clean_updates: dict[str, Any] = {}
+        for k, v in updates.items():
+            if k == "metadata":
+                clean_updates["metadata_json"] = self._serialize_campaign_metadata(
+                    metadata=v
+                )
+            elif k == "metadata_json":
+                clean_updates["metadata_json"] = self._serialize_campaign_metadata(
+                    metadata_json=v
+                )
+            elif k in self._EMAIL_CAMPAIGN_UPDATABLE_COLUMNS:
+                if k in (
+                    "estimated_recipients",
+                    "sent_count",
+                    "skipped_count",
+                    "failed_count",
+                ):
+                    clean_updates[k] = max(0, int(v or 0))
+                elif k == "status":
+                    clean_updates[k] = str(v).strip().upper()
+                else:
+                    clean_updates[k] = v
+
+        if "updated_at" not in clean_updates:
+            clean_updates["updated_at"] = _now_iso()
+
+        set_clauses = [f"{col} = ?" for col in clean_updates.keys()]
+        params = list(clean_updates.values()) + [cid]
+        with self.connection() as conn:
+            cur = conn.execute(
+                f"UPDATE email_campaigns SET {', '.join(set_clauses)} WHERE id = ?",
+                tuple(params),
+            )
+            if int(cur.rowcount or 0) == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM email_campaigns WHERE id = ?", (cid,)
+            ).fetchone()
+        return self._row_to_email_campaign(row) if row is not None else None
+
+    def try_claim_campaign_for_sending(
+        self, campaign_id: str, started_at: Optional[str] = None
+    ) -> bool:
+        """Atomically claim a `DRAFT` or `PARTIAL` campaign for dispatch via SQL CAS."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return False
+        now_iso = str(started_at or _now_iso())
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                UPDATE email_campaigns
+                SET status = 'SENDING',
+                    started_at = COALESCE(started_at, ?),
+                    updated_at = ?
+                WHERE id = ?
+                  AND status IN ('DRAFT', 'PARTIAL')
+                """,
+                (now_iso, now_iso, cid),
+            )
+            return int(cur.rowcount or 0) == 1
+
+    def recover_interrupted_sending_campaigns(self) -> int:
+        """Transition any leftover `'SENDING'` campaigns from a crashed process to `'PARTIAL'`."""
+        now_iso = _now_iso()
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                UPDATE email_campaigns
+                SET status = 'PARTIAL',
+                    updated_at = ?
+                WHERE status = 'SENDING'
+                """,
+                (now_iso,),
+            )
+            return int(cur.rowcount or 0)
+
+    def get_email_campaign(self, campaign_id: str) -> Optional[dict[str, Any]]:
+        """Fetch an `email_campaigns` record by ID."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM email_campaigns WHERE id = ?", (cid,)
+            ).fetchone()
+        return self._row_to_email_campaign(row) if row is not None else None
+
+    def list_email_campaigns(
+        self, limit: int = 30, *, include_onboarding: bool = False
+    ) -> list[dict[str, Any]]:
+        """List recent campaigns newest-first; excludes automated onboarding steps by default."""
+        safe_limit = max(1, min(200, int(limit)))
+        where_sql = (
+            "" if include_onboarding else "WHERE campaign_type NOT LIKE 'onboarding_step_%'"
+        )
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM email_campaigns
+                {where_sql}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [self._row_to_email_campaign(r) for r in rows]
+
+    def find_latest_campaign_by_type_and_utm(
+        self, campaign_type: str, utm_campaign: str
+    ) -> Optional[dict[str, Any]]:
+        """Find the latest campaign matching `(campaign_type, utm_campaign)` for idempotent drafts/sends."""
+        c_type = str(campaign_type or "").strip()
+        u_camp = str(utm_campaign or "").strip()
+        if not c_type or not u_camp:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM email_campaigns
+                WHERE campaign_type = ? AND utm_campaign = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (c_type, u_camp),
+            ).fetchone()
+        return self._row_to_email_campaign(row) if row is not None else None
+
+    def record_email_delivery(self, delivery: dict[str, Any]) -> bool:
+        """Record an idempotent 1-to-1 delivery row; allows promoting `SKIPPED_QUOTA` or `FAILED_SMTP` on retry/resume.
+
+        Never overwrites terminal statuses (`SENT`, `TEST_OUTBOX`, `SKIPPED_OPT_OUT`,
+        `SKIPPED_FREQ_CAP`, `SKIPPED_ONBOARDING_GRACE`). Returns `True` if inserted or updated.
+        """
+        if not isinstance(delivery, dict):
+            raise ValueError("delivery must be a dict")
+        did = str(delivery.get("id") or uuid.uuid4()).strip()
+        campaign_id = str(delivery["campaign_id"]).strip()
+        user_id = str(delivery["user_id"]).strip()
+        campaign_type = str(delivery["campaign_type"]).strip()
+        delivery_status = str(delivery["delivery_status"]).strip().upper()
+        utm_medium = str(delivery.get("utm_medium") or "")
+        utm_campaign = str(delivery.get("utm_campaign") or "")
+        locale = "en" if str(delivery.get("locale") or "he").strip().lower() == "en" else "he"
+        error_code = (
+            str(delivery["error_code"]) if delivery.get("error_code") is not None else None
+        )
+        sent_at = str(delivery.get("sent_at") or _now_iso())
+
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO email_deliveries (
+                    id, campaign_id, user_id, campaign_type, delivery_status,
+                    utm_medium, utm_campaign, locale, error_code, sent_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(campaign_id, user_id) DO UPDATE SET
+                    delivery_status = excluded.delivery_status,
+                    utm_medium = excluded.utm_medium,
+                    utm_campaign = excluded.utm_campaign,
+                    locale = excluded.locale,
+                    error_code = excluded.error_code,
+                    sent_at = excluded.sent_at
+                WHERE email_deliveries.delivery_status IN ('SKIPPED_QUOTA', 'FAILED_SMTP')
+                """,
+                (
+                    did,
+                    campaign_id,
+                    user_id,
+                    campaign_type,
+                    delivery_status,
+                    utm_medium,
+                    utm_campaign,
+                    locale,
+                    error_code,
+                    sent_at,
+                ),
+            )
+            return int(cur.rowcount or 0) > 0
+
+    def get_campaign_terminal_user_ids(self, campaign_id: str) -> set[str]:
+        """Return `user_id`s with terminal delivery statuses for `campaign_id`."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return set()
+        placeholders = ",".join("?" for _ in self._TERMINAL_DELIVERY_STATUSES)
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT user_id FROM email_deliveries
+                WHERE campaign_id = ?
+                  AND delivery_status IN ({placeholders})
+                """,
+                (cid, *self._TERMINAL_DELIVERY_STATUSES),
+            ).fetchall()
+        return {str(r["user_id"]) for r in rows}
+
+    def has_user_received_campaign_type(
+        self, user_id: str, campaign_type: str
+    ) -> bool:
+        """Return `True` iff `user_id` has a `SENT` or `TEST_OUTBOX` row for `campaign_type`."""
+        uid = str(user_id or "").strip()
+        c_type = str(campaign_type or "").strip()
+        if not uid or not c_type:
+            return False
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM email_deliveries
+                WHERE user_id = ?
+                  AND campaign_type = ?
+                  AND delivery_status IN ('SENT', 'TEST_OUTBOX')
+                LIMIT 1
+                """,
+                (uid, c_type),
+            ).fetchone()
+        return row is not None
+
+    def recompute_campaign_delivery_counts(self, campaign_id: str) -> dict[str, int]:
+        """Aggregate exact delivery counters directly from `email_deliveries` for `campaign_id`."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return {
+                "sent_count": 0,
+                "skipped_count": 0,
+                "failed_count": 0,
+                "quota_skipped_count": 0,
+            }
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN delivery_status IN ('SENT', 'TEST_OUTBOX') THEN 1 ELSE 0 END), 0) AS sent_count,
+                    COALESCE(SUM(CASE WHEN delivery_status IN (
+                        'SKIPPED_OPT_OUT', 'SKIPPED_FREQ_CAP', 'SKIPPED_QUOTA', 'SKIPPED_ONBOARDING_GRACE'
+                    ) THEN 1 ELSE 0 END), 0) AS skipped_count,
+                    COALESCE(SUM(CASE WHEN delivery_status = 'FAILED_SMTP' THEN 1 ELSE 0 END), 0) AS failed_count,
+                    COALESCE(SUM(CASE WHEN delivery_status = 'SKIPPED_QUOTA' THEN 1 ELSE 0 END), 0) AS quota_skipped_count
+                FROM email_deliveries
+                WHERE campaign_id = ?
+                """,
+                (cid,),
+            ).fetchone()
+        return {
+            "sent_count": int(row["sent_count"] or 0) if row is not None else 0,
+            "skipped_count": int(row["skipped_count"] or 0) if row is not None else 0,
+            "failed_count": int(row["failed_count"] or 0) if row is not None else 0,
+            "quota_skipped_count": (
+                int(row["quota_skipped_count"] or 0) if row is not None else 0
+            ),
+        }
+
+    def list_campaign_deliveries(
+        self, campaign_id: str, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """Return delivery ledger rows for `campaign_id` ordered newest-first."""
+        cid = str(campaign_id or "").strip()
+        if not cid:
+            return []
+        safe_limit = max(1, min(1000, int(limit)))
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM email_deliveries
+                WHERE campaign_id = ?
+                ORDER BY sent_at DESC, id DESC
+                LIMIT ?
+                """,
+                (cid, safe_limit),
+            ).fetchall()
+        return [self._row_to_email_delivery(r) for r in rows]
+
+    def count_emails_sent_today_utc(
+        self, now_dt: Optional[datetime] = None
+    ) -> dict[str, int]:
+        """Count Bonus Hunter alert emails and newsletter/onboarding emails sent today (UTC)."""
+        if now_dt is None:
+            ref_dt = datetime.now(UTC)
+        elif now_dt.tzinfo is None:
+            ref_dt = now_dt.replace(tzinfo=UTC)
+        else:
+            ref_dt = now_dt.astimezone(UTC)
+        today_utc = ref_dt.date().isoformat()
+        with self.connection() as conn:
+            alert_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM alert_deliveries
+                WHERE delivery_status IN ('SENT', 'TEST_OUTBOX')
+                  AND substr(sent_at, 1, 10) = ?
+                """,
+                (today_utc,),
+            ).fetchone()
+            camp_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM email_deliveries
+                WHERE delivery_status IN ('SENT', 'TEST_OUTBOX')
+                  AND substr(sent_at, 1, 10) = ?
+                """,
+                (today_utc,),
+            ).fetchone()
+        alerts_cnt = int(alert_row["cnt"] or 0) if alert_row is not None else 0
+        camp_cnt = int(camp_row["cnt"] or 0) if camp_row is not None else 0
+        return {
+            "alerts_sent_today": alerts_cnt,
+            "campaigns_sent_today": camp_cnt,
+            "total_sent_today": alerts_cnt + camp_cnt,
+        }
+
+    def count_user_marketing_deliveries_since(
+        self, user_id: str, since_iso: str
+    ) -> int:
+        """Count sent broadcast marketing emails for `user_id` since `since_iso` (excludes onboarding & opt-in invite)."""
+        uid = str(user_id or "").strip()
+        if not uid or not since_iso:
+            return 0
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM email_deliveries
+                WHERE user_id = ?
+                  AND delivery_status IN ('SENT', 'TEST_OUTBOX')
+                  AND campaign_type NOT IN (
+                      'onboarding_step_1',
+                      'onboarding_step_2',
+                      'onboarding_step_3',
+                      'opt_in_invite'
+                  )
+                  AND datetime(sent_at) >= datetime(?)
+                """,
+                (uid, str(since_iso)),
+            ).fetchone()
+        return int(row["cnt"] or 0) if row is not None else 0
+
+    def list_verified_users_for_mailing(self) -> list[dict[str, Any]]:
+        """Return all verified users with non-empty email addresses normalized via `_row_to_user_dict`."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM users
+                WHERE email_verified = 1
+                  AND TRIM(COALESCE(email, '')) != ''
+                ORDER BY created_at ASC, id ASC
+                """
+            ).fetchall()
+        return [self._row_to_user_dict(r) for r in rows]
+
+    def get_mailing_audience_stats(self) -> dict[str, int]:
+        """Compute verified subscriber counts across Opt-In status and marketing topic buckets."""
+        users = self.list_verified_users_for_mailing()
+        opted_in_count = 0
+        unset_count = 0
+        opted_out_count = 0
+        topic_tuesday_count = 0
+        topic_hot_drops_count = 0
+        topic_holidays_count = 0
+
+        for u in users:
+            prefs = u.get("notification_preferences") or {}
+            is_opt_in = bool(prefs.get("marketing_opt_in", False))
+            status = str(prefs.get("marketing_status") or "UNSET")
+            topics = prefs.get("marketing_topics") or {}
+            if is_opt_in:
+                opted_in_count += 1
+                if topics.get("tuesday_deals", True):
+                    topic_tuesday_count += 1
+                if topics.get("hot_drops", True):
+                    topic_hot_drops_count += 1
+                if topics.get("holidays_weekends", True):
+                    topic_holidays_count += 1
+            elif status == "OPTED_OUT":
+                opted_out_count += 1
+            else:
+                unset_count += 1
+
+        return {
+            "total_verified_users": len(users),
+            "opted_in_count": opted_in_count,
+            "unset_count": unset_count,
+            "opted_out_count": opted_out_count,
+            "topic_tuesday_count": topic_tuesday_count,
+            "topic_hot_drops_count": topic_hot_drops_count,
+            "topic_holidays_count": topic_holidays_count,
+        }
+
+    # ------------------------------------------------------------------
+    # User Onboarding Drip State (Table #24: user_onboarding_state)
+    # ------------------------------------------------------------------
+    _ONBOARDING_UPDATABLE_COLUMNS: frozenset[str] = frozenset(
+        {
+            "enrolled_at",
+            "step_1_sent_at",
+            "step_2_sent_at",
+            "step_2_skipped_reason",
+            "step_3_sent_at",
+            "exited_at",
+            "exit_reason",
+            "updated_at",
+        }
+    )
+
+    @staticmethod
+    def _row_to_onboarding_state(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "user_id": str(row["user_id"]),
+            "enrolled_at": str(row["enrolled_at"] or ""),
+            "step_1_sent_at": (
+                str(row["step_1_sent_at"]) if row["step_1_sent_at"] is not None else None
+            ),
+            "step_2_sent_at": (
+                str(row["step_2_sent_at"]) if row["step_2_sent_at"] is not None else None
+            ),
+            "step_2_skipped_reason": (
+                str(row["step_2_skipped_reason"])
+                if row["step_2_skipped_reason"] is not None
+                else None
+            ),
+            "step_3_sent_at": (
+                str(row["step_3_sent_at"]) if row["step_3_sent_at"] is not None else None
+            ),
+            "exited_at": (
+                str(row["exited_at"]) if row["exited_at"] is not None else None
+            ),
+            "exit_reason": (
+                str(row["exit_reason"]) if row["exit_reason"] is not None else None
+            ),
+            "updated_at": str(row["updated_at"] or ""),
+        }
+
+    def enroll_user_onboarding(
+        self, user_id: str, enrolled_at: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Idempotently enroll `user_id` into the 3-step onboarding drip (`INSERT OR IGNORE`)."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise ValueError("user_id is required")
+        now_iso = str(enrolled_at or _now_iso())
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_onboarding_state (
+                    user_id, enrolled_at, updated_at
+                ) VALUES (?, ?, ?)
+                """,
+                (uid, now_iso, now_iso),
+            )
+            row = conn.execute(
+                "SELECT * FROM user_onboarding_state WHERE user_id = ?", (uid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_onboarding_state(row)
+
+    def get_user_onboarding_state(self, user_id: str) -> Optional[dict[str, Any]]:
+        """Fetch the onboarding state row for `user_id`, or `None`."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM user_onboarding_state WHERE user_id = ?", (uid,)
+            ).fetchone()
+        return self._row_to_onboarding_state(row) if row is not None else None
+
+    def update_user_onboarding_state(
+        self, user_id: str, updates: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Update allowlisted fields on `user_onboarding_state` for `user_id`."""
+        uid = str(user_id or "").strip()
+        if not uid or not isinstance(updates, dict):
+            return None
+        clean_updates: dict[str, Any] = {
+            k: v
+            for k, v in updates.items()
+            if k in self._ONBOARDING_UPDATABLE_COLUMNS
+        }
+        if "updated_at" not in clean_updates:
+            clean_updates["updated_at"] = _now_iso()
+        set_clauses = [f"{col} = ?" for col in clean_updates.keys()]
+        params = list(clean_updates.values()) + [uid]
+        with self.connection() as conn:
+            cur = conn.execute(
+                f"UPDATE user_onboarding_state SET {', '.join(set_clauses)} WHERE user_id = ?",
+                tuple(params),
+            )
+            if int(cur.rowcount or 0) == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM user_onboarding_state WHERE user_id = ?", (uid,)
+            ).fetchone()
+        return self._row_to_onboarding_state(row) if row is not None else None
+
+    def list_active_onboarding_states(self) -> list[dict[str, Any]]:
+        """List all non-exited onboarding enrollments ordered oldest-first."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM user_onboarding_state
+                WHERE exited_at IS NULL
+                ORDER BY enrolled_at ASC, user_id ASC
+                """
+            ).fetchall()
+        return [self._row_to_onboarding_state(r) for r in rows]
+
+    def get_onboarding_stats(self) -> dict[str, int]:
+        """Return aggregate counts for the automated onboarding drip pipeline."""
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS enrolled_total,
+                    COALESCE(SUM(CASE WHEN exited_at IS NULL THEN 1 ELSE 0 END), 0) AS active_count,
+                    COALESCE(SUM(CASE WHEN step_1_sent_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS step_1_sent,
+                    COALESCE(SUM(CASE WHEN step_2_sent_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS step_2_sent,
+                    COALESCE(SUM(CASE WHEN step_2_skipped_reason IS NOT NULL THEN 1 ELSE 0 END), 0) AS step_2_skipped,
+                    COALESCE(SUM(CASE WHEN step_3_sent_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS step_3_sent,
+                    COALESCE(SUM(CASE WHEN exited_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS exited_count
+                FROM user_onboarding_state
+                """
+            ).fetchone()
+        return {
+            "enrolled_total": int(row["enrolled_total"] or 0) if row is not None else 0,
+            "active_count": int(row["active_count"] or 0) if row is not None else 0,
+            "step_1_sent": int(row["step_1_sent"] or 0) if row is not None else 0,
+            "step_2_sent": int(row["step_2_sent"] or 0) if row is not None else 0,
+            "step_2_skipped": int(row["step_2_skipped"] or 0) if row is not None else 0,
+            "step_3_sent": int(row["step_3_sent"] or 0) if row is not None else 0,
+            "exited_count": int(row["exited_count"] or 0) if row is not None else 0,
+        }
+
+    def count_user_saved_alerts(self, user_id: str) -> int:
+        """Count total `saved_alerts` rows owned by `user_id`."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return 0
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM saved_alerts WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+        return int(row["cnt"] or 0) if row is not None else 0

@@ -912,7 +912,7 @@ class TestM6FavoritesLiveRehydration(unittest.TestCase):
             repo_up = SQLiteRepository(db_path=db_path, auto_seed=False)
             repo_up.init_schema()
             try:
-                self.assertEqual(repo_up.get_health_status()["tables_count"], 20)
+                self.assertEqual(repo_up.get_health_status()["tables_count"], 24)
                 self.assertNotIn("proposal_share_links", repo_up.list_tables())
                 self.assertNotIn("idx_share_links_user", repo_up.list_indexes())
                 self.assertNotIn("idx_share_links_expires", repo_up.list_indexes())

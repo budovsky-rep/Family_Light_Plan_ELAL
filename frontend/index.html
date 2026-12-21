@@ -164,6 +164,11 @@
             <span aria-hidden="true">🌐</span>
             <span id="locale-toggle-label" data-he="English (EN)" data-en="עברית (עב)">English (EN)</span>
           </button>
+          <button type="button" class="desktop-menu-item desktop-menu-item-admin" id="btn-menu-admin" role="menuitem" hidden style="display: none;">
+            <span class="desktop-menu-admin-icon" aria-hidden="true">🛡️</span>
+            <span class="desktop-menu-admin-label" id="label-menu-admin"></span>
+            <span class="menu-admin-health-pill" id="menu-admin-health-pill" hidden></span>
+          </button>
         </div>
       </div>
     </nav>
@@ -261,6 +266,29 @@
                 <input type="checkbox" id="input-notifications-opt-in" />
                 <span id="auth-notif-label-short" data-he="🔔 שלחו לי גם מייל כשנמצאים מושבי בונוס" data-en="🔔 Also email me when bonus seats are found">🔔 שלחו לי גם מייל כשנמצאים מושבי בונוס</span>
               </label>
+              <div class="auth-marketing-block" id="auth-marketing-block">
+                <label class="auth-notif-toggle-label auth-marketing-master-label" for="input-marketing-opt-in">
+                  <input type="checkbox" id="input-marketing-opt-in" />
+                  <span id="auth-marketing-label-short" data-he="✉️ עדכוני מבצעי שלישי ויעדים חמים במייל" data-en="✉️ Email me Tuesday deals &amp; hot drops">✉️ עדכוני מבצעי שלישי ויעדים חמים במייל</span>
+                </label>
+                <details class="auth-marketing-topics" id="auth-marketing-topics-details">
+                  <summary class="auth-marketing-topics-summary" id="auth-marketing-topics-summary" data-he="בחירת נושאים" data-en="Choose topics">בחירת נושאים</summary>
+                  <div class="auth-marketing-topics-list" id="auth-marketing-topics-list">
+                    <label class="auth-marketing-topic-label" for="input-marketing-topic-tuesday">
+                      <input type="checkbox" id="input-marketing-topic-tuesday" checked />
+                      <span data-he="מבצעי יום שלישי (50% נקודות)" data-en="Tuesday 50% points deals">מבצעי יום שלישי (50% נקודות)</span>
+                    </label>
+                    <label class="auth-marketing-topic-label" for="input-marketing-topic-hot">
+                      <input type="checkbox" id="input-marketing-topic-hot" checked />
+                      <span data-he="יעדים חמים שהתפנו (מפת החום)" data-en="Hot drops from demand map">יעדים חמים שהתפנו (מפת החום)</span>
+                    </label>
+                    <label class="auth-marketing-topic-label" for="input-marketing-topic-holidays">
+                      <input type="checkbox" id="input-marketing-topic-holidays" checked />
+                      <span data-he="חגים, גשרים וסופ״שים" data-en="Holidays, bridges &amp; weekends">חגים, גשרים וסופ״שים</span>
+                    </label>
+                  </div>
+                </details>
+              </div>
               <div id="auth-admin-sync-mini" class="auth-admin-sync-mini" hidden style="display: none;"></div>
               <p id="auth-save-feedback" class="auth-save-feedback" hidden style="display: none;"></p>
               <p class="auth-affiliation-disclaimer" id="profile-user-disclaimer" data-non-affiliation-disclaimer="profile-user" data-he="הבהרה: אתר BonusFlights הוא אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על, אינה מופעלת על ידה ואינה קשורה אליה רשמית." data-en="Disclaimer: BonusFlights is an independent vacation planning application and is not affiliated with, endorsed by, or operated by EL AL Israel Airlines.">הבהרה: אתר BonusFlights הוא אפליקציית תכנון חופשות עצמאית שאינה שייכת לאל על, אינה מופעלת על ידה ואינה קשורה אליה רשמית.</p>
@@ -344,6 +372,23 @@
         <div class="hero-slim-overlay">
           <span class="hero-eyebrow" id="hero-eyebrow"><span class="hero-eyebrow-lead" id="hero-eyebrow-lead" data-he="מינימום ימי חופש." data-en="Minimum days off.">מינימום ימי חופש.</span> <span class="hero-eyebrow-accent" id="hero-eyebrow-accent" data-he="מקסימום כרטיסי בונוס." data-en="Maximum bonus tickets.">מקסימום כרטיסי בונוס.</span></span>
         </div>
+    </section>
+
+    <!-- Subtle One-Time Newsletter Opt-In Banner (Shown ONLY to signed-in verified users with marketing_status === 'UNSET') -->
+    <section
+      class="marketing-optin-banner"
+      id="marketing-optin-banner"
+      hidden
+      aria-label="הצטרפות לעדכוני מבצעים ויעדים חמים"
+      data-aria-he="הצטרפות לעדכוני מבצעים ויעדים חמים"
+      data-aria-en="Opt in to deals and hot drops emails"
+    >
+      <p class="marketing-optin-banner-text" id="marketing-optin-banner-text" data-he="✉️ רוצה לקבל פעם-פעמיים בשבוע את יעדי מבצע שלישי ויעדים חמים שהתפנו?" data-en="✉️ Want Tuesday 50% deals &amp; hot bonus-seat drops once or twice a week?">✉️ רוצה לקבל פעם-פעמיים בשבוע את יעדי מבצע שלישי ויעדים חמים שהתפנו?</p>
+      <div class="marketing-optin-banner-actions">
+        <button type="button" class="btn-marketing-banner-accept" id="btn-marketing-banner-accept" data-he="כן, הצטרף" data-en="Yes, count me in">כן, הצטרף</button>
+        <button type="button" class="btn-marketing-banner-decline" id="btn-marketing-banner-decline" data-he="לא תודה" data-en="No thanks">לא תודה</button>
+        <button type="button" class="btn-marketing-banner-close" id="btn-marketing-banner-close" aria-label="סגור" data-aria-he="סגור" data-aria-en="Dismiss">&times;</button>
+      </div>
     </section>
 
     <!-- El Al Tuesday 50% Points Deal Gate Strip (Shown ONLY when feature enabled + Tuesday + synced) -->
@@ -1184,6 +1229,11 @@
       <button type="button" class="mobile-more-item" id="btn-mobile-more-locale">
         <span class="mobile-more-icon" aria-hidden="true">🌐</span>
         <span class="mobile-more-label" id="mobile-more-locale-label" data-he="החלפת שפה (English)" data-en="Switch Language (עברית)">החלפת שפה (English)</span>
+      </button>
+      <button type="button" class="mobile-more-item mobile-more-item-admin" id="btn-mobile-more-admin" hidden style="display: none;">
+        <span class="mobile-more-icon" aria-hidden="true">🛡️</span>
+        <span class="mobile-more-label" id="label-mobile-more-admin"></span>
+        <span class="menu-admin-health-pill" id="mobile-more-admin-health-pill" hidden></span>
       </button>
     </div>
   </section>

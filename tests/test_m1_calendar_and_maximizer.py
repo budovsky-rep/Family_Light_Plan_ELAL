@@ -143,11 +143,12 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
             self.assertEqual(health["journal_mode"], "wal")
-            self.assertEqual(health["tables_count"], 20)
+            self.assertEqual(health["tables_count"], 24)
             self.assertTrue(Path(disk_repo.db_path).exists())
 
             expected_tables = [
                 "alert_deliveries",
+                "app_admin_settings",
                 "auth_sessions",
                 "child_frameworks",
                 "daily_visitor_salts",
@@ -155,6 +156,8 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 "elal_award_chart_snapshots",
                 "elal_bonus_availability",
                 "elal_tuesday_deals",
+                "email_campaigns",
+                "email_deliveries",
                 "family_profiles",
                 "feedback_submissions",
                 "flight_itineraries",
@@ -165,6 +168,7 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 "saved_alerts",
                 "saved_proposals",
                 "usage_events",
+                "user_onboarding_state",
                 "users",
                 "vacation_option_proposals",
             ]
@@ -180,6 +184,11 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 "idx_moe_vacation_year_framework",
                 "idx_elal_bonus_route_date",
                 "idx_proposals_query_rank",
+                "idx_email_campaigns_type_created",
+                "idx_email_campaigns_status_created",
+                "idx_email_deliveries_user_sent",
+                "idx_email_deliveries_status_sent",
+                "idx_user_onboarding_active",
             ):
                 self.assertIn(expected_idx, indexes)
             disk_repo.close()
@@ -876,7 +885,7 @@ class TestM1FoundationDbCalendarMaximizer(unittest.TestCase):
                 self.assertEqual(resolve_db_path(), custom_db)
                 env_repo = SQLiteRepository(auto_seed=True)
                 self.assertEqual(env_repo.db_path, custom_db)
-                self.assertEqual(env_repo.get_health_status()["tables_count"], 20)
+                self.assertEqual(env_repo.get_health_status()["tables_count"], 24)
                 env_repo.close()
             finally:
                 if old_env is None:

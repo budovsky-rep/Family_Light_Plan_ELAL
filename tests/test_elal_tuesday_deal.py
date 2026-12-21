@@ -743,9 +743,9 @@ def test_tuesday_deal_repository_and_rest_api_end_to_end() -> None:
         db_path = pathlib.Path(tmpdir) / "tuesday_api.db"
         client = VacationPlannerTestClient(db_path=db_path)
 
-        # Health confirms 17 tables including elal_tuesday_deals
+        # Health confirms 24 tables including elal_tuesday_deals
         health = client.get("/api/v1/health").json()
-        assert health["tables_count"] == 20
+        assert health["tables_count"] == 24
         assert "elal_tuesday_deals" in client.router.repository.list_tables()
 
         # Unloaded Tuesday returns is_tuesday=True, has_deal_for_today=False, deal=None, zeroed cabin counts

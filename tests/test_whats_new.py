@@ -215,8 +215,9 @@ class TestWhatsNewContentAndAssets(unittest.TestCase):
 
         # Verify expected entries (Soonest sort & weekdays + Rebrand + Header language switcher + Official award pricing + 70 destinations + Tuesday multi-cabin + 3 master-plan features + 5 prior entries)
         self.assertEqual(
-            [e["id"] for e in entries[:14]],
+            [e["id"] for e in entries[:15]],
             [
+                "optional-deals-and-hot-drops-emails",
                 "soonest-sort-weekend-months-and-card-weekdays",
                 "bonusflights-rebrand-golden-hour-redesign",
                 "header-language-switcher",

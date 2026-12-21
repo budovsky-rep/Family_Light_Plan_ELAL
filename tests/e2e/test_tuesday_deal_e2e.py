@@ -489,8 +489,14 @@ def test_admin_tuesday_deal_feature_toggle_controls_banner() -> None:
             assert browser.eval("Boolean(document.getElementById('btn-tuesday-refresh'))") is True
             browser.real_key("Escape", after_ms=250)
 
-            # 2. Navigate to /admin/analytics and verify Tuesday feature toggle is ON
+            # 2. Navigate to /admin/analytics, open Settings tab, and verify Tuesday feature toggle is ON
             browser.navigate(f"{base_url}/admin/analytics?as_of=2026-11-24")
+            browser.wait_until(
+                "window.__fvpTest.vis('#atc-tab-settings')",
+                "Admin analytics Settings tab visible",
+                timeout_ms=12000,
+            )
+            browser.real_click("#atc-tab-settings", after_ms=250)
             browser.wait_until(
                 "window.__fvpTest.vis('#atc-toggle-tuesday-deal')",
                 "Admin analytics Tuesday deal toggle visible",
@@ -511,24 +517,42 @@ def test_admin_tuesday_deal_feature_toggle_controls_banner() -> None:
             browser.pump(250)
             _maybe_save_screenshot(browser, "desktop_he_admin_toggle_off")
 
-            # 4. Return to main planner on the same synced Tuesday -> banner MUST be hidden!
+            # 4. Return to main planner on the same synced Tuesday -> banner AND inline admin panel MUST be hidden!
             browser.navigate(f"{base_url}/?as_of=2026-11-24")
             _wait_tuesday_strip_ready(browser, "disabled")
             assert browser.eval("window.__fvpTest.vis('#tuesday-deal-strip')") is False
+            assert browser.eval("Boolean(document.getElementById('admin-bonus-sync-panel'))") is False
 
-            # 5. Re-enable via inline admin drawer button on main page -> banner immediately re-appears!
+            # 5. Re-open Admin Console from the main "Menu" dropdown (#btn-desktop-menu -> #btn-menu-admin)
+            #    and re-enable Tuesday deal inside Settings -> returning to planner restores the banner!
+            browser.real_click("#btn-desktop-menu", after_ms=220)
             browser.wait_until(
-                "Boolean(document.getElementById('admin-bonus-sync-panel'))",
-                "Inline admin drawer rendered",
+                "window.__fvpTest.vis('#btn-menu-admin')",
+                "Admin menu entry visible inside main dropdown menu",
+                timeout_ms=8000,
+            )
+            browser.real_click("#btn-menu-admin", after_ms=350)
+            browser.wait_until(
+                "window.__fvpTest.vis('#atc-tab-settings')",
+                "Admin analytics Settings tab visible after clicking menu admin item",
+                timeout_ms=12000,
+            )
+            browser.real_click("#atc-tab-settings", after_ms=250)
+            browser.wait_until(
+                "window.__fvpTest.vis('#atc-toggle-tuesday-deal') && window.__fvpTest.vis('#admin-bonus-sync-panel')",
+                "Admin analytics Tuesday deal toggle and sync telemetry visible inside Settings tab",
                 timeout_ms=10000,
             )
-            browser.eval("document.getElementById('admin-bonus-sync-panel').open = true")
-            browser.pump(200)
-            assert browser.eval("document.getElementById('btn-toggle-tuesday-deal-admin').getAttribute('aria-pressed')") == "false"
-            browser.real_click("#btn-toggle-tuesday-deal-admin", after_ms=450)
+            assert browser.eval("document.getElementById('atc-toggle-tuesday-deal').getAttribute('aria-checked')") == "false"
+            browser.real_click("#atc-toggle-tuesday-deal", after_ms=450)
+            browser.wait_until(
+                "(() => { const b = document.getElementById('atc-toggle-tuesday-deal'); return Boolean(b && b.getAttribute('aria-checked') === 'true'); })()",
+                "Admin analytics Tuesday deal toggle switched back ON",
+                timeout_ms=10000,
+            )
+            browser.navigate(f"{base_url}/?as_of=2026-11-24")
             _wait_tuesday_strip_ready(browser, "active")
             assert browser.eval("window.__fvpTest.vis('#tuesday-deal-strip')") is True
-            assert browser.eval("document.getElementById('btn-toggle-tuesday-deal-admin').getAttribute('aria-pressed')") == "true"
             assert browser.js_errors() == []
 
 

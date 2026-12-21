@@ -444,11 +444,13 @@ def create_http_server(
                 or req_path.startswith("/api/v1/analytics")
                 or req_path.startswith("/api/v1/favorites")
                 or req_path.startswith("/api/v1/alerts")
+                or req_path.startswith("/api/v1/mailing")
                 or req_path.startswith("/api/v1/share")
                 or req_path.startswith("/admin")
                 or "private" in cache_ctrl_val
                 or (req_path.startswith("/api/") and has_cookie_hdr)
             )
+            is_mailing_token_route = req_path.startswith("/api/v1/mailing")
 
             self.send_response(status)
             for k, v in headers.items():
@@ -463,7 +465,12 @@ def create_http_server(
             if "x-frame-options" not in lower_hdr_keys:
                 self.send_header("X-Frame-Options", "SAMEORIGIN")
             if "referrer-policy" not in lower_hdr_keys:
-                self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+                self.send_header(
+                    "Referrer-Policy",
+                    "no-referrer" if is_mailing_token_route else "strict-origin-when-cross-origin",
+                )
+            if is_mailing_token_route and "x-robots-tag" not in lower_hdr_keys:
+                self.send_header("X-Robots-Tag", "noindex, nofollow")
             if "permissions-policy" not in lower_hdr_keys:
                 self.send_header(
                     "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
@@ -520,6 +527,21 @@ def create_http_server(
                 return {}, None
             ctype = str(self.headers.get("Content-Type", "")).lower()
             if "application/x-www-form-urlencoded" in ctype:
+                parsed_form = dict(urllib.parse.parse_qsl(raw, keep_blank_values=True))
+                return None, parsed_form
+            req_path = urllib.parse.urlsplit(self.path).path
+            if (
+                req_path.startswith("/api/v1/mailing/unsubscribe/")
+                or req_path.startswith("/api/v1/alerts/unsubscribe/")
+                or req_path.startswith("/api/v1/mailing/opt-in/")
+            ) and "application/json" not in ctype:
+                if raw.lstrip().startswith("{"):
+                    try:
+                        parsed_json = json.loads(raw)
+                        if isinstance(parsed_json, dict):
+                            return parsed_json, None
+                    except Exception:
+                        pass
                 parsed_form = dict(urllib.parse.parse_qsl(raw, keep_blank_values=True))
                 return None, parsed_form
             return json.loads(raw), None
@@ -687,6 +709,8 @@ def run_server(
     srv_router = getattr(server, "router", None)
     if srv_router is not None and hasattr(srv_router, "alert_worker"):
         srv_router.alert_worker.start()
+    if srv_router is not None and hasattr(srv_router, "onboarding_worker"):
+        srv_router.onboarding_worker.start()
     print(
         f"Family Vacation Planner server listening on http://{host}:{port}",
         flush=True,
@@ -696,6 +720,8 @@ def run_server(
     except KeyboardInterrupt:
         pass
     finally:
+        if srv_router is not None and hasattr(srv_router, "onboarding_worker"):
+            srv_router.onboarding_worker.stop()
         if srv_router is not None and hasattr(srv_router, "alert_worker"):
             srv_router.alert_worker.stop()
         server.server_close()

@@ -558,3 +558,98 @@ CREATE TABLE IF NOT EXISTS elal_award_chart_expiry_notifications (
     sent_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- 21. AppAdminSetting: Server-persisted admin configuration & quotas
+CREATE TABLE IF NOT EXISTS app_admin_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- 22. EmailCampaign: Broadcast & onboarding email campaign snapshots and run counters
+CREATE TABLE IF NOT EXISTS email_campaigns (
+    id TEXT PRIMARY KEY,
+    campaign_type TEXT NOT NULL CHECK (campaign_type IN (
+        'tuesday_deal',
+        'heatmap_hot_drop',
+        'holiday_radar',
+        'weekend_escape',
+        'opt_in_invite',
+        'onboarding_step_1',
+        'onboarding_step_2',
+        'onboarding_step_3'
+    )),
+    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN (
+        'DRAFT', 'SENDING', 'SENT', 'PARTIAL', 'FAILED', 'CANCELLED'
+    )),
+    subject_he TEXT NOT NULL DEFAULT '',
+    subject_en TEXT NOT NULL DEFAULT '',
+    preview_text_he TEXT NOT NULL DEFAULT '',
+    preview_text_en TEXT NOT NULL DEFAULT '',
+    intro_he TEXT NOT NULL DEFAULT '',
+    intro_en TEXT NOT NULL DEFAULT '',
+    html_snapshot_he TEXT NOT NULL DEFAULT '',
+    html_snapshot_en TEXT NOT NULL DEFAULT '',
+    plain_snapshot_he TEXT NOT NULL DEFAULT '',
+    plain_snapshot_en TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata_json)),
+    utm_medium TEXT NOT NULL DEFAULT '',
+    utm_campaign TEXT NOT NULL DEFAULT '',
+    target_topic TEXT NOT NULL DEFAULT '',
+    estimated_recipients INTEGER NOT NULL DEFAULT 0 CHECK (estimated_recipients >= 0),
+    sent_count INTEGER NOT NULL DEFAULT 0 CHECK (sent_count >= 0),
+    skipped_count INTEGER NOT NULL DEFAULT 0 CHECK (skipped_count >= 0),
+    failed_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_count >= 0),
+    created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at TEXT,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_email_campaigns_type_created
+    ON email_campaigns(campaign_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_campaigns_status_created
+    ON email_campaigns(status, created_at DESC);
+
+-- 23. EmailDelivery: Strict idempotent 1-to-1 delivery ledger (`UNIQUE(campaign_id, user_id)`)
+CREATE TABLE IF NOT EXISTS email_deliveries (
+    id TEXT PRIMARY KEY,
+    campaign_id TEXT NOT NULL REFERENCES email_campaigns(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    campaign_type TEXT NOT NULL,
+    delivery_status TEXT NOT NULL CHECK (delivery_status IN (
+        'SENT',
+        'TEST_OUTBOX',
+        'SKIPPED_OPT_OUT',
+        'SKIPPED_FREQ_CAP',
+        'SKIPPED_QUOTA',
+        'SKIPPED_ONBOARDING_GRACE',
+        'FAILED_SMTP'
+    )),
+    utm_medium TEXT NOT NULL DEFAULT '',
+    utm_campaign TEXT NOT NULL DEFAULT '',
+    locale TEXT NOT NULL DEFAULT 'he' CHECK (locale IN ('he', 'en')),
+    error_code TEXT,
+    sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(campaign_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_email_deliveries_user_sent
+    ON email_deliveries(user_id, delivery_status, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_deliveries_status_sent
+    ON email_deliveries(delivery_status, sent_at DESC);
+
+-- 24. UserOnboardingState: Per-user automated 3-step onboarding drip tracker
+CREATE TABLE IF NOT EXISTS user_onboarding_state (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    enrolled_at TEXT NOT NULL DEFAULT (datetime('now')),
+    step_1_sent_at TEXT,
+    step_2_sent_at TEXT,
+    step_2_skipped_reason TEXT,
+    step_3_sent_at TEXT,
+    exited_at TEXT,
+    exit_reason TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_user_onboarding_active
+    ON user_onboarding_state(exited_at, enrolled_at);

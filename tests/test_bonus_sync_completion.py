@@ -75,7 +75,7 @@ def test_partial_sync_does_not_advance_last_synced_until_complete() -> None:
         # Tuesday deal queries must completely ignore the internal completion key
         assert repo.get_latest_elal_tuesday_deal() is None
         assert repo.get_elal_tuesday_deal(repo.BONUS_SYNC_COMPLETION_KEY) is None
-        assert repo.get_health_status()["tables_count"] == 20
+        assert repo.get_health_status()["tables_count"] == 24
 
         # Now call the completion endpoint once all windows finish
         resp = client.post(

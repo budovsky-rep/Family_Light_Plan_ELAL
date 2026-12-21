@@ -50,6 +50,11 @@ from backend.app.feedback_service import (
     FeedbackError,
     FeedbackService,
 )
+from backend.app.newsletter_service import (
+    NewsletterError,
+    NewsletterOnboardingWorker,
+    NewsletterService,
+)
 from backend.app.share_email_service import (
     ShareEmailError,
     ShareEmailService,
@@ -1510,6 +1515,17 @@ class VacationPlannerAPIRouter:
             self.repository,
             self.calendar_service,
         )
+        self.newsletter_service = NewsletterService(
+            repository=self.repository,
+            share_email_service=self.share_email_service,
+            tuesday_deal_service=self.tuesday_deal_service,
+            demand_heatmap_service=self.demand_heatmap_service,
+            calendar_service=self.calendar_service,
+        )
+        self.onboarding_worker = NewsletterOnboardingWorker(
+            self.newsletter_service,
+            base_url=self.auth_service.get_public_base_url() or "https://bonusflights.co.il",
+        )
 
     def _on_gmail_signin(
         self,
@@ -1528,6 +1544,13 @@ class VacationPlannerAPIRouter:
             is_authenticated=True,
             metadata={"is_new_user": bool(is_new_user), "return_to": str(return_to or "/")[:120]},
         )
+        if is_new_user:
+            try:
+                self.newsletter_service.on_new_user_registered(
+                    user, worker=self.onboarding_worker
+                )
+            except Exception:
+                pass
 
     def _resolve_public_base_url(self, request_headers: Optional[dict[str, str]] = None) -> str:
         env_pub = self.auth_service.get_public_base_url()
@@ -1773,6 +1796,7 @@ class VacationPlannerAPIRouter:
             or path.startswith("/api/v1/analytics")
             or path.startswith("/api/v1/favorites")
             or path.startswith("/api/v1/alerts")
+            or path.startswith("/api/v1/mailing")
             or path == "/api/v1/moe-calendar/upcoming"
             or (
                 method_u == "GET"
@@ -1803,7 +1827,7 @@ class VacationPlannerAPIRouter:
                     "version": "1.0.0",
                     "sqlite_version": sqlite3.sqlite_version,
                     "wal_mode": bool(health.get("wal_mode", True)),
-                    "tables_count": int(health.get("tables_count", 20)),
+                    "tables_count": int(health.get("tables_count", 24)),
                     "db_path": str(self.repository.db_path),
                     **freshness,
                 }
@@ -2192,6 +2216,269 @@ class VacationPlannerAPIRouter:
                     json.dumps(toggle_state, ensure_ascii=False),
                 )
 
+            # 1f. Branded Newsletter Public Signed-Token Routes (/api/v1/mailing/*)
+            if path.startswith("/api/v1/mailing/unsubscribe/"):
+                raw_tok = urllib.parse.unquote(
+                    path[len("/api/v1/mailing/unsubscribe/") :]
+                ).strip()
+                mailing_html_headers = {
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Cache-Control": "no-store, private",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Robots-Tag": "noindex, nofollow",
+                    "Vary": "Cookie",
+                }
+                mailing_json_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store, private",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Robots-Tag": "noindex, nofollow",
+                    "Vary": "Cookie",
+                }
+                if method_u == "GET":
+                    st_c, html_doc = self.newsletter_service.render_unsubscribe_get(raw_tok)
+                    return st_c, mailing_html_headers, html_doc
+                if method_u == "POST":
+                    merged_body: dict[str, Any] = {}
+                    if q_params:
+                        merged_body.update(q_params)
+                    if isinstance(json_body, dict):
+                        merged_body.update(json_body)
+                    if isinstance(raw_form_body, dict):
+                        merged_body.update(raw_form_body)
+                    st_c, html_doc, json_meta = self.newsletter_service.process_unsubscribe_post(
+                        raw_tok, form_or_json=merged_body
+                    )
+                    accept_hdr = {
+                        str(k).lower(): str(v) for k, v in (request_headers or {}).items()
+                    }.get("accept", "")
+                    if "application/json" in accept_hdr.lower():
+                        return (
+                            st_c,
+                            mailing_json_headers,
+                            json.dumps(json_meta, ensure_ascii=False),
+                        )
+                    return st_c, mailing_html_headers, html_doc
+
+            if path.startswith("/api/v1/mailing/opt-in/"):
+                raw_tok = urllib.parse.unquote(
+                    path[len("/api/v1/mailing/opt-in/") :]
+                ).strip()
+                mailing_html_headers = {
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Cache-Control": "no-store, private",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Robots-Tag": "noindex, nofollow",
+                    "Vary": "Cookie",
+                }
+                mailing_json_headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store, private",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Robots-Tag": "noindex, nofollow",
+                    "Vary": "Cookie",
+                }
+                if method_u == "GET":
+                    st_c, html_doc = self.newsletter_service.render_optin_get(raw_tok)
+                    return st_c, mailing_html_headers, html_doc
+                if method_u == "POST":
+                    merged_body = {}
+                    if q_params:
+                        merged_body.update(q_params)
+                    if isinstance(json_body, dict):
+                        merged_body.update(json_body)
+                    if isinstance(raw_form_body, dict):
+                        merged_body.update(raw_form_body)
+                    st_c, html_doc, json_meta = self.newsletter_service.process_optin_post(
+                        raw_tok, form_or_json=merged_body
+                    )
+                    accept_hdr = {
+                        str(k).lower(): str(v) for k, v in (request_headers or {}).items()
+                    }.get("accept", "")
+                    if "application/json" in accept_hdr.lower():
+                        return (
+                            st_c,
+                            mailing_json_headers,
+                            json.dumps(json_meta, ensure_ascii=False),
+                        )
+                    return st_c, mailing_html_headers, html_doc
+
+            # 1g. Admin Control Tower Settings & Mailing Endpoints (/api/v1/admin/settings, /api/v1/admin/mailing/*)
+            if method_u == "GET" and path == "/api/v1/admin/settings":
+                self.auth_service.require_admin(request_headers)
+                as_of_raw = q_params.get("as_of") or q_params.get("now")
+                admin_settings = dict(self.repository.get_admin_settings())
+                tuesday_state = self.tuesday_deal_service.get_feature_toggle_state(
+                    as_of=as_of_raw
+                )
+                admin_settings["tuesday_deal_feature_enabled"] = bool(
+                    tuesday_state["feature_enabled"]
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps(
+                        {
+                            "status": "ok",
+                            "settings": admin_settings,
+                            "tuesday_deal_feature": tuesday_state,
+                            "admin_env_excluded_count": len(
+                                GoogleOAuthService.get_admin_email_hashes()
+                            ),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+
+            if method_u == "PUT" and path == "/api/v1/admin/settings":
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                upd_res = self.newsletter_service.update_admin_settings(
+                    json_body if isinstance(json_body, dict) else json_body,
+                    updated_by_user_id=session["user_id"],
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps(
+                        {
+                            "status": "ok",
+                            "settings": upd_res["settings"],
+                            "tuesday_deal_feature": upd_res["tuesday_deal_feature"],
+                            "admin_env_excluded_count": len(
+                                GoogleOAuthService.get_admin_email_hashes()
+                            ),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+
+            if method_u == "GET" and path == "/api/v1/admin/mailing/overview":
+                self.auth_service.require_admin(request_headers)
+                overview = self.newsletter_service.get_admin_overview(
+                    request_headers=request_headers
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps({"status": "ok", **overview}, ensure_ascii=False),
+                )
+
+            if method_u == "POST" and path == "/api/v1/admin/mailing/draft":
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                if not isinstance(json_body, dict):
+                    raise NewsletterError(
+                        422,
+                        "Request body must be a JSON object.",
+                        error_code="invalid_draft_request",
+                    )
+                body = dict(json_body)
+                as_of_raw = body.get("as_of") or body.get("as_of_date")
+                as_of_d = (
+                    _parse_iso_date_strict(as_of_raw, "as_of")
+                    if as_of_raw is not None and str(as_of_raw).strip() != ""
+                    else None
+                )
+                draft_res = self.newsletter_service.create_or_refresh_draft(
+                    campaign_type=str(body.get("campaign_type") or ""),
+                    base_url=self._resolve_public_base_url(request_headers),
+                    admin_user_id=session["user_id"],
+                    override_dest=body.get("override_dest"),
+                    holiday_code=body.get("holiday_code"),
+                    subject_he=body.get("subject_he"),
+                    subject_en=body.get("subject_en"),
+                    intro_he=body.get("intro_he"),
+                    intro_en=body.get("intro_en"),
+                    as_of_date=as_of_d,
+                    existing_draft_id=body.get("existing_draft_id"),
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps({"status": "ok", **draft_res}, ensure_ascii=False),
+                )
+
+            if (
+                method_u == "POST"
+                and path.startswith("/api/v1/admin/mailing/campaigns/")
+                and path.endswith("/test")
+                and path.count("/") == 7
+            ):
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                camp_id = urllib.parse.unquote(
+                    path[len("/api/v1/admin/mailing/campaigns/") : -len("/test")]
+                ).strip()
+                body = dict(json_body) if isinstance(json_body, dict) else {}
+                locale_val = str(body.get("locale") or "he").strip().lower()
+                recipient_email = str(
+                    body.get("recipient_email") or session["user"]["email"] or ""
+                ).strip()
+                test_res = self.newsletter_service.send_test_email(
+                    camp_id,
+                    admin_email=recipient_email,
+                    locale=locale_val,
+                    base_url=self._resolve_public_base_url(request_headers),
+                    request_headers=request_headers,
+                )
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps(test_res, ensure_ascii=False),
+                )
+
+            if (
+                method_u == "POST"
+                and path.startswith("/api/v1/admin/mailing/campaigns/")
+                and path.endswith("/send")
+                and path.count("/") == 7
+            ):
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                camp_id = urllib.parse.unquote(
+                    path[len("/api/v1/admin/mailing/campaigns/") : -len("/send")]
+                ).strip()
+                if not isinstance(json_body, dict) or json_body.get("confirm") is not True:
+                    raise NewsletterError(
+                        422,
+                        "confirm: true is required to dispatch a campaign.",
+                        error_code="confirm_required",
+                    )
+                sync_requested = json_body.get("sync") is True
+                run_sync = bool(
+                    sync_requested
+                    and self.share_email_service.is_test_mode_allowed(request_headers)
+                )
+                disp_res = self.newsletter_service.dispatch_campaign(
+                    camp_id,
+                    base_url=self._resolve_public_base_url(request_headers),
+                    request_headers=request_headers,
+                    async_dispatch=not run_sync,
+                )
+                status_code_out = 200 if run_sync else 202
+                return (
+                    status_code_out,
+                    private_json_headers,
+                    json.dumps(disp_res, ensure_ascii=False),
+                )
+
+            if (
+                method_u == "GET"
+                and path.startswith("/api/v1/admin/mailing/campaigns/")
+                and path.count("/") == 6
+            ):
+                self.auth_service.require_admin(request_headers)
+                camp_id = urllib.parse.unquote(
+                    path[len("/api/v1/admin/mailing/campaigns/") :]
+                ).strip()
+                detail = self.newsletter_service.get_campaign_detail(camp_id)
+                return (
+                    200,
+                    private_json_headers,
+                    json.dumps({"status": "ok", **detail}, ensure_ascii=False),
+                )
+
             if method_u == "GET" and path == "/api/v1/auth/google/login":
                 return self.auth_service.start_login(
                     request_headers=request_headers, query_params=q_params
@@ -2240,10 +2527,6 @@ class VacationPlannerAPIRouter:
                 if not isinstance(json_body, dict):
                     raise ValueError("Request body must be a JSON object")
                 body = dict(json_body)
-                if "notifications_enabled" not in body or not isinstance(
-                    body["notifications_enabled"], bool
-                ):
-                    raise ValueError("notifications_enabled boolean is required")
                 if "notification_email" in body and body["notification_email"] is not None:
                     req_email = str(body["notification_email"]).strip().lower()
                     if req_email != str(session["user"]["email"]).strip().lower():
@@ -2251,22 +2534,79 @@ class VacationPlannerAPIRouter:
                             403,
                             "notification_email must match the verified Gmail account address.",
                         )
-                prefs = body.get("notification_preferences")
-                if prefs is not None:
-                    if not isinstance(prefs, dict):
-                        raise ValueError("notification_preferences must be an object")
-                    for bool_p in ("award_seat_alerts", "holiday_reminders"):
-                        if bool_p in prefs and not isinstance(prefs[bool_p], bool):
+
+                notif_enabled_val: Optional[bool] = None
+                if "notifications_enabled" in body:
+                    if not isinstance(body["notifications_enabled"], bool):
+                        raise ValueError("notifications_enabled boolean is required")
+                    notif_enabled_val = body["notifications_enabled"]
+
+                raw_prefs = body.get("notification_preferences")
+                if raw_prefs is not None and not isinstance(raw_prefs, dict):
+                    raise ValueError("notification_preferences must be an object")
+
+                merged_prefs: Optional[dict[str, Any]] = (
+                    dict(raw_prefs) if isinstance(raw_prefs, dict) else None
+                )
+                marketing_keys = (
+                    "marketing_opt_in",
+                    "marketing_topics",
+                    "marketing_banner_dismissed",
+                    "onboarding_opt_out",
+                )
+                for m_key in marketing_keys:
+                    if m_key in body:
+                        if merged_prefs is None:
+                            merged_prefs = {}
+                        if m_key not in merged_prefs:
+                            merged_prefs[m_key] = body[m_key]
+
+                has_marketing_fields = bool(
+                    isinstance(merged_prefs, dict)
+                    and any(k in merged_prefs for k in marketing_keys)
+                )
+                if notif_enabled_val is None and not has_marketing_fields:
+                    raise ValueError("notifications_enabled boolean is required")
+
+                if merged_prefs is not None:
+                    for bool_p in (
+                        "award_seat_alerts",
+                        "holiday_reminders",
+                        "marketing_opt_in",
+                        "marketing_banner_dismissed",
+                        "onboarding_opt_out",
+                    ):
+                        if bool_p in merged_prefs and not isinstance(
+                            merged_prefs[bool_p], bool
+                        ):
                             raise ValueError(f"{bool_p} must be a boolean")
-                    if "preferred_locale" in prefs and prefs["preferred_locale"] not in (
+                    if "preferred_locale" in merged_prefs and merged_prefs[
+                        "preferred_locale"
+                    ] not in (
                         "he",
                         "en",
                     ):
                         raise ValueError("preferred_locale must be 'he' or 'en'")
+                    if "marketing_topics" in merged_prefs:
+                        mt = merged_prefs["marketing_topics"]
+                        if not isinstance(mt, dict):
+                            raise ValueError("marketing_topics must be an object")
+                        for tk, tv in mt.items():
+                            if tk not in (
+                                "tuesday_deals",
+                                "hot_drops",
+                                "holidays_weekends",
+                            ):
+                                raise ValueError(f"Unknown marketing topic: {tk!r}")
+                            if not isinstance(tv, bool):
+                                raise ValueError(
+                                    f"marketing_topics.{tk} must be a boolean"
+                                )
+
                 updated_user = self.repository.update_user_notifications(
                     user_id=session["user_id"],
-                    notifications_enabled=body["notifications_enabled"],
-                    preferences=prefs,
+                    notifications_enabled=notif_enabled_val,
+                    preferences=merged_prefs,
                 )
                 return (
                     200,
@@ -2575,6 +2915,20 @@ class VacationPlannerAPIRouter:
                         "INVALID_PAYLOAD", "Request body must be a JSON object."
                     )
                 sync_result = self.tuesday_deal_service.sync_tuesday_deal(dict(json_body))
+                try:
+                    synced_deal = (
+                        sync_result.get("deal")
+                        if isinstance(sync_result, dict)
+                        else None
+                    )
+                    if isinstance(synced_deal, dict):
+                        self.newsletter_service.on_tuesday_deal_synced(
+                            synced_deal,
+                            base_url=self._resolve_public_base_url(request_headers),
+                            request_headers=request_headers,
+                        )
+                except Exception:
+                    pass
                 no_store_headers = {
                     "Content-Type": "application/json; charset=utf-8",
                     "Cache-Control": "no-store",
@@ -3469,6 +3823,19 @@ class VacationPlannerAPIRouter:
                 dom_exc.status_code,
                 private_json_headers,
                 json.dumps(err_payload, ensure_ascii=False),
+            )
+        except NewsletterError as nl_exc:
+            nl_payload: dict[str, Any] = {
+                "error": nl_exc.error_code,
+                "error_code": nl_exc.error_code,
+                "detail": redact_pii(nl_exc.detail),
+            }
+            if nl_exc.extra:
+                nl_payload.update(nl_exc.extra)
+            return (
+                nl_exc.status_code,
+                private_json_headers,
+                json.dumps(nl_payload, ensure_ascii=False),
             )
         except TuesdayDealError as td_exc:
             td_headers = {

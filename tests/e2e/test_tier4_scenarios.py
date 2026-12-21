@@ -1271,7 +1271,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             health = h_resp.json()
             self.assertEqual(health["status"], "ok")
             self.assertTrue(health["wal_mode"])
-            self.assertEqual(health["tables_count"], 20)
+            self.assertEqual(health["tables_count"], 24)
             s_resp = client.post(
                 "/api/v1/vacations/search",
                 {"date_selection_mode": "HOLIDAY_DIRECT_INTENT", "direct_holiday_code": "PESACH", "direct_target_year": 2027, "airline_selection_mode": "EL_AL_ONLY", "destination_iatas": ["FCO"]},
@@ -1288,7 +1288,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         assert health is not None
         self.assertEqual(health["status"], "ok")
         self.assertTrue(health["wal_mode"])
-        self.assertEqual(health["tables_count"], 20)
+        self.assertEqual(health["tables_count"], 24)
 
         req = urllib.request.Request(
             f"{base_url}/api/v1/vacations/search",
@@ -6970,11 +6970,15 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             """(() => {
               const slot = document.getElementById('admin-bonus-sync-slot');
               const mini = document.getElementById('auth-admin-sync-mini');
+              const menuAdmin = document.getElementById('btn-menu-admin');
+              const mobAdmin = document.getElementById('btn-mobile-more-admin');
               return {
                 slotHidden: slot.hasAttribute('hidden') && getComputedStyle(slot).display === 'none',
                 slotHtml: slot.innerHTML,
                 miniHidden: mini.hasAttribute('hidden') && getComputedStyle(mini).display === 'none',
                 miniHtml: mini.innerHTML,
+                menuAdminHidden: Boolean(menuAdmin && menuAdmin.hasAttribute('hidden') && getComputedStyle(menuAdmin).display === 'none'),
+                mobAdminHidden: Boolean(mobAdmin && mobAdmin.hasAttribute('hidden') && getComputedStyle(mobAdmin).display === 'none'),
                 panelExists: Boolean(document.getElementById('admin-bonus-sync-panel'))
               };
             })()"""
@@ -6983,6 +6987,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(guest_check["slotHtml"], "")
         self.assertTrue(guest_check["miniHidden"])
         self.assertEqual(guest_check["miniHtml"], "")
+        self.assertTrue(guest_check["menuAdminHidden"])
+        self.assertTrue(guest_check["mobAdminHidden"])
         self.assertFalse(guest_check["panelExists"])
 
         # 2. Regular non-admin user signs in -> 403 on status, 0 admin_bonus_sync in session, 100% hidden & empty DOM!
@@ -7007,12 +7013,16 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             """(() => {
               const slot = document.getElementById('admin-bonus-sync-slot');
               const mini = document.getElementById('auth-admin-sync-mini');
+              const menuAdmin = document.getElementById('btn-menu-admin');
+              const mobAdmin = document.getElementById('btn-mobile-more-admin');
               return {
                 authedEmail: document.getElementById('header-account-email').textContent.trim(),
                 slotHidden: slot.hasAttribute('hidden') && getComputedStyle(slot).display === 'none',
                 slotHtml: slot.innerHTML,
                 miniHidden: mini.hasAttribute('hidden') && getComputedStyle(mini).display === 'none',
                 miniHtml: mini.innerHTML,
+                menuAdminHidden: Boolean(menuAdmin && menuAdmin.hasAttribute('hidden') && getComputedStyle(menuAdmin).display === 'none'),
+                mobAdminHidden: Boolean(mobAdmin && mobAdmin.hasAttribute('hidden') && getComputedStyle(mobAdmin).display === 'none'),
                 panelExists: Boolean(document.getElementById('admin-bonus-sync-panel'))
               };
             })()"""
@@ -7022,6 +7032,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(non_admin_check["slotHtml"], "")
         self.assertTrue(non_admin_check["miniHidden"])
         self.assertEqual(non_admin_check["miniHtml"], "")
+        self.assertTrue(non_admin_check["menuAdminHidden"])
+        self.assertTrue(non_admin_check["mobAdminHidden"])
         self.assertFalse(non_admin_check["panelExists"])
 
         browser.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
@@ -7035,12 +7047,84 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         browser.real_click("#btn-header-signout")
         browser.settle()
 
-        # 3. Admin signs in -> Flight-Deck 12-Period Horizon Matrix opens expanded by default with zero shard/trigger controls!
+        # 3. Admin signs in -> Main screen stays clean (no inline admin panel); admin lives inside Menu -> Admin Console!
         admin_email = ".".join(["yoni", "budovsky"]) + "@gmail.com"
         a_login = client.request("POST", "/api/v1/auth/test-login", json_body={"email": admin_email})
         self.assertEqual(a_login.status_code, 200)
         browser.set_viewport(1440, 900)
         browser.mount()
+
+        main_screen_clean = browser.eval(
+            """(() => {
+              const slot = document.getElementById('admin-bonus-sync-slot');
+              return {
+                slotHidden: slot.hasAttribute('hidden') && getComputedStyle(slot).display === 'none',
+                slotHtml: slot.innerHTML,
+                panelExists: Boolean(document.getElementById('admin-bonus-sync-panel'))
+              };
+            })()"""
+        )
+        self.assertTrue(main_screen_clean["slotHidden"])
+        self.assertEqual(main_screen_clean["slotHtml"], "")
+        self.assertFalse(main_screen_clean["panelExists"])
+
+        # Open header account popover -> verify #auth-admin-sync-mini boarding readout, then close popover
+        browser.real_click("#btn-header-account")
+        browser.pump(80)
+        mini_state = browser.eval(
+            """(() => {
+              const mini = document.getElementById('auth-admin-sync-mini');
+              return {
+                visible: Boolean(mini && !mini.hasAttribute('hidden') && getComputedStyle(mini).display !== 'none'),
+                txt: mini ? mini.textContent : '',
+                noOverflow: mini ? mini.scrollWidth <= mini.clientWidth + 1 : false
+              };
+            })()"""
+        )
+        self.assertTrue(mini_state["visible"])
+        self.assertIn("/12", mini_state["txt"])
+        self.assertTrue(mini_state["noOverflow"])
+        browser.real_click("#btn-header-account")
+        browser.pump(80)
+
+        # Open "Menu" dropdown -> verify #btn-menu-admin + status pill, click to open Admin Console -> Settings tab
+        browser.real_click("#btn-desktop-menu", after_ms=160)
+        menu_admin_state = browser.eval(
+            """(() => {
+              const btn = document.getElementById('btn-menu-admin');
+              const pill = document.getElementById('menu-admin-health-pill');
+              return {
+                visible: Boolean(btn && !btn.hasAttribute('hidden') && getComputedStyle(btn).display !== 'none'),
+                txt: btn ? btn.textContent.trim() : '',
+                pillVisible: Boolean(pill && !pill.hasAttribute('hidden') && pill.textContent.trim().length > 0)
+              };
+            })()"""
+        )
+        self.assertTrue(menu_admin_state["visible"])
+        self.assertIn("ניהול ואדמין", menu_admin_state["txt"])
+        self.assertTrue(menu_admin_state["pillVisible"])
+
+        # Close Menu dropdown and mount the Settings-tab sync telemetry host (#atc-admin-bonus-sync-mount)
+        # (Full live-server #btn-menu-admin -> /admin/analytics -> #atc-tab-settings click-through is verified in test_tuesday_deal_e2e.py)
+        browser.real_key("Escape", after_ms=140)
+        browser.eval(
+            """(() => {
+              let mount = document.getElementById('atc-admin-bonus-sync-mount');
+              if (!mount) {
+                mount = document.createElement('div');
+                mount.id = 'atc-admin-bonus-sync-mount';
+                mount.className = 'atc-admin-bonus-sync-mount';
+                const zr = document.getElementById('zone-results');
+                if (zr) zr.prepend(mount);
+                else document.body.prepend(mount);
+              }
+              if (window.FVP_BRIDGE && typeof window.FVP_BRIDGE.renderAdminBonusSync === 'function') {
+                window.FVP_BRIDGE.renderAdminBonusSync();
+              }
+              return true;
+            })()"""
+        )
+        browser.pump(120)
 
         admin_open = browser.eval(
             """(() => {
@@ -7092,26 +7176,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertIsNone(re.search(r"(?<![א-ת])יוני(?![א-ת])", admin_open["html"]))
         self.assertTrue(admin_open["scrollOk"])
 
-        # Open header account popover -> verify #auth-admin-sync-mini boarding readout, then close popover
-        browser.real_click("#btn-header-account")
-        browser.pump(80)
-        mini_state = browser.eval(
-            """(() => {
-              const mini = document.getElementById('auth-admin-sync-mini');
-              return {
-                visible: Boolean(mini && !mini.hasAttribute('hidden') && getComputedStyle(mini).display !== 'none'),
-                txt: mini ? mini.textContent : '',
-                noOverflow: mini ? mini.scrollWidth <= mini.clientWidth + 1 : false
-              };
-            })()"""
-        )
-        self.assertTrue(mini_state["visible"])
-        self.assertIn("/12", mini_state["txt"])
-        self.assertTrue(mini_state["noOverflow"])
-        browser.real_click("#btn-header-account")
-        browser.pump(80)
-
-        # Live refresh button + collapse/expand 12-pip radar sparkline
+        # Live refresh button + collapse/expand 12-pip radar sparkline inside Settings tab
         browser.real_click("#btn-refresh-admin-sync")
         browser.settle()
         self.assertTrue(browser.eval("document.getElementById('admin-bonus-sync-panel').open"))
@@ -7185,11 +7250,15 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             """(() => {
               const slot = document.getElementById('admin-bonus-sync-slot');
               const mini = document.getElementById('auth-admin-sync-mini');
+              const menuAdmin = document.getElementById('btn-menu-admin');
+              const mobAdmin = document.getElementById('btn-mobile-more-admin');
               return {
                 slotHidden: slot.hasAttribute('hidden') && getComputedStyle(slot).display === 'none',
                 slotHtml: slot.innerHTML,
                 miniHidden: mini.hasAttribute('hidden') && getComputedStyle(mini).display === 'none',
-                miniHtml: mini.innerHTML
+                miniHtml: mini.innerHTML,
+                menuAdminHidden: Boolean(menuAdmin && menuAdmin.hasAttribute('hidden') && getComputedStyle(menuAdmin).display === 'none'),
+                mobAdminHidden: Boolean(mobAdmin && mobAdmin.hasAttribute('hidden') && getComputedStyle(mobAdmin).display === 'none')
               };
             })()"""
         )
@@ -7197,6 +7266,8 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(after_signout["slotHtml"], "")
         self.assertTrue(after_signout["miniHidden"])
         self.assertEqual(after_signout["miniHtml"], "")
+        self.assertTrue(after_signout["menuAdminHidden"])
+        self.assertTrue(after_signout["mobAdminHidden"])
         self.assertEqual(browser.js_errors(), [])
 
     def test_scenario_30_run16_pre_booking_handoff_modal_e2e(self) -> None:

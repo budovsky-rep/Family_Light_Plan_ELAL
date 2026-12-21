@@ -370,7 +370,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             repo = SQLiteRepository(db_path=db_path, auto_seed=False)
             try:
                 health = repo.get_health_status()
-                self.assertEqual(health["tables_count"], 20)
+                self.assertEqual(health["tables_count"], 24)
                 self.assertNotIn("bonus_inventory_snapshots", repo.list_tables())
 
                 # Insert a live outbound bonus row and reconcile its Economy bucket
@@ -410,7 +410,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(reconciled, 1)
-                self.assertEqual(repo.get_health_status()["tables_count"], 20)
+                self.assertEqual(repo.get_health_status()["tables_count"], 24)
                 with repo.connection() as conn:
                     remaining = conn.execute(
                         "SELECT COUNT(*) AS c FROM elal_bonus_availability WHERE id = 'elal-live-fco-1'"
@@ -472,7 +472,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             # Upgrade via SQLiteRepository — must drop bonus_inventory_snapshots and add all 10 columns
             upgraded = SQLiteRepository(db_path=db_path, auto_seed=False)
             try:
-                self.assertEqual(upgraded.get_health_status()["tables_count"], 20)
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 24)
                 self.assertNotIn("bonus_inventory_snapshots", upgraded.list_tables())
                 self.assertNotIn("proposal_share_links", upgraded.list_tables())
                 self.assertNotIn("idx_inventory_snap_month_dest", upgraded.list_indexes())
@@ -527,7 +527,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
                 # Re-running init_schema() must be completely idempotent
                 upgraded.init_schema()
-                self.assertEqual(upgraded.get_health_status()["tables_count"], 20)
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 24)
             finally:
                 upgraded.close()
 
@@ -1671,7 +1671,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
             upgraded = SQLiteRepository(db_path=db_path, auto_seed=False)
             try:
-                self.assertEqual(upgraded.get_health_status()["tables_count"], 20)
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 24)
                 indexes = set(upgraded.list_indexes())
                 for idx_name in (
                     "idx_usage_events_type_date",
@@ -1727,7 +1727,7 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
 
                 # Re-running init_schema() is idempotent and preserves all rows & IDs
                 upgraded.init_schema()
-                self.assertEqual(upgraded.get_health_status()["tables_count"], 20)
+                self.assertEqual(upgraded.get_health_status()["tables_count"], 24)
                 with upgraded.connection() as c3:
                     ids_after = [r["id"] for r in c3.execute("SELECT id FROM usage_events ORDER BY id ASC").fetchall()]
                     self.assertEqual(ids_after, [5, 12, 42, new_id])
@@ -4215,6 +4215,48 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 self.assertEqual(ad3["unique_visitors"], 1)
                 self.assertEqual(ad3["search_visitors"], 1)
                 self.assertEqual(ad3["outbound_clicks"], 0)
+
+    def test_admin_control_tower_mailing_and_settings_tabs_and_endpoints(self) -> None:
+        """Verify upgraded Admin Control Tower exposes Mailing & Settings tabs and admin endpoints."""
+        root = Path(__file__).resolve().parents[1]
+        m6_js = (root / "frontend" / "src" / "m6_features.js").read_text(encoding="utf-8")
+        for token in (
+            "atc-tab-mailing",
+            "atc-tab-settings",
+            "atc-tabpanel-mailing",
+            "atc-tabpanel-settings",
+            "/api/v1/admin/settings",
+            "/api/v1/admin/mailing/overview",
+        ):
+            self.assertIn(token, m6_js)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "m6_admin_tabs.db"
+            with _EnvCtx(
+                {
+                    "VACATION_PLANNER_ADMIN_EMAILS": "owner@gmail.com",
+                    "VACATION_PLANNER_AUTH_TEST_MODE": "1",
+                    "ELAL_LIVE_FETCH_ENABLED": "0",
+                    "SMTP_TEST_MODE": "1",
+                }
+            ):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, "owner@gmail.com")
+
+                r_settings = owner.get("/api/v1/admin/settings")
+                self.assertEqual(r_settings.status_code, 200, r_settings.text)
+                settings_data = r_settings.json()
+                self.assertEqual(settings_data["status"], "ok")
+                self.assertIn("analytics_default_exclude_admin", settings_data["settings"])
+                self.assertIn("tuesday_deal_feature_enabled", settings_data["settings"])
+
+                r_overview = owner.get("/api/v1/admin/mailing/overview")
+                self.assertEqual(r_overview.status_code, 200, r_overview.text)
+                ov_data = r_overview.json()
+                self.assertEqual(ov_data["status"], "ok")
+                self.assertIn("quota", ov_data)
+                self.assertIn("onboarding", ov_data)
+                self.assertIn("recent_campaigns", ov_data)
 
 
 if __name__ == "__main__":
