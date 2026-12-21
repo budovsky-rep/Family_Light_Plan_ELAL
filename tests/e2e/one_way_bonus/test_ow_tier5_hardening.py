@@ -109,11 +109,11 @@ def _search_specific(
 
 
 def _toggle_locale_while_modal_open(browser: OneWayDesktopCDPSession) -> None:
-    """Invoke `#btn-toggle-locale` directly while an overlay backdrop covers the desktop header menu."""
+    """Invoke `#btn-header-locale` directly while an overlay backdrop covers the desktop header."""
     clicked = browser.eval(
         """
         (() => {
-          const btn = document.querySelector('#btn-toggle-locale, #btn-mobile-more-locale');
+          const btn = document.querySelector('#btn-header-locale');
           if (!btn) return false;
           btn.click();
           return true;

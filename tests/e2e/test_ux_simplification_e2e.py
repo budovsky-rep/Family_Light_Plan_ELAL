@@ -594,27 +594,17 @@ def _wait_tuesday_strip_state(browser: UxCDPSession, expected_state: str = "acti
 
 
 def _switch_locale_via_ui(browser: UxCDPSession, target_locale: str, *, is_mobile: bool) -> None:
-    """Switch UI language via the real menu (Desktop `#btn-desktop-menu` or Mobile `#btn-mobile-dock-more`)."""
+    """Switch UI language via the single visible header locale button `#btn-header-locale` (desktop & mobile)."""
     expected_dir = "ltr" if target_locale == "en" else "rtl"
     if browser.eval("document.documentElement.lang") == target_locale:
         assert browser.eval("document.documentElement.dir") == expected_dir
         return
-    if is_mobile:
-        browser.real_click("#btn-mobile-dock-more", after_ms=250)
-        browser.wait_until(
-            "window.__fvpTest.vis('#mobile-more-sheet') && window.__fvpTest.vis('#btn-mobile-more-locale')",
-            "#mobile-more-sheet open with locale toggle",
-            timeout_ms=8000,
-        )
-        browser.real_click("#btn-mobile-more-locale", after_ms=300)
-    else:
-        browser.real_click("#btn-desktop-menu", after_ms=250)
-        browser.wait_until(
-            "window.__fvpTest.vis('#desktop-menu-dropdown') && window.__fvpTest.vis('#btn-toggle-locale')",
-            "#desktop-menu-dropdown open with locale toggle",
-            timeout_ms=8000,
-        )
-        browser.real_click("#btn-toggle-locale", after_ms=300)
+    browser.wait_until(
+        "window.__fvpTest.vis('#btn-header-locale')",
+        "#btn-header-locale visible in header",
+        timeout_ms=8000,
+    )
+    browser.real_click("#btn-header-locale", after_ms=300)
     browser.wait_until(
         f"document.documentElement.lang === {json.dumps(target_locale)} && "
         f"document.documentElement.dir === {json.dumps(expected_dir)}",
@@ -1714,7 +1704,10 @@ def test_tier1_f2_desktop_direct_login_and_hover_click_menu(ux_env: dict[str, An
     assert "צייד בונוסים" not in menu_text, f"Legacy 'צייד בונוסים' leaked into desktop menu: {menu_text!r}"
     assert browser.vis("#btn-toggle-calendar") is True
     assert browser.vis("#btn-menu-alerts") is True
-    assert browser.vis("#btn-toggle-locale") is True
+    assert browser.eval("document.getElementById('btn-toggle-locale')") is None, (
+        "Duplicate #btn-toggle-locale must not exist inside desktop menu (use #btn-header-locale)"
+    )
+    assert browser.vis("#btn-header-locale") is True
 
     # Unhover closes hover-only dropdown
     browser.unhover(after_ms=260)
@@ -1748,12 +1741,11 @@ def test_tier1_f2_desktop_direct_login_and_hover_click_menu(ux_env: dict[str, An
         "Escape must restore focus to #btn-desktop-menu"
     )
 
-    # Selecting an item (#btn-toggle-locale) auto-closes dropdown and updates English labels cleanly
-    browser.real_click("#btn-desktop-menu", after_ms=220)
-    browser.real_click("#btn-toggle-locale", after_ms=300)
+    # Switching locale via single outer #btn-header-locale updates English labels cleanly (including inside desktop menu)
+    browser.real_click("#btn-header-locale", after_ms=300)
     browser.wait_until("document.documentElement.lang === 'en'", "locale switched to en", timeout_ms=8000)
     browser.unhover(after_ms=160)
-    assert browser.vis("#desktop-menu-dropdown") is False, "Choosing #btn-toggle-locale must auto-close dropdown"
+    assert browser.vis("#desktop-menu-dropdown") is False, "Desktop menu dropdown stays closed after #btn-header-locale click"
     assert "Menu" in browser.text("#btn-desktop-menu"), f"Expected 'Menu' in EN trigger: {browser.text('#btn-desktop-menu')!r}"
 
     browser.real_click("#btn-desktop-menu", after_ms=220)
@@ -1761,7 +1753,7 @@ def test_tier1_f2_desktop_direct_login_and_hover_click_menu(ux_env: dict[str, An
     assert "Calendar & Holidays" in en_menu_text, f"Missing EN Calendar label: {en_menu_text!r}"
     assert "Bonus Seat Alerts" in en_menu_text, f"Missing EN Bonus Seat Alerts label: {en_menu_text!r}"
     assert "Bonus Hunter" not in en_menu_text, f"Legacy 'Bonus Hunter' leaked into EN menu: {en_menu_text!r}"
-    assert "עברית" in en_menu_text, f"Missing Hebrew switch option in EN menu: {en_menu_text!r}"
+    assert "עב" in browser.text("#btn-header-locale"), f"Missing Hebrew switch option in #btn-header-locale: {browser.text('#btn-header-locale')!r}"
     browser.real_key("Escape", after_ms=180)
 
     cdp_settle_and_assert_clean(browser, expected_dir="ltr", expected_lang="en", context="tier1-f2-desktop")
@@ -1841,8 +1833,12 @@ def test_tier1_f2_mobile_4tab_dock_more_sheet_and_holiday_direct_search(
     assert "לוח חגים" in sheet_text, f"Calendar item missing from More sheet: {sheet_text!r}"
     assert "התראות על מושבי בונוס" in sheet_text, f"Bonus alerts label missing from More sheet: {sheet_text!r}"
     assert "צייד בונוסים" not in sheet_text, f"Legacy 'צייד בונוסים' leaked into More sheet: {sheet_text!r}"
-    for sel in ("#btn-mobile-more-calendar", "#btn-mobile-more-alerts", "#btn-mobile-more-locale"):
+    for sel in ("#btn-mobile-more-calendar", "#btn-mobile-more-alerts"):
         assert browser.vis(sel) is True, f"Expected {sel} visible inside #mobile-more-sheet"
+    assert browser.eval("document.getElementById('btn-mobile-more-locale')") is None, (
+        "Duplicate #btn-mobile-more-locale must not exist inside mobile More sheet"
+    )
+    assert browser.vis("#btn-header-locale") is True
 
     # Open holiday calendar and verify direct search CTA on every holiday row
     browser.real_click("#btn-mobile-more-calendar", after_ms=300)
@@ -5624,12 +5620,15 @@ def test_tier3_pairwise_auth_role_x_tuesday_modal_and_header_controls(
             assert browser.vis("#btn-header-auth") is True, f"[{role}] Expected #btn-header-auth"
             assert browser.vis("#btn-header-account") is False
 
-        # Non-admin must NEVER see `#admin-bonus-sync-panel`
-        has_admin_panel = bool(browser.eval("Boolean(document.getElementById('admin-bonus-sync-panel'))"))
-        if expect_admin:
-            assert has_admin_panel is True, "[admin] Missing #admin-bonus-sync-panel"
-        else:
-            assert has_admin_panel is False, f"[{role}] Admin sync panel leaked to non-admin!"
+        # Main screen stays free of inline `#admin-bonus-sync-panel` (moved into /admin/analytics);
+        # Admin entry `#btn-menu-admin` inside desktop menu is strictly admin-only.
+        has_inline_admin_panel = bool(browser.eval("Boolean(document.getElementById('admin-bonus-sync-panel'))"))
+        assert has_inline_admin_panel is False, f"[{role}] Inline #admin-bonus-sync-panel must not render on main search screen"
+        browser.real_click("#btn-desktop-menu", after_ms=220)
+        assert browser.vis("#btn-menu-admin") is expect_admin, (
+            f"[{role}] #btn-menu-admin visibility expected {expect_admin}"
+        )
+        browser.real_key("Escape", after_ms=160)
 
         # Tuesday modal admin gating
         browser.real_click("#btn-tuesday-deal", after_ms=260)
@@ -6792,7 +6791,7 @@ def test_tier5_modal_sheet_mutex_aria_inert_and_mobile_escape_focus(
     assert inert_before == {"footer": True, "m6": True}, f"Expected inert before locale toggle: {inert_before}"
 
     # Trigger live locale switch while `#tuesday-deal-modal` is open
-    browser.eval("document.getElementById('btn-toggle-locale')?.click()")
+    browser.eval("document.getElementById('btn-header-locale')?.click()")
     browser.wait_until("document.documentElement.lang === 'en'", "locale switched to EN while Tuesday modal open", timeout_ms=6000)
     inert_after = browser.eval(
         "({tueOpen: window.__fvpTest.vis('#tuesday-deal-modal'), footer: Boolean(document.getElementById('site-footer')?.hasAttribute('inert')), m6: Boolean(document.getElementById('m6-dedicated-view')?.hasAttribute('inert'))})"
@@ -7268,9 +7267,9 @@ def test_tier5_live_locale_switch_double_click_and_error_info_bar_resilience(
     browser.real_click("#btn-desktop-menu", after_ms=200)
     browser.real_click("#btn-toggle-calendar", after_ms=260)
     browser.wait_until("window.__fvpTest.vis('#zone-calendar')", "calendar open for locale test", timeout_ms=8000)
-    browser.eval("document.getElementById('btn-toggle-locale')?.click()")
+    browser.eval("document.getElementById('btn-header-locale')?.click()")
     browser.wait_until("document.documentElement.lang === 'he'", "calendar switched to HE", timeout_ms=6000)
-    browser.eval("document.getElementById('btn-toggle-locale')?.click()")
+    browser.eval("document.getElementById('btn-header-locale')?.click()")
     browser.wait_until("document.documentElement.lang === 'en'", "calendar switched back to EN", timeout_ms=6000)
     _assert_zero_hebrew_in_visible_text(browser, "#zone-calendar", context="tier5-calendar-live-en")
     browser.real_key("Escape", after_ms=200)

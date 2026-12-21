@@ -1334,23 +1334,13 @@ def open_mobile_more_sheet(browser: ChromeCDPSession, *, after_ms: int = 250) ->
 
 
 def toggle_locale_via_ui(browser: ChromeCDPSession, *, after_ms: int = 350) -> None:
-    """Switch HE <-> EN through the real visible menu (desktop menu or mobile More sheet)."""
-    if browser.vis("#btn-mobile-dock-more"):
-        open_mobile_more_sheet(browser)
-        browser.wait_until(
-            "window.__fvpTest.vis('#btn-mobile-more-locale')",
-            "#btn-mobile-more-locale visible inside mobile More sheet",
-            timeout_ms=6000,
-        )
-        browser.real_click("#btn-mobile-more-locale", after_ms=after_ms)
-    else:
-        open_desktop_menu(browser)
-        browser.wait_until(
-            "window.__fvpTest.vis('#btn-toggle-locale')",
-            "#btn-toggle-locale visible inside desktop menu",
-            timeout_ms=6000,
-        )
-        browser.real_click("#btn-toggle-locale", after_ms=after_ms)
+    """Switch HE <-> EN through the single visible header locale button `#btn-header-locale` (desktop & mobile)."""
+    browser.wait_until(
+        "window.__fvpTest.vis('#btn-header-locale')",
+        "#btn-header-locale visible in header",
+        timeout_ms=6000,
+    )
+    browser.real_click("#btn-header-locale", after_ms=after_ms)
 
 
 def toggle_calendar_via_ui(browser: ChromeCDPSession, *, after_ms: int = 350) -> None:

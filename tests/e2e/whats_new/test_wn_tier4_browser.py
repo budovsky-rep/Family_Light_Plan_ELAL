@@ -580,9 +580,8 @@ def test_wn_t4_locale_switch_he_en_zero_hebrew_in_en() -> None:
             browser.normal_reload()
             _wait_whats_new_ready(browser)
 
-            # Switch to English via desktop menu -> #btn-toggle-locale
-            browser.real_click("#btn-desktop-menu", after_ms=200)
-            browser.real_click("#btn-toggle-locale", after_ms=250)
+            # Switch to English via outer header button -> #btn-header-locale
+            browser.real_click("#btn-header-locale", after_ms=250)
 
             en_before_dialog = browser.eval(
                 """(() => ({
@@ -629,8 +628,7 @@ def test_wn_t4_locale_switch_he_en_zero_hebrew_in_en() -> None:
 
             # Close dialog, switch back to Hebrew, verify Hebrew copy returns cleanly
             browser.real_click("#btn-whats-new-close", after_ms=200)
-            browser.real_click("#btn-desktop-menu", after_ms=200)
-            browser.real_click("#btn-toggle-locale", after_ms=250)
+            browser.real_click("#btn-header-locale", after_ms=250)
             he_back = browser.eval(
                 """(() => ({
                   lang: document.documentElement.getAttribute('lang'),

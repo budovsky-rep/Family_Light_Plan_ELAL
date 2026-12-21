@@ -623,15 +623,8 @@ class _Run13ChromeSession:
 
     # ---- real-click UI navigation helpers (zero JS bypass) -----------------------------------------
     def toggle_locale(self, after_ms: int = 120) -> None:
-        """Switch HE <-> EN through the real visible menu (desktop menu or mobile More sheet)."""
-        if self.vis("#btn-desktop-menu"):
-            if not self.vis("#btn-toggle-locale"):
-                self.real_click("#btn-desktop-menu", after_ms=100)
-            self.real_click("#btn-toggle-locale", after_ms=after_ms)
-        else:
-            if not self.vis("#btn-mobile-more-locale"):
-                self.real_click("#btn-mobile-dock-more", after_ms=120)
-            self.real_click("#btn-mobile-more-locale", after_ms=after_ms)
+        """Switch HE <-> EN through the single visible header locale button `#btn-header-locale`."""
+        self.real_click("#btn-header-locale", after_ms=after_ms)
 
     def click_calendar_trigger(self, after_ms: int = 100) -> str:
         """Open or close #zone-calendar via real click (desktop menu toggle, mobile More sheet to open, or #btn-close-calendar to close below 1024px); returns the selector clicked."""
@@ -2965,7 +2958,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         for target_dir in ("rtl", "ltr"):
             if target_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
             mob = _cdp_eval(
                 """(() => {
                   window.scrollTo(0, 0);
@@ -3007,7 +3000,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             self.assertLess(mob["firstCardY"], 900)
 
         # Switch back to Hebrew RTL on 390x844 and test interactive mobile overlays & stacking
-        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
+        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-header-locale').click(); true;")
 
         # (a) Secondary search filter drawer toggle
         drawer_open_display = _cdp_eval(
@@ -3174,7 +3167,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         for target_dir in ("rtl", "ltr"):
             if target_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
             desk = _cdp_eval(
                 """(() => {
                   const calBtn = document.getElementById('btn-toggle-calendar');
@@ -3762,7 +3755,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         # Toggle locale to English (`ltr`) and verify `bonusflights` wordmark, LTR header gradient, dual-tone eyebrow & disclaimers localize
         en_check = _cdp_eval(
             """(() => {
-              document.getElementById('btn-toggle-locale').click();
+              document.getElementById('btn-header-locale').click();
               return {
                 dir: document.documentElement.dir,
                 hdrWordmark: document.querySelector('#app-header #header-title .brand-wordmark').textContent.trim(),
@@ -4325,7 +4318,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             ("ltr", "Bonus both ways", "from ", "2+ bonus"),
         ):
             if expected_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
             fco_snap = _cdp_eval(card_inspector_js)
             self.assertEqual(fco_snap["jsErrors"], [])
             self.assertEqual(fco_snap["dir"], expected_dir)
@@ -4424,7 +4417,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         self.assertEqual(cp_props[0]["itinerary"]["fulfillment_strategy"], "CASH_AND_POINTS")
 
         # Switch back to Hebrew RTL before Step 2
-        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
+        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-header-locale').click(); true;")
 
         # 2. R4 (One Direction — Seeded Outbound-Only): ATH 2026-12-06..12 (UI always sends balance = 0)
         _cdp_eval(
@@ -4451,7 +4444,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             ("ltr", "Bonus outbound only", "No return bonus", "Regular flight", "No bonus flight on this leg — book separately", "from ", "bonus"),
         ):
             if expected_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
             ath_snap = _cdp_eval(card_inspector_js)
             self.assertEqual(ath_snap["jsErrors"], [])
             # R1 dedup collapses ATH 2026-12-06..12 to 1 winner card (ONE_WAY_BONUS_ONE_WAY_CASH)
@@ -4510,7 +4503,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
                 self.assertNotIn(forbidden_plain, card["drawerText"])
                 self.assertIn(expected_drawer_honest, card["drawerText"])
 
-        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
+        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-header-locale').click(); true;")
 
         # 3. U4 (Zero-Bonus Empty State) & R4 (Inbound-Only + 1 Exact Seat + LY_CASH) on isolated live-mode DB
         os.environ["ELAL_LIVE_FETCH_ENABLED"] = "1"
@@ -4619,7 +4612,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             ("ltr", "Bonus return only", "1 bonus", "No outbound bonus", "Regular flight"),
         ):
             if expected_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
             mad_snap = _cdp_eval(card_inspector_js)
             self.assertEqual(mad_snap["jsErrors"], [])
             self.assertGreaterEqual(len(mad_snap["cards"]), 1)
@@ -5140,7 +5133,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
             },
         ):
             if locale_spec["dir"] == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
 
             snap = _cdp_eval(
                 """(() => {
@@ -5428,7 +5421,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
 
         # Switch back to Hebrew RTL, test mobile `390x844` 2-line flight tags + tap tooltips & zero overflow on LCA/PFO + VIE,
         # AND verify `firstCardY < 900` in default Holiday Mode (`ANYWHERE`) in both `he` & `en`
-        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-toggle-locale').click(); true;")
+        _cdp_eval("if (document.documentElement.getAttribute('dir') !== 'rtl') document.getElementById('btn-header-locale').click(); true;")
         _cdp_call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True},
@@ -5449,7 +5442,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         for mob_dir in ("rtl", "ltr"):
             if mob_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); true;")
             _cdp_eval("document.querySelector('.proposal-card').scrollIntoView({ behavior: 'instant', block: 'center' }); true;")
             flight_stack = _cdp_eval(
                 """(() => {
@@ -5588,7 +5581,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_eval(
             """(async () => {
               if (document.documentElement.getAttribute('dir') !== 'rtl') {
-                document.getElementById('btn-toggle-locale').click();
+                document.getElementById('btn-header-locale').click();
               }
               document.getElementById('btn-dest-clear-all').click();
               document.querySelector('[data-mode="HOLIDAY_DIRECT_INTENT"]').click();
@@ -5602,7 +5595,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         )
         for mob_dir in ("rtl", "ltr"):
             if mob_dir == "ltr":
-                _cdp_eval("document.getElementById('btn-toggle-locale').click(); window.scrollTo(0, 0); true;")
+                _cdp_eval("document.getElementById('btn-header-locale').click(); window.scrollTo(0, 0); true;")
             mob_top = _cdp_eval(
                 """(() => {
                   const docEl = document.documentElement;
@@ -5696,7 +5689,7 @@ class TestTier4RealWorldApplicationScenarios(Tier4ScenariosTestBase):
         _cdp_eval(
             """(() => {
               if (document.documentElement.getAttribute('dir') !== 'rtl') {
-                document.getElementById('btn-toggle-locale').click();
+                document.getElementById('btn-header-locale').click();
               }
               document.querySelector('[data-mode="SPECIFIC_DATES"]').click();
               return true;

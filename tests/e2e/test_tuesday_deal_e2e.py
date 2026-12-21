@@ -908,13 +908,12 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
             _maybe_save_screenshot(browser, f"{prefix}_results_business")
 
         def _switch_locale_desktop(browser: ChromeCDPSession) -> None:
-            browser.real_click("#btn-desktop-menu", after_ms=250)
             browser.wait_until(
-                "window.__fvpTest.vis('#btn-toggle-locale')",
-                "desktop menu locale toggle visible",
+                "window.__fvpTest.vis('#btn-header-locale')",
+                "desktop header locale toggle visible",
                 timeout_ms=6000,
             )
-            browser.real_click("#btn-toggle-locale", after_ms=300)
+            browser.real_click("#btn-header-locale", after_ms=300)
             browser.wait_until(
                 "document.documentElement.getAttribute('dir') === 'ltr'",
                 "desktop switched to EN LTR",
@@ -923,13 +922,12 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
             browser.pump(200)
 
         def _switch_locale_mobile(browser: ChromeCDPSession) -> None:
-            browser.real_click("#btn-mobile-dock-more", after_ms=250)
             browser.wait_until(
-                "window.__fvpTest.vis('#btn-mobile-more-locale')",
-                "mobile more sheet locale button visible",
+                "window.__fvpTest.vis('#btn-header-locale')",
+                "mobile header locale button visible",
                 timeout_ms=6000,
             )
-            browser.real_click("#btn-mobile-more-locale", after_ms=300)
+            browser.real_click("#btn-header-locale", after_ms=300)
             browser.wait_until(
                 "document.documentElement.getAttribute('dir') === 'ltr'",
                 "mobile switched to EN LTR",

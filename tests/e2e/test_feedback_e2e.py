@@ -169,8 +169,7 @@ def test_feedback_desktop_flow_bilingual_draft_attachment_and_submit(
                 "dialog closed after success",
             )
 
-            open_desktop_menu(browser)
-            browser.real_click("#btn-toggle-locale")
+            browser.real_click("#btn-header-locale")
             browser.wait_until("document.documentElement.getAttribute('lang') === 'en'", "locale switched to EN")
 
             open_desktop_menu(browser)

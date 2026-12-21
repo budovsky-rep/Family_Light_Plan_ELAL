@@ -15801,20 +15801,6 @@
       });
     }
 
-    const btnToggleLocale = document.getElementById('btn-toggle-locale');
-    if (btnToggleLocale) {
-      btnToggleLocale.addEventListener('click', () => {
-        toggleAppLocale();
-      });
-    }
-
-    const btnMobileMoreLocale = document.getElementById('btn-mobile-more-locale');
-    if (btnMobileMoreLocale) {
-      btnMobileMoreLocale.addEventListener('click', () => {
-        toggleAppLocale();
-      });
-    }
-
     const desktopMenuWrap = document.getElementById('desktop-menu-wrap');
     const btnDesktopMenu = document.getElementById('btn-desktop-menu');
     if (desktopMenuWrap) {
