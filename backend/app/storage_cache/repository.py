@@ -2309,6 +2309,17 @@ class SQLiteRepository:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (str(user_id),)).fetchone()
         return self._row_to_user_dict(row) if row is not None else None
 
+    def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
+        """Fetch a user record by normalized email address (case-insensitive)."""
+        norm = str(email or "").strip().lower()
+        if not norm:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE lower(email) = ? LIMIT 1", (norm,)
+            ).fetchone()
+        return self._row_to_user_dict(row) if row is not None else None
+
     def update_user_notifications(
         self,
         user_id: str,

@@ -2022,8 +2022,20 @@ class NewsletterService:
         meta.setdefault("utm_medium", camp.get("utm_medium") or "")
         meta.setdefault("utm_campaign", camp.get("utm_campaign") or "")
 
-        preview_unsub = f"{base_url.rstrip('/')}/api/v1/mailing/unsubscribe/preview"
-        preview_optin = f"{base_url.rstrip('/')}/api/v1/mailing/opt-in/preview"
+        # Use real HMAC-signed tokens for the test recipient if they exist in users (so clicking
+        # Opt-In / Unsubscribe in a [TEST] email exercises the real live flow instead of showing invalid token!)
+        test_user = self.repository.get_user_by_email(norm_email)
+        test_uid = str(test_user.get("id") or "") if isinstance(test_user, dict) else ""
+        test_unsub_url = (
+            self._build_unsubscribe_url(base_url, test_uid)
+            if test_uid
+            else f"{base_url.rstrip('/')}/api/v1/mailing/unsubscribe/preview"
+        )
+        test_optin_url = (
+            self._build_optin_url(base_url, test_uid)
+            if test_uid
+            else f"{base_url.rstrip('/')}/api/v1/mailing/opt-in/preview"
+        )
         plain_body, html_body = render_campaign_email(
             campaign_type=camp["campaign_type"],
             locale=norm_locale,
@@ -2032,8 +2044,8 @@ class NewsletterService:
             intro=intro,
             payload=meta,
             base_url=base_url,
-            unsubscribe_url=preview_unsub,
-            opt_in_url=preview_optin if camp["campaign_type"] == "opt_in_invite" else "",
+            unsubscribe_url=test_unsub_url,
+            opt_in_url=test_optin_url if camp["campaign_type"] == "opt_in_invite" else "",
         )
 
         try:
@@ -2043,7 +2055,7 @@ class NewsletterService:
                 plain_body=plain_body,
                 html_body=html_body,
                 extra_headers={
-                    "List-Unsubscribe": f"<{preview_unsub}>",
+                    "List-Unsubscribe": f"<{test_unsub_url}>",
                     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
                 },
                 request_headers=request_headers,

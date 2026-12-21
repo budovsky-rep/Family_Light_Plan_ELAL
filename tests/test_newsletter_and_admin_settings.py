@@ -2489,6 +2489,29 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 self.assertEqual(picked["points_tier"], "FLYCARD")
                 self.assertEqual(stub_chart.last_kwargs.get("bonus_direction_coverage"), "BOTH_DIRECTIONS")
 
+                # 7. Admin [TEST] opt_in_invite email carries a REAL working signed opt-in & unsub link for the admin user
+                d_opt_test = admin_cli.post(
+                    "/api/v1/admin/mailing/draft",
+                    json={"campaign_type": "opt_in_invite"},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(d_opt_test.status_code, 200)
+                opt_test_cid = d_opt_test.json()["campaign"]["id"]
+                admin_cli.router.share_email_service.clear_test_outbox()
+                t_send = admin_cli.post(
+                    f"/api/v1/admin/mailing/campaigns/{opt_test_cid}/test",
+                    json={"locale": "he", "recipient_email": ADMIN_EMAIL},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(t_send.status_code, 200, t_send.text)
+                out_msg = admin_cli.router.share_email_service.get_test_outbox()[0]
+                m_opt = re.search(r"/api/v1/mailing/opt-in/([A-Za-z0-9_-]+)", out_msg["html_body"])
+                self.assertIsNotNone(m_opt, "Expected signed opt-in link in test email")
+                self.assertNotEqual(m_opt.group(1), "preview")
+                opt_get = admin_cli.get(f"/api/v1/mailing/opt-in/{m_opt.group(1)}")
+                self.assertEqual(opt_get.status_code, 200)
+                self.assertIn("אישור הצטרפות", opt_get.text)
+
 
 if __name__ == "__main__":
     unittest.main()
