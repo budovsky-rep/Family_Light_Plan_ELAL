@@ -381,8 +381,13 @@ def resolve_ideal_nights_band(
 class IdealVacationSelector:
     """Selects the highest-scoring realistic bonus round-trip for a destination."""
 
-    def __init__(self, repository: SQLiteRepository) -> None:
+    def __init__(
+        self,
+        repository: SQLiteRepository,
+        award_chart_service: Optional[Any] = None,
+    ) -> None:
         self.repository = repository
+        self.award_chart_service = award_chart_service
 
     def select_best_trip(
         self,
@@ -579,12 +584,32 @@ class IdealVacationSelector:
                         in_two_plus = bool(in_row.get(f"{prefix}_seats_is_two_plus")) or in_seats >= 2
                         seat_score = 30.0 if (out_two_plus and in_two_plus) else 15.0
 
-                        out_pts_raw = out_row.get(f"{prefix}_points_per_pax")
-                        in_pts_raw = in_row.get(f"{prefix}_points_per_pax")
-                        cat_pts = int(cat_meta.get(f"{prefix}_points") or 0)
-                        out_pts = int(out_pts_raw) if out_pts_raw is not None and int(out_pts_raw) > 0 else cat_pts
-                        in_pts = int(in_pts_raw) if in_pts_raw is not None and int(in_pts_raw) > 0 else cat_pts
-                        points_rt = out_pts + in_pts if (out_pts > 0 and in_pts > 0) else 0
+                        points_rt = 0
+                        points_tier = "MATMID"
+                        if self.award_chart_service is not None:
+                            try:
+                                chart_pricing = self.award_chart_service.price_itinerary(
+                                    dest_iata=out_ap,
+                                    return_origin_iata=out_ap,
+                                    dep_date=dep_d,
+                                    ret_date=ret_d,
+                                    cabin=cabin,
+                                    bonus_direction_coverage="BOTH_DIRECTIONS",
+                                    has_flycard=True,
+                                )
+                            except Exception:
+                                chart_pricing = None
+                            if isinstance(chart_pricing, dict) and int(chart_pricing.get("flycard_points") or 0) > 0:
+                                points_rt = int(chart_pricing["flycard_points"])
+                                points_tier = "FLYCARD"
+
+                        if points_rt <= 0:
+                            out_pts_raw = out_row.get(f"{prefix}_points_per_pax")
+                            in_pts_raw = in_row.get(f"{prefix}_points_per_pax")
+                            cat_pts = int(cat_meta.get(f"{prefix}_points") or 0)
+                            out_pts = int(out_pts_raw) if out_pts_raw is not None and int(out_pts_raw) > 0 else cat_pts
+                            in_pts = int(in_pts_raw) if in_pts_raw is not None and int(in_pts_raw) > 0 else cat_pts
+                            points_rt = out_pts + in_pts if (out_pts > 0 and in_pts > 0) else 0
                         disc_pts_rt = (
                             int(round(points_rt * (100 - disc) / 100.0))
                             if (disc > 0 and points_rt > 0)
@@ -626,6 +651,7 @@ class IdealVacationSelector:
                             "inbound_seats": in_seats,
                             "points_per_ticket": points_rt,
                             "discounted_points_per_ticket": disc_pts_rt,
+                            "points_tier": points_tier,
                             "discount_pct": disc,
                             "workdays_cost": workdays_cost,
                             "workdays_label_he": wk_label_he,
@@ -665,6 +691,7 @@ class NewsletterService:
         demand_heatmap_service: DemandHeatmapService,
         calendar_service: MoECalendarService,
         *,
+        award_chart_service: Optional[Any] = None,
         dispatch_delay_seconds: float = 0.85,
     ) -> None:
         self.repository = repository
@@ -672,8 +699,11 @@ class NewsletterService:
         self.tuesday_deal_service = tuesday_deal_service
         self.demand_heatmap_service = demand_heatmap_service
         self.calendar_service = calendar_service
+        self.award_chart_service = award_chart_service
         self.dispatch_delay_seconds = max(0.0, float(dispatch_delay_seconds))
-        self.selector = IdealVacationSelector(repository)
+        self.selector = IdealVacationSelector(
+            repository, award_chart_service=award_chart_service
+        )
         self._dispatch_lock = threading.Lock()
         # Recover any interrupted SENDING campaigns left over from a prior crash
         try:

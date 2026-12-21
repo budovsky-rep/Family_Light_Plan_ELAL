@@ -14620,7 +14620,12 @@
     } else if (depIso || retIso) {
       if (depIso) searchParams.departure_date = depIso;
       if (retIso) searchParams.return_date = retIso;
-      if (flexDays !== null) searchParams.flex_days = flexDays;
+      if (flexDays !== null) {
+        searchParams.flex_days = flexDays;
+      } else if (depIso && retIso) {
+        // Specific trip deep-links from emails must open the exact dates (0 flex) instead of ±2d default
+        searchParams.flex_days = 0;
+      }
     }
 
     if (validCabins.length > 0) {
@@ -18145,6 +18150,8 @@
           if (flexEl && p.flex_days !== undefined) {
             flexEl.value = String(p.flex_days);
             syncDateFlexPresetsUi();
+            updateDatesFlexHelperLine();
+            updateMoreFiltersBadge();
           }
           syncDateRangeTriggers();
         } else if (p.departure_date || p.return_date) {

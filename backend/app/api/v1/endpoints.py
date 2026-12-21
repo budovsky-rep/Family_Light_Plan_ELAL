@@ -1521,6 +1521,7 @@ class VacationPlannerAPIRouter:
             tuesday_deal_service=self.tuesday_deal_service,
             demand_heatmap_service=self.demand_heatmap_service,
             calendar_service=self.calendar_service,
+            award_chart_service=self.award_chart_service,
         )
         self.onboarding_worker = NewsletterOnboardingWorker(
             self.newsletter_service,

@@ -592,9 +592,19 @@ class TestIdealVacationSelectorAndBands(unittest.TestCase):
                 self.assertGreaterEqual(spotlight["dep_date"], "2026-12-01")
                 self.assertLessEqual(spotlight["ret_date"], "2026-12-10")
                 self.assertEqual(spotlight["discount_pct"], 50)
-                # Round-trip points = 40000 outbound + 40000 inbound = 80000; 50% off -> 40000
-                self.assertEqual(spotlight["points_per_ticket"], 80000)
-                self.assertEqual(spotlight["discounted_points_per_ticket"], 40000)
+                # Uses official El Al Award Chart FLY CARD rate (matching live site) with 50% discount
+                chart_q = client.router.award_chart_service.price_itinerary(
+                    dest_iata="FCO",
+                    return_origin_iata="FCO",
+                    dep_date=date(2026, 12, 3),
+                    ret_date=date(2026, 12, 8),
+                    cabin="BUSINESS",
+                    bonus_direction_coverage="BOTH_DIRECTIONS",
+                    has_flycard=True,
+                )
+                expected_rt = int(chart_q["flycard_points"]) if chart_q else 80000
+                self.assertEqual(spotlight["points_per_ticket"], expected_rt)
+                self.assertEqual(spotlight["discounted_points_per_ticket"], expected_rt // 2)
 
 
 # ===========================================================================
@@ -2437,6 +2447,43 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 self.assertIn(c_dup2["id"], remaining_ids)  # Newest holiday_radar DRAFT preserved
                 self.assertNotIn(c_dup1["id"], remaining_ids)  # Older duplicate holiday_radar DRAFT pruned
                 self.assertNotIn(c_old["id"], remaining_ids)   # >14d abandoned DRAFT pruned
+
+                # 5. Deep-link URLs for specific dep+ret trips must enforce flex=0 (exact nights match)
+                from backend.app.email_templates import build_trip_deep_link_url
+                deep_url = build_trip_deep_link_url(
+                    BASE_URL,
+                    {"ui_dest_code": "LCA", "dep_date": "2027-04-27", "ret_date": "2027-05-03", "cabin": "ECONOMY"},
+                    utm_medium="email_holiday",
+                    utm_campaign="holiday_radar_PESACH_2027",
+                    utm_content="holiday_pick_3_LCA",
+                )
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(deep_url).query)
+                self.assertEqual(qs.get("flex"), ["0"])
+                self.assertEqual(qs.get("dep"), ["2027-04-27"])
+                self.assertEqual(qs.get("ret"), ["2027-05-03"])
+
+                # 6. IdealVacationSelector prefers official award_chart_service FLY CARD rate when available
+                class _StubAwardChart:
+                    def price_itinerary(self, **kwargs):
+                        self.last_kwargs = kwargs
+                        return {"flycard_points": 18400, "regular_points": 23000}
+
+                _seed_live_bonus_pair(
+                    repo, dest_iata="LCA", dep_date=date(2027, 4, 27), ret_date=date(2027, 5, 3), points=7500, flight_prefix="LY51"
+                )
+                stub_chart = _StubAwardChart()
+                sel_with_chart = IdealVacationSelector(repo, award_chart_service=stub_chart)
+                picked = sel_with_chart.select_best_trip(
+                    "LCA",
+                    campaign_type="holiday_radar",
+                    window_start=date(2027, 4, 26),
+                    window_end=date(2027, 5, 4),
+                    as_of_date=date(2027, 3, 1),
+                )
+                self.assertIsNotNone(picked)
+                self.assertEqual(picked["points_per_ticket"], 18400)
+                self.assertEqual(picked["points_tier"], "FLYCARD")
+                self.assertEqual(stub_chart.last_kwargs.get("bonus_direction_coverage"), "BOTH_DIRECTIONS")
 
 
 if __name__ == "__main__":

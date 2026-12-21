@@ -234,6 +234,8 @@ def build_trip_deep_link_url(
         params["dep"] = dep
     if ret:
         params["ret"] = ret
+    if dep and ret:
+        params["flex"] = "0"
     params["cabin"] = cabin
 
     return build_email_utm_url(
@@ -378,6 +380,7 @@ def _render_boarding_pass_card_html(
     pts_orig = int(trip.get("points_per_ticket") or 0)
     pts_disc = int(trip.get("discounted_points_per_ticket") or 0)
     disc_pct = int(trip.get("discount_pct") or 0)
+    is_flycard_rate = str(trip.get("points_tier") or "").upper() == "FLYCARD"
 
     if disc_pct > 0 and pts_disc > 0 and pts_orig > pts_disc:
         pts_display = (
@@ -390,9 +393,9 @@ def _render_boarding_pass_card_html(
             f'font-size:11px;font-weight:800;vertical-align:middle;">-{disc_pct}%</span>'
         )
         pts_caption = (
-            f"points round-trip · {cabin_lbl}"
+            (f"FLY CARD points round-trip · {cabin_lbl}" if is_flycard_rate else f"points round-trip · {cabin_lbl}")
             if is_en
-            else f"נקודות הלוך-חזור · {cabin_lbl}"
+            else (f"נקודות FLY CARD הלוך-חזור · {cabin_lbl}" if is_flycard_rate else f"נקודות הלוך-חזור · {cabin_lbl}")
         )
     elif pts_orig > 0:
         pts_display = (
@@ -400,9 +403,9 @@ def _render_boarding_pass_card_html(
             f'{_esc(_format_points(pts_orig))}</span>'
         )
         pts_caption = (
-            f"Matmid points round-trip · {cabin_lbl}"
+            (f"FLY CARD points round-trip · {cabin_lbl}" if is_flycard_rate else f"Matmid points round-trip · {cabin_lbl}")
             if is_en
-            else f"נקודות מתמיד הלוך-חזור · {cabin_lbl}"
+            else (f"נקודות FLY CARD הלוך-חזור · {cabin_lbl}" if is_flycard_rate else f"נקודות מתמיד הלוך-חזור · {cabin_lbl}")
         )
     else:
         pts_display = (
