@@ -1,14 +1,16 @@
 """Golden Hour & Riviera Blue Bilingual Email & Confirmation Page Renderer.
 
 Pure Python 3.13 stdlib only (zero third-party runtime dependencies).
-Renders responsive 600px table-based HTML + plain-text emails for all 5 broadcast
-campaigns and 3 automated onboarding drip steps in Hebrew (RTL) and English (LTR),
-plus standalone public confirmation pages for RFC 8058 unsubscribe and 1-click opt-in.
+Renders responsive 600px/375px table-based HTML + plain-text emails ("Light Golden Hour
+Letter" — Option A) for all 5 broadcast campaigns and 3 automated onboarding drip steps
+in Hebrew (RTL) and English (LTR), plus standalone public confirmation pages for RFC 8058
+unsubscribe and 1-click opt-in.
 
 Design tokens strictly follow the bonusflights "Golden Hour & Riviera Blue" palette:
-- Header gradient: #092747 -> #0E4270 with #FFD166 bottom accent
-- Wordmark: lowercase `bonus` (#FFFFFF) + `flights` (#FFD166)
-- Canvas: #F2F7FC, Card: #FFFFFF, Border: #D4E0EC
+- Top accent bar: 3px #0B6EB5 -> #FFD166 on clean #FFFFFF card over #FBF4E6 -> #F2F7FC canvas
+- Wordmark: lowercase `bonus` (#092747) + `flights` (#8A5408, WCAG AA+ 6.26:1 on #FFFFFF)
+- Quiet category label: #0B6EB5 / #8A5408 (WCAG AA+, no heavy pill)
+- Canvas: #F2F7FC / #FBF4E6, Card: #FFFFFF, Border: #D4E0EC
 - Boarding Pass stub: #FFFDF8 -> #F7F1E4 with dashed #DAC9A7 divider
 - Emerald badge: #0A7060 on #E4F7F3
 - Brass/Gold badge: #8A5408 on #FEF5DF
@@ -75,6 +77,11 @@ _CABIN_LABELS: dict[str, tuple[str, str]] = {
 
 _FONT_STACK = (
     "'Rubik', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "
+    "'Segoe UI', Roboto, Arial, sans-serif"
+)
+
+_WORDMARK_FONT_STACK = (
+    "'Plus Jakarta Sans', 'Rubik', -apple-system, BlinkMacSystemFont, "
     "'Segoe UI', Roboto, Arial, sans-serif"
 )
 
@@ -243,23 +250,45 @@ def build_trip_deep_link_url(
 # ---------------------------------------------------------------------------
 
 
-def _campaign_kicker(campaign_type: str, locale: str) -> tuple[str, str]:
-    """Return `(icon, label)` header kicker pill per campaign family."""
+def _campaign_kicker(
+    campaign_type: str,
+    locale: str,
+    payload: Optional[dict[str, Any]] = None,
+) -> str:
+    """Return a quiet, emoji-free category label for the Light Golden Hour brand bar."""
     is_en = locale == "en"
-    mapping: dict[str, tuple[str, str, str]] = {
-        "tuesday_deal": ("🏷️", "מבצע שלישי · 50%", "Tuesday 50% Deal"),
-        "heatmap_hot_drop": ("🔥", "רדאר מפת החום", "Demand Radar"),
-        "holiday_radar": ("🗓️", "רדאר חגים וגשרים", "Holiday Bridges"),
-        "weekend_escape": ("✈️", "סופ״ש ספונטני", "Weekend Escape"),
-        "opt_in_invite": ("✦", "הזמנה לעדכונים", "Email Updates Invite"),
-        "onboarding_step_1": ("✦", "ברוכים הבאים", "Welcome Guide"),
-        "onboarding_step_2": ("🔔", "טיפ התראות בונוס", "Seat Alerts Tip"),
-        "onboarding_step_3": ("🗓️", "טריק הגשרים", "Bridge-Days Guide"),
+    if campaign_type == "tuesday_deal":
+        has_spotlight = isinstance(payload, dict) and bool(payload.get("spotlight"))
+        if has_spotlight:
+            deal = payload.get("deal") if isinstance(payload.get("deal"), dict) else {}
+            discount_pct = int(deal.get("discount_pct") or payload.get("discount_pct") or 50)
+            return (
+                f"Tuesday Deal · {discount_pct}% Points"
+                if is_en
+                else f"מבצע יום שלישי · {discount_pct}% נקודות"
+            )
+        return "Tuesday Deal · Today Only" if is_en else "מבצע יום שלישי · להיום בלבד"
+
+    mapping: dict[str, tuple[str, str]] = {
+        "heatmap_hot_drop": ("מפת הביקושים · התפנה עכשיו", "Demand Map · Just Opened"),
+        "holiday_radar": ("תכנון חגים וגשרים", "Holiday Bridges"),
+        "weekend_escape": ("סופ״ש קרוב · עד 4 שעות טיסה", "Quick Weekend · Under 4h Flight"),
+        "opt_in_invite": ("הזמנה לעדכוני bonusflights", "bonusflights Updates"),
+        "onboarding_step_1": ("ברוכים הבאים ל-bonusflights", "Welcome to bonusflights"),
+        "onboarding_step_2": ("התראות על מושבי בונוס", "Bonus Seat Alerts"),
+        "onboarding_step_3": ("תכנון גשרים וחופשות", "Bridge-Days Playbook"),
     }
-    icon, he_lbl, en_lbl = mapping.get(
-        campaign_type, ("✦", "עדכון מ-bonusflights", "bonusflights Update")
+    he_lbl, en_lbl = mapping.get(
+        campaign_type, ("עדכון מ-bonusflights", "bonusflights Update")
     )
-    return icon, (en_lbl if is_en else he_lbl)
+    return en_lbl if is_en else he_lbl
+
+
+def _campaign_kicker_color(campaign_type: str) -> str:
+    """Return WCAG AA+ quiet category color on #FFFFFF (#8A5408 6.26:1 or #0B6EB5 5.37:1)."""
+    if campaign_type in ("tuesday_deal", "opt_in_invite", "holiday_radar", "onboarding_step_3"):
+        return "#8A5408"
+    return "#0B6EB5"
 
 
 def _render_cta_button_html(
@@ -417,32 +446,33 @@ def _render_boarding_pass_card_html(
             f"</div>"
         )
 
+    city_gap_pad = "padding-right:10px;" if is_en else "padding-left:10px;"
     return (
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        f'dir="{dir_attr}" style="margin:14px 0 20px 0;background-color:#FFFFFF;'
+        f'dir="{dir_attr}" style="margin:10px 0 18px 0;background-color:#FFFFFF;'
         f'border:1px solid #D4E0EC;border-top:3px solid #0B6EB5;border-radius:16px;'
         f'overflow:hidden;box-shadow:0 10px 26px -6px rgba(12,46,84,0.09);">'
         # Top white boarding-pass body
         f"<tr>"
-        f'<td style="padding:20px 22px 16px 22px;background-color:#FFFFFF;text-align:{align};">'
+        f'<td class="bf-card-pad" style="padding:18px 22px 15px 22px;background-color:#FFFFFF;text-align:{align};">'
         f"{badge_html}"
         # City + visual aviation route strip
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
         f"<tr>"
-        f'<td style="text-align:{align};vertical-align:middle;">'
-        f'<div style="font-size:22px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(city)}</div>'
+        f'<td style="text-align:{align};vertical-align:middle;{city_gap_pad}">'
+        f'<div style="font-size:21px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(city)}</div>'
         f"</td>"
         f'<td style="text-align:{opp_align};vertical-align:middle;">'
-        f'<span dir="ltr" style="display:inline-block;padding:5px 11px;border-radius:999px;'
+        f'<span dir="ltr" style="display:inline-block;padding:4px 10px;border-radius:999px;'
         f'background-color:#F2F7FC;border:1px solid #D4E0EC;font-size:12px;font-weight:800;'
-        f'color:#092747;letter-spacing:0.04em;white-space:nowrap;">'
+        f'color:#092747;letter-spacing:0.03em;white-space:nowrap;">'
         f'TLV&nbsp;<span style="color:#0B6EB5;">┄ ✈ ┄</span>&nbsp;{_esc(dest_iata)}'
         f"</span>"
         f"</td>"
         f"</tr>"
         f"</table>"
         f'<div style="margin-top:8px;font-size:14px;color:#354E68;font-weight:700;">'
-        f'📅 {_esc(dep_fmt)} &rarr; {_esc(ret_fmt)} &middot; <span style="color:#0B6EB5;">{_esc(nights_str)}</span>'
+        f'{_esc(dep_fmt)} {"&rarr;" if is_en else "&larr;"} {_esc(ret_fmt)} &nbsp;&middot;&nbsp; <span style="color:#0B6EB5;">{_esc(nights_str)}</span>'
         f"</div>"
         f"{pills_html}"
         f"{flights_meta_html}"
@@ -450,7 +480,7 @@ def _render_boarding_pass_card_html(
         f"</tr>"
         # Dashed perforation divider + warm cream-gold Boarding Pass stub
         f"<tr>"
-        f'<td style="padding:16px 22px 20px 22px;background-color:#FFFDF8;'
+        f'<td class="bf-card-pad" style="padding:15px 22px 18px 22px;background-color:#FFFDF8;'
         f"background-image:linear-gradient(180deg,#FFFDF8 0%,#F7F1E4 100%);"
         f'border-top:2px dashed #DAC9A7;text-align:center;">'
         f'<div style="line-height:1.2;margin-bottom:4px;">{pts_display}</div>'
@@ -593,7 +623,7 @@ def _render_tuesday_periods_table_html(
             )
             cabin_rows.append(
                 f"<tr>"
-                f'<td width="92" valign="top" style="{label_pad}{row_border}'
+                f'<td width="84" valign="top" style="{label_pad}{row_border}'
                 f'background-color:{c_bg};{accent_side}:3px solid {c_bar};text-align:{align};">'
                 f'<div style="font-size:13px;font-weight:800;color:{c_fg};line-height:1.25;">{_esc(cab_lbl)}</div>'
                 f'<div style="margin-top:2px;font-size:11px;font-weight:600;color:#4D667F;">{_esc(cnt_lbl)}</div>'
@@ -613,7 +643,7 @@ def _render_tuesday_periods_table_html(
             f"<tr>"
             f'<td colspan="2" style="padding:9px 14px;background-color:#FFFBF2;border-bottom:1px solid #EFE4CC;'
             f'text-align:{align};font-size:13px;font-weight:800;color:#8A5408;">'
-            f'📅 <span dir="ltr" style="unicode-bidi:isolate;">{_esc(p_label)}</span>'
+            f'<span style="color:#B57410;">✦</span>&nbsp;<span dir="ltr" style="unicode-bidi:isolate;">{_esc(p_label)}</span>'
             f"</td>"
             f"</tr>"
             f'{"".join(cabin_rows)}'
@@ -719,164 +749,146 @@ def _render_optin_showcase_html(
     optin_cta_url: str,
     site_cta_url: str,
 ) -> str:
-    """Render the signature editorial Opt-In Invitation experience:
-    - 3 color-coded Mediterranean value cards (Tuesday 50%, Demand Radar, Holidays & Weekends)
-    - Mini sneak-peek Boarding Pass illustrating real value before clicking
-    - Perforated Cream-Gold Invitation Stub with 1-click CTA & 3-pillar trust strip
+    """Render a compact, airy Golden Hour Opt-In showcase (~800-920px total email height at 600px):
+    - 3 hairline-separated value rows with 3px side accents (no heavy boxy padding)
+    - Compact Boarding Pass sneak-peek flowing through a dashed #DAC9A7 perforation
+      into the warm cream-gold invitation stub with one clear primary CTA
     """
     is_en = locale == "en"
     align = "left" if is_en else "right"
     opp_align = "right" if is_en else "left"
     dir_attr = "ltr" if is_en else "rtl"
-    icon_pad = "padding:0 14px 0 0;" if is_en else "padding:0 0 0 14px;"
     accent_side = "border-left" if is_en else "border-right"
+    row_pad = "padding:9px 12px 9px 12px;"
+    city_gap_pad = "padding-right:10px;" if is_en else "padding-left:10px;"
 
     if is_en:
-        section_title = "What lands in your inbox (and nothing else):"
-        value_cards = [
+        pillars_heading = "What you'll receive"
+        pillars = [
             (
-                "🏷️", "#FEF5DF", "#EFC675", "#B57410", "#8A5408",
-                "Tuesday 50% Points Deal Digest",
-                "All participating destinations grouped by cabin & period, plus one verified spotlight trip you can check immediately.",
-                "Every Tuesday after sync",
+                "#B57410", "#8A5408",
+                "Tuesday 50% Points Deals",
+                "Every participating route sorted by period and cabin, plus one open trip today.",
             ),
             (
-                "🔥", "#E3F2FD", "#8BC4F2", "#0B6EB5", "#0B6EB5",
-                "Demand Heatmap Hot Drops",
-                "When high-demand routes open real Classic Award seats — always matched to realistic trip lengths for the flight distance.",
-                "Never 3 days in Thailand",
+                "#0B6EB5", "#0B6EB5",
+                "High-Demand Routes Opening Up",
+                "Our Demand Map spots when sought-after routes open bonus seats for a realistic trip length.",
             ),
             (
-                "🗓️", "#E4F7F3", "#75DEC9", "#0C8A76", "#0A7060",
-                "Holidays, Bridges & Quick Weekends",
-                "Early heads-up before major Israeli holidays plus short-haul Thu–Sun getaways requiring minimal days off.",
-                "Minimum days off",
+                "#0C8A76", "#0A7060",
+                "Holiday Bridges & Quick Weekends",
+                "Balanced dates around Israeli holidays and short weekends that stretch every day off.",
             ),
         ]
-        sample_eyebrow = "SNEAK PEEK · EXAMPLE ALERT CARD"
+        sample_kicker = "EXAMPLE CARD IN YOUR INBOX"
         sample_city = "Rome"
-        sample_route = "TLV  ┄ ✈ ┄  FCO"
-        sample_dates_html = "5 nights &middot; Economy Classic Award"
+        sample_route = "TLV ┄ ✈ ┄ FCO"
+        sample_dates_html = "5 nights &middot; Economy &middot; 2+ seats open"
         sample_pill_1 = "1.5 workdays off"
-        sample_pill_2 = "50% points · Tuesday deal"
-        stub_title = "Ready to hear first when the good seats open?"
-        primary_lbl = "Yes, opt me in (1 click) →"
-        trust_items = ("✓ Max 2 emails/week", "✓ 1-click unsubscribe", "✓ Zero spam")
-        secondary_lbl = "Or continue searching on bonusflights →"
+        sample_pill_2 = "50% off points · Tuesday"
+        stub_title = "Get the seats worth opening — first"
+        primary_lbl = "Join bonusflights updates (1 click) →"
+        trust_line = "Max 2 emails/week  ·  Pick topics or opt out anytime  ·  Zero spam"
+        secondary_lbl = "Or go straight to searching on bonusflights →"
     else:
-        section_title = "מה בדיוק מחכה לך במייל (ובלי שום רעש מיותר):"
-        value_cards = [
+        pillars_heading = "מה מגיע אליכם במייל"
+        pillars = [
             (
-                "🏷️", "#FEF5DF", "#EFC675", "#B57410", "#8A5408",
-                "מבצע יום שלישי — 50% הנחה על נקודות",
-                "כל יעדי המבצע מסודרים לפי תקופות ומחלקות, יחד עם דיל חם אחד שאימתנו שפנוי להזמנה באותו רגע.",
-                "מבצע ליום אחד · כל שלישי",
+                "#B57410", "#8A5408",
+                "מבצעי יום שלישי · 50% נקודות",
+                "כל יעדי המבצע לפי תקופות ומחלקות, לצד דוגמה זמינה להזמנה באותו רגע.",
             ),
             (
-                "🔥", "#E3F2FD", "#8BC4F2", "#0B6EB5", "#0B6EB5",
-                "רדאר מפת החום — יעד מבוקש שהתפנה",
-                "כשביעד שכולם מחפשים נפתחים מושבי בונוס, נשלח הצעה לחופשה באורך ריאלי למרחק הטיסה.",
-                "לעולם לא 3 ימים בתאילנד",
+                "#0B6EB5", "#0B6EB5",
+                "יעדים מבוקשים שנפתחו בהם מושבי בונוס",
+                "מפת הביקושים מזהה כשנפתחים מושבי בונוס ביעד מבוקש — באורך חופשה מתאים למרחק.",
             ),
             (
-                "🗓️", "#E4F7F3", "#75DEC9", "#0C8A76", "#0A7060",
-                "חגים, גשרים וסופ״שים ספונטניים",
-                "תזכורת מוקדמת לפני חגים מרכזיים וגשרים שווים, וגם סופ״שים קרובים ליעדים קצרי-טיסה.",
-                "מינימום ימי חופש מהעבודה",
+                "#0C8A76", "#0A7060",
+                "חגים, גשרים וסופ״שים קרובים",
+                "חלונות חופשה שמנצלים מינימום ימי עבודה לפני שהמושבים האחרונים נסגרים.",
             ),
         ]
-        sample_eyebrow = "הצצה קטנה · ככה נראה כרטיס דיל במייל"
+        sample_kicker = "כך נראה כרטיס במייל"
         sample_city = "רומא"
-        sample_route = "TLV  ┄ ✈ ┄  FCO"
-        sample_dates_html = '5 לילות &middot; מחלקת תיירים &middot; <span dir="ltr" style="unicode-bidi:isolate;">2+</span> מושבים'
+        sample_route = "TLV ┄ ✈ ┄ FCO"
+        sample_dates_html = '5 לילות &middot; תיירים &middot; <span dir="ltr" style="unicode-bidi:isolate;">2+</span> מושבים פנויים'
         sample_pill_1 = "1.5 ימי חופש מהעבודה"
         sample_pill_2 = "50% נקודות · מבצע שלישי"
-        stub_title = "מוכנים לקבל רק את הדילים שבאמת שווים פתיחה?"
-        primary_lbl = "כן, צרפו אותי לעדכונים בלחיצה אחת ←"
-        trust_items = ("✓ עד 2 מיילים בשבוע", "✓ הסרה בלחיצה אחת", "✓ ללא ספאם")
-        secondary_lbl = "או להמשיך ישר לחיפוש באתר bonusflights ←"
+        stub_title = "רוצים לשמוע ראשונים כשהמושבים הטובים נפתחים?"
+        primary_lbl = "מצטרפים לעדכונים בלחיצה אחת ←"
+        trust_line = "עד 2 מיילים בשבוע  ·  בחירת נושאים או הסרה בלחיצה  ·  ללא ספאם"
+        secondary_lbl = "או להמשיך לחפש באתר bonusflights ←"
 
-    cards_html: list[str] = []
-    for icon, tint_bg, tint_bd, accent_bar, tag_fg, card_title, card_body, card_tag in value_cards:
-        cards_html.append(
-            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            f'dir="{dir_attr}" style="margin:0 0 11px 0;background-color:#FFFFFF;'
-            f'border:1px solid #D4E0EC;{accent_side}:4px solid {accent_bar};border-radius:12px;">'
-            f'<tr><td style="padding:14px 16px;text-align:{align};">'
-            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+    pillar_rows: list[str] = []
+    for idx, (bar_col, title_col, p_title, p_body) in enumerate(pillars):
+        divider = "border-top:1px solid #EDF3F8;" if idx > 0 else ""
+        pillar_rows.append(
             f"<tr>"
-            f'<td width="44" valign="top" style="{icon_pad}">'
-            f'<div style="width:38px;height:38px;line-height:38px;border-radius:11px;'
-            f'background-color:{tint_bg};border:1px solid {tint_bd};font-size:18px;text-align:center;">'
-            f"{icon}</div>"
-            f"</td>"
-            f'<td valign="top" style="text-align:{align};">'
-            f'<div style="font-size:15px;font-weight:800;color:#0F253D;line-height:1.3;">{_esc(card_title)}</div>'
-            f'<div style="margin-top:4px;font-size:13px;line-height:1.55;color:#354E68;">{_esc(card_body)}</div>'
-            f'<div style="margin-top:7px;">'
-            f'<span style="display:inline-block;padding:2px 9px;border-radius:999px;'
-            f'background-color:{tint_bg};border:1px solid {tint_bd};color:{tag_fg};'
-            f'font-size:11px;font-weight:800;">{_esc(card_tag)}</span>'
-            f"</div>"
+            f'<td style="{row_pad}{divider}{accent_side}:3px solid {bar_col};text-align:{align};background-color:#FFFFFF;">'
+            f'<div style="font-size:13.5px;font-weight:800;color:{title_col};line-height:1.3;">{_esc(p_title)}</div>'
+            f'<div style="margin-top:2px;font-size:13px;line-height:1.45;color:#354E68;">{_esc(p_body)}</div>'
             f"</td>"
             f"</tr>"
-            f"</table>"
-            f"</td></tr>"
-            f"</table>"
         )
 
-    # Miniature sneak-peek boarding pass + perforated cream-gold CTA invitation stub
-    sneak_peek_and_stub = (
+    pillars_card = (
+        f'<div style="margin:0 0 6px 0;font-size:11.5px;font-weight:800;color:#4D667F;'
+        f'letter-spacing:0.02em;text-align:{align};">{_esc(pillars_heading)}</div>'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        f'dir="{dir_attr}" style="margin:18px 0 8px 0;background-color:#FFFFFF;'
-        f'border:1px solid #D4E0EC;border-radius:16px;overflow:hidden;'
-        f'box-shadow:0 10px 26px -6px rgba(12,46,84,0.10);">'
-        # Subtle Riviera sample preview header
+        f'dir="{dir_attr}" style="margin:0 0 14px 0;background-color:#FFFFFF;'
+        f'border:1px solid #D4E0EC;border-radius:12px;overflow:hidden;">'
+        f'{"".join(pillar_rows)}'
+        f"</table>"
+    )
+
+    # Compact Boarding Pass Sneak-Peek + Perforated Cream-Gold Invitation Stub
+    boarding_invite_card = (
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        f'dir="{dir_attr}" style="margin:0;background-color:#FFFFFF;'
+        f'border:1px solid #D4E0EC;border-top:3px solid #0B6EB5;border-radius:14px;overflow:hidden;'
+        f'box-shadow:0 8px 22px -6px rgba(12,46,84,0.09);">'
         f"<tr>"
-        f'<td style="padding:10px 18px;background-color:#F2F7FC;border-bottom:1px solid #D4E0EC;text-align:{align};">'
-        f'<span style="font-size:11px;font-weight:800;color:#0B6EB5;letter-spacing:0.02em;">'
-        f"✦ {_esc(sample_eyebrow)}</span>"
-        f"</td>"
-        f"</tr>"
-        # Compact example Boarding Pass preview
-        f"<tr>"
-        f'<td style="padding:15px 18px 14px 18px;background-color:#FFFFFF;text-align:{align};">'
+        f'<td class="bf-card-pad" style="padding:12px 18px 12px 18px;background-color:#FFFFFF;text-align:{align};">'
+        f'<div style="margin-bottom:6px;font-size:11px;font-weight:800;color:#0B6EB5;letter-spacing:0.02em;">'
+        f'✦ {_esc(sample_kicker)}</div>'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
         f"<tr>"
-        f'<td style="text-align:{align};vertical-align:middle;">'
-        f'<div style="font-size:18px;font-weight:800;color:#0F253D;">{_esc(sample_city)}</div>'
-        f'<div style="margin-top:3px;font-size:13px;color:#354E68;font-weight:600;">{sample_dates_html}</div>'
+        f'<td style="text-align:{align};vertical-align:middle;{city_gap_pad}">'
+        f'<div style="font-size:18px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(sample_city)}</div>'
+        f'<div style="margin-top:3px;font-size:12.5px;color:#354E68;font-weight:600;">{sample_dates_html}</div>'
         f"</td>"
         f'<td style="text-align:{opp_align};vertical-align:middle;">'
         f'<span dir="ltr" style="display:inline-block;padding:4px 10px;border-radius:999px;'
-        f'background-color:#F2F7FC;border:1px solid #D4E0EC;font-size:11px;font-weight:800;'
+        f'background-color:#F2F7FC;border:1px solid #D4E0EC;font-size:11.5px;font-weight:800;'
         f'color:#092747;white-space:nowrap;">{_esc(sample_route)}</span>'
         f"</td>"
         f"</tr>"
         f"</table>"
-        f'<div style="margin-top:9px;">'
+        f'<div style="margin-top:8px;">'
         f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;'
         f'background-color:#E4F7F3;border:1px solid #75DEC9;color:#0A7060;'
-        f'font-size:11px;font-weight:800;margin:0 0 0 6px;">{_esc(sample_pill_1)}</span>'
+        f'font-size:11.5px;font-weight:800;margin:3px 0 0 6px;">{_esc(sample_pill_1)}</span>'
         f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;'
         f'background-color:#FEF5DF;border:1px solid #EFC675;color:#8A5408;'
-        f'font-size:11px;font-weight:800;">{_esc(sample_pill_2)}</span>'
+        f'font-size:11.5px;font-weight:800;margin-top:3px;">{_esc(sample_pill_2)}</span>'
         f"</div>"
         f"</td>"
         f"</tr>"
-        # Perforated Cream-Gold Invitation Stub with Primary CTA & Trust Strip
+        # Perforated Cream-Gold Invitation Stub
         f"<tr>"
-        f'<td style="padding:20px 20px 22px 20px;background-color:#FFFDF8;'
+        f'<td class="bf-card-pad" style="padding:14px 18px 16px 18px;background-color:#FFFDF8;'
         f"background-image:linear-gradient(180deg,#FFFDF8 0%,#F7F1E4 100%);"
         f'border-top:2px dashed #DAC9A7;text-align:center;">'
-        f'<div style="font-size:15px;font-weight:800;color:#0F253D;margin-bottom:4px;">{_esc(stub_title)}</div>'
+        f'<div style="font-size:15px;font-weight:800;color:#0F253D;line-height:1.3;margin-bottom:2px;">'
+        f"{_esc(stub_title)}</div>"
         f"{_render_cta_button_html(url=optin_cta_url, label=primary_lbl, primary=True)}"
-        f'<div style="margin-top:14px;font-size:12px;font-weight:700;color:#354E68;line-height:1.6;">'
-        f'{_esc(trust_items[0])} &nbsp;&middot;&nbsp; {_esc(trust_items[1])} &nbsp;&middot;&nbsp; {_esc(trust_items[2])}'
-        f"</div>"
-        f'<div style="margin-top:10px;">'
+        f'<div style="margin-top:10px;font-size:12px;font-weight:600;color:#4D667F;line-height:1.5;">'
+        f"{_esc(trust_line)}</div>"
+        f'<div style="margin-top:7px;">'
         f'<a href="{_esc(_safe_http_url(site_cta_url))}" target="_blank" '
-        f'style="color:#0B6EB5;font-size:13px;font-weight:700;text-decoration:none;">'
+        f'style="color:#0B6EB5;font-size:12.5px;font-weight:700;text-decoration:none;">'
         f"{_esc(secondary_lbl)}</a>"
         f"</div>"
         f"</td>"
@@ -884,12 +896,7 @@ def _render_optin_showcase_html(
         f"</table>"
     )
 
-    return (
-        f'<div style="margin:6px 0 12px 0;font-size:15px;font-weight:800;color:#0F253D;text-align:{align};">'
-        f"{_esc(section_title)}</div>"
-        f'{"".join(cards_html)}'
-        f"{sneak_peek_and_stub}"
-    )
+    return pillars_card + boarding_invite_card
 
 
 # ---------------------------------------------------------------------------
@@ -934,9 +941,15 @@ def render_campaign_email(
 
     first_name = str(recipient_first_name or "").strip()[:60]
     greeting = (
-        (f"Hi {first_name}," if first_name else "Hi there,")
+        (f"Hi {first_name}," if first_name else "")
         if is_en
-        else (f"היי {first_name}," if first_name else "היי,")
+        else (f"היי {first_name}," if first_name else "")
+    )
+    greeting_html = (
+        f'<p style="margin:0 0 6px 0;font-size:15px;line-height:1.45;font-weight:700;color:#0F253D;text-align:{align};">'
+        f"{_esc(greeting)}</p>"
+        if greeting
+        else ""
     )
 
     body_html_parts: list[str] = []
@@ -945,8 +958,9 @@ def render_campaign_email(
         "=" * 40,
         subject,
         "",
-        greeting,
     ]
+    if greeting:
+        plain_lines.append(greeting)
     if intro:
         plain_lines.append(intro)
         plain_lines.append("")
@@ -1007,7 +1021,7 @@ def render_campaign_email(
             utm_content="all_tuesday_deals",
         )
         all_lbl = (
-            "Browse all Tuesday 50% deals"
+            f"Browse all Tuesday {discount_pct}% deals"
             if is_en
             else "לכל יעדי מבצע יום שלישי באתר"
         )
@@ -1032,9 +1046,9 @@ def render_campaign_email(
                 utm_content=f"ideal_trip_{ui_code}",
             )
             badge = (
-                f"Demand Radar · {heat_tier} Destination"
+                ("Demand Map · Hot Route" if heat_tier == "HOT" else "Demand Map · High Demand")
                 if is_en
-                else ("רדאר מפת החום · יעד לוהט" if heat_tier == "HOT" else "רדאר מפת החום · ביקוש גבוה")
+                else ("מפת הביקושים · יעד מבוקש" if heat_tier == "HOT" else "מפת הביקושים · ביקוש גבוה")
             )
             cta_lbl = (
                 f"Inspect {spotlight.get('city_en') or ui_code} bonus seats"
@@ -1067,9 +1081,9 @@ def render_campaign_email(
             utm_content="open_heatmap",
         )
         hm_lbl = (
-            "Open the live Demand Heatmap"
+            "Open the live Demand Map"
             if is_en
-            else "לפתיחת מפת החום המלאה"
+            else "לפתיחת מפת הביקושים המלאה"
         )
         body_html_parts.append(
             f'<div style="margin-top:10px;text-align:center;">'
@@ -1229,7 +1243,7 @@ def render_campaign_email(
         if is_en:
             bullets = [
                 ("Tuesday 50% Points Deals:", "All participating destinations plus one available spotlight trip you can check right away."),
-                ("Demand Heatmap Hot Drops:", "When sought-after routes open Classic Award seats for a distance-matched trip length."),
+                ("High-Demand Routes:", "When sought-after routes open Classic Award seats for a distance-matched trip length."),
                 ("Holidays & Quick Weekends:", "Curated bridge windows and short-haul weekends — capped at 2 emails per week, zero spam."),
             ]
             primary_lbl = "Yes, opt me in (1 click)"
@@ -1237,7 +1251,7 @@ def render_campaign_email(
         else:
             bullets = [
                 ("מבצע יום שלישי (50% נקודות):", "כל היעדים שמשתתפים באותו שבוע + דיל אחד זמין שאפשר לבדוק מיד."),
-                ("רדאר מפת החום:", "כשמתפנים מושבי בונוס ביעד מבוקש — עם דוגמת חופשה שתואמת למרחק הטיסה."),
+                ("מפת הביקושים:", "כשמתפנים מושבי בונוס ביעד מבוקש — עם דוגמת חופשה שתואמת למרחק הטיסה."),
                 ("חגים, גשרים וסופ״שים:", "עד 2 מיילים ממוקדים בשבוע, בלי ספאם ועם הסרה בלחיצה אחת."),
             ]
             primary_lbl = "כן, צרפו אותי לעדכונים בלחיצה אחת"
@@ -1304,19 +1318,19 @@ def render_campaign_email(
         if is_en:
             bullets = [
                 ("Stop refreshing manually:", "Award seats open and disappear throughout the week."),
-                ("Set your target window once:", "Pick 1–5 destinations, cabins, and dates in Bonus Hunter."),
+                ("Set your target window once:", "Pick 1–5 destinations, cabins, and dates in Bonus Seat Alerts."),
                 ("Get notified when seats open:", "We check every sync and surface matches immediately in your account."),
             ]
-            panel_title = "Let Bonus Hunter watch the route for you:"
-            cta_lbl = "Create your first Bonus Hunter alert"
+            panel_title = "Let Bonus Seat Alerts watch the route for you:"
+            cta_lbl = "Create your first bonus seat alert"
         else:
             bullets = [
                 ("בלי לרענן כל יום:", "מושבי בונוס נפתחים ונעלמים לאורך השבוע בזמנים לא צפויים."),
-                ("מגדירים פעם אחת:", "בוחרים 1 עד 5 יעדים, טווח תאריכים ומחלקה מועדפת בצייד הבונוסים."),
-                ("מתעדכנים כשנפתח מקום:", "המערכת בודקת בכל סנכרון ומציגה התאמות בזמן אמת בחשבון שלך."),
+                ("מגדירים פעם אחת:", "בוחרים 1 עד 5 יעדים, טווח תאריכים ומחלקה מועדפת בהתראות על מושבי בונוס."),
+                ("מתעדכנים כשנפתח מקום:", "המערכת בודקת בכל סנכרון ומציגה התאמות בזמן אמת בחשבון שלכם."),
             ]
-            panel_title = "איך צייד הבונוסים עובד בשבילך:"
-            cta_lbl = "להגדרת התראת צייד הבונוסים הראשונה"
+            panel_title = "איך ההתראות על מושבי בונוס עובדות בשבילכם:"
+            cta_lbl = "להגדרת ההתראה הראשונה על מושבי בונוס"
         body_html_parts.append(
             _render_bullet_panel_html(title=panel_title, bullets=bullets, locale=norm_locale)
         )
@@ -1390,12 +1404,11 @@ def render_campaign_email(
     if is_en:
         unsub_label = "Unsubscribe from marketing emails in 1 click"
         prefs_label = "Manage email topics"
-        hunter_note = "Your Bonus Hunter alerts won't be affected."
+        hunter_note = "Your Bonus Seat Alerts won't be affected."
         disclaimer = (
             "bonusflights is an independent vacation planner and is not affiliated with, "
             "endorsed by, or operated by EL AL Israel Airlines."
         )
-        header_sub = "Minimum days off. Maximum bonus tickets."
     else:
         unsub_label = "הסרה מדיוור שיווקי בלחיצה אחת"
         prefs_label = "ניהול נושאי דיוור"
@@ -1403,7 +1416,6 @@ def render_campaign_email(
         disclaimer = (
             "bonusflights הוא מתכנן חופשות עצמאי ואינו קשור, ממומן או מופעל על-ידי חברת אל על."
         )
-        header_sub = "מינימום ימי חופש. מקסימום כרטיסי בונוס."
 
     plain_lines.extend(
         [
@@ -1419,7 +1431,7 @@ def render_campaign_email(
     intro_html = ""
     if intro:
         intro_html = (
-            f'<p style="margin:0;font-size:15px;line-height:1.68;color:#354E68;text-align:{align};">'
+            f'<p style="margin:0;font-size:15px;line-height:1.65;color:#354E68;text-align:{align};">'
             f"{_esc_multiline_html(intro)}</p>"
         )
 
@@ -1429,13 +1441,20 @@ def render_campaign_email(
         f"{_esc(preview_text or subject)}</div>"
     )
 
-    kicker_icon, kicker_label = _campaign_kicker(c_type, norm_locale)
     opp_align = "right" if is_en else "left"
-    header_grad = (
-        "linear-gradient(100deg,#092747 0%,#0E4270 52%,#196D9E 100%)"
+    kicker_label = _campaign_kicker(c_type, norm_locale, payload)
+    emblem_pad = "padding:0 10px 0 0;" if is_en else "padding:0 0 0 10px;"
+    brand_gap_pad = "padding-right:10px;" if is_en else "padding-left:10px;"
+    emblem_url = f"{clean_base}/icon-192.png"
+    header_bg_url = (
+        f"{clean_base}/email-header-bg-ltr.png"
         if is_en
-        else "linear-gradient(260deg,#092747 0%,#0E4270 52%,#196D9E 100%)"
+        else f"{clean_base}/email-header-bg.png"
     )
+    fb_url = "https://www.facebook.com/profile.php?id=61598063930318"
+    ig_url = "https://www.instagram.com/bonusflights_il/"
+    fb_lbl = "Facebook" if is_en else "פייסבוק"
+    ig_lbl = "Instagram" if is_en else "אינסטגרם"
 
     html_body = f"""<!DOCTYPE html>
 <html lang="{norm_locale}" dir="{dir_attr}">
@@ -1443,56 +1462,81 @@ def render_campaign_email(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{_esc(subject)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@700;800&family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style type="text/css">
+    @media only screen and (max-width: 480px) {{
+      .bf-outer-pad {{ padding: 12px 8px !important; }}
+      .bf-pad {{ padding-left: 16px !important; padding-right: 16px !important; }}
+      .bf-card-pad {{ padding-left: 14px !important; padding-right: 14px !important; }}
+      .bf-hdr-wordmark {{ font-size: 19px !important; }}
+      .bf-hdr-kicker {{ font-size: 10.5px !important; padding: 4px 9px !important; }}
+    }}
+  </style>
 </head>
 <body style="margin:0;padding:0;background-color:#F2F7FC;font-family:{_FONT_STACK};direction:{dir_attr};text-align:{align};-webkit-text-size-adjust:100%;">
   {preheader_html}
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background-color:#F2F7FC;background-image:linear-gradient(180deg,#FBF4E6 0%,#F2F7FC 220px,#F2F7FC 100%);padding:24px 12px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background-color:#F2F7FC;background-image:linear-gradient(180deg,#FBF4E6 0%,#F2F7FC 220px,#F2F7FC 100%);">
     <tr>
-      <td align="center">
-        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}" style="width:100%;max-width:600px;background-color:#FFFFFF;border:1px solid #D4E0EC;border-radius:18px;overflow:hidden;box-shadow:0 12px 30px -8px rgba(12,46,84,0.12);">
-          <!-- Golden Hour & Riviera Blue 3-Stop Header -->
+      <td align="center" class="bf-outer-pad" style="padding:18px 10px;">
+        <!--[if (gte mso 9)|(IE)]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}" style="width:100%;max-width:600px;background-color:#FFFFFF;border:1px solid #D4E0EC;border-radius:16px;overflow:hidden;box-shadow:0 10px 26px -6px rgba(12,46,84,0.10);">
+          <!-- Section 1: Website-Matched Riviera Blue Header with Subtle Palm Shadows & Exact Wordmark -->
           <tr>
-            <td style="background-color:#092747;background-image:{header_grad};padding:20px 24px 18px 24px;border-bottom:3px solid #FFD166;text-align:{align};">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            <td class="bf-pad" background="{_esc(header_bg_url)}" style="padding:18px 24px 16px 24px;background-color:#092747;background-image:url('{_esc(header_bg_url)}');background-size:cover;background-position:center;background-repeat:no-repeat;border-bottom:2.5px solid #FFD166;text-align:{align};">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}">
                 <tr>
-                  <td style="text-align:{align};vertical-align:middle;">
-                    <div dir="ltr" style="display:inline-block;font-family:{_FONT_STACK};font-size:25px;font-weight:800;letter-spacing:-0.03em;line-height:1.1;color:#FFFFFF;">bonus<span style="color:#FFD166;">flights</span></div>
-                    <div style="margin-top:5px;font-size:12px;color:#D6EFF8;font-weight:500;">{_esc(header_sub)}</div>
+                  <td valign="middle" style="text-align:{align};{brand_gap_pad}">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}">
+                      <tr>
+                        <td valign="middle" style="{emblem_pad}">
+                          <img src="{_esc(emblem_url)}" width="34" height="34" alt="" style="display:block;width:34px;height:34px;border-radius:8px;border:0;outline:none;" />
+                        </td>
+                        <td valign="middle">
+                          <span dir="ltr" class="bf-hdr-wordmark" style="font-family:{_WORDMARK_FONT_STACK};font-size:22px;font-weight:800;letter-spacing:-0.03em;line-height:1.05;color:#FFFFFF;white-space:nowrap;">bonus<span style="color:#FFD166;">flights</span></span>
+                        </td>
+                      </tr>
+                    </table>
                   </td>
-                  <td style="text-align:{opp_align};vertical-align:middle;">
-                    <span style="display:inline-block;padding:5px 11px;border-radius:999px;background-color:rgba(9,39,71,0.34);border:1px solid rgba(255,209,102,0.58);color:#FFFBF2;font-size:11px;font-weight:800;white-space:nowrap;">{kicker_icon}&nbsp;{_esc(kicker_label)}</span>
+                  <td valign="middle" style="text-align:{opp_align};">
+                    <span class="bf-hdr-kicker" style="display:inline-block;padding:5px 12px;border-radius:999px;background-color:rgba(9,39,71,0.46);border:1px solid rgba(255,255,255,0.28);font-family:{_FONT_STACK};font-size:11.5px;font-weight:700;line-height:1.25;color:#FFFFFF;white-space:nowrap;">{_esc(kicker_label)}</span>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
-          <!-- Golden Hour Warm Editorial Hero Band -->
+          <!-- Section 3: Clean Editorial Typography (H1 + Intro) -->
           <tr>
-            <td style="padding:24px 26px 20px 26px;background-color:#FFFDF8;background-image:linear-gradient(180deg,#FBF4E6 0%,#FFFDF8 58%,#FFFFFF 100%);border-bottom:1px solid #EFE6D5;text-align:{align};">
-              <h1 style="margin:0 0 12px 0;font-size:22px;line-height:1.35;font-weight:800;color:#0F253D;letter-spacing:-0.01em;text-align:{align};">{_esc(subject)}</h1>
-              <p style="margin:0 0 8px 0;font-size:15px;line-height:1.5;font-weight:700;color:#0F253D;text-align:{align};">{_esc(greeting)}</p>
+            <td class="bf-pad" style="padding:18px 24px 10px 24px;background-color:#FFFFFF;text-align:{align};">
+              <h1 style="margin:0 0 8px 0;font-size:22px;line-height:1.3;font-weight:800;color:#0F253D;letter-spacing:-0.015em;text-align:{align};">{_esc(subject)}</h1>
+              {greeting_html}
               {intro_html}
             </td>
           </tr>
-          <!-- Main Content Surface -->
+          <!-- Section 4: Main Content Surface -->
           <tr>
-            <td style="padding:18px 26px 24px 26px;background-color:#FFFFFF;text-align:{align};">
+            <td class="bf-pad" style="padding:8px 24px 20px 24px;background-color:#FFFFFF;text-align:{align};">
               {"".join(body_html_parts)}
             </td>
           </tr>
-          <!-- Legal & Unsubscribe Footer -->
+          <!-- Section 5: Official bonusflights Footer (Prefs, Unsubscribe, Socials, Disclaimer) -->
           <tr>
-            <td style="padding:18px 26px 22px 26px;background-color:#EDF3F8;border-top:1px solid #D4E0EC;text-align:{align};">
-              <div style="font-size:12px;line-height:1.6;color:#354E68;">
+            <td class="bf-pad" style="padding:16px 24px 18px 24px;background-color:#EDF3F8;border-top:1px solid #D4E0EC;text-align:{align};">
+              <div style="font-size:12px;line-height:1.65;color:#354E68;">
                 <a href="{_esc(safe_unsub_url)}" target="_blank" style="color:#0B6EB5;font-weight:700;text-decoration:underline;">{_esc(unsub_label)}</a>
                 &nbsp;&middot;&nbsp;
                 <a href="{_esc(prefs_url)}" target="_blank" style="color:#0B6EB5;font-weight:600;text-decoration:underline;">{_esc(prefs_label)}</a>
+                &nbsp;&middot;&nbsp;
+                <a href="{fb_url}" target="_blank" style="color:#354E68;font-weight:600;text-decoration:none;">{_esc(fb_lbl)}</a>
+                &nbsp;&middot;&nbsp;
+                <a href="{ig_url}" target="_blank" style="color:#354E68;font-weight:600;text-decoration:none;">{_esc(ig_lbl)}</a>
               </div>
               <div style="margin-top:6px;font-size:12px;line-height:1.5;color:#0A7060;font-weight:700;">✓ {_esc(hunter_note)}</div>
               <div style="margin-top:8px;font-size:11px;line-height:1.5;color:#4D667F;">{_esc(disclaimer)}</div>
             </td>
           </tr>
         </table>
+        <!--[if (gte mso 9)|(IE)]></td></tr></table><![endif]-->
       </td>
     </tr>
   </table>
@@ -1593,9 +1637,9 @@ def render_unsubscribe_page_html(
             )
         )
         hunter_note = (
-            "Your Bonus Hunter alerts were NOT changed and remain active."
+            "Your Bonus Seat Alerts were NOT changed and remain active."
             if is_en
-            else "התראות צייד הבונוסים שלך לא נפגעו וממשיכות לפעול כרגיל."
+            else "התראות מושבי הבונוס שלך לא נפגעו וממשיכות לפעול כרגיל."
         )
         body_html = (
             f'<div style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:#E4F7F3;border:1px solid #75DEC9;color:#0A7060;font-size:12px;font-weight:700;margin-bottom:10px;">'
@@ -1611,16 +1655,16 @@ def render_unsubscribe_page_html(
     # Default: GET confirm & topic management page (strictly read-only until POST)
     title = "Manage Email Preferences" if is_en else "הסרה וניהול העדפות דיוור"
     intro = (
-        "Unsubscribe from all marketing emails with one click, or pick only the topics you want. Your Bonus Hunter alerts won't be affected."
+        "Unsubscribe from all marketing emails with one click, or pick only the topics you want. Your Bonus Seat Alerts won't be affected."
         if is_en
-        else "אפשר להסיר את עצמך מכל הדיוור השיווקי בלחיצה אחת, או לבחור רק את הנושאים שמעניינים אותך. התראות צייד הבונוסים שלך לא ייפגעו."
+        else "אפשר להסיר את עצמך מכל הדיוור השיווקי בלחיצה אחת, או לבחור רק את הנושאים שמעניינים אותך. התראות מושבי הבונוס שלך לא ייפגעו."
     )
     t_tue = bool(topics.get("tuesday_deals", True))
     t_hot = bool(topics.get("hot_drops", True))
     t_hol = bool(topics.get("holidays_weekends", True))
 
     tue_lbl = "Tuesday 50% points deals" if is_en else "מבצעי יום שלישי (50% נקודות)"
-    hot_lbl = "Hot drops from the Demand Heatmap" if is_en else "יעדים חמים שהתפנו (מפת החום)"
+    hot_lbl = "Hot drops from the Demand Map" if is_en else "יעדים מבוקשים שהתפנו (מפת הביקושים)"
     hol_lbl = "Holidays, bridges & quick weekends" if is_en else "חגים, גשרים וסופ״שים ספונטניים"
     onb_lbl = "Mute welcome onboarding tips" if is_en else "הפסקת מיילי היכרות (Onboarding)"
     unsub_btn = "Unsubscribe from all marketing emails" if is_en else "הסרה מכל הדיוור השיווקי"
@@ -1733,7 +1777,7 @@ def render_optin_page_html(
         )
     )
     tue_lbl = "Tuesday 50% points deals" if is_en else "מבצעי יום שלישי (50% נקודות)"
-    hot_lbl = "Hot drops from the Demand Heatmap" if is_en else "יעדים חמים שהתפנו (מפת החום)"
+    hot_lbl = "Hot drops from the Demand Map" if is_en else "יעדים מבוקשים שהתפנו (מפת הביקושים)"
     hol_lbl = "Holidays, bridges & quick weekends" if is_en else "חגים, גשרים וסופ״שים ספונטניים"
     btn_lbl = "Confirm & subscribe" if is_en else "אישור והצטרפות לעדכונים"
 

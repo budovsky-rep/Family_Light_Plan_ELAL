@@ -12,7 +12,7 @@ Provides:
     onboarding drip (`onboarding_step_1`, `onboarding_step_2`, `onboarding_step_3`).
   - Stable HMAC-SHA256 signed tokens with strict purpose isolation (`unsub` vs
     `optin`), read-only GET confirmation pages, and mutating POST handlers
-    (RFC 8058 One-Click) that NEVER disable Bonus Hunter alerts.
+    (RFC 8058 One-Click) that NEVER disable Bonus Seat Alerts.
   - Locked daily Resend quota formula serialized under `threading.Lock`, atomic
     SQL CAS claim (`try_claim_campaign_for_sending`), crash recovery on startup,
     `PARTIAL` resume retrying only `SKIPPED_QUOTA`, weekly frequency cap, 7-day
@@ -142,42 +142,66 @@ _POPULAR_FALLBACK_DESTINATIONS: tuple[str, ...] = (
     "NRT",
 )
 
+_HOLIDAY_SHORT_NAMES: dict[str, tuple[str, str]] = {
+    "PESACH": ("פסח", "Passover"),
+    "ROSH_HASHANAH": ("ראש השנה", "Rosh Hashanah"),
+    "SHAVUOT": ("שבועות", "Shavuot"),
+    "SUKKOT": ("סוכות", "Sukkot"),
+    "YOM_HAATZMAUT": ("יום העצמאות", "Independence Day"),
+    "YOM_KIPPUR_SUKKOT_BRIDGE": ("כיפור–סוכות", "Sukkot Bridge"),
+    "CHANUKAH": ("חנוכה", "Chanukah"),
+    "PURIM": ("פורים", "Purim"),
+}
+
+
+def _fit_subject_42(*candidates: str, max_len: int = 42) -> str:
+    """Return the first non-empty candidate <= max_len; clamp only if every fallback exceeds."""
+    cleaned = [str(c or "").strip() for c in candidates if str(c or "").strip()]
+    for cand in cleaned:
+        if len(cand) <= max_len:
+            return cand
+    if not cleaned:
+        return ""
+    last = cleaned[-1]
+    return last[: max_len - 1].rstrip(" —-·:") + "…"
+
+
 _ONBOARDING_STEPS: dict[int, dict[str, str]] = {
     1: {
         "campaign_id": "onboarding-drip-step-1",
         "campaign_type": "onboarding_step_1",
         "utm_medium": "email_onboarding",
         "utm_campaign": "onboarding_day0",
-        "subject_he": "ברוכים הבאים ל-bonusflights — כך מוצאים מושבי בונוס ב-30 שניות",
-        "subject_en": "Welcome to bonusflights — find open EL AL bonus seats in 30 seconds",
-        "preview_he": "איך לחפש כרטיסי בונוס, להשוות ימי חופש מהעבודה ולהתחיל בחינם.",
-        "preview_en": "Search Classic Award availability, compare workdays off, and get started free.",
-        "intro_he": "שמחים שהצטרפת ל-bonusflights! הנה דרך קצרה להוציא את המקסימום מהחיפוש הראשון שלך (מתחילים בחינם):",
-        "intro_en": "Welcome aboard bonusflights! Here is the fastest way to get value from your very first search:",
+        "subject_he": "כך מוצאים מושבי בונוס ב-30 שניות",
+        "subject_en": "Find open bonus seats in 30 seconds",
+        "preview_he": "חיפוש מושבי בונוס, השוואת ימי חופש מהעבודה והתחלה בחינם.",
+        "preview_en": "Search open award seats, compare workdays off, and get started free.",
+        "intro_he": "שמחים שהצטרפת ל-bonusflights. הנה הדרך הכי קצרה להוציא מקסימום ערך כבר מהחיפוש הראשון (מתחילים בחינם):",
+        "intro_en": "Glad to have you on bonusflights. Here is the quickest way to get value from your first search (start free):",
     },
     2: {
         "campaign_id": "onboarding-drip-step-2",
         "campaign_type": "onboarding_step_2",
         "utm_medium": "email_onboarding",
         "utm_campaign": "onboarding_day3_hunter",
-        "subject_he": "היעד שרצית מלא? תן לצייד הבונוסים לעבוד במקומך",
-        "subject_en": "Your target dates full? Let Bonus Hunter watch for open seats",
-        "preview_he": "מגדירים פעם אחת את היעד והתאריכים — ואנחנו עוקבים אחרי זמינות הבונוס עבורך.",
-        "preview_en": "Set your route and dates once — we watch every sync for open Classic Award seats.",
-        "intro_he": "שמנו לב שעדיין לא יצרת התראה בצייד הבונוסים. מושבי בונוס נפתחים לעיתים בהתראה קצרה — במקום לרענן כל יום, אפשר לתת למערכת לעקוב בשבילך:",
-        "intro_en": "We noticed you haven't set up a Bonus Hunter alert yet. Award seats open up unpredictably — let bonusflights monitor your dates automatically:",
+        "subject_he": "היעד מלא? נעדכן כשיתפנה מושב בונוס",
+        "subject_en": "Target dates full? Let us watch for you",
+        "preview_he": "מגדירים פעם אחת את היעד והתאריכים — ואנחנו עוקבים אחרי הזמינות עבורך.",
+        "preview_en": "Set your route and dates once — we watch every sync for open bonus seats.",
+        "intro_he": "שמנו לב שעדיין לא הגדרת התראה על מושבי בונוס. מושבים נפתחים לעיתים בהתראה קצרה — במקום לרענן כל יום, אפשר לתת למערכת לעקוב בשבילך:",
+        "intro_en": "We noticed you haven't set up a Bonus Seat Alert yet. Award seats open unpredictably — let bonusflights monitor your dates automatically:",
     },
     3: {
         "campaign_id": "onboarding-drip-step-3",
         "campaign_type": "onboarding_step_3",
         "utm_medium": "email_onboarding",
         "utm_campaign": "onboarding_day7_bridges",
-        "subject_he": "הטריק של הגשרים: להפוך 3 ימי חופש לשבוע מלא בחו״ל",
-        "subject_en": "The bridge trick: turn 3 workdays into a full week abroad",
-        "preview_he": "שילוב חכם של חגים ישראליים, סופי שבוע ומושבי בונוס פתוחים בשנה הקרובה.",
-        "preview_en": "Stack Israeli holidays, weekends, and open Classic Award seats across the coming year.",
-        "intro_he": "עבר שבוע מאז שנרשמת — הנה אחד הכלים הכי שימושיים באתר: מאתר הגשרים שמצליב חגים ישראליים עם זמינות בונוס אמיתית כדי שתוציאו מקסימום חופשה על מינימום ימי עבודה:",
-        "intro_en": "One week in — here is one of our favorite tools: the bridge finder that combines Israeli holidays with open bonus seats for maximum days abroad on minimal leave:",
+        "subject_he": "להפוך 3 ימי חופש לשבוע בחו״ל",
+        "subject_en": "Turn 3 workdays into a week abroad",
+        "preview_he": "שילוב חכם של חגים ישראליים, סופי שבוע ומושבי בונוס פתוחים.",
+        "preview_en": "Stack Israeli holidays, weekends, and open bonus seats across the year.",
+        "intro_he": "עבר שבוע מאז שנרשמת — הנה כלי שחוסך הרבה ימי חופש: מאתר הגשרים שמצליב חגי ישראל עם זמינות בונוס אמיתית.",
+        "intro_en": "One week in — here is a favorite time-saver: our bridge finder matches Israeli holidays with live bonus seats to stretch every vacation day.",
     },
 }
 
@@ -802,7 +826,7 @@ class NewsletterService:
             any_topic = any(topics.values())
             updated = self.repository.update_user_notifications(
                 uid,
-                notifications_enabled=None,  # NEVER touch Bonus Hunter!
+                notifications_enabled=None,  # NEVER touch Bonus Seat Alerts!
                 preferences={
                     "marketing_opt_in": any_topic,
                     "marketing_banner_dismissed": True,
@@ -824,7 +848,7 @@ class NewsletterService:
         else:
             updated = self.repository.update_user_notifications(
                 uid,
-                notifications_enabled=None,  # NEVER touch Bonus Hunter!
+                notifications_enabled=None,  # NEVER touch Bonus Seat Alerts!
                 preferences={
                     "marketing_opt_in": False,
                     "marketing_banner_dismissed": True,
@@ -916,7 +940,7 @@ class NewsletterService:
 
         updated = self.repository.update_user_notifications(
             uid,
-            notifications_enabled=None,  # NEVER touch Bonus Hunter!
+            notifications_enabled=None,  # NEVER touch Bonus Seat Alerts!
             preferences={
                 "marketing_opt_in": True,
                 "marketing_banner_dismissed": True,
@@ -1261,31 +1285,77 @@ class NewsletterService:
         if best_spotlight is not None:
             spot_he = str(best_spotlight["city_he"])
             spot_en = str(best_spotlight["city_en"])
-            subj_he = f"{discount_pct}% הנחה על נקודות היום: כל יעדי שלישי + דיל חם ל{spot_he}"
-            subj_en = f"{discount_pct}% off Matmid points today: all Tuesday deals + {spot_en} spotlight"
-            prev_he = f"המבצע פתוח להיום בלבד — בדקנו איפה באמת נשארו מושבי בונוס, כולל {spot_he}."
-            prev_en = f"Today only — we checked where real award seats remain, including {spot_en}."
+            other_count = len(
+                {c["code"] for c in candidates_by_code.values()}
+                - {str(best_spotlight["ui_dest_code"])}
+            )
+            if other_count > 1:
+                subj_he = _fit_subject_42(
+                    f"{spot_he} פנויה היום — ועוד {other_count} יעדים",
+                    f"{spot_he} פנויה היום ({discount_pct}% נקודות)",
+                    f"{discount_pct}% הנחה בנקודות על יעדי אל על",
+                    f"{discount_pct}% הנחה בנקודות היום",
+                )
+                subj_en = _fit_subject_42(
+                    f"{spot_en} is open today + {other_count} routes",
+                    f"{spot_en} open today ({discount_pct}% off)",
+                    f"{discount_pct}% off points on EL AL routes today",
+                    f"{discount_pct}% off points today",
+                )
+            elif other_count == 1:
+                subj_he = _fit_subject_42(
+                    f"{spot_he} פנויה היום — ועוד יעד אחד",
+                    f"{spot_he} פנויה היום ({discount_pct}% נקודות)",
+                    f"{discount_pct}% הנחה בנקודות על יעדי אל על",
+                    f"{discount_pct}% הנחה בנקודות היום",
+                )
+                subj_en = _fit_subject_42(
+                    f"{spot_en} open today + 1 route",
+                    f"{spot_en} open today ({discount_pct}% off)",
+                    f"{discount_pct}% off points on EL AL routes today",
+                    f"{discount_pct}% off points today",
+                )
+            else:
+                subj_he = _fit_subject_42(
+                    f"{spot_he} פנויה היום ב-{discount_pct}% נקודות",
+                    f"{discount_pct}% הנחה בנקודות על יעדי אל על",
+                    f"{discount_pct}% הנחה בנקודות היום",
+                )
+                subj_en = _fit_subject_42(
+                    f"{spot_en} open today ({discount_pct}% off)",
+                    f"{discount_pct}% off points on EL AL routes today",
+                    f"{discount_pct}% off points today",
+                )
+            prev_he = f"בדקנו מול המלאי החי איפה נשארו מושבי בונוס היום, כולל {spot_he}."
+            prev_en = f"Checked against live bonus availability today, including {spot_en}."
             intro_he = (
-                f"מבצע יום שלישי של אל על ({discount_pct}% הנחה על נקודות) פתוח להיום ({deal_date}). "
-                f"הצלבנו את כל היעדים והתקופות מול מלאי הבונוס החי ומצאנו הזדמנות זמינה במיוחד ל{spot_he}:"
+                f"מבצע {discount_pct}% הנקודות של אל על פתוח להיום בלבד. "
+                f"הצלבנו את הרשימה מול זמינות הבונוס החיה — והנה אפשרות זמינה ל{spot_he}, לצד כל היעדים לפי תקופות ומחלקות:"
             )
             intro_en = (
-                f"Today's EL AL Tuesday Deal ({discount_pct}% off points, {deal_date}) is live. "
-                f"We cross-checked every participating cabin and date window against available bonus seats and spotted a great option to {spot_en}:"
+                f"EL AL's {discount_pct}% points deal is open today only. "
+                f"We matched the list against live award availability — here is an open option to {spot_en}, followed by every route by period and cabin:"
             )
         else:
-            subj_he = f"{discount_pct}% הנחה על נקודות היום: כל יעדי מבצע יום שלישי"
-            subj_en = f"{discount_pct}% off Matmid points today: all Tuesday Deal destinations"
-            prev_he = "המבצע פתוח להיום בלבד — כל התקופות, היעדים והמחלקות במקום אחד."
-            prev_en = "Today only — all participating periods, cabins, and routes in one view."
+            subj_he = _fit_subject_42(
+                f"{discount_pct}% הנחה בנקודות על יעדי אל על",
+                f"{discount_pct}% הנחה בנקודות היום",
+            )
+            subj_en = _fit_subject_42(
+                f"{discount_pct}% off points on EL AL routes today",
+                f"{discount_pct}% off points today",
+            )
+            prev_he = "כל יעדי המבצע מסודרים לפי תקופות ומחלקות לסריקה מהירה."
+            prev_en = "Every participating route sorted by travel period and cabin."
             intro_he = (
-                f"ריכזנו עבורך את רשימת יעדי מבצע יום שלישי ({deal_date}) לפי תקופות ומחלקות. "
-                "אפשר לבדוק זמינות מושבי בונוס חיה ישירות באתר:"
+                f"מבצע {discount_pct}% הנקודות של אל על פתוח להיום בלבד. "
+                "ריכזנו את כל היעדים לפי תקופות ומחלקות כדי שתוכלו לבדוק זמינות בונוס תוך שניות:"
                 if has_deal
-                else "עדיין לא סונכרן מבצע יום שלישי עדכני — ניתן לעדכן סנכרון או לערוך את הטקסט לפני השליחה."
+                else "עדיין לא סונכרן מבצע יום שלישי עדכני — ניתן לסנכרן או לערוך את הטקסט לפני השליחה."
             )
             intro_en = (
-                f"Here is the full list of participating Tuesday Deal destinations ({deal_date}) by period and cabin:"
+                f"EL AL's {discount_pct}% points deal is open today only. "
+                "Every participating route is organized below by period and cabin so you can check live availability in seconds:"
                 if has_deal
                 else "No Tuesday deal has been synced yet — sync today's deal or customize this draft before sending."
             )
@@ -1413,25 +1483,43 @@ class NewsletterService:
             nights = int(spotlight["nights"])
             wk_he = str(spotlight["workdays_label_he"])
             wk_en = str(spotlight["workdays_label_en"])
-            subj_he = f"כולם מחפשים את {city_he} — ונפתחו שם מושבי בונוס"
-            subj_en = f"Everyone is searching {city_en} — and bonus seats just opened"
-            prev_he = f"מצאנו חלון של {nights} לילות שמתאים בול למרחק הטיסה ({wk_he})."
-            prev_en = f"We found a realistic {nights}-night window ({wk_en})."
+            subj_he = _fit_subject_42(
+                f"נפתחו מושבי בונוס ל{city_he}",
+                "נפתחו מושבי בונוס ביעד מבוקש",
+            )
+            subj_en = _fit_subject_42(
+                f"Bonus seats open to {city_en}",
+                "Bonus seats open on a hot route",
+            )
+            prev_he = f"חלון פנוי של {nights} לילות המתאים למרחק הטיסה ({wk_he})."
+            prev_en = f"An open {nights}-night window matched to flight distance ({wk_en})."
             intro_he = (
-                f"לפי מפת החום של bonusflights, {city_he} הוא אחד היעדים המבוקשים ביותר כרגע — "
-                f"וזיהינו בו חלון פנוי של {nights} לילות עם מושבי בונוס אמיתיים שמתאים למרחק הטיסה:"
+                f"{city_he} נמצאת כרגע בצמרת החיפושים במפת הביקושים של bonusflights. "
+                f"מצאנו בה חלון פנוי של {nights} לילות עם מושבי בונוס אמיתיים, באורך שמתאים למרחק הטיסה:"
             )
             intro_en = (
-                f"According to the bonusflights Demand Heatmap, {city_en} is seeing strong demand — "
-                f"and we spotted an open {nights}-night Classic Award window matched to the flight distance:"
+                f"{city_en} is near the top of the bonusflights Demand Map right now. "
+                f"We spotted an open {nights}-night bonus window matched to the flight duration:"
             )
         else:
-            subj_he = f"רדאר מפת החום: ביקוש גבוה ל{city_he} ויעדים זמינים נוספים"
-            subj_en = f"Demand Heatmap Radar: high demand for {city_en} & open routes"
-            prev_he = "בדקו במפת החום אילו יעדים חמים ואילו תאריכים עדיין פנויים לבונוס."
-            prev_en = "Check the Demand Heatmap to spot hot routes and calm open dates."
-            intro_he = f"עקבנו אחרי נתוני הביקוש במפת החום עבור {city_he} ויעדים נוספים — הנה תמונת המצב העדכנית:"
-            intro_en = f"We tracked community demand on the Heatmap for {city_en} and top routes:"
+            subj_he = _fit_subject_42(
+                f"ביקוש גבוה ל{city_he} ויעדים פנויים",
+                "יעדים מבוקשים עם מושבי בונוס פנויים",
+            )
+            subj_en = _fit_subject_42(
+                f"High demand: {city_en} & open seats",
+                "High-demand routes with open seats",
+            )
+            prev_he = "הצצה למפת הביקושים ולתאריכים שעדיין פתוחים לבונוס."
+            prev_en = "See which routes are in high demand and where bonus dates remain open."
+            intro_he = (
+                f"הביקוש ל{city_he} גבוה כרגע במפת הביקושים של bonusflights — "
+                "שווה לבדוק באילו תאריכים עדיין נשארו מושבי בונוס פנויים:"
+            )
+            intro_en = (
+                f"Demand for {city_en} is high on the bonusflights Demand Map — "
+                "take a quick look at which dates still have open bonus seats:"
+            )
 
         return {
             "utm_medium": CAMPAIGN_UTM_MEDIUM["heatmap_hot_drop"],
@@ -1531,17 +1619,51 @@ class NewsletterService:
         scored_picks.sort(key=lambda t: (-float(t["score"]), str(t["dep_date"]), str(t["ui_dest_code"])))
         top_picks = scored_picks[:3]
 
-        subj_he = f"{hol_he} מתקרב: {len(top_picks) or 3} יעדים שעוד נשארו בהם כרטיסי בונוס"
-        subj_en = f"{hol_en} {hol_year} is coming: {len(top_picks) or 3} routes with open bonus seats"
-        prev_he = "מקסימום חופשה על מינימום ימי חופש — לפני שהמושבים האחרונים נעלמים."
-        prev_en = "Maximum vacation days for minimal workdays off — before the last award seats go."
+        hol_short_he, hol_short_en = (
+            _HOLIDAY_SHORT_NAMES.get(hol_code, (hol_he, hol_en))
+            if (selected is not None or norm_hol is not None)
+            else (hol_he, hol_en)
+        )
+        n = len(top_picks)
+        if n >= 2:
+            subj_he = _fit_subject_42(
+                f"{hol_short_he}: {n} יעדים שעוד פנויים בבונוס",
+                f"{n} יעדים שעוד פנויים בבונוס לחג",
+                "יעדים פנויים בבונוס לחג הקרוב",
+            )
+            subj_en = _fit_subject_42(
+                f"{hol_short_en}: {n} routes open in bonus",
+                f"{n} holiday routes open in bonus",
+                "Holiday routes open in bonus",
+            )
+        elif n == 1:
+            subj_he = _fit_subject_42(
+                f"{hol_short_he}: יעד אחד שעוד פנוי בבונוס",
+                "יעד פנוי בבונוס לחג הקרוב",
+            )
+            subj_en = _fit_subject_42(
+                f"{hol_short_en}: 1 route open in bonus",
+                "1 holiday route open in bonus",
+            )
+        else:
+            subj_he = _fit_subject_42(
+                f"{hol_short_he}: חלונות בונוס פתוחים",
+                "חלונות בונוס פתוחים לחג הקרוב",
+            )
+            subj_en = _fit_subject_42(
+                f"{hol_short_en}: open bonus windows",
+                "Open bonus windows for the holiday",
+            )
+
+        prev_he = "מקסימום ימי חופשה על מינימום ימי עבודה — לפני שהמושבים נסגרים."
+        prev_en = "Maximum time abroad on minimal workdays off — while seats remain open."
         intro_he = (
-            f"{hol_he} ({hol_year}) כבר באופק, וכרטיסי הבונוס לחגים נחטפים ראשונים. "
-            "סרקנו את המלאי החי ובחרנו חלונות חופשה מאוזנים שמתאימים בול למרחק הטיסה:"
+            f"{hol_short_he} ({hol_year}) מתקרב, ומושבי הבונוס לחגים נגמרים ראשונים. "
+            "סיננו מהמלאי החי חלונות חופשה מאוזנים שמתאימים למרחק הטיסה:"
         )
         intro_en = (
-            f"{hol_en} {hol_year} is approaching and holiday Classic Award seats go fast. "
-            "We scanned live inventory for realistic, distance-matched windows:"
+            f"{hol_short_en} {hol_year} is coming up, and holiday bonus seats go first. "
+            "We filtered live inventory for balanced, distance-matched windows:"
         )
 
         return {
@@ -1587,17 +1709,32 @@ class NewsletterService:
         scored_picks.sort(key=lambda t: (-float(t["score"]), str(t["dep_date"]), str(t["ui_dest_code"])))
         top_picks = scored_picks[:3]
 
-        subj_he = f"ספונטניים? {len(top_picks) or 3} סופ״שים קרובים בבונוס (עד 4 שעות טיסה)"
-        subj_en = f"Feeling spontaneous? {len(top_picks) or 3} short-haul bonus weekends"
+        n = len(top_picks)
+        if n >= 2:
+            subj_he = _fit_subject_42(
+                f"{n} סופ״שים קרובים בבונוס",
+                "סופ״שים קרובים בבונוס",
+            )
+            subj_en = _fit_subject_42(
+                f"{n} upcoming bonus weekends",
+                "Upcoming bonus weekends",
+            )
+        elif n == 1:
+            subj_he = "סופ״ש קרוב אחד בבונוס"
+            subj_en = "1 upcoming bonus weekend"
+        else:
+            subj_he = "סופ״שים קרובים בבונוס"
+            subj_en = "Upcoming bonus weekends"
+
         prev_he = "חמישי עד ראשון ב-30 הימים הקרובים, עם 0–2 ימי חופש בלבד."
         prev_en = "Thu–Sun escapes in the next 30 days, needing just 0–2 workdays off."
         intro_he = (
-            "בא לך קפיצה קצרה לחו״ל בלי לשרוף את כל ימי החופש? "
-            "סיננו רק יעדים קרובים (עד כ-4 שעות טיסה) עם מושבי בונוס פנויים ל-30 הימים הקרובים:"
+            "מתחשק לכם סופ״ש קצר בחו״ל בלי לשרוף ימי חופש? "
+            "ריכזנו יעדים קרובים (עד 4 שעות טיסה) עם מושבי בונוס פנויים ל-30 הימים הקרובים:"
         )
         intro_en = (
-            "Ready for a quick getaway without burning your leave balance? "
-            "We filtered strictly for short-haul routes (<= 4h flight) with open bonus seats in the next 30 days:"
+            "Want a quick getaway without burning your leave balance? "
+            "Here are short-haul routes (under 4h flight) with open bonus seats in the next 30 days:"
         )
 
         return {
@@ -1617,19 +1754,17 @@ class NewsletterService:
         return {
             "utm_medium": CAMPAIGN_UTM_MEDIUM["opt_in_invite"],
             "utm_campaign": f"opt_in_invite_{ref_date.isoformat()}",
-            "subject_he": "המושבים הכי מבוקשים נחטפים מהר — רוצה שנתריע לך לפני כולם?",
-            "subject_en": "The best bonus seats go fast — want early alerts by email?",
-            "preview_text_he": "מבצעי 50% של שלישי ויעדים חמים שהתפנו — עד 2 מיילים בשבוע, הצטרפות בלחיצה אחת.",
-            "preview_text_en": "Tuesday 50% points deals + hot bonus-seat drops — max 2 emails/week, 1-click opt-in.",
+            "subject_he": "כשמתפנים מושבי בונוס — תדעו ראשונים",
+            "subject_en": "Know first when bonus seats open",
+            "preview_text_he": "מבצעי שלישי ב-50% נקודות ויעדים מבוקשים שנפתחו — עד 2 מיילים בשבוע.",
+            "preview_text_en": "Tuesday 50% points deals and sought-after bonus routes — max 2 emails/week.",
             "intro_he": (
-                "במקום להיכנס כל יום ולבדוק אם נפתח מושב בונוס, אנחנו עושים את הסינון בשבילך "
-                "ושולחים רק כשיש באמת משהו ששווה לפתוח. אנחנו לא מצרפים אף אחד בלי אישור מפורש — "
-                "אם זה נשמע לך שימושי, הנה מה שמחכה לך בפנים:"
+                "פעם–פעמיים בשבוע נשלח סיכום קצר של מבצעי שלישי ב-50% נקודות "
+                "ויעדים מבוקשים שנפתחו בהם מושבי בונוס. בלי לרענן את אל על כל בוקר."
             ),
             "intro_en": (
-                "Instead of checking manually every day for open Classic Award seats, we filter the noise "
-                "and email you only when something is truly worth opening. We never opt anyone in without "
-                "explicit permission — here is what you'll get if you join:"
+                "Once or twice a week we send a concise summary of Tuesday 50% points deals "
+                "and sought-after routes with fresh bonus seats. No more refreshing EL AL every morning."
             ),
             "candidates": [],
         }

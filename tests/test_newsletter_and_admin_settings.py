@@ -52,6 +52,7 @@ from backend.app.main import VacationPlannerTestClient, create_http_server
 from backend.app.newsletter_service import (
     IdealVacationSelector,
     NewsletterError,
+    _ONBOARDING_STEPS,
     resolve_ideal_nights_band,
 )
 from backend.app.share_email_service import ShareEmailError
@@ -757,9 +758,11 @@ class TestCampaignDraftsUtmBrandAndXss(unittest.TestCase):
                     recipient_first_name=hostile_name,
                 )
                 self.assertIn("bonusflights", plain.lower())
-                # Strict XSS escaping
+                # Strict XSS escaping (hostile <img>/<svg>/<script> escaped; only static brand emblem img allowed)
                 self.assertNotIn("<script>", html_doc.lower())
-                self.assertNotIn("<img ", html_doc.lower())
+                self.assertNotIn("<img src=x", html_doc.lower())
+                self.assertEqual(html_doc.lower().count("<img "), 1)
+                self.assertIn("&lt;img src=x", html_doc)
                 self.assertNotIn("<svg ", html_doc.lower())
                 self.assertNotIn('onerror="alert', html_doc.lower())
                 self.assertNotIn('onload="alert', html_doc.lower())
@@ -1846,6 +1849,496 @@ class TestGate2NewsletterRegressions(unittest.TestCase):
                     low = href.strip().lower()
                     self.assertNotIn("javascript:", low, f"Leaked javascript: in href={href}")
                     self.assertNotIn("data:", low, f"Leaked data: in href={href}")
+
+
+# ===========================================================================
+# 9. Option A ("Light Golden Hour Letter") Redesign, Copy & Brand Contracts
+# ===========================================================================
+
+
+_FORBIDDEN_COPY_RE = re.compile(
+    r"(?i)צייד|bonus\s+hunter|חינם\s+לנצח|free\s+forever|מפת\s+החום|כולם\s+מחפשים"
+)
+_FACEBOOK_OFFICIAL_URL = "https://www.facebook.com/profile.php?id=61598063930318"
+_INSTAGRAM_OFFICIAL_URL = "https://www.instagram.com/bonusflights_il/"
+_ICON_IMG_TAG_RE = re.compile(r"<img\b[^>]*icon-192\.png[^>]*>", re.IGNORECASE)
+_BARE_SITE_HREF_RE = re.compile(r'href="https?://bonusflights\.co\.il/?"', re.IGNORECASE)
+
+
+class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
+    def _assert_clean_copy_and_brand_doc(
+        self,
+        *,
+        label: str,
+        locale: str,
+        subject: str,
+        plain_text: str,
+        html_doc: str,
+        check_subject_len: bool = True,
+    ) -> None:
+        if check_subject_len:
+            self.assertLessEqual(
+                len(subject),
+                42,
+                f"{label}/{locale} subject exceeds 42 chars ({len(subject)}): {subject!r}",
+            )
+        for kind, blob in (("subject", subject), ("plain_text", plain_text), ("html", html_doc)):
+            m_copy = _FORBIDDEN_COPY_RE.search(blob)
+            if m_copy is not None:
+                self.fail(f"Forbidden copy {m_copy.group(0)!r} in {label}/{locale} ({kind})")
+            m_hex = _FORBIDDEN_HEX_RE.search(blob)
+            if m_hex is not None:
+                self.fail(f"Forbidden color/token {m_hex.group(0)!r} in {label}/{locale} ({kind})")
+            self.assertNotIn(
+                "email-sunset-banner.png",
+                blob,
+                f"Deprecated sunset banner referenced in {label}/{locale} ({kind})",
+            )
+            self.assertNotRegex(
+                blob,
+                r"\bBonusFlights\b|\bBONUSFLIGHTS\b",
+                f"Uppercase brand wordmark found in {label}/{locale} ({kind})",
+            )
+
+        # Website-matched Riviera Blue header invariants (#092747 base, subtle palm bg PNG, exact white + #FFD166 wordmark, Plus Jakarta Sans)
+        self.assertIn("background-color:#092747", html_doc, f"Missing Riviera #092747 header base in {label}/{locale}")
+        expected_bg = "email-header-bg-ltr.png" if locale == "en" else "email-header-bg.png"
+        self.assertIn(expected_bg, html_doc, f"Missing {expected_bg} in {label}/{locale}")
+        self.assertIn("Plus Jakarta Sans", html_doc, f"Missing Plus Jakarta Sans font in {label}/{locale}")
+        self.assertIn("#FFD166", html_doc, f"Missing #FFD166 accent in {label}/{locale}")
+        self.assertRegex(
+            html_doc,
+            r"(?i)bonus\s*<span[^>]*#FFD166[^>]*>\s*flights\s*</span>",
+            f"Wordmark must use lowercase bonus (#FFFFFF) + #FFD166 flights in {label}/{locale}",
+        )
+
+        # Logo alt="" (avoid duplicate text when images blocked) & no bare non-UTM header link
+        icon_imgs = _ICON_IMG_TAG_RE.findall(html_doc)
+        self.assertGreaterEqual(len(icon_imgs), 1, f"Missing icon-192.png logo in {label}/{locale}")
+        for img_tag in icon_imgs:
+            self.assertRegex(img_tag, r'\balt=""', f"Logo img must have empty alt=\"\" in {label}/{locale}: {img_tag}")
+        self.assertIsNone(
+            re.search(r"<a\b[^>]*>\s*<img\b[^>]*icon-192\.png", html_doc, re.IGNORECASE),
+            f"Header logo must not be wrapped in a bare link in {label}/{locale}",
+        )
+        self.assertIsNone(
+            _BARE_SITE_HREF_RE.search(html_doc),
+            f"Found bare non-UTM site link in {label}/{locale}",
+        )
+
+        # Official footer & disclaimer invariants
+        self.assertIn(_FACEBOOK_OFFICIAL_URL, html_doc, f"Missing Facebook URL in {label}/{locale}")
+        self.assertIn(_INSTAGRAM_OFFICIAL_URL, html_doc, f"Missing Instagram URL in {label}/{locale}")
+        if locale == "he":
+            self.assertIn('dir="rtl"', html_doc)
+            self.assertIn("עצמאי", html_doc)
+            self.assertIn("עצמאי", plain_text)
+        else:
+            self.assertIn('dir="ltr"', html_doc)
+            self.assertIn("independent", html_doc.lower())
+            self.assertIn("independent", plain_text.lower())
+
+    def test_option_a_shell_assets_june_abbreviation_and_boarding_pass_invariants(self) -> None:
+        # 1. Sunset banner asset deleted from disk and absent from both backend modules
+        self.assertFalse(
+            (PROJECT_ROOT / "frontend" / "public" / "email-sunset-banner.png").exists(),
+            "Deprecated frontend/public/email-sunset-banner.png must be deleted",
+        )
+        for rel_path in ("backend/app/email_templates.py", "backend/app/newsletter_service.py"):
+            src = (PROJECT_ROOT / rel_path).read_text(encoding="utf-8")
+            self.assertNotIn("email-sunset-banner.png", src, f"Sunset banner reference in {rel_path}")
+            self.assertIsNone(_FORBIDDEN_HEX_RE.search(src), f"Forbidden color/token in {rel_path}")
+            self.assertNotIn("צייד", src, f"Forbidden Hebrew word 'צייד' in {rel_path}")
+            self.assertNotIn("חינם לנצח", src, f"Forbidden 'חינם לנצח' in {rel_path}")
+            self.assertNotIn("free forever", src.lower(), f"Forbidden 'free forever' in {rel_path}")
+
+        # 2. Render Boarding Pass with a June trip (verify "יונ׳" abbreviation & RTL/LTR arrows) + Tuesday 2-col table
+        june_trip = {
+            "dest_iata": "FCO",
+            "ui_dest_code": "ROM",
+            "city_he": "רומא",
+            "city_en": "Rome",
+            "dep_date": "2027-06-03",
+            "ret_date": "2027-06-07",
+            "nights": 4,
+            "cabin": "ECONOMY",
+            "seats": 2,
+            "workdays_cost": 1,
+            "points_per_ticket": 24000,
+            "discounted_points_per_ticket": 14400,
+            "discount_pct": 40,
+        }
+        deal_payload = {
+            "utm_medium": "email_tuesday",
+            "utm_campaign": "tuesday_deal_2027-06-01",
+            "deal_date": "2027-06-01",
+            "discount_pct": 40,
+            "spotlight": june_trip,
+            "deal": {
+                "deal_date": "2027-06-01",
+                "discount_pct": 40,
+                "periods": [
+                    {
+                        "period_index": 0,
+                        "label_he": "1–20 ביונ׳ 2027",
+                        "start_date": "2027-06-01",
+                        "end_date": "2027-06-20",
+                        "economy_destinations": [
+                            {"search_code": "ROM", "airport_iatas": ["FCO"], "city_he": "רומא", "city_en": "Rome"}
+                        ],
+                        "premium_destinations": [],
+                        "business_destinations": [],
+                    }
+                ],
+            },
+        }
+        plain_he, html_he = render_campaign_email(
+            campaign_type="tuesday_deal",
+            locale="he",
+            subject="רומא פנויה היום ב-40% נקודות",
+            preview_text="מבצע 40% נקודות להיום בלבד.",
+            intro="מבצע 40% הנקודות של אל על פתוח להיום בלבד.",
+            payload=deal_payload,
+            base_url=BASE_URL,
+            unsubscribe_url=f"{BASE_URL}/api/v1/mailing/unsubscribe/tok-june",
+        )
+        plain_en, html_en = render_campaign_email(
+            campaign_type="tuesday_deal",
+            locale="en",
+            subject="Rome open today (40% off)",
+            preview_text="40% off points today only.",
+            intro="EL AL's 40% points deal is open today only.",
+            payload=deal_payload,
+            base_url=BASE_URL,
+            unsubscribe_url=f"{BASE_URL}/api/v1/mailing/unsubscribe/tok-june",
+        )
+
+        self._assert_clean_copy_and_brand_doc(
+            label="tuesday_june_render", locale="he", subject="רומא פנויה היום ב-40% נקודות", plain_text=plain_he, html_doc=html_he
+        )
+        self._assert_clean_copy_and_brand_doc(
+            label="tuesday_june_render", locale="en", subject="Rome open today (40% off)", plain_text=plain_en, html_doc=html_en
+        )
+        # Hebrew June abbreviation "יונ׳" and RTL date arrow ← / &larr;
+        self.assertIn("יונ׳", html_he)
+        self.assertIn("יונ׳", plain_he)
+        self.assertTrue("&larr;" in html_he or "←" in html_he, "Hebrew Boarding Pass must use RTL date arrow ←")
+        self.assertTrue("&rarr;" in html_en or "→" in html_en, "English Boarding Pass must use LTR date arrow →")
+        # Boarding Pass stub & Tuesday 2-column table preserved
+        self.assertIn("#DAC9A7", html_he)
+        self.assertIn("#0B6EB5", html_he)
+        self.assertIn("40%", html_he)
+        self.assertIn("40%", html_en)
+        self.assertIn("תיירים", html_he)
+        self.assertIn("Economy", html_en)
+
+    def test_all_5_campaigns_edge_cases_and_live_onboarding_steps_subjects_le_42_and_copy_guardrails(self) -> None:
+        # A. Live _ONBOARDING_STEPS (HE & EN, definitions + rendered HTML & plain_text)
+        self.assertEqual(sorted(_ONBOARDING_STEPS.keys()), [1, 2, 3])
+        for step_num, step in _ONBOARDING_STEPS.items():
+            for loc in ("he", "en"):
+                subj = step[f"subject_{loc}"]
+                prev = step[f"preview_{loc}"]
+                intro = step[f"intro_{loc}"]
+                plain, html_doc = render_campaign_email(
+                    campaign_type=step["campaign_type"],
+                    locale=loc,
+                    subject=subj,
+                    preview_text=prev,
+                    intro=intro,
+                    payload={"utm_campaign": step["utm_campaign"]},
+                    base_url=BASE_URL,
+                    unsubscribe_url=f"{BASE_URL}/api/v1/mailing/unsubscribe/tok-onb-{step_num}",
+                )
+                self._assert_clean_copy_and_brand_doc(
+                    label=f"onboarding_step_{step_num}",
+                    locale=loc,
+                    subject=subj,
+                    plain_text=plain + "\n" + prev,
+                    html_doc=html_doc,
+                )
+
+        # B. All 5 broadcast campaigns across edge cases (n=0, n=1, n>=2, long destinations, long holidays, has_deal=False, dynamic discount, FCO/ROM dedupe)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "option_a_edges.db"
+            with _EnvCtx(_base_test_env()):
+                cli = VacationPlannerTestClient(db_path=db_path)
+                repo = cli.router.repository
+                ns = cli.router.newsletter_service
+
+                def _check_draft(label: str, draft_res: dict[str, Any]) -> dict[str, Any]:
+                    camp = draft_res["campaign"]
+                    meta = json.loads(camp["metadata_json"])
+                    for loc in ("he", "en"):
+                        subj = camp[f"subject_{loc}"]
+                        prev = camp[f"preview_text_{loc}"]
+                        intro = camp[f"intro_{loc}"]
+                        html_doc = camp[f"html_snapshot_{loc}"]
+                        plain, _ = render_campaign_email(
+                            campaign_type=camp["campaign_type"],
+                            locale=loc,
+                            subject=subj,
+                            preview_text=prev,
+                            intro=intro,
+                            payload=meta,
+                            base_url=BASE_URL,
+                            unsubscribe_url=f"{BASE_URL}/api/v1/mailing/unsubscribe/tok-edge",
+                            opt_in_url=f"{BASE_URL}/api/v1/mailing/opt-in/tok-optin",
+                        )
+                        self._assert_clean_copy_and_brand_doc(
+                            label=label,
+                            locale=loc,
+                            subject=subj,
+                            plain_text=plain + "\n" + prev,
+                            html_doc=html_doc,
+                        )
+                    return camp
+
+                # 1. opt_in_invite
+                _check_draft(
+                    "opt_in_invite",
+                    ns.create_or_refresh_draft(
+                        campaign_type="opt_in_invite",
+                        base_url=BASE_URL,
+                        as_of_date=date(2026, 11, 24),
+                    ),
+                )
+
+                # 2. tuesday_deal with has_deal=False (no deal synced in DB)
+                camp_no_deal = _check_draft(
+                    "tuesday_no_deal",
+                    ns.create_or_refresh_draft(
+                        campaign_type="tuesday_deal",
+                        base_url=BASE_URL,
+                        as_of_date=date(2026, 11, 24),
+                    ),
+                )
+                self.assertIn("לא סונכרן", camp_no_deal["intro_he"])
+                self.assertIn("no tuesday deal", camp_no_deal["intro_en"].lower())
+
+                # 3. tuesday_deal with dynamic 40% discount and spotlight=None
+                deal_40_no_spot = {
+                    "deal_date": "2026-11-24",
+                    "discount_pct": 40,
+                    "periods": [
+                        {
+                            "period_index": 0,
+                            "label_he": "דצמבר 2026",
+                            "start_date": "2026-12-01",
+                            "end_date": "2026-12-20",
+                            "economy_destinations": [
+                                {"search_code": "ATH", "airport_iatas": ["ATH"], "city_he": "אתונה", "city_en": "Athens"}
+                            ],
+                            "premium_destinations": [],
+                            "business_destinations": [],
+                        }
+                    ],
+                }
+                camp_40_no_spot = _check_draft(
+                    "tuesday_40_no_spot",
+                    ns.create_or_refresh_draft(
+                        campaign_type="tuesday_deal",
+                        base_url=BASE_URL,
+                        as_of_date=date(2026, 11, 24),
+                        deal_override=deal_40_no_spot,
+                    ),
+                )
+                self.assertIn("40%", camp_40_no_spot["subject_he"])
+                self.assertIn("40%", camp_40_no_spot["subject_en"])
+                self.assertIn("40%", camp_40_no_spot["intro_he"])
+                self.assertIn("40%", camp_40_no_spot["intro_en"])
+                self.assertNotIn("50%", camp_40_no_spot["subject_he"])
+                self.assertNotIn("50%", camp_40_no_spot["subject_en"])
+
+                # 4. tuesday_deal: FLL ("פורט לודרדייל" / "Fort Lauderdale") spotlight with other_count=0, 1, and deduped 2 (FCO+ROM)
+                _seed_live_bonus_pair(
+                    repo,
+                    dest_iata="FLL",
+                    dep_date=date(2026, 12, 1),
+                    ret_date=date(2026, 12, 11),  # 10 nights (>= 8 long-haul floor)
+                    cabin="ECONOMY",
+                    points=35000,
+                    flight_prefix="LY02",
+                )
+                fll_item = {"search_code": "FLL", "airport_iatas": ["FLL"], "city_he": "פורט לודרדייל", "city_en": "Fort Lauderdale"}
+                rom_item = {"search_code": "ROM", "airport_iatas": ["FCO"], "city_he": "רומא", "city_en": "Rome"}
+                fco_dup_item = {"search_code": "FCO", "airport_iatas": ["FCO"], "city_he": "רומא", "city_en": "Rome"}
+                ath_item = {"search_code": "ATH", "airport_iatas": ["ATH"], "city_he": "אתונה", "city_en": "Athens"}
+
+                for tag, econ_list, exp_substr_he, exp_substr_en in (
+                    ("tuesday_fll_other_0", [fll_item], "40%", "40%"),
+                    ("tuesday_fll_other_1", [fll_item, ath_item], "יעד אחד", "1 route"),
+                    ("tuesday_fll_dedupe_2", [fll_item, rom_item, fco_dup_item, ath_item], "ועוד 2 יעדים", "+ 2 routes"),
+                ):
+                    c = _check_draft(
+                        tag,
+                        ns.create_or_refresh_draft(
+                            campaign_type="tuesday_deal",
+                            base_url=BASE_URL,
+                            as_of_date=date(2026, 11, 24),
+                            deal_override={
+                                "deal_date": "2026-11-24",
+                                "discount_pct": 40,
+                                "periods": [
+                                    {
+                                        "period_index": 0,
+                                        "label_he": "דצמבר 2026",
+                                        "start_date": "2026-12-01",
+                                        "end_date": "2026-12-20",
+                                        "economy_destinations": econ_list,
+                                        "premium_destinations": [],
+                                        "business_destinations": [],
+                                    }
+                                ],
+                            },
+                        ),
+                    )
+                    self.assertIn(exp_substr_he, c["subject_he"], f"{tag}: {c['subject_he']!r}")
+                    self.assertIn(exp_substr_en, c["subject_en"], f"{tag}: {c['subject_en']!r}")
+                    self.assertIn("40%", c["html_snapshot_he"])
+                    self.assertIn("40%", c["html_snapshot_en"])
+
+                # 4b. tuesday_deal: FCO/ROM as spotlight itself + FCO duplicate + ATH + VIE -> other_count == 2 (not 3!)
+                _seed_live_bonus_pair(
+                    repo,
+                    dest_iata="FCO",
+                    dep_date=date(2026, 12, 3),
+                    ret_date=date(2026, 12, 7),
+                    cabin="ECONOMY",
+                    points=12000,
+                    flight_prefix="LY38",
+                )
+                vie_item = {"search_code": "VIE", "airport_iatas": ["VIE"], "city_he": "וינה", "city_en": "Vienna"}
+                c_rom_dedupe = _check_draft(
+                    "tuesday_rom_spotlight_fco_dedupe",
+                    ns.create_or_refresh_draft(
+                        campaign_type="tuesday_deal",
+                        base_url=BASE_URL,
+                        as_of_date=date(2026, 11, 24),
+                        deal_override={
+                            "deal_date": "2026-11-24",
+                            "discount_pct": 50,
+                            "periods": [
+                                {
+                                    "period_index": 0,
+                                    "label_he": "דצמבר 2026",
+                                    "start_date": "2026-12-01",
+                                    "end_date": "2026-12-20",
+                                    "economy_destinations": [rom_item, fco_dup_item, ath_item, vie_item],
+                                    "premium_destinations": [],
+                                    "business_destinations": [],
+                                }
+                            ],
+                        },
+                    ),
+                )
+                self.assertIn("ועוד 2 יעדים", c_rom_dedupe["subject_he"], c_rom_dedupe["subject_he"])
+                self.assertIn("+ 2 routes", c_rom_dedupe["subject_en"], c_rom_dedupe["subject_en"])
+
+                # 5. heatmap_hot_drop on long destination FLL (with spotlight & without spotlight)
+                _check_draft(
+                    "heatmap_fll_with_spot",
+                    ns.create_or_refresh_draft(
+                        campaign_type="heatmap_hot_drop",
+                        base_url=BASE_URL,
+                        as_of_date=date(2026, 11, 24),
+                        override_dest="FLL",
+                    ),
+                )
+                # Without spotlight (future date where FLL has no seeded flights)
+                _check_draft(
+                    "heatmap_fll_no_spot",
+                    ns.create_or_refresh_draft(
+                        campaign_type="heatmap_hot_drop",
+                        base_url=BASE_URL,
+                        as_of_date=date(2027, 2, 1),
+                        override_dest="FLL",
+                    ),
+                )
+
+                # 6. holiday_radar across n=0, n=1, n>=2 and multiple holidays (Pesach, Yom HaAtzmaut, Shavuot, Sukkot Bridge)
+                for h_tag, h_ref in (
+                    ("holiday_pesach_n0", date(2027, 2, 15)),
+                    ("holiday_atzmaut_n0", date(2027, 4, 1)),
+                    ("holiday_shavuot_n0", date(2027, 5, 1)),
+                    ("holiday_sukkot_bridge_n0", date(2027, 9, 5)),
+                ):
+                    _check_draft(
+                        h_tag,
+                        ns.create_or_refresh_draft(
+                            campaign_type="holiday_radar",
+                            base_url=BASE_URL,
+                            as_of_date=h_ref,
+                        ),
+                    )
+
+                # Seed 1 destination for Yom HaAtzmaut (n=1), then 2nd destination (n=2)
+                # Using as_of_date=2027-04-01 (41 days before 2027-05-12) so auto-selection lands squarely on YOM_HAATZMAUT
+                _seed_live_bonus_pair(
+                    repo, dest_iata="ATH", dep_date=date(2027, 5, 11), ret_date=date(2027, 5, 15), points=9000, flight_prefix="LY51"
+                )
+                c_hol_1 = _check_draft(
+                    "holiday_atzmaut_n1",
+                    ns.create_or_refresh_draft(
+                        campaign_type="holiday_radar",
+                        base_url=BASE_URL,
+                        as_of_date=date(2027, 4, 1),
+                    ),
+                )
+                meta_hol_1 = json.loads(c_hol_1["metadata_json"])
+                self.assertEqual(meta_hol_1.get("holiday_code"), "YOM_HAATZMAUT")
+                self.assertEqual(len(meta_hol_1.get("picks") or []), 1)
+                _seed_live_bonus_pair(
+                    repo, dest_iata="VIE", dep_date=date(2027, 5, 11), ret_date=date(2027, 5, 15), points=11000, flight_prefix="LY36"
+                )
+                c_hol_2 = _check_draft(
+                    "holiday_atzmaut_n2",
+                    ns.create_or_refresh_draft(
+                        campaign_type="holiday_radar",
+                        base_url=BASE_URL,
+                        as_of_date=date(2027, 4, 1),
+                    ),
+                )
+                meta_hol_2 = json.loads(c_hol_2["metadata_json"])
+                self.assertEqual(meta_hol_2.get("holiday_code"), "YOM_HAATZMAUT")
+                self.assertEqual(len(meta_hol_2.get("picks") or []), 2)
+
+                # 7. weekend_escape across n=0, n=1, n>=2 (clear availability first so auto-seeded flights don't skew n=0/1/2)
+                with repo.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability")
+                c_wk_0 = _check_draft(
+                    "weekend_n0",
+                    ns.create_or_refresh_draft(
+                        campaign_type="weekend_escape",
+                        base_url=BASE_URL,
+                        as_of_date=date(2027, 7, 1),
+                    ),
+                )
+                self.assertEqual(len(json.loads(c_wk_0["metadata_json"]).get("picks") or []), 0)
+                _seed_live_bonus_pair(
+                    repo, dest_iata="ATH", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=9000, flight_prefix="LY55"
+                )
+                c_wk_1 = _check_draft(
+                    "weekend_n1",
+                    ns.create_or_refresh_draft(
+                        campaign_type="weekend_escape",
+                        base_url=BASE_URL,
+                        as_of_date=date(2027, 7, 1),
+                    ),
+                )
+                self.assertEqual(len(json.loads(c_wk_1["metadata_json"]).get("picks") or []), 1)
+                _seed_live_bonus_pair(
+                    repo, dest_iata="LCA", dep_date=date(2027, 7, 15), ret_date=date(2027, 7, 18), points=8000, flight_prefix="LY26"
+                )
+                c_wk_2 = _check_draft(
+                    "weekend_n2",
+                    ns.create_or_refresh_draft(
+                        campaign_type="weekend_escape",
+                        base_url=BASE_URL,
+                        as_of_date=date(2027, 7, 1),
+                    ),
+                )
+                self.assertEqual(len(json.loads(c_wk_2["metadata_json"]).get("picks") or []), 2)
 
 
 if __name__ == "__main__":
