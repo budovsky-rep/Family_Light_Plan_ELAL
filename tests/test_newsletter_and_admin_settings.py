@@ -768,10 +768,10 @@ class TestCampaignDraftsUtmBrandAndXss(unittest.TestCase):
                     recipient_first_name=hostile_name,
                 )
                 self.assertIn("bonusflights", plain.lower())
-                # Strict XSS escaping (hostile <img>/<svg>/<script> escaped; only static brand emblem img allowed)
+                # Strict XSS escaping (hostile <img>/<svg>/<script> escaped; only static brand emblem + wordmark imgs allowed)
                 self.assertNotIn("<script>", html_doc.lower())
                 self.assertNotIn("<img src=x", html_doc.lower())
-                self.assertEqual(html_doc.lower().count("<img "), 1)
+                self.assertEqual(html_doc.lower().count("<img "), 2)
                 self.assertIn("&lt;img src=x", html_doc)
                 self.assertNotIn("<svg ", html_doc.lower())
                 self.assertNotIn('onerror="alert', html_doc.lower())
@@ -1910,16 +1910,20 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 f"Uppercase brand wordmark found in {label}/{locale} ({kind})",
             )
 
-        # Website-matched Riviera Blue header invariants (#092747 base, subtle palm bg PNG, exact white + #FFD166 wordmark, Plus Jakarta Sans)
+        # Dark-mode-safe Website-matched Riviera Blue header invariants:
+        # - PNG wordmark + PNG emblem over palm-shadow header (zero HTML text over PNG that Gmail iOS inverts!)
+        # - Zero CSS linear-gradient on email surfaces/stubs/buttons (prevents Gmail iOS invisible white-on-cream text!)
         self.assertIn("background-color:#092747", html_doc, f"Missing Riviera #092747 header base in {label}/{locale}")
         expected_bg = "email-header-bg-ltr.png" if locale == "en" else "email-header-bg.png"
         self.assertIn(expected_bg, html_doc, f"Missing {expected_bg} in {label}/{locale}")
-        self.assertIn("Plus Jakarta Sans", html_doc, f"Missing Plus Jakarta Sans font in {label}/{locale}")
+        self.assertIn("email-wordmark.png", html_doc, f"Missing dark-mode-safe email-wordmark.png in {label}/{locale}")
+        self.assertIn('alt="bonusflights"', html_doc, f"Missing alt=bonusflights fallback in {label}/{locale}")
         self.assertIn("#FFD166", html_doc, f"Missing #FFD166 accent in {label}/{locale}")
-        self.assertRegex(
+        self.assertIn("color-scheme", html_doc, f"Missing dark mode color-scheme meta in {label}/{locale}")
+        self.assertNotIn(
+            "linear-gradient(",
             html_doc,
-            r"(?i)bonus\s*<span[^>]*#FFD166[^>]*>\s*flights\s*</span>",
-            f"Wordmark must use lowercase bonus (#FFFFFF) + #FFD166 flights in {label}/{locale}",
+            f"CSS linear-gradient breaks Gmail iOS Dark Mode contrast in {label}/{locale}",
         )
 
         # Logo alt="" (avoid duplicate text when images blocked) & no bare non-UTM header link

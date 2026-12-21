@@ -2027,7 +2027,7 @@ class NewsletterService:
         plain_body, html_body = render_campaign_email(
             campaign_type=camp["campaign_type"],
             locale=norm_locale,
-            subject=test_subject,
+            subject=raw_subject,
             preview_text=preview_text,
             intro=intro,
             payload=meta,

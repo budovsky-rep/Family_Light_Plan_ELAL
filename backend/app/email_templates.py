@@ -303,25 +303,27 @@ def _render_cta_button_html(
     safe_label = _esc(label)
     if primary:
         bg = "#0B6EB5"
-        bg_grad = "linear-gradient(135deg,#1384CE 0%,#095794 100%)"
         fg = "#FFFFFF"
         border = "1px solid #095794"
-        shadow = "0 8px 20px -4px rgba(11,110,181,0.36)"
+        shadow = "0 6px 16px -4px rgba(11,110,181,0.34)"
         pad = "14px 28px"
+        cls = "bf-cta-primary"
+        a_cls = "bf-cta-primary-link"
     else:
         bg = "#EDF3F8"
-        bg_grad = "linear-gradient(180deg,#FFFFFF 0%,#EDF3F8 100%)"
         fg = "#0F253D"
         border = "1px solid #B6C9DC"
         shadow = "0 2px 6px rgba(12,46,84,0.06)"
         pad = "11px 22px"
+        cls = "bf-cta-secondary"
+        a_cls = "bf-cta-secondary-link"
     return (
         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
         f'style="margin:12px auto 0 auto;">'
         f"<tr>"
-        f'<td align="center" style="border-radius:12px;background-color:{bg};'
-        f'background-image:{bg_grad};border:{border};box-shadow:{shadow};">'
-        f'<a href="{safe_url}" target="_blank" '
+        f'<td align="center" class="{cls}" style="border-radius:12px;background-color:{bg};'
+        f'border:{border};box-shadow:{shadow};">'
+        f'<a href="{safe_url}" target="_blank" class="{a_cls}" '
         f'style="display:inline-block;padding:{pad};font-family:{_FONT_STACK};'
         f"font-size:15px;font-weight:800;line-height:1.2;color:{fg};"
         f'text-decoration:none;border-radius:12px;">{safe_label}</a>'
@@ -384,11 +386,11 @@ def _render_boarding_pass_card_html(
 
     if disc_pct > 0 and pts_disc > 0 and pts_orig > pts_disc:
         pts_display = (
-            f'<span style="text-decoration:line-through;color:#4D667F;font-size:14px;font-weight:500;">'
+            f'<span class="bf-muted" style="text-decoration:line-through;color:#4D667F;font-size:14px;font-weight:500;">'
             f'{_esc(_format_points(pts_orig))}</span>&nbsp;&nbsp;'
-            f'<span style="color:#0F253D;font-size:24px;font-weight:800;letter-spacing:-0.02em;">'
+            f'<span class="bf-ink" style="color:#0F253D;font-size:24px;font-weight:800;letter-spacing:-0.02em;">'
             f'{_esc(_format_points(pts_disc))}</span> '
-            f'<span style="display:inline-block;padding:2px 8px;border-radius:999px;'
+            f'<span class="bf-pill-gold" style="display:inline-block;padding:2px 8px;border-radius:999px;'
             f'background-color:#FEF5DF;border:1px solid #EFC675;color:#8A5408;'
             f'font-size:11px;font-weight:800;vertical-align:middle;">-{disc_pct}%</span>'
         )
@@ -399,7 +401,7 @@ def _render_boarding_pass_card_html(
         )
     elif pts_orig > 0:
         pts_display = (
-            f'<span style="color:#0F253D;font-size:24px;font-weight:800;letter-spacing:-0.02em;">'
+            f'<span class="bf-ink" style="color:#0F253D;font-size:24px;font-weight:800;letter-spacing:-0.02em;">'
             f'{_esc(_format_points(pts_orig))}</span>'
         )
         pts_caption = (
@@ -409,7 +411,7 @@ def _render_boarding_pass_card_html(
         )
     else:
         pts_display = (
-            f'<span style="color:#0F253D;font-size:18px;font-weight:800;">'
+            f'<span class="bf-ink" style="color:#0F253D;font-size:18px;font-weight:800;">'
             f'{_esc("Classic Award" if is_en else "כרטיס בונוס זמין")}</span>'
         )
         pts_caption = cabin_lbl
@@ -418,7 +420,7 @@ def _render_boarding_pass_card_html(
     if badge_text:
         badge_html = (
             f'<div style="margin:0 0 10px 0;">'
-            f'<span style="display:inline-block;padding:4px 11px;border-radius:999px;'
+            f'<span class="bf-pill-gold" style="display:inline-block;padding:4px 11px;border-radius:999px;'
             f"background-color:#FEF5DF;border:1px solid #EFC675;color:#8A5408;"
             f'font-size:12px;font-weight:800;">✦ {_esc(badge_text)}</span>'
             f"</div>"
@@ -427,12 +429,12 @@ def _render_boarding_pass_card_html(
     pills: list[str] = []
     if workdays_lbl:
         pills.append(
-            f'<span style="display:inline-block;padding:4px 10px;border-radius:999px;'
+            f'<span class="bf-pill-emerald" style="display:inline-block;padding:4px 10px;border-radius:999px;'
             f"background-color:#E4F7F3;border:1px solid #75DEC9;color:#0A7060;"
             f'font-size:12px;font-weight:700;margin:4px 0 0 6px;">{_esc(workdays_lbl)}</span>'
         )
     pills.append(
-        f'<span style="display:inline-block;padding:4px 10px;border-radius:999px;'
+        f'<span class="bf-pill-azure" style="display:inline-block;padding:4px 10px;border-radius:999px;'
         f"background-color:#E3F2FD;border:1px solid #8BC4F2;color:#0B6EB5;"
         f'font-size:12px;font-weight:700;margin:4px 0 0 6px;">✓ {seats_html}</span>'
     )
@@ -441,9 +443,9 @@ def _render_boarding_pass_card_html(
     flights_meta_html = ""
     if flights_line:
         flights_meta_html = (
-            f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #EDF3F8;font-size:12px;color:#4D667F;">'
+            f'<div class="bf-muted bf-divider-top" style="margin-top:10px;padding-top:10px;border-top:1px solid #EDF3F8;font-size:12px;color:#4D667F;">'
             f'{_esc("EL AL flights:" if is_en else "טיסות אל על:")} '
-            f'<span dir="ltr" style="unicode-bidi:isolate;font-weight:700;color:#0F253D;">'
+            f'<span dir="ltr" class="bf-ink" style="unicode-bidi:isolate;font-weight:700;color:#0F253D;">'
             f"{_esc(flights_line)}</span>"
             f" &middot; {_esc(cabin_lbl)}"
             f"</div>"
@@ -452,21 +454,21 @@ def _render_boarding_pass_card_html(
     city_gap_pad = "padding-right:10px;" if is_en else "padding-left:10px;"
     return (
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        f'dir="{dir_attr}" style="margin:10px 0 18px 0;background-color:#FFFFFF;'
+        f'dir="{dir_attr}" class="bf-card" style="margin:10px 0 18px 0;background-color:#FFFFFF;'
         f'border:1px solid #D4E0EC;border-top:3px solid #0B6EB5;border-radius:16px;'
         f'overflow:hidden;box-shadow:0 10px 26px -6px rgba(12,46,84,0.09);">'
         # Top white boarding-pass body
         f"<tr>"
-        f'<td class="bf-card-pad" style="padding:18px 22px 15px 22px;background-color:#FFFFFF;text-align:{align};">'
+        f'<td class="bf-card-pad bf-card-body" style="padding:18px 22px 15px 22px;background-color:#FFFFFF;text-align:{align};">'
         f"{badge_html}"
         # City + visual aviation route strip
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
         f"<tr>"
         f'<td style="text-align:{align};vertical-align:middle;{city_gap_pad}">'
-        f'<div style="font-size:21px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(city)}</div>'
+        f'<div class="bf-ink" style="font-size:21px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(city)}</div>'
         f"</td>"
         f'<td style="text-align:{opp_align};vertical-align:middle;">'
-        f'<span dir="ltr" style="display:inline-block;padding:4px 10px;border-radius:999px;'
+        f'<span dir="ltr" class="bf-route-pill" style="display:inline-block;padding:4px 10px;border-radius:999px;'
         f'background-color:#F2F7FC;border:1px solid #D4E0EC;font-size:12px;font-weight:800;'
         f'color:#092747;letter-spacing:0.03em;white-space:nowrap;">'
         f'TLV&nbsp;<span style="color:#0B6EB5;">┄ ✈ ┄</span>&nbsp;{_esc(dest_iata)}'
@@ -474,20 +476,19 @@ def _render_boarding_pass_card_html(
         f"</td>"
         f"</tr>"
         f"</table>"
-        f'<div style="margin-top:8px;font-size:14px;color:#354E68;font-weight:700;">'
+        f'<div class="bf-sub" style="margin-top:8px;font-size:14px;color:#354E68;font-weight:700;">'
         f'{_esc(dep_fmt)} {"&rarr;" if is_en else "&larr;"} {_esc(ret_fmt)} &nbsp;&middot;&nbsp; <span style="color:#0B6EB5;">{_esc(nights_str)}</span>'
         f"</div>"
         f"{pills_html}"
         f"{flights_meta_html}"
         f"</td>"
         f"</tr>"
-        # Dashed perforation divider + warm cream-gold Boarding Pass stub
+        # Dashed perforation divider + solid cream-gold Boarding Pass stub (solid color for Gmail iOS Dark Mode)
         f"<tr>"
-        f'<td class="bf-card-pad" style="padding:15px 22px 18px 22px;background-color:#FFFDF8;'
-        f"background-image:linear-gradient(180deg,#FFFDF8 0%,#F7F1E4 100%);"
+        f'<td class="bf-card-pad bf-stub" style="padding:15px 22px 18px 22px;background-color:#F7F1E4;'
         f'border-top:2px dashed #DAC9A7;text-align:center;">'
         f'<div style="line-height:1.2;margin-bottom:4px;">{pts_display}</div>'
-        f'<div style="font-size:12px;color:#4D667F;font-weight:700;margin-bottom:4px;">'
+        f'<div class="bf-muted" style="font-size:12px;color:#4D667F;font-weight:700;margin-bottom:4px;">'
         f"{_esc(pts_caption)}</div>"
         f"{_render_cta_button_html(url=cta_url, label=cta_label, primary=True)}"
         f"</td>"
@@ -624,14 +625,19 @@ def _render_tuesday_periods_table_html(
             cities_html = ' <span style="color:#94A3B8;font-weight:400;">&middot;</span> '.join(
                 f'<span style="white-space:nowrap;">{_esc(nm)}</span>' for nm in names
             )
+            cab_cls = (
+                "bf-accent-gold"
+                if cab_code == "BUSINESS"
+                else ("bf-accent-emerald" if cab_code == "PREMIUM" else "bf-accent-azure")
+            )
             cabin_rows.append(
                 f"<tr>"
-                f'<td width="84" valign="top" style="{label_pad}{row_border}'
+                f'<td width="84" valign="top" class="bf-cabin-cell" style="{label_pad}{row_border}'
                 f'background-color:{c_bg};{accent_side}:3px solid {c_bar};text-align:{align};">'
-                f'<div style="font-size:13px;font-weight:800;color:{c_fg};line-height:1.25;">{_esc(cab_lbl)}</div>'
-                f'<div style="margin-top:2px;font-size:11px;font-weight:600;color:#4D667F;">{_esc(cnt_lbl)}</div>'
+                f'<div class="{cab_cls}" style="font-size:13px;font-weight:800;color:{c_fg};line-height:1.25;">{_esc(cab_lbl)}</div>'
+                f'<div class="bf-muted" style="margin-top:2px;font-size:11px;font-weight:600;color:#4D667F;">{_esc(cnt_lbl)}</div>'
                 f"</td>"
-                f'<td valign="middle" style="{cities_pad}{row_border}'
+                f'<td valign="middle" class="bf-cities-cell bf-ink" style="{cities_pad}{row_border}'
                 f'background-color:#FFFFFF;text-align:{align};font-size:13.5px;'
                 f'font-weight:600;color:#0F253D;line-height:1.7;">'
                 f"{cities_html}"
@@ -641,10 +647,10 @@ def _render_tuesday_periods_table_html(
 
         cards_html.append(
             f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            f'style="margin:0 0 12px 0;background-color:#FFFFFF;border:1px solid #D4E0EC;'
+            f'class="bf-card" style="margin:0 0 12px 0;background-color:#FFFFFF;border:1px solid #D4E0EC;'
             f'border-radius:12px;overflow:hidden;">'
             f"<tr>"
-            f'<td colspan="2" style="padding:9px 14px;background-color:#FFFBF2;border-bottom:1px solid #EFE4CC;'
+            f'<td colspan="2" class="bf-period-hdr" style="padding:9px 14px;background-color:#FFFBF2;border-bottom:1px solid #EFE4CC;'
             f'text-align:{align};font-size:13px;font-weight:800;color:#8A5408;">'
             f'<span style="color:#B57410;">✦</span>&nbsp;<span dir="ltr" style="unicode-bidi:isolate;">{_esc(p_label)}</span>'
             f"</td>"
@@ -655,7 +661,7 @@ def _render_tuesday_periods_table_html(
     if not cards_html:
         return ""
     return (
-        f'<div style="margin:20px 0 10px 0;font-size:15px;font-weight:800;color:#0F253D;text-align:{align};">'
+        f'<div class="bf-ink" style="margin:20px 0 10px 0;font-size:15px;font-weight:800;color:#0F253D;text-align:{align};">'
         f"{_esc(title)}</div>"
         f'{"".join(cards_html)}'
     )
@@ -827,20 +833,21 @@ def _render_optin_showcase_html(
     pillar_rows: list[str] = []
     for idx, (bar_col, title_col, p_title, p_body) in enumerate(pillars):
         divider = "border-top:1px solid #EDF3F8;" if idx > 0 else ""
+        p_cls = "bf-accent-gold" if idx == 0 else ("bf-accent-azure" if idx == 1 else "bf-accent-emerald")
         pillar_rows.append(
             f"<tr>"
-            f'<td style="{row_pad}{divider}{accent_side}:3px solid {bar_col};text-align:{align};background-color:#FFFFFF;">'
-            f'<div style="font-size:13.5px;font-weight:800;color:{title_col};line-height:1.3;">{_esc(p_title)}</div>'
-            f'<div style="margin-top:2px;font-size:13px;line-height:1.45;color:#354E68;">{_esc(p_body)}</div>'
+            f'<td class="bf-card-body bf-divider-top" style="{row_pad}{divider}{accent_side}:3px solid {bar_col};text-align:{align};background-color:#FFFFFF;">'
+            f'<div class="{p_cls}" style="font-size:13.5px;font-weight:800;color:{title_col};line-height:1.3;">{_esc(p_title)}</div>'
+            f'<div class="bf-sub" style="margin-top:2px;font-size:13px;line-height:1.45;color:#354E68;">{_esc(p_body)}</div>'
             f"</td>"
             f"</tr>"
         )
 
     pillars_card = (
-        f'<div style="margin:0 0 6px 0;font-size:11.5px;font-weight:800;color:#4D667F;'
+        f'<div class="bf-muted" style="margin:0 0 6px 0;font-size:11.5px;font-weight:800;color:#4D667F;'
         f'letter-spacing:0.02em;text-align:{align};">{_esc(pillars_heading)}</div>'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        f'dir="{dir_attr}" style="margin:0 0 14px 0;background-color:#FFFFFF;'
+        f'dir="{dir_attr}" class="bf-card" style="margin:0 0 14px 0;background-color:#FFFFFF;'
         f'border:1px solid #D4E0EC;border-radius:12px;overflow:hidden;">'
         f'{"".join(pillar_rows)}'
         f"</table>"
@@ -849,45 +856,44 @@ def _render_optin_showcase_html(
     # Compact Boarding Pass Sneak-Peek + Perforated Cream-Gold Invitation Stub
     boarding_invite_card = (
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        f'dir="{dir_attr}" style="margin:0;background-color:#FFFFFF;'
+        f'dir="{dir_attr}" class="bf-card" style="margin:0;background-color:#FFFFFF;'
         f'border:1px solid #D4E0EC;border-top:3px solid #0B6EB5;border-radius:14px;overflow:hidden;'
         f'box-shadow:0 8px 22px -6px rgba(12,46,84,0.09);">'
         f"<tr>"
-        f'<td class="bf-card-pad" style="padding:12px 18px 12px 18px;background-color:#FFFFFF;text-align:{align};">'
+        f'<td class="bf-card-pad bf-card-body" style="padding:12px 18px 12px 18px;background-color:#FFFFFF;text-align:{align};">'
         f'<div style="margin-bottom:6px;font-size:11px;font-weight:800;color:#0B6EB5;letter-spacing:0.02em;">'
         f'✦ {_esc(sample_kicker)}</div>'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
         f"<tr>"
         f'<td style="text-align:{align};vertical-align:middle;{city_gap_pad}">'
-        f'<div style="font-size:18px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(sample_city)}</div>'
-        f'<div style="margin-top:3px;font-size:12.5px;color:#354E68;font-weight:600;">{sample_dates_html}</div>'
+        f'<div class="bf-ink" style="font-size:18px;font-weight:800;color:#0F253D;line-height:1.2;">{_esc(sample_city)}</div>'
+        f'<div class="bf-sub" style="margin-top:3px;font-size:12.5px;color:#354E68;font-weight:600;">{sample_dates_html}</div>'
         f"</td>"
         f'<td style="text-align:{opp_align};vertical-align:middle;">'
-        f'<span dir="ltr" style="display:inline-block;padding:4px 10px;border-radius:999px;'
+        f'<span dir="ltr" class="bf-route-pill" style="display:inline-block;padding:4px 10px;border-radius:999px;'
         f'background-color:#F2F7FC;border:1px solid #D4E0EC;font-size:11.5px;font-weight:800;'
         f'color:#092747;white-space:nowrap;">{_esc(sample_route)}</span>'
         f"</td>"
         f"</tr>"
         f"</table>"
         f'<div style="margin-top:8px;">'
-        f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;'
+        f'<span class="bf-pill-emerald" style="display:inline-block;padding:3px 9px;border-radius:999px;'
         f'background-color:#E4F7F3;border:1px solid #75DEC9;color:#0A7060;'
         f'font-size:11.5px;font-weight:800;margin:3px 0 0 6px;">{_esc(sample_pill_1)}</span>'
-        f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;'
+        f'<span class="bf-pill-gold" style="display:inline-block;padding:3px 9px;border-radius:999px;'
         f'background-color:#FEF5DF;border:1px solid #EFC675;color:#8A5408;'
         f'font-size:11.5px;font-weight:800;margin-top:3px;">{_esc(sample_pill_2)}</span>'
         f"</div>"
         f"</td>"
         f"</tr>"
-        # Perforated Cream-Gold Invitation Stub
+        # Perforated solid Cream-Gold Invitation Stub (solid color for Gmail iOS Dark Mode)
         f"<tr>"
-        f'<td class="bf-card-pad" style="padding:14px 18px 16px 18px;background-color:#FFFDF8;'
-        f"background-image:linear-gradient(180deg,#FFFDF8 0%,#F7F1E4 100%);"
+        f'<td class="bf-card-pad bf-stub" style="padding:14px 18px 16px 18px;background-color:#F7F1E4;'
         f'border-top:2px dashed #DAC9A7;text-align:center;">'
-        f'<div style="font-size:15px;font-weight:800;color:#0F253D;line-height:1.3;margin-bottom:2px;">'
+        f'<div class="bf-ink" style="font-size:15px;font-weight:800;color:#0F253D;line-height:1.3;margin-bottom:2px;">'
         f"{_esc(stub_title)}</div>"
         f"{_render_cta_button_html(url=optin_cta_url, label=primary_lbl, primary=True)}"
-        f'<div style="margin-top:10px;font-size:12px;font-weight:600;color:#4D667F;line-height:1.5;">'
+        f'<div class="bf-muted" style="margin-top:10px;font-size:12px;font-weight:600;color:#4D667F;line-height:1.5;">'
         f"{_esc(trust_line)}</div>"
         f'<div style="margin-top:7px;">'
         f'<a href="{_esc(_safe_http_url(site_cta_url))}" target="_blank" '
@@ -1434,7 +1440,7 @@ def render_campaign_email(
     intro_html = ""
     if intro:
         intro_html = (
-            f'<p style="margin:0;font-size:15px;line-height:1.65;color:#354E68;text-align:{align};">'
+            f'<p class="bf-sub" style="margin:0;font-size:15px;line-height:1.65;color:#354E68;text-align:{align};">'
             f"{_esc_multiline_html(intro)}</p>"
         )
 
@@ -1444,11 +1450,11 @@ def render_campaign_email(
         f"{_esc(preview_text or subject)}</div>"
     )
 
-    opp_align = "right" if is_en else "left"
     kicker_label = _campaign_kicker(c_type, norm_locale, payload)
+    kicker_color = _campaign_kicker_color(c_type)
     emblem_pad = "padding:0 10px 0 0;" if is_en else "padding:0 0 0 10px;"
-    brand_gap_pad = "padding-right:10px;" if is_en else "padding-left:10px;"
     emblem_url = f"{clean_base}/icon-192.png"
+    wordmark_url = f"{clean_base}/email-wordmark.png"
     header_bg_url = (
         f"{clean_base}/email-header-bg-ltr.png"
         if is_en
@@ -1464,78 +1470,99 @@ def render_campaign_email(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
   <title>{_esc(subject)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@700;800&family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style type="text/css">
+    :root {{ color-scheme: light dark; supported-color-schemes: light dark; }}
     @media only screen and (max-width: 480px) {{
       .bf-outer-pad {{ padding: 12px 8px !important; }}
       .bf-pad {{ padding-left: 16px !important; padding-right: 16px !important; }}
       .bf-card-pad {{ padding-left: 14px !important; padding-right: 14px !important; }}
-      .bf-hdr-wordmark {{ font-size: 19px !important; }}
-      .bf-hdr-kicker {{ font-size: 10.5px !important; padding: 4px 9px !important; }}
+    }}
+    @media (prefers-color-scheme: dark) {{
+      body, .bf-canvas {{ background-color: #0B1520 !important; }}
+      .bf-shell, .bf-surface {{ background-color: #122133 !important; border-color: #243B55 !important; }}
+      .bf-card, .bf-card-body, .bf-cities-cell {{ background-color: #16283D !important; border-color: #294361 !important; }}
+      .bf-cabin-cell {{ background-color: #122235 !important; border-top-color: #294361 !important; }}
+      .bf-period-hdr {{ background-color: #1C2E44 !important; border-bottom-color: #294361 !important; color: #FFD166 !important; }}
+      .bf-stub {{ background-color: #1B3048 !important; border-top-color: #6B5733 !important; }}
+      .bf-footer {{ background-color: #0E1B2A !important; border-top-color: #243B55 !important; }}
+      .bf-h1, .bf-ink {{ color: #F1F5F9 !important; }}
+      .bf-sub {{ color: #C5D6E8 !important; }}
+      .bf-muted {{ color: #9BB4CE !important; }}
+      .bf-divider-top {{ border-top-color: #263F5B !important; }}
+      .bf-kicker {{ color: #FFD166 !important; }}
+      .bf-accent-gold {{ color: #FFD166 !important; }}
+      .bf-accent-azure {{ color: #5EB8F7 !important; }}
+      .bf-accent-emerald {{ color: #5CE0C6 !important; }}
+      .bf-footer-social {{ color: #C5D6E8 !important; }}
+      .bf-footer-link {{ color: #5EB8F7 !important; }}
+      .bf-footer-note {{ color: #5CE0C6 !important; }}
+      .bf-route-pill {{ background-color: #0F2033 !important; border-color: #2C4868 !important; color: #E2EEF9 !important; }}
+      .bf-pill-gold {{ background-color: #2F2614 !important; border-color: #7D5E23 !important; color: #FFD166 !important; }}
+      .bf-pill-emerald {{ background-color: #10322D !important; border-color: #1E6E61 !important; color: #75DEC9 !important; }}
+      .bf-pill-azure {{ background-color: #112A45 !important; border-color: #255D94 !important; color: #8BC4F2 !important; }}
+      .bf-cta-primary {{ background-color: #0B6EB5 !important; border-color: #1982CC !important; }}
+      .bf-cta-primary-link {{ color: #FFFFFF !important; }}
+      .bf-cta-secondary {{ background-color: #182A40 !important; border-color: #2E4A6B !important; }}
+      .bf-cta-secondary-link {{ color: #E2EEF9 !important; }}
     }}
   </style>
 </head>
-<body style="margin:0;padding:0;background-color:#F2F7FC;font-family:{_FONT_STACK};direction:{dir_attr};text-align:{align};-webkit-text-size-adjust:100%;">
+<body class="bf-canvas" style="margin:0;padding:0;background-color:#F2F7FC;font-family:{_FONT_STACK};direction:{dir_attr};text-align:{align};-webkit-text-size-adjust:100%;">
   {preheader_html}
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background-color:#F2F7FC;background-image:linear-gradient(180deg,#FBF4E6 0%,#F2F7FC 220px,#F2F7FC 100%);">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="bf-canvas" style="width:100%;background-color:#F2F7FC;">
     <tr>
       <td align="center" class="bf-outer-pad" style="padding:18px 10px;">
         <!--[if (gte mso 9)|(IE)]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}" style="width:100%;max-width:600px;background-color:#FFFFFF;border:1px solid #D4E0EC;border-radius:16px;overflow:hidden;box-shadow:0 10px 26px -6px rgba(12,46,84,0.10);">
-          <!-- Section 1: Website-Matched Riviera Blue Header with Subtle Palm Shadows & Exact Wordmark -->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}" class="bf-shell" style="width:100%;max-width:600px;background-color:#FFFFFF;border:1px solid #D4E0EC;border-radius:16px;overflow:hidden;box-shadow:0 10px 26px -6px rgba(12,46,84,0.10);">
+          <!-- Section 1: Dark-Mode-Immune Riviera Blue Header (PNG Emblem + PNG Wordmark over Palm-Shadow BG) -->
           <tr>
-            <td class="bf-pad" background="{_esc(header_bg_url)}" style="padding:18px 24px 16px 24px;background-color:#092747;background-image:url('{_esc(header_bg_url)}');background-size:cover;background-position:center;background-repeat:no-repeat;border-bottom:2.5px solid #FFD166;text-align:{align};">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}">
+            <td class="bf-pad" background="{_esc(header_bg_url)}" style="padding:16px 24px 15px 24px;background-color:#092747;background-image:url('{_esc(header_bg_url)}');background-size:cover;background-position:center;background-repeat:no-repeat;border-bottom:2.5px solid #FFD166;text-align:{align};">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}">
                 <tr>
-                  <td valign="middle" style="text-align:{align};{brand_gap_pad}">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="{dir_attr}">
-                      <tr>
-                        <td valign="middle" style="{emblem_pad}">
-                          <img src="{_esc(emblem_url)}" width="34" height="34" alt="" style="display:block;width:34px;height:34px;border-radius:8px;border:0;outline:none;" />
-                        </td>
-                        <td valign="middle">
-                          <span dir="ltr" class="bf-hdr-wordmark" style="font-family:{_WORDMARK_FONT_STACK};font-size:22px;font-weight:800;letter-spacing:-0.03em;line-height:1.05;color:#FFFFFF;white-space:nowrap;">bonus<span style="color:#FFD166;">flights</span></span>
-                        </td>
-                      </tr>
-                    </table>
+                  <td valign="middle" style="{emblem_pad}">
+                    <img src="{_esc(emblem_url)}" width="34" height="34" alt="" style="display:block;width:34px;height:34px;border-radius:8px;border:0;outline:none;" />
                   </td>
-                  <td valign="middle" style="text-align:{opp_align};">
-                    <span class="bf-hdr-kicker" style="display:inline-block;padding:5px 12px;border-radius:999px;background-color:rgba(9,39,71,0.46);border:1px solid rgba(255,255,255,0.28);font-family:{_FONT_STACK};font-size:11.5px;font-weight:700;line-height:1.25;color:#FFFFFF;white-space:nowrap;">{_esc(kicker_label)}</span>
+                  <td valign="middle">
+                    <img src="{_esc(wordmark_url)}" width="132" height="34" alt="bonusflights" style="display:block;width:132px;height:34px;border:0;outline:none;font-family:{_WORDMARK_FONT_STACK};font-size:20px;font-weight:800;color:#FFFFFF;" />
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
-          <!-- Section 3: Clean Editorial Typography (H1 + Intro) -->
+          <!-- Section 2: Clean Editorial Typography (Quiet Category + H1 + Intro) -->
           <tr>
-            <td class="bf-pad" style="padding:18px 24px 10px 24px;background-color:#FFFFFF;text-align:{align};">
-              <h1 style="margin:0 0 8px 0;font-size:22px;line-height:1.3;font-weight:800;color:#0F253D;letter-spacing:-0.015em;text-align:{align};">{_esc(subject)}</h1>
+            <td class="bf-pad bf-surface" style="padding:18px 24px 10px 24px;background-color:#FFFFFF;text-align:{align};">
+              <div class="bf-kicker" style="margin:0 0 5px 0;font-family:{_FONT_STACK};font-size:12px;font-weight:700;line-height:1.35;color:{kicker_color};text-align:{align};">{_esc(kicker_label)}</div>
+              <h1 class="bf-h1" style="margin:0 0 8px 0;font-size:22px;line-height:1.3;font-weight:800;color:#0F253D;letter-spacing:-0.015em;text-align:{align};">{_esc(subject)}</h1>
               {greeting_html}
               {intro_html}
             </td>
           </tr>
-          <!-- Section 4: Main Content Surface -->
+          <!-- Section 3: Main Content Surface -->
           <tr>
-            <td class="bf-pad" style="padding:8px 24px 20px 24px;background-color:#FFFFFF;text-align:{align};">
+            <td class="bf-pad bf-surface" style="padding:8px 24px 20px 24px;background-color:#FFFFFF;text-align:{align};">
               {"".join(body_html_parts)}
             </td>
           </tr>
-          <!-- Section 5: Official bonusflights Footer (Prefs, Unsubscribe, Socials, Disclaimer) -->
+          <!-- Section 4: Official bonusflights Footer (Prefs, Unsubscribe, Socials, Disclaimer) -->
           <tr>
-            <td class="bf-pad" style="padding:16px 24px 18px 24px;background-color:#EDF3F8;border-top:1px solid #D4E0EC;text-align:{align};">
-              <div style="font-size:12px;line-height:1.65;color:#354E68;">
-                <a href="{_esc(safe_unsub_url)}" target="_blank" style="color:#0B6EB5;font-weight:700;text-decoration:underline;">{_esc(unsub_label)}</a>
+            <td class="bf-pad bf-footer" style="padding:16px 24px 18px 24px;background-color:#EDF3F8;border-top:1px solid #D4E0EC;text-align:{align};">
+              <div class="bf-sub" style="font-size:12px;line-height:1.65;color:#354E68;">
+                <a href="{_esc(safe_unsub_url)}" target="_blank" class="bf-footer-link" style="color:#0B6EB5;font-weight:700;text-decoration:underline;">{_esc(unsub_label)}</a>
                 &nbsp;&middot;&nbsp;
-                <a href="{_esc(prefs_url)}" target="_blank" style="color:#0B6EB5;font-weight:600;text-decoration:underline;">{_esc(prefs_label)}</a>
+                <a href="{_esc(prefs_url)}" target="_blank" class="bf-footer-link" style="color:#0B6EB5;font-weight:600;text-decoration:underline;">{_esc(prefs_label)}</a>
                 &nbsp;&middot;&nbsp;
-                <a href="{fb_url}" target="_blank" style="color:#354E68;font-weight:600;text-decoration:none;">{_esc(fb_lbl)}</a>
+                <a href="{fb_url}" target="_blank" class="bf-footer-social" style="color:#354E68;font-weight:600;text-decoration:none;">{_esc(fb_lbl)}</a>
                 &nbsp;&middot;&nbsp;
-                <a href="{ig_url}" target="_blank" style="color:#354E68;font-weight:600;text-decoration:none;">{_esc(ig_lbl)}</a>
+                <a href="{ig_url}" target="_blank" class="bf-footer-social" style="color:#354E68;font-weight:600;text-decoration:none;">{_esc(ig_lbl)}</a>
               </div>
-              <div style="margin-top:6px;font-size:12px;line-height:1.5;color:#0A7060;font-weight:700;">✓ {_esc(hunter_note)}</div>
-              <div style="margin-top:8px;font-size:11px;line-height:1.5;color:#4D667F;">{_esc(disclaimer)}</div>
+              <div class="bf-footer-note" style="margin-top:6px;font-size:12px;line-height:1.5;color:#0A7060;font-weight:700;">✓ {_esc(hunter_note)}</div>
+              <div class="bf-muted" style="margin-top:8px;font-size:11px;line-height:1.5;color:#4D667F;">{_esc(disclaimer)}</div>
             </td>
           </tr>
         </table>
