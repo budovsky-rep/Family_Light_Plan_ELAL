@@ -18136,8 +18136,6 @@
           if (flexEl && p.flex_days !== undefined) {
             flexEl.value = String(p.flex_days);
             syncDateFlexPresetsUi();
-            updateDatesFlexHelperLine();
-            updateMoreFiltersBadge();
           }
           syncDateRangeTriggers();
         } else if (p.departure_date || p.return_date) {
