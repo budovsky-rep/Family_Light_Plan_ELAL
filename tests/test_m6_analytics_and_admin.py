@@ -1438,16 +1438,31 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             self.assertIn("text/plain", r_robots.headers.get("Content-Type", ""))
             self.assertIn("Allow: /", r_robots.text)
             self.assertIn("Disallow: /admin/", r_robots.text)
+            self.assertIn("Sitemap: https://bonusflights.co.il/sitemap.xml", r_robots.text)
+
+            r_sitemap = client.get("/sitemap.xml")
+            self.assertEqual(r_sitemap.status_code, 200)
+            self.assertIn("application/xml", r_sitemap.headers.get("Content-Type", ""))
+            self.assertIn("<loc>https://bonusflights.co.il/</loc>", r_sitemap.text)
+            self.assertIn("<loc>https://bonusflights.co.il/privacy.html</loc>", r_sitemap.text)
 
             for priv_path in ("/privacy.html", "/privacy", "/about"):
                 r_priv = client.get(priv_path)
                 self.assertEqual(r_priv.status_code, 200, f"{priv_path} returned {r_priv.status_code}")
                 self.assertIn("BonusFlights", r_priv.text)
                 self.assertIn("Privacy Policy", r_priv.text)
+                self.assertIn(
+                    '<link rel="canonical" href="https://bonusflights.co.il/privacy.html" />',
+                    r_priv.text,
+                )
 
             r_home = client.get("/")
             self.assertEqual(r_home.status_code, 200)
             self.assertIn('href="/privacy.html"', r_home.text)
+            self.assertIn(
+                '<link rel="canonical" href="https://bonusflights.co.il/" />',
+                r_home.text,
+            )
 
             # Real HTTP TCP checks for HEAD, security headers, CORS scoping, HSTS on HTTPS, and no Python/ leak
             server = create_http_server("127.0.0.1", 0, db_path=db_path)
@@ -1473,8 +1488,8 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     self.assertIn("max-age=31536000", hdrs.get("strict-transport-security", ""))
                     self.assertNotIn("access-control-allow-origin", hdrs)
 
-                # 2) HEAD /robots.txt & HEAD /privacy.html -> 200 OK
-                for sub_p in ("/robots.txt", "/privacy.html"):
+                # 2) HEAD /robots.txt, /sitemap.xml & /privacy.html -> 200 OK
+                for sub_p in ("/robots.txt", "/sitemap.xml", "/privacy.html"):
                     req_sub = urllib.request.Request(f"{base_url}{sub_p}", method="HEAD")
                     with urllib.request.urlopen(req_sub, timeout=5) as resp_sub:
                         self.assertEqual(resp_sub.status, 200)

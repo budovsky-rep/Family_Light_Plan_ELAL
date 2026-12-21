@@ -2,3 +2,6 @@ User-agent: *
 Allow: /
 Disallow: /api/
 Disallow: /admin/
+
+Sitemap: https://bonusflights.co.il/sitemap.xml
+
