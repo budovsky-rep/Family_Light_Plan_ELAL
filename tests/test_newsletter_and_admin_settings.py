@@ -2656,6 +2656,82 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 self.assertNotIn("בבונוס", camp_hol["html_snapshot_he"])
                 self.assertLessEqual(len(camp_hol["subject_he"]), 42)
 
+    def test_tuesday_deal_spotlight_prioritizes_aspirational_destinations_over_sofia_and_fallback(self) -> None:
+        """Tuesday Deal Spotlight must prefer Tier-1 aspirational destinations (e.g. Paris) over Sofia/Bucharest, with clean fallback and override support."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "tue_tiers.db"
+            with _EnvCtx(_base_test_env()):
+                cli = VacationPlannerTestClient(db_path=db_path)
+                repo = cli.router.repository
+                ns = cli.router.newsletter_service
+                as_of = date(2027, 1, 5)  # Tuesday
+
+                with repo.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability")
+
+                # Seed SOF (cheap short-haul -> high raw score) AND CDG (Paris -> Tier-1 aspirational)
+                _seed_live_bonus_pair(
+                    repo, dest_iata="SOF", dep_date=date(2027, 2, 4), ret_date=date(2027, 2, 8), points=8000, flight_prefix="LY55"
+                )
+                _seed_live_bonus_pair(
+                    repo, dest_iata="CDG", dep_date=date(2027, 2, 4), ret_date=date(2027, 2, 9), points=15600, flight_prefix="LY32"
+                )
+                deal_override = {
+                    "deal_date": "2027-01-05",
+                    "discount_pct": 50,
+                    "periods": [
+                        {
+                            "start_date": "2027-02-01",
+                            "end_date": "2027-02-28",
+                            "economy_destinations": [
+                                {"search_code": "SOF", "airport_iatas": ["SOF"], "city_he": "סופיה", "city_en": "Sofia"},
+                                {"search_code": "PAR", "airport_iatas": ["CDG"], "city_he": "פריז", "city_en": "Paris"},
+                            ],
+                            "premium_destinations": [],
+                            "business_destinations": [],
+                        }
+                    ],
+                }
+
+                # 1. Auto-selection: Paris (Tier 1) MUST beat Sofia (Tier 2)
+                res_auto = ns.create_or_refresh_draft(
+                    campaign_type="tuesday_deal",
+                    base_url=BASE_URL,
+                    as_of_date=as_of,
+                    deal_override=deal_override,
+                )
+                meta_auto = json.loads(res_auto["campaign"]["metadata_json"])
+                self.assertIsNotNone(meta_auto.get("spotlight"))
+                self.assertEqual(meta_auto["spotlight"]["ui_dest_code"], "PAR")
+                self.assertEqual(meta_auto["spotlight"]["spotlight_tier"], 1)
+                self.assertIn("פריז", res_auto["campaign"]["subject_he"])
+                # Tier-1 candidates sorted first in override dropdown
+                self.assertEqual(res_auto["candidates"][0]["code"], "PAR")
+
+                # 2. Explicit admin override to SOF still works
+                res_ov = ns.create_or_refresh_draft(
+                    campaign_type="tuesday_deal",
+                    base_url=BASE_URL,
+                    as_of_date=as_of,
+                    override_dest="SOF",
+                    deal_override=deal_override,
+                )
+                meta_ov = json.loads(res_ov["campaign"]["metadata_json"])
+                self.assertEqual(meta_ov["spotlight"]["ui_dest_code"], "SOF")
+
+                # 3. Fallback: when CDG has no seats, seamlessly falls back to SOF (Tier 2)
+                with repo.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability WHERE destination_iata = 'CDG'")
+                res_fb = ns.create_or_refresh_draft(
+                    campaign_type="tuesday_deal",
+                    base_url=BASE_URL,
+                    as_of_date=as_of,
+                    deal_override=deal_override,
+                )
+                meta_fb = json.loads(res_fb["campaign"]["metadata_json"])
+                self.assertEqual(meta_fb["spotlight"]["ui_dest_code"], "SOF")
+                self.assertEqual(meta_fb["spotlight"]["spotlight_tier"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

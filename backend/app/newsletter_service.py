@@ -177,6 +177,29 @@ _WEEKEND_TIER1_EUROPEAN_CITY_BREAKS: frozenset[str] = frozenset(
 # Non-European distant / non-city-break routes excluded from `weekend_escape`
 _WEEKEND_EXCLUDED_DESTS: frozenset[str] = frozenset({"SEZ", "RAK", "DME"})
 
+# Tier 1 aspirational destinations prioritized for Tuesday Deal Spotlight
+# (all iconic European city-breaks + bucket-list long-haul & resort routes).
+_ASPIRATIONAL_SPOTLIGHT_DESTS: frozenset[str] = _WEEKEND_TIER1_EUROPEAN_CITY_BREAKS | frozenset(
+    {
+        "NRT",
+        "TYO",
+        "BKK",
+        "HKT",
+        "JFK",
+        "EWR",
+        "NYC",
+        "MIA",
+        "MIA_AREA",
+        "LAX",
+        "BOS",
+        "FLL",
+        "SEZ",
+        "DXB",
+        "JTR",
+        "JMK",
+    }
+)
+
 _HOLIDAY_SHORT_NAMES: dict[str, tuple[str, str]] = {
     "PESACH": ("פסח", "Passover"),
     "ROSH_HASHANAH": ("ראש השנה", "Rosh Hashanah"),
@@ -1316,6 +1339,7 @@ class NewsletterService:
         norm_override = str(override_dest or "").strip().upper() or None
         candidates_by_code: dict[str, dict[str, Any]] = {}
         best_spotlight: Optional[dict[str, Any]] = None
+        best_spotlight_rank: tuple[int, float] = (-1, -1.0)
 
         for period in periods:
             if not isinstance(period, dict):
@@ -1372,8 +1396,18 @@ class NewsletterService:
                     as_of_date=ref_date,
                 )
                 if trip is not None:
-                    if best_spotlight is None or float(trip["score"]) > float(best_spotlight["score"]):
+                    trip_dest = str(trip.get("dest_iata") or dest_code).strip().upper()
+                    trip_ui = str(trip.get("ui_dest_code") or "").strip().upper()
+                    is_tier1 = (
+                        trip_dest in _ASPIRATIONAL_SPOTLIGHT_DESTS
+                        or trip_ui in _ASPIRATIONAL_SPOTLIGHT_DESTS
+                        or dest_code in _ASPIRATIONAL_SPOTLIGHT_DESTS
+                    )
+                    trip["spotlight_tier"] = 1 if is_tier1 else 2
+                    rank_key = (1 if is_tier1 else 0, float(trip["score"]))
+                    if best_spotlight is None or rank_key > best_spotlight_rank:
                         best_spotlight = trip
+                        best_spotlight_rank = rank_key
 
         utm_campaign = f"tuesday_deal_{deal_date}"
         has_deal = bool(deal and periods)
@@ -1455,6 +1489,13 @@ class NewsletterService:
                 else "No Tuesday deal has been synced yet — sync today's deal or customize this draft before sending."
             )
 
+        sorted_candidates = sorted(
+            candidates_by_code.values(),
+            key=lambda c: (
+                0 if str(c.get("code") or "").upper() in _ASPIRATIONAL_SPOTLIGHT_DESTS else 1,
+                str(c.get("city_he") or c.get("code") or ""),
+            ),
+        )
         return {
             "utm_medium": CAMPAIGN_UTM_MEDIUM["tuesday_deal"],
             "utm_campaign": utm_campaign,
@@ -1468,7 +1509,7 @@ class NewsletterService:
             "deal_date": deal_date,
             "discount_pct": discount_pct,
             "spotlight": best_spotlight,
-            "candidates": list(candidates_by_code.values()),
+            "candidates": sorted_candidates,
         }
 
     def _build_heatmap_hot_drop_payload(
