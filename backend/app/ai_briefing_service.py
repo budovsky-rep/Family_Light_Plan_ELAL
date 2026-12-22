@@ -57,11 +57,13 @@ GCE_METADATA_TOKEN_URL = (
 
 DEFAULT_VERTEX_LOCATION = "global"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_TIMEOUT_SECONDS = 55.0
-DEFAULT_THINKING_LEVEL = "LOW"
+DEFAULT_TIMEOUT_SECONDS = 120.0
+DEFAULT_THINKING_LEVEL = "HIGH"
 _VALID_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"})
 DEFAULT_STALE_HOURS = 6.0
 DEFAULT_COOLDOWN_SECONDS = 10.0
+_MAX_BG_JOBS = 32
+_BG_ERROR_TTL_SECONDS = 600.0
 
 _METADATA_PROJECT_CACHE_TTL_SECONDS = 300.0
 _METADATA_PROJECT_TIMEOUT_SECONDS = 0.75
@@ -587,6 +589,8 @@ class AIBriefingService:
 
         self._key_locks_guard = threading.Lock()
         self._key_locks: dict[str, threading.Lock] = {}
+        self._bg_jobs_lock = threading.Lock()
+        self._bg_jobs: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Time, Locking & Provider Configuration
@@ -1179,7 +1183,7 @@ class AIBriefingService:
         )
         gen_cfg: dict[str, Any] = {
             "temperature": 0.2,
-            "maxOutputTokens": 4096,
+            "maxOutputTokens": 8192,
             "responseMimeType": "application/json",
             "responseSchema": BRIEFING_RESPONSE_SCHEMA,
         }
@@ -1726,6 +1730,8 @@ class AIBriefingService:
             "model": str(cfg["model"]),
             "cached": bool(cached),
             "regenerated": bool(regenerated),
+            "in_progress": False,
+            "started_at": None,
             "cooldown_active": bool(cooldown_active),
             "cooldown_remaining_seconds": int(max(0, cooldown_remaining_seconds)),
             "is_stale": bool(is_stale),
@@ -1735,6 +1741,22 @@ class AIBriefingService:
             "filters": {"exclude_admin": bool(exclude_admin)},
             "briefing": briefing,
         }
+
+    def _prune_bg_jobs_locked(self, now_mono: float) -> None:
+        if len(self._bg_jobs) < _MAX_BG_JOBS:
+            return
+        stale_keys = [
+            k
+            for k, st in self._bg_jobs.items()
+            if not st.get("in_progress")
+            and (now_mono - float(st.get("updated_mono") or 0.0)) > _BG_ERROR_TTL_SECONDS
+        ]
+        for k in stale_keys:
+            self._bg_jobs.pop(k, None)
+        if len(self._bg_jobs) >= _MAX_BG_JOBS:
+            idle = [k for k, st in self._bg_jobs.items() if not st.get("in_progress")]
+            for k in idle[: max(1, len(idle) // 2)]:
+                self._bg_jobs.pop(k, None)
 
     def get_cached_briefing(
         self, query_params: Optional[dict[str, Any]] = None
@@ -1751,7 +1773,169 @@ class AIBriefingService:
         _, is_stale = self._compute_cache_age_and_staleness(
             valid_cached, stale_hours=float(cfg["stale_hours"])
         )
-        return self._build_envelope(
+
+        now_mono = float(self._monotonic_fn())
+        with self._bg_jobs_lock:
+            job = dict(self._bg_jobs.get(cache_key) or {})
+
+        in_progress = bool(job.get("in_progress"))
+        started_at = str(job.get("started_at")) if in_progress and job.get("started_at") else None
+        last_fallback = job.get("last_fallback_briefing")
+        fallback_recent = (
+            isinstance(last_fallback, dict)
+            and not in_progress
+            and (now_mono - float(job.get("updated_mono") or 0.0)) <= _BG_ERROR_TTL_SECONDS
+        )
+        # If no valid cached AI briefing exists (or a fresh background attempt failed after cache),
+        # surface the recent fallback payload so polling finishes with the exact diagnostic reason.
+        out_briefing = valid_cached
+        out_cached = valid_cached is not None
+        out_stale = is_stale if valid_cached is not None else True
+        if fallback_recent and (
+            valid_cached is None
+            or str(last_fallback.get("generated_at") or "") > str(valid_cached.get("generated_at") or "")
+        ):
+            out_briefing = last_fallback
+            out_cached = False
+            out_stale = True
+
+        env = self._build_envelope(
+            cfg=cfg,
+            cached=out_cached,
+            regenerated=False,
+            cooldown_active=False,
+            cooldown_remaining_seconds=0,
+            is_stale=out_stale,
+            cache_key=cache_key,
+            range_dict=range_dict,
+            exclude_admin=exclude_admin,
+            briefing=out_briefing,
+        )
+        env["in_progress"] = in_progress
+        env["started_at"] = started_at
+        if in_progress:
+            env["status"] = "generating"
+        return env
+
+    def start_background_briefing(
+        self,
+        query_params: Optional[dict[str, Any]] = None,
+        *,
+        force: bool = False,
+        updated_by_user_id: Optional[str] = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Start deep AI briefing generation in a background daemon thread and return immediately (`202`)."""
+        norm_params, range_dict, exclude_admin, cache_key = self._resolve_scope(
+            query_params
+        )
+        cfg = self.resolve_provider_config()
+        stale_hours = float(cfg["stale_hours"])
+        cooldown_seconds = float(cfg["cooldown_seconds"])
+
+        cached_doc = self.repository.get_ai_briefing_cache(cache_key)
+        valid_cached = (
+            cached_doc
+            if isinstance(cached_doc, dict) and cached_doc.get("source") == "ai"
+            else None
+        )
+        age_seconds, is_stale = self._compute_cache_age_and_staleness(
+            valid_cached, stale_hours=stale_hours
+        )
+
+        # Fast-path 1: active cooldown -> return cached immediately (200)
+        if (
+            valid_cached is not None
+            and not is_stale
+            and age_seconds is not None
+            and cooldown_seconds > 0
+            and age_seconds < cooldown_seconds
+        ):
+            remaining = int(math.ceil(cooldown_seconds - age_seconds))
+            return 200, self._build_envelope(
+                cfg=cfg,
+                cached=True,
+                regenerated=False,
+                cooldown_active=True,
+                cooldown_remaining_seconds=max(1, remaining),
+                is_stale=False,
+                cache_key=cache_key,
+                range_dict=range_dict,
+                exclude_admin=exclude_admin,
+                briefing=valid_cached,
+            )
+
+        # Fast-path 2: fresh cache and force=False -> return cached immediately (200)
+        if valid_cached is not None and not is_stale and not force:
+            return 200, self._build_envelope(
+                cfg=cfg,
+                cached=True,
+                regenerated=False,
+                cooldown_active=False,
+                cooldown_remaining_seconds=0,
+                is_stale=False,
+                cache_key=cache_key,
+                range_dict=range_dict,
+                exclude_admin=exclude_admin,
+                briefing=valid_cached,
+            )
+
+        # Fast-path 3: AI disabled/unconfigured -> return deterministic fallback synchronously (200)
+        if not cfg.get("ai_configured"):
+            return 200, self.generate_ai_briefing(
+                norm_params,
+                force=force,
+                updated_by_user_id=updated_by_user_id,
+            )
+
+        now_iso = _format_iso_utc(self._utc_now())
+        now_mono = float(self._monotonic_fn())
+        should_spawn = False
+        with self._bg_jobs_lock:
+            self._prune_bg_jobs_locked(now_mono)
+            existing = self._bg_jobs.get(cache_key)
+            if existing and existing.get("in_progress"):
+                started_at = str(existing.get("started_at") or now_iso)
+            else:
+                started_at = now_iso
+                self._bg_jobs[cache_key] = {
+                    "in_progress": True,
+                    "started_at": started_at,
+                    "updated_mono": now_mono,
+                    "last_fallback_briefing": None,
+                }
+                should_spawn = True
+
+        if should_spawn:
+            def _worker() -> None:
+                fallback_to_store: Optional[dict[str, Any]] = None
+                try:
+                    res = self.generate_ai_briefing(
+                        norm_params,
+                        force=force,
+                        updated_by_user_id=updated_by_user_id,
+                    )
+                    b_doc = res.get("briefing") if isinstance(res, dict) else None
+                    if isinstance(b_doc, dict) and b_doc.get("is_fallback"):
+                        fallback_to_store = b_doc
+                except Exception:
+                    fallback_to_store = None
+                finally:
+                    with self._bg_jobs_lock:
+                        self._bg_jobs[cache_key] = {
+                            "in_progress": False,
+                            "started_at": started_at,
+                            "updated_mono": float(self._monotonic_fn()),
+                            "last_fallback_briefing": fallback_to_store,
+                        }
+
+            t = threading.Thread(
+                target=_worker,
+                name=f"ai-briefing-{cache_key}",
+                daemon=True,
+            )
+            t.start()
+
+        env = self._build_envelope(
             cfg=cfg,
             cached=valid_cached is not None,
             regenerated=False,
@@ -1763,6 +1947,10 @@ class AIBriefingService:
             exclude_admin=exclude_admin,
             briefing=valid_cached,
         )
+        env["status"] = "generating"
+        env["in_progress"] = True
+        env["started_at"] = started_at
+        return 202, env
 
     def generate_ai_briefing(
         self,

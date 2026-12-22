@@ -1649,8 +1649,8 @@ class TestAIBriefing(unittest.TestCase):
                     f"TARGET_ALLOWLIST[{tab_name!r}] contains DOM ID {eid!r} not found in frontend/src/m6_features.js",
                 )
 
-        # 5. Service Worker bumped to v39
-        self.assertIn("const CACHE_NAME = 'family-vacation-planner-v39';", sw_js)
+        # 5. Service Worker bumped to v40
+        self.assertIn("const CACHE_NAME = 'family-vacation-planner-v40';", sw_js)
 
         # 6. deploy_argolis_gcp.sh includes cloud-platform scope for Vertex AI on GCE VM
         self.assertIn("--scopes=https://www.googleapis.com/auth/cloud-platform", deploy_sh)
@@ -1684,16 +1684,16 @@ class TestAIBriefing(unittest.TestCase):
             f"Missing 'flex: 0 1 auto' inside @media (max-width: 640px) for selectors: {missing_mobile_flex}",
         )
 
-    def test_gemini3_thinking_level_low_timeout_and_thought_part_filtering(self) -> None:
+    def test_gemini3_thinking_level_high_timeout_and_thought_part_filtering(self) -> None:
         from backend.app.ai_briefing_service import AIBriefingService, DEFAULT_TIMEOUT_SECONDS
 
-        self.assertGreaterEqual(DEFAULT_TIMEOUT_SECONDS, 55.0)
+        self.assertGreaterEqual(DEFAULT_TIMEOUT_SECONDS, 120.0)
         body_g3 = json.loads(
             AIBriefingService._build_llm_request_body({"range": "30d"}, model="gemini-3.8-flash").decode("utf-8")
         )
         gen3 = body_g3["generationConfig"]
-        self.assertEqual(gen3["thinkingConfig"], {"thinkingLevel": "LOW"})
-        self.assertEqual(gen3["maxOutputTokens"], 4096)
+        self.assertEqual(gen3["thinkingConfig"], {"thinkingLevel": "HIGH"})
+        self.assertEqual(gen3["maxOutputTokens"], 8192)
 
         # Older non-3/4 models should not receive thinkingLevel
         body_g2 = json.loads(
@@ -1737,6 +1737,92 @@ class TestAIBriefing(unittest.TestCase):
                 cfg = ai_svc.resolve_provider_config()
                 parsed = ai_svc._call_llm(cfg, {"range": "30d"})
                 self.assertEqual(parsed["executive_headline_he"], "תקציר")
+
+    def test_background_briefing_returns_202_and_persists_when_worker_finishes(self) -> None:
+        from backend.app.ai_briefing_service import AIBriefingService
+
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            _base_env(AI_PROVIDER="aistudio", GEMINI_API_KEY="bg-test-key")
+        ):
+            client = VacationPlannerTestClient(db_path=Path(tmpdir) / "bg_briefing.db")
+            _seed_rich_analytics_db(client, fresh_inventory=True)
+            adm_sess = _login_user(client, ADMIN_EMAIL)
+            adm_csrf = {"X-CSRF-Token": adm_sess["csrf_token"]}
+
+            worker_entered = threading.Event()
+            allow_finish = threading.Event()
+            llm_calls = {"count": 0}
+
+            def _blocking_llm(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, str]:
+                llm_calls["count"] += 1
+                worker_entered.set()
+                allow_finish.wait(timeout=5.0)
+                return 200, _wrap_gemini_json(_sample_llm_briefing())
+
+            client.router.ai_briefing_service = AIBriefingService(
+                client.router.repository,
+                client.router.analytics_service,
+                client.router.demand_heatmap_service,
+                http_request_fn=_blocking_llm,
+            )
+
+            # Invalid non-bool background flag must return 422
+            r_bad = client.post(
+                "/api/v1/admin/analytics/briefing/ai",
+                json={"range": "30d", "exclude_admin": True, "background": "yes"},
+                headers=adm_csrf,
+            )
+            self.assertEqual(r_bad.status_code, 422)
+            self.assertEqual(r_bad.json()["error"], "invalid_background_flag")
+
+            # Start background job -> immediate 202 with in_progress=True
+            t0 = time.monotonic()
+            r_start = client.post(
+                "/api/v1/admin/analytics/briefing/ai",
+                json={"range": "30d", "exclude_admin": True, "force": True, "background": True},
+                headers=adm_csrf,
+            )
+            self.assertLess(time.monotonic() - t0, 1.0, "Background POST must not block on LLM I/O")
+            self.assertEqual(r_start.status_code, 202)
+            body_start = r_start.json()
+            self.assertTrue(body_start["in_progress"])
+            self.assertEqual(body_start["status"], "generating")
+            self.assertTrue(worker_entered.wait(timeout=3.0), "Background worker thread did not start")
+
+            # Duplicate background POST while in progress deduplicates (no second LLM call)
+            r_dup = client.post(
+                "/api/v1/admin/analytics/briefing/ai",
+                json={"range": "30d", "exclude_admin": True, "force": True, "background": True},
+                headers=adm_csrf,
+            )
+            self.assertEqual(r_dup.status_code, 202)
+            self.assertTrue(r_dup.json()["in_progress"])
+
+            # GET while running reports in_progress=True
+            r_mid = client.get("/api/v1/admin/analytics/briefing/ai?range=30d&exclude_admin=1")
+            self.assertEqual(r_mid.status_code, 200)
+            self.assertTrue(r_mid.json()["in_progress"])
+            self.assertEqual(r_mid.json()["status"], "generating")
+
+            # Release worker and poll GET until finished
+            allow_finish.set()
+            final_body = None
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                r_poll = client.get("/api/v1/admin/analytics/briefing/ai?range=30d&exclude_admin=1")
+                self.assertEqual(r_poll.status_code, 200)
+                cand = r_poll.json()
+                if not cand.get("in_progress"):
+                    final_body = cand
+                    break
+                time.sleep(0.05)
+
+            self.assertIsNotNone(final_body, "Background job did not complete in time")
+            self.assertFalse(final_body["in_progress"])
+            self.assertTrue(final_body["cached"])
+            self.assertEqual(final_body["briefing"]["source"], "ai")
+            self.assertFalse(final_body["briefing"]["is_fallback"])
+            self.assertEqual(llm_calls["count"], 1)
 
 
 if __name__ == "__main__":

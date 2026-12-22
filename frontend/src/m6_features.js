@@ -107,6 +107,7 @@
     adminAiBriefingLoading: false,
     adminAiBriefingError: null,
     adminAiBriefingReqSeq: 0,
+    adminAiBriefingPollTimer: null,
     adminAiBriefingAutoTriggeredKeys: new Set(),
     adminDataCache: null,
     adminSettingsLoaded: false,
@@ -6699,6 +6700,7 @@
 
   function resetAdminAiBriefingState(opts) {
     const clearAutoKeys = Boolean(opts && opts.clearAutoKeys === true);
+    stopAdminAiBriefingPoll();
     m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
     m6State.adminAiBriefing = null;
     m6State.adminAiBriefingKey = '';
@@ -6992,6 +6994,7 @@
 
     const hasAiRespObj = Boolean(aiResp && typeof aiResp === 'object');
     const aiConfigured = hasAiRespObj ? aiResp.ai_configured !== false : true;
+    const effectiveLoading = Boolean(isLoading || (hasAiRespObj && aiResp.in_progress === true));
     const isAiLive = Boolean(activeBriefing && activeBriefing.source === 'ai' && !activeBriefing.is_fallback);
     const isFallbackPayload = Boolean(activeBriefing && activeBriefing.is_fallback === true);
     const isStale = Boolean(hasAiRespObj && aiResp.is_stale === true);
@@ -7008,7 +7011,9 @@
         : `💡 ${he ? 'תובנות והמלצות · אותות תפעוליים' : 'Executive Brief · Operational Signals'}`;
 
     let metaPillHtml = '';
-    if (isAiLive) {
+    if (effectiveLoading && !isAiLive) {
+      metaPillHtml = `<span class="atc-ai-meta-pill" id="atc-ai-meta-pill"><span class="m6-num" dir="ltr">${esc(modelName)}</span> · ${he ? 'מנתח לעומק ברקע...' : 'Deep analysis running...'}</span>`;
+    } else if (isAiLive) {
       const staleTag = isStale ? (he ? ' · מיושן' : ' · Stale') : '';
       const timePart = updatedStr
         ? (he ? `עודכן ב־${updatedStr}` : `Updated ${updatedStr}`)
@@ -7031,24 +7036,24 @@
       ['opportunity', he ? '💡 הזדמנויות' : '💡 Opportunities', counts.opportunity]
     ];
 
-    const refreshDisabled = Boolean(isLoading || !aiConfigured);
-    const refreshBtnLabel = isLoading
-      ? (he ? '⏳ מפיק תדריך...' : '⏳ Generating brief...')
+    const refreshDisabled = Boolean(effectiveLoading || !aiConfigured);
+    const refreshBtnLabel = effectiveLoading
+      ? (he ? '⏳ מנתח ברקע...' : '⏳ Analyzing in background...')
       : (he ? '↻ הפק תדריך מחדש' : '↻ Regenerate brief');
 
-    const loadingHtml = isLoading
+    const loadingHtml = effectiveLoading
       ? `
         <section class="atc-panel atc-ai-loading-state" id="atc-ai-loading-state" role="status" aria-live="polite">
           <div class="atc-ai-spinner" aria-hidden="true"></div>
           <div class="atc-ai-loading-copy">
-            <strong>${he ? 'מפיק תדריך מנהלים מהנתונים החיים...' : 'Generating executive brief from live telemetry...'}</strong>
-            <p>${he ? 'מעבד משפך המרה, חיפושים ללא מושבי בונוס, התראות, UTM ומפת הביקוש.' : 'Synthesizing conversion funnel, zero-bonus demand, alerts, UTM attribution, and Demand Heatmap.'}</p>
+            <strong>${he ? '✨ Gemini 3.8 Flash מנתח לעומק ברקע...' : '✨ Gemini 3.8 Flash is running deep analysis in the background...'}</strong>
+            <p>${he ? 'אפשר לעבור חופשי לטאבים אחרים או למתכנן — התדריך יישמר אוטומטית עם הסיום (לרוב 30–90 שניות).' : 'You can freely switch tabs or return to the planner — the brief saves automatically when ready (typically 30–90s).'}</p>
           </div>
         </section>
       `
       : '';
 
-    const showFallbackBanner = !isLoading && (Boolean(errorMsg) || isFallbackPayload || !aiConfigured);
+    const showFallbackBanner = !effectiveLoading && (Boolean(errorMsg) || isFallbackPayload || !aiConfigured);
     let fallbackBannerHtml = '';
     if (showFallbackBanner) {
       let fbTitle = he ? 'מוצגים האותות התפעוליים הישירים' : 'Showing direct operational signals';
@@ -7225,7 +7230,7 @@
         `
         : '';
 
-    const suppressCardsWhileInitialLoading = Boolean(isLoading && !isAiLive);
+    const suppressCardsWhileInitialLoading = Boolean(effectiveLoading && !isAiLive);
 
     return `
       <section class="atc-panel atc-briefing-header" id="atc-briefing-header">
@@ -7271,6 +7276,13 @@
     if (m6State.adminMailingPollTimer) {
       clearTimeout(m6State.adminMailingPollTimer);
       m6State.adminMailingPollTimer = null;
+    }
+  }
+
+  function stopAdminAiBriefingPoll() {
+    if (m6State.adminAiBriefingPollTimer) {
+      clearTimeout(m6State.adminAiBriefingPollTimer);
+      m6State.adminAiBriefingPollTimer = null;
     }
   }
 
@@ -7338,6 +7350,7 @@
       const canUseCache = !forceFetch && m6State.adminDataCache && m6State.adminDataCache.key === cacheKey;
 
       if (aiKey !== m6State.adminAiBriefingKey || forceFetch) {
+        stopAdminAiBriefingPoll();
         m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
         m6State.adminAiBriefingLoading = false;
         m6State.adminAiBriefingError = null;
@@ -7392,6 +7405,9 @@
         if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
         m6State.adminAiBriefing = aiBriefingResp && typeof aiBriefingResp === 'object' ? aiBriefingResp : null;
         m6State.adminAiBriefingKey = aiKey;
+        m6State.adminAiBriefingLoading = Boolean(
+          m6State.adminAiBriefing && m6State.adminAiBriefing.in_progress === true
+        );
         if (mailOverview && typeof mailOverview === 'object') {
           m6State.adminMailingOverview = mailOverview;
         }
@@ -9630,21 +9646,112 @@
         updateBriefingTabBadgeDom(viewEl, getActiveBriefingPayload(briefingSafe, aiKey));
       };
 
+      const startAdminAiBriefingPoll = (myAiSeq, pollOpts) => {
+        const announceSuccess = Boolean(pollOpts && pollOpts.announceSuccess === true);
+        stopAdminAiBriefingPoll();
+        let pollAttempts = 0;
+        let consecutiveErrors = 0;
+        const MAX_POLL_ATTEMPTS = 50; // 50 * 3s = 150s (> 120s server timeout)
+
+        const pollOnce = async () => {
+          m6State.adminAiBriefingPollTimer = null;
+          if (
+            myAiSeq !== m6State.adminAiBriefingReqSeq ||
+            m6State.dedicatedView !== 'admin_analytics' ||
+            m6State.adminAiBriefingKey !== aiKey
+          ) {
+            return;
+          }
+          pollAttempts += 1;
+          try {
+            const pollResp = await apiReq(
+              'GET',
+              `/api/v1/admin/analytics/briefing/ai?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`
+            );
+            if (
+              myAiSeq !== m6State.adminAiBriefingReqSeq ||
+              m6State.dedicatedView !== 'admin_analytics' ||
+              m6State.adminAiBriefingKey !== aiKey
+            ) {
+              return;
+            }
+            consecutiveErrors = 0;
+            m6State.adminAiBriefing = pollResp && typeof pollResp === 'object' ? pollResp : null;
+            m6State.adminAiBriefingKey = aiKey;
+            if (m6State.adminDataCache && m6State.adminDataCache.key === cacheKey) {
+              m6State.adminDataCache.aiBriefingResp = m6State.adminAiBriefing;
+            }
+            if (pollResp && pollResp.in_progress === true) {
+              if (pollAttempts < MAX_POLL_ATTEMPTS) {
+                m6State.adminAiBriefingPollTimer = setTimeout(pollOnce, 3000);
+                return;
+              }
+              m6State.adminAiBriefingLoading = false;
+              rerenderBriefingPanelInPlace();
+              return;
+            }
+            m6State.adminAiBriefingLoading = false;
+            m6State.adminAiBriefingError = null;
+            rerenderBriefingPanelInPlace();
+            if (
+              announceSuccess &&
+              pollResp &&
+              pollResp.briefing &&
+              pollResp.briefing.source === 'ai' &&
+              !pollResp.briefing.is_fallback
+            ) {
+              const liveHe = isHe();
+              showToast(
+                liveHe
+                  ? 'תדריך המנהלים מוכן ועודכן מהנתונים החיים.'
+                  : 'Executive brief is ready and updated from live data.',
+                false
+              );
+            }
+          } catch (pollErr) {
+            if (
+              myAiSeq !== m6State.adminAiBriefingReqSeq ||
+              m6State.dedicatedView !== 'admin_analytics' ||
+              m6State.adminAiBriefingKey !== aiKey
+            ) {
+              return;
+            }
+            consecutiveErrors += 1;
+            if (consecutiveErrors < 3 && pollAttempts < MAX_POLL_ATTEMPTS) {
+              m6State.adminAiBriefingPollTimer = setTimeout(pollOnce, 3500);
+              return;
+            }
+            const liveHe = isHe();
+            m6State.adminAiBriefingLoading = false;
+            m6State.adminAiBriefingError =
+              (pollErr && pollErr.message)
+                ? String(pollErr.message)
+                : (liveHe ? 'שגיאת תקשורת מול שירות ה-AI' : 'AI service communication error');
+            rerenderBriefingPanelInPlace();
+          }
+        };
+
+        m6State.adminAiBriefingPollTimer = setTimeout(pollOnce, 3000);
+      };
+
       const triggerAdminAiBriefingGenerate = async (genOpts) => {
         const force = Boolean(genOpts && genOpts.force === true);
         if (m6State.adminAiBriefingLoading) return;
+        stopAdminAiBriefingPoll();
         m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
         const myAiSeq = m6State.adminAiBriefingReqSeq;
         m6State.adminAiBriefingLoading = true;
         m6State.adminAiBriefingError = null;
         rerenderBriefingPanelInPlace();
 
+        let keepPolling = false;
         try {
           await ensureCsrfTokenForAdmin();
           const resp = await apiReq('POST', '/api/v1/admin/analytics/briefing/ai', {
             range: r,
             exclude_admin: Boolean(m6State.adminExcludeAdmin),
-            force
+            force,
+            background: true
           });
           if (
             myAiSeq !== m6State.adminAiBriefingReqSeq ||
@@ -9657,6 +9764,13 @@
           m6State.adminAiBriefingKey = aiKey;
           if (m6State.adminDataCache && m6State.adminDataCache.key === cacheKey) {
             m6State.adminDataCache.aiBriefingResp = m6State.adminAiBriefing;
+          }
+          if (resp && resp.in_progress === true) {
+            keepPolling = true;
+            m6State.adminAiBriefingLoading = true;
+            rerenderBriefingPanelInPlace();
+            startAdminAiBriefingPoll(myAiSeq, { announceSuccess: true });
+            return;
           }
           const liveHe = isHe();
           if (force && resp && resp.cooldown_active === true) {
@@ -9687,7 +9801,7 @@
               ? String(aiErr.message)
               : (liveHe ? 'שגיאת תקשורת מול שירות ה-AI' : 'AI service communication error');
         } finally {
-          if (myAiSeq === m6State.adminAiBriefingReqSeq) {
+          if (myAiSeq === m6State.adminAiBriefingReqSeq && !keepPolling) {
             m6State.adminAiBriefingLoading = false;
             if (m6State.dedicatedView === 'admin_analytics' && m6State.adminAiBriefingKey === aiKey) {
               rerenderBriefingPanelInPlace();
@@ -9696,7 +9810,19 @@
         }
       };
 
+      const resumeInProgressAiBriefingPollIfNeeded = (forceRebind) => {
+        const curAiResp = m6State.adminAiBriefingKey === aiKey ? m6State.adminAiBriefing : null;
+        if (!curAiResp || curAiResp.in_progress !== true) return false;
+        m6State.adminAiBriefingLoading = true;
+        if (forceRebind || !m6State.adminAiBriefingPollTimer) {
+          m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
+          startAdminAiBriefingPoll(m6State.adminAiBriefingReqSeq, { announceSuccess: true });
+        }
+        return true;
+      };
+
       const maybeAutoGenerateAiBriefing = () => {
+        if (resumeInProgressAiBriefingPollIfNeeded(false)) return;
         const curAiResp = m6State.adminAiBriefingKey === aiKey ? m6State.adminAiBriefing : null;
         if (!curAiResp || curAiResp.ai_configured !== true) return;
         if (curAiResp.cached === true && curAiResp.is_stale !== true && curAiResp.briefing) return;
@@ -9705,6 +9831,9 @@
         m6State.adminAiBriefingAutoTriggeredKeys.add(aiKey);
         triggerAdminAiBriefingGenerate({ force: false });
       };
+
+      // If a deep background AI job is already running on the server (e.g., user navigated back or view remounted), bind polling to this mounted DOM
+      resumeInProgressAiBriefingPollIfNeeded(true);
 
       const switchAdminTab = (nextTab, moveFocus) => {
         if (!tabOrder.includes(nextTab)) return;

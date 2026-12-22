@@ -1376,5 +1376,5 @@ def test_t2_f6_sw_js_no_longer_uses_legacy_v4_cache_name() -> None:
         base_url, _ = env.start_live_server()
         status, body = http_get_text(base_url, "/sw.js")
         assert status == 200
-        assert "family-vacation-planner-v4" not in body, "Legacy v4 cache name must be removed from /sw.js"
-        assert "family-vacation-planner-v39" in body
+        assert "'family-vacation-planner-v4'" not in body, "Legacy v4 cache name must be removed from /sw.js"
+        assert "family-vacation-planner-v40" in body

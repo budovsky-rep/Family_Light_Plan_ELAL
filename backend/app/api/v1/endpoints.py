@@ -1999,6 +1999,13 @@ class VacationPlannerAPIRouter:
                         "'force' must be a boolean (true or false).",
                         error_code="invalid_force_flag",
                     )
+                raw_bg = body_dict.get("background", False)
+                if not isinstance(raw_bg, bool):
+                    raise AnalyticsError(
+                        422,
+                        "'background' must be a boolean (true or false).",
+                        error_code="invalid_background_flag",
+                    )
                 merged_params: dict[str, Any] = dict(q_params)
                 for p_key in (
                     "range",
@@ -2009,6 +2016,13 @@ class VacationPlannerAPIRouter:
                 ):
                     if p_key in body_dict:
                         merged_params[p_key] = body_dict[p_key]
+                if raw_bg:
+                    status_code, ai_briefing = self.ai_briefing_service.start_background_briefing(
+                        merged_params,
+                        force=raw_force,
+                        updated_by_user_id=session["user_id"],
+                    )
+                    return status_code, private_json_headers, json.dumps(ai_briefing, ensure_ascii=False)
                 ai_briefing = self.ai_briefing_service.generate_ai_briefing(
                     merged_params,
                     force=raw_force,
