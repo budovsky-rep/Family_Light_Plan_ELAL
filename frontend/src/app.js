@@ -98,7 +98,7 @@
 
   const MAX_FLEXIBLE_RANGE_DAYS = 185;
   const FLEX_DURATION_PRESETS = {
-    SHORT: [3, 4],
+    SHORT: [2, 4],
     WEEK: [6, 8],
     TWO_WEEKS: [12, 16]
   };
