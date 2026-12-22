@@ -142,6 +142,41 @@ _POPULAR_FALLBACK_DESTINATIONS: tuple[str, ...] = (
     "NRT",
 )
 
+# Tier 1: Iconic European City-Break destinations prioritized first for `weekend_escape`
+# (up to 355 min flight duration; 251..355 min routes enforce a 3-night minimum so
+# Paris/London/Amsterdam/Barcelona never recommend a cramped 2-night weekend).
+_WEEKEND_TIER1_EUROPEAN_CITY_BREAKS: frozenset[str] = frozenset(
+    {
+        "CDG",
+        "PAR",
+        "AMS",
+        "BCN",
+        "LHR",
+        "LTN",
+        "LON",
+        "FCO",
+        "ROM",
+        "MAD",
+        "LIS",
+        "PRG",
+        "MXP",
+        "MIL",
+        "VIE",
+        "BUD",
+        "BER",
+        "NCE",
+        "VCE",
+        "ZRH",
+        "MUC",
+        "CPH",
+        "OPO",
+        "NAP",
+    }
+)
+
+# Non-European distant / non-city-break routes excluded from `weekend_escape`
+_WEEKEND_EXCLUDED_DESTS: frozenset[str] = frozenset({"SEZ", "RAK", "DME"})
+
 _HOLIDAY_SHORT_NAMES: dict[str, tuple[str, str]] = {
     "PESACH": ("פסח", "Passover"),
     "ROSH_HASHANAH": ("ראש השנה", "Rosh Hashanah"),
@@ -320,7 +355,9 @@ def resolve_ideal_nights_band(
 
     Rules (`DESTINATION_CATALOG[iata]["duration_minutes"]`):
     - Short-haul (`<= 210` min): hard min 2, ideal 3–5 nights, weekend 2–4 nights.
-    - Mid-haul (`211..420` min): hard min 4, ideal 4–8 nights, weekend 3–4 nights ONLY if `<= 250` min.
+    - Mid-haul (`211..420` min): hard min 4, ideal 4–8 nights, weekend 3–4 nights ONLY if `<= 355` min
+      and not in `_WEEKEND_EXCLUDED_DESTS` (`SEZ`, `RAK`, `DME`), ensuring Paris/London/Amsterdam/etc.
+      always require >= 3 nights for a weekend getaway.
     - Long-haul (`>= 421` min): hard min 8 (NEVER < 8), ideal 9–16 nights, strictly excluded from `weekend_escape`.
     """
     code = str(dest_iata or "").strip().upper()
@@ -330,8 +367,13 @@ def resolve_ideal_nights_band(
     resolved_ap = airports[0] if airports else code
     cat = DESTINATION_CATALOG.get(code) or DESTINATION_CATALOG.get(resolved_ap)
     duration_minutes = int(cat.get("duration_minutes") or 260) if isinstance(cat, dict) else 260
+    is_weekend_excluded = (
+        code in _WEEKEND_EXCLUDED_DESTS
+        or resolved_ap in _WEEKEND_EXCLUDED_DESTS
+    )
 
     if duration_minutes <= 210:
+        wk_allowed = not is_weekend_excluded
         band: dict[str, Any] = {
             "dest_iata": code,
             "resolved_airport": resolved_ap,
@@ -340,12 +382,12 @@ def resolve_ideal_nights_band(
             "min_nights": 2,
             "ideal_min": 3,
             "ideal_max": 5,
-            "weekend_allowed": True,
-            "weekend_min": 2,
-            "weekend_max": 4,
+            "weekend_allowed": wk_allowed,
+            "weekend_min": 2 if wk_allowed else None,
+            "weekend_max": 4 if wk_allowed else None,
         }
     elif duration_minutes <= 420:
-        wk_allowed = duration_minutes <= 250
+        wk_allowed = (duration_minutes <= 355) and (not is_weekend_excluded)
         band = {
             "dest_iata": code,
             "resolved_airport": resolved_ap,
@@ -1680,32 +1722,32 @@ class NewsletterService:
         n = len(top_picks)
         if n >= 2:
             subj_he = _fit_subject_42(
-                f"{hol_short_he}: {n} יעדים שעוד פנויים בבונוס",
-                f"{n} יעדים שעוד פנויים בבונוס לחג",
-                "יעדים פנויים בבונוס לחג הקרוב",
+                f"{hol_short_he}: {n} יעדים שעוד פנויים בנקודות",
+                f"{n} יעדים שעוד פנויים בנקודות לחג",
+                "יעדים פנויים בנקודות לחג הקרוב",
             )
             subj_en = _fit_subject_42(
-                f"{hol_short_en}: {n} routes open in bonus",
-                f"{n} holiday routes open in bonus",
-                "Holiday routes open in bonus",
+                f"{hol_short_en}: {n} routes open on points",
+                f"{n} holiday routes open on points",
+                "Holiday routes open on points",
             )
         elif n == 1:
             subj_he = _fit_subject_42(
-                f"{hol_short_he}: יעד אחד שעוד פנוי בבונוס",
-                "יעד פנוי בבונוס לחג הקרוב",
+                f"{hol_short_he}: יעד אחד שעוד פנוי בנקודות",
+                "יעד פנוי בנקודות לחג הקרוב",
             )
             subj_en = _fit_subject_42(
-                f"{hol_short_en}: 1 route open in bonus",
-                "1 holiday route open in bonus",
+                f"{hol_short_en}: 1 route open on points",
+                "1 holiday route open on points",
             )
         else:
             subj_he = _fit_subject_42(
-                f"{hol_short_he}: חלונות בונוס פתוחים",
-                "חלונות בונוס פתוחים לחג הקרוב",
+                f"{hol_short_he}: חלונות פנויים בנקודות",
+                "חלונות פנויים בנקודות לחג הקרוב",
             )
             subj_en = _fit_subject_42(
-                f"{hol_short_en}: open bonus windows",
-                "Open bonus windows for the holiday",
+                f"{hol_short_en}: open points windows",
+                "Open points windows for the holiday",
             )
 
         prev_he = "מקסימום ימי חופשה על מינימום ימי עבודה — לפני שהמושבים נסגרים."
@@ -1747,7 +1789,8 @@ class NewsletterService:
                 seen_ui.add(ui_c)
                 eligible_dests.append(code)
 
-        scored_picks: list[dict[str, Any]] = []
+        tier1_picks: list[dict[str, Any]] = []
+        tier2_picks: list[dict[str, Any]] = []
         for code in eligible_dests:
             trip = self.selector.select_best_trip(
                 code,
@@ -1757,37 +1800,55 @@ class NewsletterService:
                 as_of_date=ref_date,
             )
             if trip is not None:
-                scored_picks.append(trip)
+                trip_dest = str(trip.get("dest_iata") or code).strip().upper()
+                trip_ui = str(trip.get("ui_dest_code") or "").strip().upper()
+                if (
+                    trip_dest in _WEEKEND_TIER1_EUROPEAN_CITY_BREAKS
+                    or trip_ui in _WEEKEND_TIER1_EUROPEAN_CITY_BREAKS
+                    or code in _WEEKEND_TIER1_EUROPEAN_CITY_BREAKS
+                ):
+                    trip["weekend_tier"] = 1
+                    tier1_picks.append(trip)
+                else:
+                    trip["weekend_tier"] = 2
+                    tier2_picks.append(trip)
 
-        scored_picks.sort(key=lambda t: (-float(t["score"]), str(t["dep_date"]), str(t["ui_dest_code"])))
-        top_picks = scored_picks[:3]
+        tier1_picks.sort(
+            key=lambda t: (-float(t["score"]), str(t["dep_date"]), str(t["ui_dest_code"]))
+        )
+        tier2_picks.sort(
+            key=lambda t: (-float(t["score"]), str(t["dep_date"]), str(t["ui_dest_code"]))
+        )
+        top_picks = (tier1_picks + tier2_picks)[:3]
 
         n = len(top_picks)
         if n >= 2:
             subj_he = _fit_subject_42(
-                f"{n} סופ״שים קרובים בבונוס",
-                "סופ״שים קרובים בבונוס",
+                f"{n} סופ״שים קרובים באירופה בנקודות",
+                f"{n} סופ״שים קרובים בנקודות",
+                "סופ״שים קרובים בנקודות",
             )
             subj_en = _fit_subject_42(
-                f"{n} upcoming bonus weekends",
-                "Upcoming bonus weekends",
+                f"{n} European weekends on points",
+                f"{n} upcoming weekends on points",
+                "Upcoming weekends on points",
             )
         elif n == 1:
-            subj_he = "סופ״ש קרוב אחד בבונוס"
-            subj_en = "1 upcoming bonus weekend"
+            subj_he = "סופ״ש קרוב באירופה בנקודות"
+            subj_en = "1 European weekend on points"
         else:
-            subj_he = "סופ״שים קרובים בבונוס"
-            subj_en = "Upcoming bonus weekends"
+            subj_he = "סופ״שים קרובים באירופה בנקודות"
+            subj_en = "European weekends on points"
 
-        prev_he = "חמישי עד ראשון ב-30 הימים הקרובים, עם 0–2 ימי חופש בלבד."
-        prev_en = "Thu–Sun escapes in the next 30 days, needing just 0–2 workdays off."
+        prev_he = "חמישי עד ראשון/שני ב-30 הימים הקרובים, עם מינימום ימי חופש מהעבודה."
+        prev_en = "Thu–Sun/Mon European escapes in the next 30 days with minimal workdays off."
         intro_he = (
-            "מתחשק לכם סופ״ש קצר בחו״ל בלי לשרוף ימי חופש? "
-            "ריכזנו יעדים קרובים (עד 4 שעות טיסה) עם מושבי בונוס פנויים ל-30 הימים הקרובים:"
+            "מתחשק לכם סופ״ש קצר באירופה בלי לשרוף ימי חופש? "
+            "ריכזנו יעדים מבוקשים עם מושבי בונוס פנויים ל-30 הימים הקרובים:"
         )
         intro_en = (
-            "Want a quick getaway without burning your leave balance? "
-            "Here are short-haul routes (under 4h flight) with open bonus seats in the next 30 days:"
+            "Want a quick European getaway without burning your leave balance? "
+            "Here are popular city-breaks with open bonus seats in the next 30 days:"
         )
 
         return {

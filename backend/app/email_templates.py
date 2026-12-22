@@ -274,7 +274,7 @@ def _campaign_kicker(
     mapping: dict[str, tuple[str, str]] = {
         "heatmap_hot_drop": ("מפת הביקושים · התפנה עכשיו", "Demand Map · Just Opened"),
         "holiday_radar": ("תכנון חגים וגשרים", "Holiday Bridges"),
-        "weekend_escape": ("סופ״ש קרוב · עד 4 שעות טיסה", "Quick Weekend · Under 4h Flight"),
+        "weekend_escape": ("סופ״ש קרוב באירופה", "Quick European Weekend"),
         "opt_in_invite": ("הזמנה לעדכוני bonusflights", "bonusflights Updates"),
         "onboarding_step_1": ("ברוכים הבאים ל-bonusflights", "Welcome to bonusflights"),
         "onboarding_step_2": ("התראות על מושבי בונוס", "Bonus Seat Alerts"),
@@ -1183,9 +1183,9 @@ def render_campaign_email(
                 utm_content=f"weekend_pick_{ui_code}",
             )
             badge = (
-                f"Short-Haul Weekend · #{idx}"
+                f"European Weekend · #{idx}"
                 if is_en
-                else f"סופ״ש קצר-טיסה · #{idx}"
+                else f"סופ״ש באירופה · #{idx}"
             )
             cta_lbl = (
                 f"Check {pick.get('city_en') or ui_code} weekend"
@@ -1220,7 +1220,7 @@ def render_campaign_email(
         browse_lbl = (
             "Browse all weekend getaways"
             if is_en
-            else "לכל סופי השבוע הפנויים בבונוס"
+            else "לכל סופי השבוע הזמינים בנקודות"
         )
         body_html_parts.append(
             f'<div style="margin-top:10px;text-align:center;">'

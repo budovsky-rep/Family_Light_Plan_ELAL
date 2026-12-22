@@ -373,12 +373,22 @@ class TestIdealVacationSelectorAndBands(unittest.TestCase):
             self.assertTrue(wk["weekend_allowed"])
             self.assertEqual((wk["weekend_min"], wk["weekend_max"]), (3, 4), code)
 
-        # LHR (330 min): mid-haul for general, strictly excluded from weekend_escape (> 250 min)
-        lhr_gen = resolve_ideal_nights_band("LHR", "general")
-        self.assertEqual(lhr_gen["haul"], "mid")
-        self.assertEqual(lhr_gen["min_nights"], 4)
-        self.assertFalse(lhr_gen["weekend_allowed"])
-        self.assertIsNone(resolve_ideal_nights_band("LHR", "weekend_escape"))
+        # Western European city-breaks (251..355 min): mid-haul for general, allowed for weekend_escape with 3..4 nights min
+        for code in ("CDG", "AMS", "BCN", "LHR", "MAD", "LIS", "OPO"):
+            gen = resolve_ideal_nights_band(code, "general")
+            self.assertEqual(gen["haul"], "mid", code)
+            self.assertEqual(gen["min_nights"], 4, code)
+            self.assertTrue(gen["weekend_allowed"], code)
+            wk = resolve_ideal_nights_band(code, "weekend_escape")
+            self.assertIsNotNone(wk, f"{code} must be allowed for European weekend_escape")
+            self.assertEqual((wk["weekend_min"], wk["weekend_max"]), (3, 4), code)
+
+        # Distant non-European / excluded routes (SEZ 380m, RAK 360m, DME 315m): strictly excluded from weekend_escape
+        for code in ("SEZ", "RAK", "DME"):
+            gen = resolve_ideal_nights_band(code, "general")
+            self.assertIsNotNone(gen, code)
+            self.assertFalse(gen["weekend_allowed"], code)
+            self.assertIsNone(resolve_ideal_nights_band(code, "weekend_escape"), code)
 
     def test_selector_enforces_long_haul_floor_yom_kippur_and_workday_efficiency(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -467,7 +477,7 @@ class TestIdealVacationSelectorAndBands(unittest.TestCase):
                 self.assertEqual(lca_pick["dep_date"], "2026-11-05")
                 self.assertEqual(lca_pick["ret_date"], "2026-11-08")
 
-                # 4. Short-haul & mid-haul weekend_escape allowed; LHR excluded
+                # 4. Mid-haul European weekend_escape allowed with 3-night floor (2-night LHR rejected; 3-night LHR & FCO accepted); SEZ excluded
                 _seed_live_bonus_pair(
                     repo,
                     dest_iata="FCO",
@@ -479,10 +489,18 @@ class TestIdealVacationSelectorAndBands(unittest.TestCase):
                 _seed_live_bonus_pair(
                     repo,
                     dest_iata="LHR",
+                    dep_date=date(2026, 8, 13),  # Thursday
+                    ret_date=date(2026, 8, 15),  # Saturday (2 nights -> MUST be rejected for LHR!)
+                    points=15000,
+                    flight_prefix="LY30",
+                )
+                _seed_live_bonus_pair(
+                    repo,
+                    dest_iata="SEZ",
                     dep_date=date(2026, 8, 13),
                     ret_date=date(2026, 8, 16),
-                    points=15000,
-                    flight_prefix="LY31",
+                    points=20000,
+                    flight_prefix="LY79",
                 )
                 fco_wk = selector.select_best_trip(
                     "FCO", campaign_type="weekend_escape", as_of_date=as_of
@@ -490,8 +508,26 @@ class TestIdealVacationSelectorAndBands(unittest.TestCase):
                 self.assertIsNotNone(fco_wk)
                 self.assertEqual(fco_wk["nights"], 3)
                 self.assertIsNone(
-                    selector.select_best_trip("LHR", campaign_type="weekend_escape", as_of_date=as_of)
+                    selector.select_best_trip("LHR", campaign_type="weekend_escape", as_of_date=as_of),
+                    "2-night LHR weekend must be rejected (min 3 nights for 251..355m)",
                 )
+                self.assertIsNone(
+                    selector.select_best_trip("SEZ", campaign_type="weekend_escape", as_of_date=as_of),
+                    "SEZ must remain excluded from weekend_escape",
+                )
+                _seed_live_bonus_pair(
+                    repo,
+                    dest_iata="LHR",
+                    dep_date=date(2026, 8, 13),  # Thursday
+                    ret_date=date(2026, 8, 16),  # Sunday (3 nights -> accepted!)
+                    points=15000,
+                    flight_prefix="LY31",
+                )
+                lhr_wk = selector.select_best_trip(
+                    "LHR", campaign_type="weekend_escape", as_of_date=as_of
+                )
+                self.assertIsNotNone(lhr_wk)
+                self.assertEqual(lhr_wk["nights"], 3)
             finally:
                 repo.close()
 
@@ -741,8 +777,8 @@ class TestCampaignDraftsUtmBrandAndXss(unittest.TestCase):
                         picks = meta.get("picks") or []
                         self.assertGreater(len(picks), 0)
                         for p in picks:
-                            self.assertNotIn(p["dest_iata"], ("BKK", "NRT", "JFK", "LHR"))
-                            self.assertLessEqual(p["duration_minutes"], 250)
+                            self.assertNotIn(p["dest_iata"], ("BKK", "NRT", "JFK", "SEZ", "RAK", "DME"))
+                            self.assertLessEqual(p["duration_minutes"], 355)
 
     def test_onboarding_utm_targets_and_xss_escaping(self) -> None:
         hostile_subject = 'Deal <script>alert("xss")</script> & 50%'
@@ -2511,6 +2547,110 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 opt_get = admin_cli.get(f"/api/v1/mailing/opt-in/{m_opt.group(1)}")
                 self.assertEqual(opt_get.status_code, 200)
                 self.assertIn("אישור הצטרפות", opt_get.text)
+
+    def test_weekend_escape_two_tier_european_priority_fallback_and_brand_copy(self) -> None:
+        """Tier 1 iconic European city-breaks beat Tier 2 short-haul; Tier 2 fills/falls back cleanly; zero 'בבונוס' copy."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "wk_tiers.db"
+            with _EnvCtx(_base_test_env()):
+                cli = VacationPlannerTestClient(db_path=db_path)
+                repo = cli.router.repository
+                ns = cli.router.newsletter_service
+                as_of = date(2027, 7, 1)
+
+                with repo.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability")
+
+                # Seed Tier 2 (LCA, ATH) + Tier 1 (CDG 2n invalid + 3n valid, AMS 3n, LHR 4n) + blocked (SEZ, BKK)
+                _seed_live_bonus_pair(
+                    repo, dest_iata="LCA", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=7500, flight_prefix="LY41"
+                )
+                _seed_live_bonus_pair(
+                    repo, dest_iata="ATH", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=8500, flight_prefix="LY54"
+                )
+                _seed_live_bonus_pair(
+                    repo, dest_iata="CDG", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 10), points=15000, flight_prefix="LY31"
+                )  # 2 nights -> rejected
+                _seed_live_bonus_pair(
+                    repo, dest_iata="CDG", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=15000, flight_prefix="LY32"
+                )  # 3 nights -> valid Tier 1
+                _seed_live_bonus_pair(
+                    repo, dest_iata="AMS", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=15000, flight_prefix="LY33"
+                )  # 3 nights -> valid Tier 1
+                _seed_live_bonus_pair(
+                    repo, dest_iata="LHR", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 12), points=16000, flight_prefix="LY31"
+                )  # 4 nights -> valid Tier 1
+                _seed_live_bonus_pair(
+                    repo, dest_iata="SEZ", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=22000, flight_prefix="LY79"
+                )
+                _seed_live_bonus_pair(
+                    repo, dest_iata="BKK", dep_date=date(2027, 7, 8), ret_date=date(2027, 7, 11), points=30000, flight_prefix="LY08"
+                )
+
+                # Case 1: 3 Tier-1 European city-breaks available -> ALL 3 picks come from Tier 1 (LCA/ATH excluded)
+                res_t1 = ns.create_or_refresh_draft(
+                    campaign_type="weekend_escape", base_url=BASE_URL, as_of_date=as_of
+                )
+                camp_t1 = res_t1["campaign"]
+                picks_t1 = json.loads(camp_t1["metadata_json"]).get("picks") or []
+                self.assertEqual(len(picks_t1), 3)
+                picked_codes = {p["ui_dest_code"] for p in picks_t1}
+                self.assertEqual(picked_codes, {"PAR", "AMS", "LON"})
+                for p in picks_t1:
+                    self.assertEqual(p.get("weekend_tier"), 1)
+                    self.assertGreaterEqual(p["nights"], 3)
+
+                # Brand copy verification: Option 1 ("בנקודות"), <= 42 chars, zero "בבונוס"
+                self.assertEqual(camp_t1["subject_he"], "3 סופ״שים קרובים באירופה בנקודות")
+                self.assertLessEqual(len(camp_t1["subject_he"]), 42)
+                self.assertNotIn("בבונוס", camp_t1["subject_he"])
+                self.assertNotIn("בבונוס", camp_t1["html_snapshot_he"])
+                self.assertIn("סופ״ש קרוב באירופה", camp_t1["html_snapshot_he"])
+                self.assertIn("לכל סופי השבוע הזמינים בנקודות", camp_t1["html_snapshot_he"])
+
+                # Case 2: Only 1 Tier-1 destination (CDG) + Tier-2 (LCA, ATH) -> CDG first, Tier-2 fills slots 2 & 3
+                with repo.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability WHERE destination_iata IN ('AMS', 'LHR')")
+                res_mix = ns.create_or_refresh_draft(
+                    campaign_type="weekend_escape", base_url=BASE_URL, as_of_date=as_of
+                )
+                picks_mix = json.loads(res_mix["campaign"]["metadata_json"]).get("picks") or []
+                self.assertEqual(len(picks_mix), 3)
+                self.assertEqual(picks_mix[0]["ui_dest_code"], "PAR")
+                self.assertEqual(picks_mix[0].get("weekend_tier"), 1)
+                self.assertEqual({p["ui_dest_code"] for p in picks_mix[1:]}, {"LCA", "ATH"})
+                self.assertTrue(all(p.get("weekend_tier") == 2 for p in picks_mix[1:]))
+
+                # Case 3: Zero Tier-1 -> clean fallback to Tier-2 (LCA, ATH)
+                with repo.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability WHERE destination_iata = 'CDG'")
+                res_t2 = ns.create_or_refresh_draft(
+                    campaign_type="weekend_escape", base_url=BASE_URL, as_of_date=as_of
+                )
+                camp_t2 = res_t2["campaign"]
+                picks_t2 = json.loads(camp_t2["metadata_json"]).get("picks") or []
+                self.assertEqual({p["ui_dest_code"] for p in picks_t2}, {"LCA", "ATH"})
+                self.assertEqual(camp_t2["subject_he"], "2 סופ״שים קרובים באירופה בנקודות")
+                self.assertLessEqual(len(camp_t2["subject_he"]), 42)
+
+                # Case 4: holiday_radar also uses Option 1 ("בנקודות") with zero "בבונוס"
+                _seed_live_bonus_pair(
+                    repo, dest_iata="ATH", dep_date=date(2027, 4, 24), ret_date=date(2027, 4, 29), points=8500, flight_prefix="LY54"
+                )
+                _seed_live_bonus_pair(
+                    repo, dest_iata="VIE", dep_date=date(2027, 4, 24), ret_date=date(2027, 4, 29), points=12000, flight_prefix="LY36"
+                )
+                res_hol = ns.create_or_refresh_draft(
+                    campaign_type="holiday_radar",
+                    holiday_code="PESACH",
+                    base_url=BASE_URL,
+                    as_of_date=date(2027, 2, 15),
+                )
+                camp_hol = res_hol["campaign"]
+                self.assertIn("בנקודות", camp_hol["subject_he"])
+                self.assertNotIn("בבונוס", camp_hol["subject_he"])
+                self.assertNotIn("בבונוס", camp_hol["html_snapshot_he"])
+                self.assertLessEqual(len(camp_hol["subject_he"]), 42)
 
 
 if __name__ == "__main__":
