@@ -3662,6 +3662,7 @@ class BonusVacationPlannerService:
             getattr(query, "search_direction", "ROUND_TRIP") or "ROUND_TRIP"
         ).strip().upper()
         is_one_way_search = search_direction in ("OUTBOUND_ONLY", "INBOUND_ONLY")
+        allow_ow_fallback = bool(getattr(query, "allow_one_way_fallback", True))
         if is_one_way_search:
             query.max_workdays_off = None
             query.flex_days_plus_minus = 0
@@ -3823,7 +3824,7 @@ class BonusVacationPlannerService:
                     unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
                     if unbudgeted_workplace_windows:
                         workdays_budget_blocked_rt = True
-                        if is_live_elal_bonus_pre:
+                        if is_live_elal_bonus_pre and allow_ow_fallback:
                             # Flexible one-way bonus cards carry `workplace_vacation_days_cost=None`.
                             # Keep unbudgeted windows as Layer 2 date-scope anchors while skipping
                             # Layer 1 RT synthesis and suppressing over-budget RT pairs in Layer 2.
@@ -3843,6 +3844,7 @@ class BonusVacationPlannerService:
                     and query.specific_return_date is not None
                     and query.specific_return_date > query.specific_departure_date
                     and is_live_elal_bonus_pre
+                    and allow_ow_fallback
                 ):
                     dep_b = query.specific_departure_date
                     ret_b = query.specific_return_date
@@ -3878,6 +3880,7 @@ class BonusVacationPlannerService:
                 is_workplace_mode
                 and query.max_workdays_off is not None
                 and is_live_elal_bonus_pre
+                and allow_ow_fallback
             ):
                 unbudgeted_workplace_windows = _generate_unbudgeted_workplace_windows()
 
@@ -4327,6 +4330,8 @@ class BonusVacationPlannerService:
                         live_only_inventory
                         and filtered_dir_cov in ("OUTBOUND_ONLY", "INBOUND_ONLY")
                     )
+                    if is_single_dir_live and not allow_ow_fallback:
+                        continue
                     alloc_out_aw = (
                         None
                         if (is_single_dir_live and filtered_dir_cov == "INBOUND_ONLY")
@@ -4469,6 +4474,7 @@ class BonusVacationPlannerService:
             and airline_mode == "EL_AL_ONLY"
             and query.search_elal_bonus_tickets
             and candidate_windows
+            and (is_one_way_search or allow_ow_fallback)
         ):
             active_dest_set = set(active_destinations)
             existing_leg_keys: set[tuple[str, str, date, str]] = set()
@@ -4904,6 +4910,26 @@ class BonusVacationPlannerService:
                 if p.itinerary is not None
                 and p.itinerary.bonus_direction_coverage != "NONE"
             ]
+
+        # Defense-in-depth round-trip-only enforcement when `allow_one_way_fallback=False`
+        # (e.g., EL AL Tuesday Deal popup searches). Executed BEFORE official pricing, Yom Kippur,
+        # workdays, and points-budget filtering so excluded one-way cards never inflate filter counts.
+        if not is_one_way_search and not allow_ow_fallback:
+            if airline_mode == "EL_AL_ONLY" and query.search_elal_bonus_tickets:
+                raw_proposals = [
+                    p
+                    for p in raw_proposals
+                    if p.itinerary is not None
+                    and not bool(p.itinerary.is_one_way)
+                    and str(p.itinerary.bonus_direction_coverage or "").strip().upper()
+                    == "BOTH_DIRECTIONS"
+                ]
+            else:
+                raw_proposals = [
+                    p
+                    for p in raw_proposals
+                    if p.itinerary is not None and not bool(p.itinerary.is_one_way)
+                ]
 
         # Official EL AL Award Chart Pricing (Matmid / FLY CARD -20% / active Tuesday 50% stacking)
         as_of_iso_tue = (

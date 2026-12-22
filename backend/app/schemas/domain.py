@@ -863,6 +863,7 @@ class FlightSearchQuery(_DomainModelBase):
     weekend_timeframe: Optional[str] = None
     ignore_points_budget: bool = False
     allow_hybrid_bonus_cash: bool = True
+    allow_one_way_fallback: bool = True
     direct_flights_only: bool = True
     created_at: Optional[str] = field(default_factory=_now_iso)
 
@@ -1145,6 +1146,7 @@ class FlightSearchQuery(_DomainModelBase):
         self.ignore_points_budget = _parse_bool(self.ignore_points_budget, False)
 
         self.allow_hybrid_bonus_cash = _parse_bool(self.allow_hybrid_bonus_cash, True)
+        self.allow_one_way_fallback = _parse_bool(self.allow_one_way_fallback, True)
         self.direct_flights_only = _parse_bool(self.direct_flights_only, True)
         if not self.created_at:
             self.created_at = _now_iso()
@@ -1196,6 +1198,7 @@ class FlightSearchQuery(_DomainModelBase):
             "weekend_timeframe": self.weekend_timeframe,
             "ignore_points_budget": self.ignore_points_budget,
             "allow_hybrid_bonus_cash": self.allow_hybrid_bonus_cash,
+            "allow_one_way_fallback": self.allow_one_way_fallback,
             "direct_flights_only": self.direct_flights_only,
             "created_at": self.created_at,
         }
@@ -1280,6 +1283,9 @@ class FlightSearchQuery(_DomainModelBase):
             weekend_timeframe=data.get("weekend_timeframe"),
             ignore_points_budget=_parse_bool(data.get("ignore_points_budget", False)),
             allow_hybrid_bonus_cash=_parse_bool(data.get("allow_hybrid_bonus_cash", True)),
+            allow_one_way_fallback=_parse_bool(
+                data.get("allow_one_way_fallback", True), True
+            ),
             direct_flights_only=_parse_bool(data.get("direct_flights_only", True)),
             created_at=data.get("created_at") or _now_iso(),
         )

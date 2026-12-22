@@ -945,3 +945,315 @@ def test_tuesday_deal_direct_handoff_routes_to_elal_promo_page() -> None:
                 assert guest_href == deal_url, f"Guest on Tuesday deal flight must route to weekly_points, got {guest_href!r}"
 
 
+# ---------------------------------------------------------------------------
+# 10. Tuesday Deal: One-Way Fallback & One-Way Tab NEVER Get -50% or weekly_points
+# ---------------------------------------------------------------------------
+def test_tuesday_one_way_fallback_and_one_way_tab_never_show_tuesday_badge_or_weekly_points() -> None:
+    """On an active Tuesday 50% Deal day for a participating destination (MAD):
+    1. A regular search returning a one-way fallback card (only OUTBOUND live inventory)
+       shows regular/FLY CARD pricing WITHOUT `.points-chip-tuesday` (`-50% שלישי`) and
+       its Booking Handoff modal does NOT direct to `weekly_points` (for both FLY CARD user & guest).
+    2. Searching in the One-Way tab (`#tab-mode-oneway`) renders regular/FLY CARD cards
+       WITHOUT `-50% שלישי` or `weekly_points`, and shows NO extra Tuesday notice banner (Decision 2).
+    """
+    from unittest.mock import patch
+    from datetime import datetime, timezone
+
+    tuesday_dt = datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc)  # Tuesday in Asia/Jerusalem
+    deal_url = "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points"
+
+    def _assert_one_way_card_and_handoff_not_tuesday(
+        browser: ChromeCDPSession,
+        *,
+        expected_tier: str,
+        expected_points: str,
+        label: str,
+    ) -> None:
+        card_snap = browser.eval(
+            """
+            (() => {
+              const card = document.querySelector('.proposal-card');
+              const cell = card ? card.querySelector('[data-kpi="bonus-points"]') : null;
+              const bookLink = card ? card.querySelector('a.btn-elal-book[data-elal-book-link="true"]') : null;
+              return {
+                hasCard: Boolean(card),
+                hasTuesdayBadge: Boolean(card && card.querySelector('.points-chip-tuesday')),
+                cardText: card ? card.textContent.replace(/\\s+/g, ' ').trim() : '',
+                tier: cell ? cell.getAttribute('data-points-tier') : null,
+                activePts: cell ? cell.getAttribute('data-active-points') : null,
+                bookHref: bookLink ? (bookLink.getAttribute('href') || '') : ''
+              };
+            })()
+            """
+        )
+        assert card_snap["hasCard"] is True, f"[{label}] {card_snap}"
+        assert card_snap["hasTuesdayBadge"] is False, f"[{label}] Unexpected Tuesday badge: {card_snap}"
+        assert "-50%" not in card_snap["cardText"], f"[{label}] Unexpected -50% text: {card_snap}"
+        assert "שלישי" not in card_snap["cardText"], f"[{label}] Unexpected Tuesday text on OW card: {card_snap}"
+        assert card_snap["tier"] == expected_tier, f"[{label}] {card_snap}"
+        assert card_snap["activePts"] == expected_points, f"[{label}] {card_snap}"
+        assert "weekly_points" not in card_snap["bookHref"], f"[{label}] OW card must not link to weekly_points: {card_snap}"
+
+        # Open Booking Handoff modal and verify it does NOT direct to weekly_points
+        browser.real_click(".proposal-card a.btn-elal-book[data-elal-book-link='true']", after_ms=350)
+        browser.wait_until(
+            "window.__fvpTest.vis('#booking-handoff-modal')",
+            f"Booking handoff modal opened ({label})",
+            timeout_ms=8000,
+        )
+        modal_snap = browser.eval(
+            """
+            (() => {
+              const modal = document.getElementById('booking-handoff-modal');
+              const ctas = Array.from(modal ? modal.querySelectorAll('#booking-handoff-cta-group a[data-handoff-cta]') : []).map(a => ({
+                cta: a.getAttribute('data-handoff-cta'),
+                href: a.getAttribute('href') || ''
+              }));
+              return {
+                ctas,
+                text: modal ? modal.textContent.replace(/\\s+/g, ' ').trim() : ''
+              };
+            })()
+            """
+        )
+        assert modal_snap["ctas"], f"[{label}] Expected at least one handoff CTA: {modal_snap}"
+        for cta in modal_snap["ctas"]:
+            assert cta["cta"] != "tuesday-deal-direct", f"[{label}] OW modal used tuesday-deal-direct: {modal_snap}"
+            assert "weekly_points" not in cta["href"], f"[{label}] OW modal linked to weekly_points: {modal_snap}"
+        _assert_clean_layout(browser, f"{label}-handoff")
+        browser.real_click("#btn-close-booking-handoff", after_ms=250)
+        browser.wait_until(
+            "!window.__fvpTest.vis('#booking-handoff-modal')",
+            f"Booking handoff modal closed ({label})",
+            timeout_ms=8000,
+        )
+
+    def _run_one_way_tab_search(browser: ChromeCDPSession, *, dest: str, flight_date: str) -> None:
+        browser.real_click("#tab-mode-oneway", after_ms=250)
+        browser.eval(
+            f"""
+            (() => {{
+              const dep = document.getElementById('input-dep-date');
+              const ret = document.getElementById('input-ret-date');
+              if (dep) {{
+                dep.value = {json.dumps(flight_date)};
+                dep.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                dep.dispatchEvent(new Event('change', {{ bubbles: true }}));
+              }}
+              if (ret) {{
+                ret.value = {json.dumps(flight_date)};
+                ret.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                ret.dispatchEvent(new Event('change', {{ bubbles: true }}));
+              }}
+              const sel = document.getElementById('select-destination');
+              if (sel) {{
+                const wanted = new Set([{json.dumps(dest)}]);
+                Array.from(sel.options).forEach((o) => {{ o.selected = wanted.has(o.value); }});
+                sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+              }}
+            }})()
+            """
+        )
+        browser.pump(150)
+        browser.real_click("#btn-run-search", after_ms=450)
+        browser.wait_until(
+            "!window.FVP_BRIDGE.getState().isSearching "
+            "&& window.FVP_BRIDGE.getState().lastSearchQuery?.search_direction === 'OUTBOUND_ONLY' "
+            "&& document.querySelectorAll('.proposal-card').length >= 1",
+            f"One-Way tab card rendered for {dest}",
+            timeout_ms=15000,
+        )
+        browser.pump(250)
+
+    with M7TestEnv() as env:
+        fc_user, _ = env.make_user_client(
+            "tue.ow.e2e.fc@gmail.com",
+            profile={"has_flycard": True, "adults_count": 2},
+        )
+        env.clear_all_bonus_rows()
+        # Seed ONLY OUTBOUND MAD on 2027-03-18 (Winter: 24,500 Matmid / 19,600 FLY CARD)
+        assert (
+            env.sync_flights(
+                [env.flight_row("MAD", "2027-03-18", "OUTBOUND", economy_seats="2+")],
+                destinations=["MAD"],
+                start_date="2027-03-01",
+                end_date="2027-03-31",
+                client=fc_user,
+            ).status_code
+            == 200
+        )
+        fc_user.router.repository.set_elal_tuesday_deal_feature_enabled(True)
+        fc_user.router.repository.upsert_elal_tuesday_deal(
+            {
+                "deal_date": "2026-12-22",
+                "discount_pct": 50,
+                "headline_he": "50% הנחה על הנקודות",
+                "subtitle_he": "למחזיקי FLY CARD",
+                "source_url": deal_url,
+                "ingestion_method": "manual_api",
+                "periods": [
+                    {
+                        "start_date": "2027-03-01",
+                        "end_date": "2027-03-31",
+                        "economy_destinations": [
+                            {"search_code": "MAD", "airport_iatas": ["MAD"], "city_he": "מדריד", "city_en": "Madrid"}
+                        ],
+                        "premium_destinations": [],
+                        "business_destinations": [],
+                    }
+                ],
+            }
+        )
+        base_url, _ = env.start_live_server()
+
+        with patch("backend.app.tuesday_deal_service.datetime") as mock_dt:
+            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
+            mock_dt.now.return_value = tuesday_dt
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.strptime.side_effect = datetime.strptime
+
+            # 1. Authenticated FLY CARD user: regular search OW fallback + One-Way tab + stale defense-in-depth
+            with ChromeCDPSession(width=1440, height=900) as browser:
+                browser.inject_session_cookie(base_url, fc_user)
+                browser.navigate(f"{base_url}/?now=2026-12-22T10:00:00Z")
+                _wait_spa_ready(browser)
+                _run_specific_search(browser, dep_date="2027-03-18", ret_date="2027-03-24", dests=["MAD"])
+                _assert_one_way_card_and_handoff_not_tuesday(
+                    browser,
+                    expected_tier="FLYCARD",
+                    expected_points="19600",
+                    label="fc-regular-search-ow-fallback",
+                )
+
+                # Switch to One-Way tab -> regular FLY CARD price, no Tuesday badge/link, NO extra notice banner (Decision 2)
+                _run_one_way_tab_search(browser, dest="MAD", flight_date="2027-03-18")
+                _assert_one_way_card_and_handoff_not_tuesday(
+                    browser,
+                    expected_tier="FLYCARD",
+                    expected_points="19600",
+                    label="fc-one-way-tab",
+                )
+                ow_notice_check = browser.eval(
+                    """
+                    (() => ({
+                      tuesdayPrefillVis: window.__fvpTest.vis('#tuesday-prefilled-notice'),
+                      searchZoneText: (document.getElementById('zone-search')?.textContent || '').replace(/\\s+/g, ' ')
+                    }))()
+                    """
+                )
+                assert ow_notice_check["tuesdayPrefillVis"] is False, ow_notice_check
+                assert "50%" not in ow_notice_check["searchZoneText"], (
+                    f"Decision 2 violation: extra Tuesday notice banner in One-Way tab: {ow_notice_check}"
+                )
+                assert "יום שלישי" not in ow_notice_check["searchZoneText"], (
+                    f"Decision 2 violation: extra Tuesday notice text in One-Way tab: {ow_notice_check}"
+                )
+
+                # Defense-in-depth regression: synthetic stale one-way itinerary carrying legacy Tuesday -50% fields
+                # MUST NEVER render .points-chip-tuesday / -50% שלישי / FLYCARD_TUESDAY_50 / weekly_points / 10,600
+                stale_card_snap = browser.eval(
+                    """
+                    (() => {
+                      const base = window.FVP_BRIDGE.getState().proposals[0];
+                      const stale = JSON.parse(JSON.stringify(base));
+                      stale.itinerary.is_one_way = true;
+                      stale.itinerary.bonus_direction_coverage = 'OUTBOUND_ONLY';
+                      stale.itinerary.min_points_per_bonus_ticket = 10600;
+                      stale.itinerary.elal_award_pricing = {
+                        ...(stale.itinerary.elal_award_pricing || {}),
+                        basis: 'ONE_WAY',
+                        tuesday_deal_applied: true,
+                        active_rate_tier: 'FLYCARD_TUESDAY_50',
+                        tuesday_flycard_points: 10600,
+                        flycard_points: 21200,
+                        regular_points: 26500,
+                        active_points: 10600,
+                        outbound_leg: {
+                          ...((stale.itinerary.elal_award_pricing && stale.itinerary.elal_award_pricing.outbound_leg) || { iata: 'MAD', cabin: 'ECONOMY', season: 'WINTER' }),
+                          tuesday_deal_applied: true,
+                          tuesday_flycard_points: 10600,
+                          flycard_points: 21200,
+                          regular_points: 26500
+                        },
+                        inbound_leg: null
+                      };
+                      window.__staleOwProposal = stale;
+                      const html = window.FVP_BRIDGE.renderProposalCardHtml(stale);
+                      const wrap = document.createElement('div');
+                      wrap.innerHTML = html;
+                      const cell = wrap.querySelector('[data-kpi="bonus-points"]');
+                      const bookLink = wrap.querySelector('a.btn-elal-book[data-elal-book-link="true"]');
+                      return {
+                        hasTuesdayBadge: Boolean(wrap.querySelector('.points-chip-tuesday')),
+                        tier: cell ? cell.getAttribute('data-points-tier') : null,
+                        activePts: cell ? cell.getAttribute('data-active-points') : null,
+                        cellText: cell ? cell.textContent.replace(/\\s+/g, ' ').trim() : '',
+                        cardText: wrap.textContent.replace(/\\s+/g, ' ').trim(),
+                        bookHref: bookLink ? (bookLink.getAttribute('href') || '') : ''
+                      };
+                    })()
+                    """
+                )
+                assert stale_card_snap["hasTuesdayBadge"] is False, stale_card_snap
+                assert stale_card_snap["tier"] != "FLYCARD_TUESDAY_50", stale_card_snap
+                assert stale_card_snap["tier"] == "FLYCARD", stale_card_snap
+                assert stale_card_snap["activePts"] == "21200", stale_card_snap
+                assert "21,200" in stale_card_snap["cellText"], stale_card_snap
+                assert "10,600" not in stale_card_snap["cardText"], stale_card_snap
+                assert "-50%" not in stale_card_snap["cardText"], stale_card_snap
+                assert "שלישי" not in stale_card_snap["cardText"], stale_card_snap
+                assert "weekly_points" not in stale_card_snap["bookHref"], stale_card_snap
+
+                browser.eval("window.FVP_BRIDGE.openBookingGuide(window.__staleOwProposal)")
+                browser.wait_until(
+                    "window.__fvpTest.vis('#booking-handoff-modal')",
+                    "Stale OW defense-in-depth handoff modal opened",
+                    timeout_ms=8000,
+                )
+                stale_modal_snap = browser.eval(
+                    """
+                    (() => {
+                      const modal = document.getElementById('booking-handoff-modal');
+                      const strip = modal ? modal.querySelector('.handoff-award-pricing-strip') : null;
+                      const ctas = Array.from(modal ? modal.querySelectorAll('#booking-handoff-cta-group a[data-handoff-cta]') : []).map(a => ({
+                        cta: a.getAttribute('data-handoff-cta'),
+                        href: a.getAttribute('href') || ''
+                      }));
+                      return {
+                        stripText: strip ? strip.textContent.replace(/\\s+/g, ' ').trim() : '',
+                        modalText: modal ? modal.textContent.replace(/\\s+/g, ' ').trim() : '',
+                        ctas
+                      };
+                    })()
+                    """
+                )
+                assert stale_modal_snap["ctas"], stale_modal_snap
+                for cta in stale_modal_snap["ctas"]:
+                    assert cta["cta"] != "tuesday-deal-direct", stale_modal_snap
+                    assert "weekly_points" not in cta["href"], stale_modal_snap
+                assert "21,200" in stale_modal_snap["stripText"], stale_modal_snap
+                assert "10,600" not in stale_modal_snap["modalText"], stale_modal_snap
+                assert "-50%" not in stale_modal_snap["modalText"], stale_modal_snap
+                browser.real_click("#btn-close-booking-handoff", after_ms=250)
+                browser.wait_until(
+                    "!window.__fvpTest.vis('#booking-handoff-modal')",
+                    "Stale OW handoff modal closed",
+                    timeout_ms=8000,
+                )
+                assert browser.js_errors() == []
+
+            # 2. Guest user: regular search OW fallback on Tuesday -> regular Matmid (24,500), no Tuesday badge/weekly_points
+            with ChromeCDPSession(width=1440, height=900) as guest_browser:
+                guest_browser.navigate(f"{base_url}/?now=2026-12-22T10:00:00Z")
+                _wait_spa_ready(guest_browser)
+                _run_specific_search(guest_browser, dep_date="2027-03-18", ret_date="2027-03-24", dests=["MAD"])
+                _assert_one_way_card_and_handoff_not_tuesday(
+                    guest_browser,
+                    expected_tier="MATMID",
+                    expected_points="24500",
+                    label="guest-regular-search-ow-fallback",
+                )
+                assert guest_browser.js_errors() == []
+
+
+

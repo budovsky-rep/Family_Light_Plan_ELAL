@@ -1305,6 +1305,11 @@
     tuesdayDealCabinFilter: 'ALL',
     tuesdayPrefillNoticeHe: '',
     tuesdayPrefillNoticeEn: '',
+    tuesdayDealRoundTripOnly: false,
+    tuesdayPrefillDestinationIata: null,
+    tuesdayPrefillCabin: null,
+    tuesdayPrefillStartIso: null,
+    tuesdayPrefillEndIso: null,
     visibleRenderableProposals: [],
     hasExecutedSearch: false,
     hasEverExecutedSearch: false,
@@ -4043,7 +4048,7 @@
     });
   }
 
-  function setWorkdaysBudgetValue(rawVal, triggerSearch) {
+  function setWorkdaysBudgetValue(rawVal, triggerSearch, searchOpts) {
     if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') {
       state.maxWorkdaysOffBudget = null;
     } else {
@@ -4056,7 +4061,7 @@
     syncWorkdaysBudgetUi();
     syncSearchFiltersSummary();
     if (triggerSearch) {
-      runVacationSearch();
+      runVacationSearch(searchOpts);
     } else {
       syncSearchDirtyState();
     }
@@ -7378,11 +7383,45 @@
     return `https://www.google.com/travel/flights?${params.toString()}`;
   }
 
+  function isOneWayAwardItinerary(it, ap) {
+    const pricing =
+      ap && typeof ap === 'object'
+        ? ap
+        : it && it.elal_award_pricing && typeof it.elal_award_pricing === 'object'
+          ? it.elal_award_pricing
+          : null;
+    const bonusCov = String((it && it.bonus_direction_coverage) || '').trim().toUpperCase();
+    return Boolean(
+      (it && it.is_one_way) ||
+        String((pricing && pricing.basis) || '').trim().toUpperCase() === 'ONE_WAY' ||
+        bonusCov === 'OUTBOUND_ONLY' ||
+        bonusCov === 'INBOUND_ONLY'
+    );
+  }
+
   function resolveTuesdayDealDirectBookingContext(it, direction) {
+    const info =
+      typeof getEffectiveTuesdayStatus === 'function' ? getEffectiveTuesdayStatus() : null;
+    const rawUrl = String((info && info.deal_url) || DEFAULT_TUESDAY_DEAL_URL || '').trim();
+    const dealUrl = /^https:\/\/(www\.)?elal\.com\//i.test(rawUrl)
+      ? rawUrl
+      : DEFAULT_TUESDAY_DEAL_URL;
+    const discountPct = Number((info && info.deal && info.deal.discount_pct) || 50);
+
     const ap =
       it && it.elal_award_pricing && typeof it.elal_award_pricing === 'object'
         ? it.elal_award_pricing
         : null;
+    if (isOneWayAwardItinerary(it, ap)) {
+      return {
+        isTuesdayDeal: false,
+        useTuesdayDirect: false,
+        coverage: 'NONE',
+        dealUrl,
+        discountPct,
+      };
+    }
+
     const outTue = Boolean(ap && ap.outbound_leg && ap.outbound_leg.tuesday_deal_applied);
     const inTue = Boolean(ap && ap.inbound_leg && ap.inbound_leg.tuesday_deal_applied);
     const anyTue = Boolean(ap && (ap.tuesday_deal_applied || outTue || inTue));
@@ -7405,14 +7444,6 @@
     } else if (legTue) {
       coverage = 'SINGLE';
     }
-
-    const info =
-      typeof getEffectiveTuesdayStatus === 'function' ? getEffectiveTuesdayStatus() : null;
-    const rawUrl = String((info && info.deal_url) || DEFAULT_TUESDAY_DEAL_URL || '').trim();
-    const dealUrl = /^https:\/\/(www\.)?elal\.com\//i.test(rawUrl)
-      ? rawUrl
-      : DEFAULT_TUESDAY_DEAL_URL;
-    const discountPct = Number((info && info.deal && info.deal.discount_pct) || 50);
 
     return {
       isTuesdayDeal: legTue,
@@ -7720,16 +7751,22 @@
         : null;
     let handoffAwardPricingHtml = '';
     if (awardPricing && Number(awardPricing.active_points) > 0) {
-      const apActive = Math.round(Number(awardPricing.active_points));
-      const apRegular = Math.round(Number(awardPricing.regular_points || apActive));
-      const apFlycard = Math.round(Number(awardPricing.flycard_points || apActive));
-      const apTue = Boolean(awardPricing.tuesday_deal_applied);
+      const apIsOneWay = isOneWayAwardItinerary(it, awardPricing);
+      const rawApActive = Math.round(Number(awardPricing.active_points));
+      const apRegular = Math.round(Number(awardPricing.regular_points || rawApActive));
+      const apFlycard = Math.round(Number(awardPricing.flycard_points || rawApActive));
+      const rawApTier = String(awardPricing.active_rate_tier || 'MATMID').trim().toUpperCase();
+      const apTier =
+        apIsOneWay && rawApTier === 'FLYCARD_TUESDAY_50' ? 'FLYCARD' : rawApTier;
+      const apIsFc = apTier === 'FLYCARD' || apTier === 'FLYCARD_TUESDAY_50';
+      const apTue = apIsOneWay ? false : Boolean(awardPricing.tuesday_deal_applied);
       const apTuePts =
-        awardPricing.tuesday_flycard_points > 0
+        !apIsOneWay && awardPricing.tuesday_flycard_points > 0
           ? Math.round(Number(awardPricing.tuesday_flycard_points))
           : null;
-      const apTier = String(awardPricing.active_rate_tier || 'MATMID').toUpperCase();
-      const apIsFc = apTier === 'FLYCARD' || apTier === 'FLYCARD_TUESDAY_50';
+      const apActive = apIsOneWay
+        ? (apIsFc ? apFlycard : apRegular)
+        : rawApActive;
       const apSeasonLbl = (code) => {
         const s = String(code || '').toUpperCase();
         if (s === 'WINTER') return isHe ? 'חורף' : 'Winter';
@@ -7740,7 +7777,7 @@
       if (awardPricing.outbound_leg && Number(awardPricing.outbound_leg.regular_points) > 0) {
         const ol = awardPricing.outbound_leg;
         const olPts = apIsFc
-          ? (ol.tuesday_deal_applied && ol.tuesday_flycard_points > 0
+          ? (!apIsOneWay && ol.tuesday_deal_applied && ol.tuesday_flycard_points > 0
               ? ol.tuesday_flycard_points
               : ol.flycard_points)
           : ol.regular_points;
@@ -7753,7 +7790,7 @@
       if (awardPricing.inbound_leg && Number(awardPricing.inbound_leg.regular_points) > 0) {
         const il = awardPricing.inbound_leg;
         const ilPts = apIsFc
-          ? (il.tuesday_deal_applied && il.tuesday_flycard_points > 0
+          ? (!apIsOneWay && il.tuesday_deal_applied && il.tuesday_flycard_points > 0
               ? il.tuesday_flycard_points
               : il.flycard_points)
           : il.regular_points;
@@ -10467,11 +10504,70 @@
   function clearTuesdayPrefillNotice() {
     state.tuesdayPrefillNoticeHe = '';
     state.tuesdayPrefillNoticeEn = '';
+    state.tuesdayDealRoundTripOnly = false;
+    state.tuesdayPrefillDestinationIata = null;
+    state.tuesdayPrefillCabin = null;
+    state.tuesdayPrefillStartIso = null;
+    state.tuesdayPrefillEndIso = null;
     const noticeEl = document.getElementById('tuesday-prefilled-notice');
     if (noticeEl) {
       noticeEl.textContent = '';
       noticeEl.setAttribute('hidden', '');
     }
+  }
+
+  function canPreserveTuesdayRoundTripSearch() {
+    if (!state.tuesdayDealRoundTripOnly) return false;
+    if (isOneWaySearchMode()) return false;
+    if (state.dateSelectionMode !== 'SPECIFIC_DATES') return false;
+    const destCodes = getSelectedDestinationCodes();
+    if (
+      !state.tuesdayPrefillDestinationIata ||
+      destCodes.length !== 1 ||
+      destCodes[0] !== state.tuesdayPrefillDestinationIata
+    ) {
+      return false;
+    }
+    if (state.tuesdayPrefillCabin) {
+      const selectedCabins = normalizeSelectedCabins(state.selectedCabins);
+      if (selectedCabins.length !== 1 || selectedCabins[0] !== state.tuesdayPrefillCabin) {
+        return false;
+      }
+    }
+    const dealStart = state.tuesdayPrefillStartIso;
+    const dealEnd = state.tuesdayPrefillEndIso;
+    if (drpIsIso(dealStart) && drpIsIso(dealEnd)) {
+      let activeStart = null;
+      let activeEnd = null;
+      if (state.dateWindowMode === 'FLEXIBLE_RANGE') {
+        if (drpIsIso(state.flexWindowStart) && drpIsIso(state.flexWindowEnd)) {
+          activeStart = state.flexWindowStart;
+          activeEnd = state.flexWindowEnd;
+        }
+      } else {
+        const depEl = document.getElementById('input-dep-date');
+        const retEl = document.getElementById('input-ret-date');
+        const depIso = String((depEl && depEl.value) || '').slice(0, 10);
+        const retIso = String((retEl && retEl.value) || depIso).slice(0, 10);
+        if (drpIsIso(depIso) && drpIsIso(retIso)) {
+          const flexRaw = (document.getElementById('input-flex-days') || {}).value;
+          const flexNum = flexRaw === '' || flexRaw === undefined ? 0 : Number(flexRaw);
+          const clampedFlex = Number.isFinite(flexNum)
+            ? Math.max(0, Math.min(7, Math.round(flexNum)))
+            : 0;
+          activeStart = clampedFlex > 0 ? addDaysIso(depIso, -clampedFlex) : depIso;
+          activeEnd = clampedFlex > 0 ? addDaysIso(retIso, clampedFlex) : retIso;
+        }
+      }
+      if (drpIsIso(activeStart) && drpIsIso(activeEnd)) {
+        const spanStart = activeStart <= activeEnd ? activeStart : activeEnd;
+        const spanEnd = activeStart <= activeEnd ? activeEnd : activeStart;
+        if (spanStart > dealEnd || spanEnd < dealStart) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   function showTuesdayPrefillConfirmation(label, code, depIso, retIso, cabin) {
@@ -10483,8 +10579,8 @@
     const cabinEn = formatTuesdayCabinLabel(cabin, false, true);
     const rangeHe = formatTuesdayPeriodRange(depIso, retIso, true) || `${formatIsoToDdMmYyyy(depIso)}–${formatIsoToDdMmYyyy(retIso)}`;
     const rangeEn = formatTuesdayPeriodRange(depIso, retIso, false) || `${formatIsoToDdMmYyyy(depIso)}–${formatIsoToDdMmYyyy(retIso)}`;
-    const msgHe = `🏷️ מציג טיסות מבצע יום שלישי ל${cityNames.he} (${cabinHe}) · ${rangeHe} (${discountPct}% הנחה בנקודות)`;
-    const msgEn = `🏷️ Showing Tuesday Deal flights to ${cityNames.en} (${cabinEn}) · ${rangeEn} (${discountPct}% off points)`;
+    const msgHe = `🏷️ מציג טיסות מבצע יום שלישי ל${cityNames.he} (${cabinHe}) · ${rangeHe} (${discountPct}% הנחה בנקודות · הלוך־חזור בלבד)`;
+    const msgEn = `🏷️ Showing Tuesday Deal flights to ${cityNames.en} (${cabinEn}) · ${rangeEn} (${discountPct}% off points · round-trip only)`;
     const msg = isHe ? msgHe : msgEn;
 
     state.tuesdayPrefillNoticeHe = msgHe;
@@ -10575,6 +10671,14 @@
     }
 
     const label = String(p.destinationLabel || code).trim();
+    const rawPeriodEnd = String(p.periodEnd || p.end_date || '').slice(0, 10);
+    const dealEndIso =
+      drpIsIso(rawPeriodEnd) && rawPeriodEnd >= endIso ? rawPeriodEnd : endIso;
+    state.tuesdayDealRoundTripOnly = true;
+    state.tuesdayPrefillDestinationIata = code;
+    state.tuesdayPrefillCabin = cabin;
+    state.tuesdayPrefillStartIso = startIso || null;
+    state.tuesdayPrefillEndIso = dealEndIso || null;
     showTuesdayPrefillConfirmation(label, code, startIso, endIso, cabin);
 
     runVacationSearch({ preserveTuesdayNotice: true });
@@ -11888,20 +11992,26 @@
     if (!pricing || !(Number(pricing.active_points) > 0)) {
       return '';
     }
-    const activePts = Math.round(Number(pricing.active_points));
-    const regularPts = Math.round(Number(pricing.regular_points || activePts));
-    const flycardPts = Math.round(Number(pricing.flycard_points || activePts));
-    const tueApplied = Boolean(pricing.tuesday_deal_applied);
+    const isOneWayPricing = isOneWayAwardItinerary(it, pricing);
+    const rawActivePts = Math.round(Number(pricing.active_points));
+    const regularPts = Math.round(Number(pricing.regular_points || rawActivePts));
+    const flycardPts = Math.round(Number(pricing.flycard_points || rawActivePts));
+    const rawTier = String(pricing.active_rate_tier || 'MATMID').trim().toUpperCase();
+    const tier =
+      isOneWayPricing && rawTier === 'FLYCARD_TUESDAY_50' ? 'FLYCARD' : rawTier;
+    const tueApplied = isOneWayPricing ? false : Boolean(pricing.tuesday_deal_applied);
     const tueFlycardPts =
-      pricing.tuesday_flycard_points > 0
+      !isOneWayPricing && pricing.tuesday_flycard_points > 0
         ? Math.round(Number(pricing.tuesday_flycard_points))
         : null;
     const targetFlycardPts =
       tueApplied && tueFlycardPts > 0 ? tueFlycardPts : flycardPts;
-    const tier = String(pricing.active_rate_tier || 'MATMID').trim().toUpperCase();
     const isAuthed = Boolean(state.auth && state.auth.authenticated);
     const hasFlycard =
       isAuthed && (tier === 'FLYCARD' || tier === 'FLYCARD_TUESDAY_50');
+    const activePts = isOneWayPricing
+      ? (hasFlycard ? flycardPts : regularPts)
+      : rawActivePts;
     const basis = String(pricing.basis || 'ROUND_TRIP').trim().toUpperCase();
     const isOneWayBasis = basis === 'ONE_WAY';
 
@@ -11970,7 +12080,7 @@
     if (pricing.outbound_leg && Number(pricing.outbound_leg.regular_points) > 0) {
       const ol = pricing.outbound_leg;
       const olPts = hasFlycard
-        ? (ol.tuesday_deal_applied && ol.tuesday_flycard_points > 0
+        ? (!isOneWayPricing && ol.tuesday_deal_applied && ol.tuesday_flycard_points > 0
             ? ol.tuesday_flycard_points
             : ol.flycard_points)
         : ol.regular_points;
@@ -11983,7 +12093,7 @@
     if (pricing.inbound_leg && Number(pricing.inbound_leg.regular_points) > 0) {
       const il = pricing.inbound_leg;
       const ilPts = hasFlycard
-        ? (il.tuesday_deal_applied && il.tuesday_flycard_points > 0
+        ? (!isOneWayPricing && il.tuesday_deal_applied && il.tuesday_flycard_points > 0
             ? il.tuesday_flycard_points
             : il.flycard_points)
         : il.regular_points;
@@ -13128,6 +13238,13 @@
           Number(state.pointsBudgetFilteredCount || 0) > 0 &&
           !state.ignorePointsBudget
       );
+      const isTuesdayRoundTripEmpty = Boolean(
+        lastQEmpty &&
+          lastQEmpty.allow_one_way_fallback === false &&
+          !isOneWayEmpty &&
+          !isPointsBudgetEmpty &&
+          !isBudgetEmpty
+      );
       const pointsFilteredCnt = Math.max(0, Number(state.pointsBudgetFilteredCount || 0));
       const flycardUnlockCnt = Math.max(0, Number(state.flycardUnlockableCount || 0));
       const activePtsBal = Math.max(
@@ -13144,6 +13261,7 @@
       const isStandardUnsynced =
         !isPointsBudgetEmpty &&
         !isBudgetEmpty &&
+        !isTuesdayRoundTripEmpty &&
         !isCabinFilteredEmpty &&
         !isOneWayEmpty &&
         (!rawHe || rawHe.includes(NO_SYNCED_FLIGHTS_TOKEN_HE));
@@ -13171,22 +13289,28 @@
         ? (isHe ? `🪙 יתרת נקודות (${activePtsBalFmt} נק׳)` : `🪙 Points balance (${activePtsBalFmt} pts)`)
         : isBudgetEmpty
           ? (isHe ? `💼 תקציב ימי חופש (עד ${bStr})` : `💼 Workdays Budget (up to ${bStr})`)
-          : isCabinFilteredEmpty
-            ? (isHe ? `✈️ מחלקת בונוס: ${cabinFilterLabel}` : `✈️ Bonus cabin: ${cabinFilterLabel}`)
-            : isOneWayEmpty
-              ? (isHe
-                  ? (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 כיוון אחד · חזרה לישראל' : '🛫 כיוון אחד · יציאה מישראל')
-                  : (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 One way · returning to Israel' : '🛫 One way · leaving Israel'))
-              : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
+          : isTuesdayRoundTripEmpty
+            ? (isHe ? '🏷️ מבצע יום שלישי · הלוך־חזור בלבד' : '🏷️ Tuesday Deal · Round-trip only')
+            : isCabinFilteredEmpty
+              ? (isHe ? `✈️ מחלקת בונוס: ${cabinFilterLabel}` : `✈️ Bonus cabin: ${cabinFilterLabel}`)
+              : isOneWayEmpty
+                ? (isHe
+                    ? (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 כיוון אחד · חזרה לישראל' : '🛫 כיוון אחד · יציאה מישראל')
+                    : (executedDirEmpty === 'INBOUND_ONLY' ? '🛬 One way · returning to Israel' : '🛫 One way · leaving Israel'))
+                : (isHe ? '✈️ מחכה למשיכת טיסות' : '✈️ Awaiting Flight Sync');
       const headlineText = isPointsBudgetEmpty
         ? (isHe ? 'נמצאו טיסות בונוס, אך הן מעל יתרת הנקודות שלך' : 'Bonus flights found, above your points balance')
         : isBudgetEmpty
           ? (isHe ? 'אין חלונות בתקציב ימי החופש שנבחר' : 'No Windows Within Workdays Budget')
-          : isCabinFilteredEmpty
-            ? (isHe ? 'אין מושבי בונוס במחלקות שנבחרו' : 'No bonus seats in the selected cabins')
-            : isOneWayEmpty
-              ? (isHe ? 'אין מושבי בונוס בחלון הזה' : 'No bonus seats in this window')
-              : (isHe ? 'מחכה למשיכת טיסות' : 'Awaiting Flight Sync');
+          : isTuesdayRoundTripEmpty
+            ? (isHe
+                ? 'לא נמצאו טיסות הלוך־חזור במבצע לתאריכים ולמשך שנבחרו'
+                : 'No round-trip Tuesday Deal flights found for these dates and duration')
+            : isCabinFilteredEmpty
+              ? (isHe ? 'אין מושבי בונוס במחלקות שנבחרו' : 'No bonus seats in the selected cabins')
+              : isOneWayEmpty
+                ? (isHe ? 'אין מושבי בונוס בחלון הזה' : 'No bonus seats in this window')
+                : (isHe ? 'מחכה למשיכת טיסות' : 'Awaiting Flight Sync');
       const subText = isPointsBudgetEmpty
         ? (isHe
             ? `${pointsFilteredCnt} הצעות בונוס הוסתרו כי עלות כרטיס בודד בהן גבוהה מיתרת הנקודות שלך (${activePtsBalFmt} נק׳). אפשר להציג גם הצעות מעל היתרה.`
@@ -13199,25 +13323,29 @@
                   : (isHe
                       ? `לא נמצאו חלונות טיסה בתקציב של עד ${bStr} ימי חופש מהעבודה עבור הבחירה הנוכחית. ניתן להסיר את המגבלה או לבחור ב״✨ החופשה הכי משתלמת בשנה הקרובה״.`
                       : `No flight windows matched a budget of up to ${bStr} workdays off for this selection. Clear the budget filter or try '✨ Best Value Vacation This Year'.`)))
-          : isCabinFilteredEmpty
+          : isTuesdayRoundTripEmpty
             ? (isHe
-                ? (isMultiCabinFilter
-                    ? `לא נמצאו מושבי בונוס במחלקות ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקות האלה.`
-                    : `לא נמצאו מושבי בונוס במחלקת ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקה הזאת.`)
-                : (isMultiCabinFilter
-                    ? `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for these cabins.`
-                    : `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for this cabin.`))
-            : isOneWayEmpty
+                ? 'במבצע יום שלישי של אל על ניתן להזמין הלוך־חזור בלבד. נסו לבחור משך קצר יותר (למשל 2–4 לילות) או להרחיב את טווח התאריכים.'
+                : "EL AL's Tuesday Deal applies to round-trip bookings only. Try choosing a shorter duration (e.g. 2–4 nights) or widening the date range.")
+            : isCabinFilteredEmpty
               ? (isHe
-                  ? `לא נמצאו טיסות בונוס ${executedDirEmpty === 'INBOUND_ONLY' ? 'בחזרה לישראל' : 'ביציאה מישראל'}${owWindowPhraseHe ? ` ${owWindowPhraseHe}` : ''}. אפשר להרחיב את החלון, או להפעיל התראה ונעדכן כשייפתח מושב.`
-                  : `No ${executedDirEmpty === 'INBOUND_ONLY' ? 'return' : 'outbound'} bonus flights were found${owWindowPhraseEn ? ` ${owWindowPhraseEn}` : ''}. Widen the window, or turn on an alert and we'll update you when a seat opens.`)
-              : isStandardUnsynced
-                ? isHe
-                  ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
-                  : 'No open award seats are currently available in the database for the selected destination and holiday (the bonus flight database updates once daily). Try another destination or vacation window.'
-                : isHe
-                  ? rawHe
-                  : String(state.statusMessageEn || 'No matching flights found for the current search filters.');
+                  ? (isMultiCabinFilter
+                      ? `לא נמצאו מושבי בונוס במחלקות ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקות האלה.`
+                      : `לא נמצאו מושבי בונוס במחלקת ${cabinFilterLabel} ליעד ולתאריכים האלה. אפשר להציג את כל המחלקות, או להפעיל התראה למחלקה הזאת.`)
+                  : (isMultiCabinFilter
+                      ? `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for these cabins.`
+                      : `No ${cabinFilterLabel} bonus seats were found for this destination and these dates. Show all cabins, or turn on an alert for this cabin.`))
+              : isOneWayEmpty
+                ? (isHe
+                    ? `לא נמצאו טיסות בונוס ${executedDirEmpty === 'INBOUND_ONLY' ? 'בחזרה לישראל' : 'ביציאה מישראל'}${owWindowPhraseHe ? ` ${owWindowPhraseHe}` : ''}. אפשר להרחיב את החלון, או להפעיל התראה ונעדכן כשייפתח מושב.`
+                    : `No ${executedDirEmpty === 'INBOUND_ONLY' ? 'return' : 'outbound'} bonus flights were found${owWindowPhraseEn ? ` ${owWindowPhraseEn}` : ''}. Widen the window, or turn on an alert and we'll update you when a seat opens.`)
+                : isStandardUnsynced
+                  ? isHe
+                    ? 'לא נמצאו מושבי בונוס פנויים במאגר עבור היעד והחופשה שנבחרו (מאגר טיסות הבונוס מתעדכן פעם ביום). מומלץ לנסות יעד נוסף או מועד חופשה אחר.'
+                    : 'No open award seats are currently available in the database for the selected destination and holiday (the bonus flight database updates once daily). Try another destination or vacation window.'
+                  : isHe
+                    ? rawHe
+                    : String(state.statusMessageEn || 'No matching flights found for the current search filters.');
 
       const emptyActionButtons = [];
       if (isPointsBudgetEmpty) {
@@ -13234,7 +13362,14 @@
             </button>
         `);
       }
-      if (isCabinFilteredEmpty) {
+      if (isTuesdayRoundTripEmpty) {
+        emptyActionButtons.push(`
+            <button type="button" class="btn-secondary" id="btn-empty-tuesday-allow-oneway" data-tuesday-fallback-oneway="true">
+              ${isHe ? 'חפש גם כיוון אחד (בתעריף רגיל, ללא 50%)' : 'Also search one-way (regular rate, no 50% off)'}
+            </button>
+        `);
+      }
+      if (isCabinFilteredEmpty && !isTuesdayRoundTripEmpty) {
         emptyActionButtons.push(`
             <button type="button" class="btn-secondary" id="btn-empty-show-all-cabins">
               ${isHe ? 'הצגת כל המחלקות' : 'Show all cabins'}
@@ -14750,7 +14885,14 @@
     }
     syncProfileStateFromDom();
     const criteriaSnapshot = buildSearchCriteriaSnapshot();
-    if (state.isSearching && state.inFlightSearchSnapshot === criteriaSnapshot) {
+    const willPreserveTuesday = Boolean(
+      opts && opts.preserveTuesdayNotice === true && !isOneWaySearchMode()
+    );
+    const nextAllowOwFallback = isOneWaySearchMode()
+      ? true
+      : !(Boolean(state.tuesdayDealRoundTripOnly) && willPreserveTuesday);
+    const inFlightKey = `${criteriaSnapshot}|owFallback:${nextAllowOwFallback ? '1' : '0'}`;
+    if (state.isSearching && state.inFlightSearchSnapshot === inFlightKey) {
       return false;
     }
 
@@ -14785,11 +14927,11 @@
     state.hasEverExecutedSearch = true;
     state.lastOutboundBookingProposalId = null;
     state.awardHelpStripOpen = false;
-    if (!(opts && opts.preserveTuesdayNotice === true)) {
+    if (!willPreserveTuesday) {
       clearTuesdayPrefillNotice();
     }
     const mySearchSeq = ++latestSearchSeq;
-    state.inFlightSearchSnapshot = criteriaSnapshot;
+    state.inFlightSearchSnapshot = inFlightKey;
     state.lastExecutedSearchSnapshot = criteriaSnapshot;
     syncSearchDirtyState();
     const destCodes = getSelectedDestinationCodes();
@@ -14915,6 +15057,7 @@
           date_selection_mode: state.dateSelectionMode,
           date_window_mode: isFlexRangeSearch ? 'FLEXIBLE_RANGE' : 'EXACT',
           search_direction: 'ROUND_TRIP',
+          allow_one_way_fallback: !Boolean(state.tuesdayDealRoundTripOnly),
           airline_selection_mode: 'EL_AL_ONLY',
           enabled_loyalty_programs: ['ELAL_MATMID'],
           matmid_points_balance: matmidBalanceVal,
@@ -15855,7 +15998,8 @@
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
           setMobileActiveTab('results');
         }
-        await runVacationSearch();
+        const keepTuesdayRoundTrip = canPreserveTuesdayRoundTripSearch();
+        await runVacationSearch(keepTuesdayRoundTrip ? { preserveTuesdayNotice: true } : undefined);
         if (typeof window !== 'undefined' && window.innerWidth >= 1024 && window.innerWidth < 1180) {
           const resultsZone = document.getElementById('zone-results');
           if (resultsZone) {
@@ -16154,7 +16298,7 @@
         if (normalized === state.sortBy) return;
         state.sortBy = normalized;
         renderResultsSortBar();
-        runVacationSearch();
+        runVacationSearch(canPreserveTuesdayRoundTripSearch() ? { preserveTuesdayNotice: true } : undefined);
       });
     }
 
@@ -17482,13 +17626,13 @@
       const showOverBudgetBtn = target.closest('#btn-show-over-budget');
       if (showOverBudgetBtn) {
         state.ignorePointsBudget = true;
-        runVacationSearch();
+        runVacationSearch(canPreserveTuesdayRoundTripSearch() ? { preserveTuesdayNotice: true } : undefined);
         return;
       }
       const restorePointsBudgetBtn = target.closest('#btn-restore-points-budget');
       if (restorePointsBudgetBtn) {
         state.ignorePointsBudget = false;
-        runVacationSearch();
+        runVacationSearch(canPreserveTuesdayRoundTripSearch() ? { preserveTuesdayNotice: true } : undefined);
         return;
       }
       const enableFlycardFromEmptyBtn = target.closest('#btn-enable-flycard-from-empty');
@@ -17514,14 +17658,24 @@
             .catch(() => {})
             .finally(() => {
               renderProfileControls();
-              runVacationSearch();
+              runVacationSearch(canPreserveTuesdayRoundTripSearch() ? { preserveTuesdayNotice: true } : undefined);
             });
         }
         return;
       }
       const clearBudgetEmptyBtn = target.closest('#btn-empty-clear-budget');
       if (clearBudgetEmptyBtn) {
-        setWorkdaysBudgetValue(null, true);
+        setWorkdaysBudgetValue(
+          null,
+          true,
+          canPreserveTuesdayRoundTripSearch() ? { preserveTuesdayNotice: true } : undefined
+        );
+        return;
+      }
+      const tuesdayFallbackOneWayBtn = target.closest('[data-tuesday-fallback-oneway="true"]');
+      if (tuesdayFallbackOneWayBtn) {
+        clearTuesdayPrefillNotice();
+        runVacationSearch();
         return;
       }
       const clearCabinBtn = target.closest('#btn-clear-cabin-filter, #btn-empty-show-all-cabins');

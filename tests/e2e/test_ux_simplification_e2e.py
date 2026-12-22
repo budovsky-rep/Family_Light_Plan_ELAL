@@ -6273,7 +6273,7 @@ def test_tier5_tuesday_prefill_notice_clears_on_subsequent_non_tuesday_search(
     browser.wait_until("window.__fvpTest.vis('#tuesday-deal-modal')", "Tuesday modal open", timeout_ms=8000)
     _install_search_observer(browser)
     browser.real_click(
-        ".tuesday-dest-chip[data-tuesday-iata='WAW']",
+        ".tuesday-period-card[data-period-start='2027-01-01'] .tuesday-dest-chip[data-tuesday-iata='WAW']",
         after_ms=350,
     )
     browser.wait_until(

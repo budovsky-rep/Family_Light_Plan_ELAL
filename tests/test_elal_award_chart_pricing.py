@@ -27,7 +27,7 @@ from backend.app.pricing import (
     parse_club_air_rates_payload,
     resolve_season,
 )
-from backend.app.schemas.domain import ElAlBonusAvailability
+from backend.app.schemas.domain import ElAlBonusAvailability, FlightSearchQuery
 from backend.app.share_email_service import ShareEmailService
 from backend.app.storage_cache.repository import SQLiteRepository
 from tests.e2e.m7_upgrade.harness import EnvGuard, M7TestEnv
@@ -1211,4 +1211,232 @@ def test_points_low_to_high_prioritizes_two_way_before_cheaper_one_way_and_repor
         assert tier1_pts == sorted(tier1_pts), tier1_pts
         assert tier1_pts[0] == 11500
         assert 18750 in tier1_pts
+
+
+# ---------------------------------------------------------------------------
+# 14. Tuesday 50% Deal: Round-Trip Only Pricing & allow_one_way_fallback Contract
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("coverage", ["OUTBOUND_ONLY", "INBOUND_ONLY"])
+@pytest.mark.parametrize("has_flycard", [True, False])
+def test_tuesday_50_percent_never_applied_to_one_way_coverage(
+    coverage: str, has_flycard: bool
+) -> None:
+    """One-way itineraries (OUTBOUND_ONLY / INBOUND_ONLY) must NEVER receive the
+    EL AL Tuesday 50% discount, even for FLY CARD holders on matching destination/date/cabin.
+    """
+    svc = ElAlAwardChartService()
+    tuesday_deal = {
+        "deal_date": "2027-01-12",
+        "periods": [
+            {
+                "start_date": "2027-01-01",
+                "end_date": "2027-01-20",
+                "economy_destinations": [
+                    {"search_code": "PAR", "airport_iatas": ["CDG", "ORY"]},
+                ],
+                "premium_destinations": [],
+                "business_destinations": [],
+            }
+        ],
+    }
+
+    quoted = svc.price_itinerary(
+        dest_iata="CDG",
+        return_origin_iata="CDG",
+        dep_date=date(2027, 1, 10) if coverage == "OUTBOUND_ONLY" else None,
+        ret_date=date(2027, 1, 17) if coverage == "INBOUND_ONLY" else None,
+        cabin="ECONOMY",
+        bonus_direction_coverage=coverage,
+        has_flycard=has_flycard,
+        tuesday_deal=tuesday_deal,
+    )
+    assert quoted is not None
+    assert quoted["basis"] == "ONE_WAY"
+    assert quoted["tuesday_deal_applied"] is False
+    assert quoted["tuesday_flycard_points"] is None
+    assert quoted["regular_points"] == 18500
+    assert quoted["flycard_points"] == 14800
+    if has_flycard:
+        assert quoted["active_rate_tier"] == "FLYCARD"
+        assert quoted["active_points"] == 14800
+    else:
+        assert quoted["active_rate_tier"] == "MATMID"
+        assert quoted["active_points"] == 18500
+
+    active_leg = quoted["outbound_leg"] if coverage == "OUTBOUND_ONLY" else quoted["inbound_leg"]
+    other_leg = quoted["inbound_leg"] if coverage == "OUTBOUND_ONLY" else quoted["outbound_leg"]
+    assert active_leg is not None
+    assert other_leg is None
+    assert active_leg["tuesday_deal_applied"] is False
+    assert active_leg["tuesday_flycard_points"] is None
+
+
+def test_flight_search_query_allow_one_way_fallback_serialization_and_validation() -> None:
+    """FlightSearchQuery.from_dict/to_dict normalizes allow_one_way_fallback (default True,
+    including None), and POST /api/v1/vacations/search rejects non-bool values.
+    """
+    q_omitted = FlightSearchQuery.from_dict({})
+    assert q_omitted.allow_one_way_fallback is True
+    assert q_omitted.to_dict()["allow_one_way_fallback"] is True
+
+    q_none = FlightSearchQuery.from_dict({"allow_one_way_fallback": None})
+    assert q_none.allow_one_way_fallback is True
+    assert q_none.to_dict()["allow_one_way_fallback"] is True
+
+    q_true = FlightSearchQuery.from_dict({"allow_one_way_fallback": True})
+    assert q_true.allow_one_way_fallback is True
+    assert q_true.to_dict()["allow_one_way_fallback"] is True
+
+    q_false = FlightSearchQuery.from_dict({"allow_one_way_fallback": False})
+    assert q_false.allow_one_way_fallback is False
+    assert q_false.to_dict()["allow_one_way_fallback"] is False
+
+    with M7TestEnv() as env:
+        guest = env.make_guest_client()
+        base = {
+            "date_selection_mode": "SPECIFIC_DATES",
+            "specific_departure_date": "2027-05-03",
+            "specific_return_date": "2027-05-10",
+            "flex_days_plus_minus": 0,
+            "airline_selection_mode": "EL_AL_ONLY",
+            "destination_iatas": ["FCO"],
+        }
+        for invalid_val in ("false", "true", 0, 1, ["false"]):
+            r_bad = guest.post(
+                "/api/v1/vacations/search",
+                json={**base, "allow_one_way_fallback": invalid_val},
+            )
+            assert r_bad.status_code in (400, 422), (
+                f"Expected 400/422 for allow_one_way_fallback={invalid_val!r}, got {r_bad.status_code}: {r_bad.text}"
+            )
+
+
+def test_search_allow_one_way_fallback_and_tuesday_one_way_no_discount() -> None:
+    """When only one-way live inventory exists on a Tuesday Deal destination:
+    - allow_one_way_fallback=False returns 0 itineraries and echoes query.allow_one_way_fallback=False.
+    - allow_one_way_fallback=True / None / omitted returns one-way fallback cards with regular FLY CARD pricing (never -50%).
+    - Explicit search_direction='OUTBOUND_ONLY' returns the one-way card normally without Tuesday -50%.
+    """
+    from unittest.mock import patch
+
+    tuesday_dt = datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc)  # Tuesday in Asia/Jerusalem
+    deal_url = "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points"
+
+    with M7TestEnv() as env:
+        fc_user, _ = env.make_user_client(
+            "tue.ow.fallback@gmail.com",
+            profile={"has_flycard": True, "adults_count": 2},
+        )
+        env.clear_all_bonus_rows()
+        repo = fc_user.router.repository
+        # Seed ONLY an OUTBOUND live flight for MAD on 2027-03-18 (Winter: 24,500 Matmid / 19,600 FLY CARD)
+        repo.upsert_elal_bonus(
+            [
+                _make_live_row(
+                    flight_number="LY395",
+                    dest_iata="MAD",
+                    direction="OUTBOUND",
+                    flight_date="2027-03-18",
+                    econ_seats=2,
+                )
+            ]
+        )
+        repo.set_elal_tuesday_deal_feature_enabled(True)
+        repo.upsert_elal_tuesday_deal(
+            {
+                "deal_date": "2026-12-22",
+                "discount_pct": 50,
+                "headline_he": "50% הנחה על הנקודות",
+                "subtitle_he": "למחזיקי FLY CARD",
+                "source_url": deal_url,
+                "ingestion_method": "manual_api",
+                "periods": [
+                    {
+                        "start_date": "2027-03-01",
+                        "end_date": "2027-03-31",
+                        "economy_destinations": [
+                            {"search_code": "MAD", "airport_iatas": ["MAD"], "city_he": "מדריד", "city_en": "Madrid"}
+                        ],
+                        "premium_destinations": [],
+                        "business_destinations": [],
+                    }
+                ],
+            }
+        )
+
+        base_payload = {
+            "date_selection_mode": "SPECIFIC_DATES",
+            "specific_departure_date": "2027-03-18",
+            "specific_return_date": "2027-03-24",
+            "flex_days_plus_minus": 0,
+            "airline_selection_mode": "EL_AL_ONLY",
+            "destination_iatas": ["MAD"],
+            "allow_hybrid_bonus_cash": False,
+        }
+
+        with patch("backend.app.tuesday_deal_service.datetime") as mock_dt:
+            mock_dt.now.return_value = tuesday_dt
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.strptime.side_effect = datetime.strptime
+
+            # 1. allow_one_way_fallback=False -> 0 itineraries, query echoes False
+            r_rt_only = fc_user.post(
+                "/api/v1/vacations/search",
+                json={**base_payload, "allow_one_way_fallback": False},
+            )
+            assert r_rt_only.status_code == 200, r_rt_only.text
+            rt_data = r_rt_only.json()
+            assert rt_data["proposals"] == [], f"Expected 0 proposals with allow_one_way_fallback=False, got {rt_data['proposals']}"
+            assert rt_data["query"]["allow_one_way_fallback"] is False
+
+            # 2. allow_one_way_fallback=True, None, and omitted -> all normalize to True & return regular FLY CARD OW card
+            for variant_label, extra in (
+                ("explicit_true", {"allow_one_way_fallback": True}),
+                ("explicit_none", {"allow_one_way_fallback": None}),
+                ("omitted", {}),
+            ):
+                r_ow_fb = fc_user.post(
+                    "/api/v1/vacations/search",
+                    json={**base_payload, **extra},
+                )
+                assert r_ow_fb.status_code == 200, f"[{variant_label}] {r_ow_fb.text}"
+                fb_data = r_ow_fb.json()
+                assert fb_data["query"]["allow_one_way_fallback"] is True, variant_label
+                assert len(fb_data["proposals"]) >= 1, f"[{variant_label}] Expected one-way fallback card"
+                it = fb_data["proposals"][0]["itinerary"]
+                assert it["bonus_direction_coverage"] == "OUTBOUND_ONLY", variant_label
+                ap = it["elal_award_pricing"]
+                assert ap is not None, variant_label
+                assert ap["basis"] == "ONE_WAY", variant_label
+                assert ap["tuesday_deal_applied"] is False, variant_label
+                assert ap["tuesday_flycard_points"] is None, variant_label
+                assert ap["active_rate_tier"] == "FLYCARD", variant_label
+                assert ap["active_points"] == 19600, variant_label
+                assert it["min_points_per_bonus_ticket"] == 19600, variant_label
+
+            # 3. Explicit One-Way search (search_direction='OUTBOUND_ONLY') still returns one-way card without -50%
+            r_ow_direct = fc_user.post(
+                "/api/v1/vacations/search",
+                json={
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "search_direction": "OUTBOUND_ONLY",
+                    "specific_departure_date": "2027-03-18",
+                    "specific_return_date": "2027-03-18",
+                    "airline_selection_mode": "EL_AL_ONLY",
+                    "destination_iatas": ["MAD"],
+                    "allow_one_way_fallback": False,
+                },
+            )
+            assert r_ow_direct.status_code == 200, r_ow_direct.text
+            ow_data = r_ow_direct.json()
+            assert len(ow_data["proposals"]) >= 1
+            ow_it = ow_data["proposals"][0]["itinerary"]
+            assert ow_it["bonus_direction_coverage"] == "OUTBOUND_ONLY"
+            ow_ap = ow_it["elal_award_pricing"]
+            assert ow_ap is not None
+            assert ow_ap["tuesday_deal_applied"] is False
+            assert ow_ap["tuesday_flycard_points"] is None
+            assert ow_ap["active_rate_tier"] == "FLYCARD"
+            assert ow_ap["active_points"] == 19600
+
 

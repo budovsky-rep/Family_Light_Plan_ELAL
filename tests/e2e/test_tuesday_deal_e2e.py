@@ -977,3 +977,579 @@ def test_tuesday_visual_verification_desktop_mobile_rtl_ltr() -> None:
             _switch_locale_mobile(browser)
             _capture_four_states(browser, "mobile_360_en_ltr", "ltr")
             assert browser.js_errors() == []
+
+
+def test_tuesday_deal_popup_round_trip_only_empty_state_refinements_and_oneway_fallback() -> None:
+    """Tuesday Deal popup enforces round-trip only (`allow_one_way_fallback: false`),
+    renders dedicated round-trip-only empty state (never shadowed by cabin filter),
+    preserves `allow_one_way_fallback: false` across duration & sort refinements,
+    resets on one-way fallback CTA or manual search, and never shows `-50% שלישי` on one-way cards.
+    """
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+
+    tuesday_dt = datetime(2026, 11, 24, 10, 0, 0, tzinfo=timezone.utc)  # Tuesday in Asia/Jerusalem
+
+    with M7TestEnv() as env:
+        fc_user, _ = env.make_user_client(
+            "tue.popup.rtonly@gmail.com",
+            profile={"has_flycard": True, "adults_count": 2},
+        )
+        env.clear_all_bonus_rows()
+        # 1. VIE Business in Jan 2027: ONLY OUTBOUND (no round-trip!) -> triggers Tuesday RT-only empty state
+        # 2. WAW Economy in Jan 2027: multiple round-trips (short + week) -> allows in-place sort refinement
+        # 3. FCO Economy in Jan 2027: round-trip for manual destination switch check
+        assert (
+            env.sync_flights(
+                [
+                    env.flight_row(
+                        "VIE",
+                        "2027-01-10",
+                        "OUTBOUND",
+                        economy_seats=0,
+                        business_seats=2,
+                    ),
+                    env.flight_row("WAW", "2027-01-10", "OUTBOUND", flight_number="LY563", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-11", "OUTBOUND", flight_number="LY563", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-13", "INBOUND", flight_number="LY564", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-14", "INBOUND", flight_number="LY564", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-17", "INBOUND", flight_number="LY564", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-18", "INBOUND", flight_number="LY564", economy_seats="2+"),
+                    env.flight_row("FCO", "2027-01-10", "OUTBOUND", economy_seats="2+"),
+                    env.flight_row("FCO", "2027-01-17", "INBOUND", economy_seats="2+"),
+                ],
+                destinations=["VIE", "WAW", "FCO"],
+                start_date="2027-01-01",
+                end_date="2027-01-31",
+                client=fc_user,
+            ).status_code
+            == 200
+        )
+        assert (
+            fc_user.post(
+                "/api/v1/elal-tuesday-deal/sync",
+                json={"raw_text": FIXTURE_24_11_2026_TEXT, "ingestion_method": "browser_extension"},
+            ).status_code
+            == 200
+        )
+        base_url, _ = env.start_live_server()
+
+        with patch("backend.app.tuesday_deal_service.datetime") as mock_dt:
+            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
+            mock_dt.now.return_value = tuesday_dt
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.strptime.side_effect = datetime.strptime
+
+            with ChromeCDPSession(width=1440, height=900) as browser:
+                browser.inject_session_cookie(base_url, fc_user)
+                browser.navigate(f"{base_url}/?as_of=2026-11-24")
+                _wait_tuesday_strip_ready(browser, "active")
+                browser.wait_until(
+                    "document.querySelector('#proposals-container') !== null",
+                    "SPA booted",
+                    timeout_ms=15000,
+                )
+                browser.pump(400)
+
+                # Install fetch spy tracking both request payloads and settled responses
+                browser.eval(
+                    """
+                    (() => {
+                      window.__searchPayloads = [];
+                      window.__searchSettled = 0;
+                      const origFetch = window.fetch.bind(window);
+                      window.fetch = function(input, init) {
+                        const url = typeof input === 'string' ? input : (input && input.url) || '';
+                        const isSearch = url.includes('/api/v1/vacations/search');
+                        if (isSearch && init && typeof init.body === 'string') {
+                          try {
+                            window.__searchPayloads.push(JSON.parse(init.body));
+                          } catch (_e) {
+                            window.__searchPayloads.push({});
+                          }
+                        }
+                        const p = origFetch(input, init);
+                        if (isSearch && p && typeof p.finally === 'function') {
+                          return p.finally(() => { window.__searchSettled += 1; });
+                        }
+                        return p;
+                      };
+                    })()
+                    """
+                )
+
+                # 1. Click VIE (BUSINESS) in Tuesday popup (only one-way inventory exists, cabin filter active)
+                browser.real_click("#btn-tuesday-deal", after_ms=300)
+                browser.wait_until(
+                    "window.__fvpTest.vis('#tuesday-deal-modal')",
+                    "Tuesday modal opened",
+                    timeout_ms=8000,
+                )
+                browser.real_click(
+                    ".tuesday-period-card[data-period-start='2027-01-01'] "
+                    ".tuesday-dest-chip[data-tuesday-iata='VIE'][data-tuesday-cabin='BUSINESS']",
+                    after_ms=500,
+                )
+                browser.wait_until(
+                    "!window.__fvpTest.vis('#tuesday-deal-modal') "
+                    "&& window.__searchSettled >= 1 "
+                    "&& !window.FVP_BRIDGE.getState().isSearching "
+                    "&& window.__fvpTest.vis('[data-tuesday-fallback-oneway=\"true\"]')",
+                    "Dedicated Tuesday round-trip-only empty state rendered with one-way fallback CTA",
+                    timeout_ms=15000,
+                )
+                browser.pump(250)
+
+                empty_he = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      searchCount: window.__searchPayloads.length,
+                      settledCount: window.__searchSettled,
+                      cardCount: document.querySelectorAll('#proposals-container .proposal-card').length,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice'),
+                      noticeText: (document.getElementById('tuesday-prefilled-notice')?.textContent || '').trim(),
+                      emptyText: (document.querySelector('#proposals-container .awaiting-flights-showcase')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                      hasFallbackBtn: window.__fvpTest.vis('[data-tuesday-fallback-oneway="true"]'),
+                      hasShowAllCabinsBtn: window.__fvpTest.vis('#btn-empty-show-all-cabins'),
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly
+                    }))()
+                    """
+                )
+                assert empty_he["lastPayload"]["allow_one_way_fallback"] is False, empty_he
+                assert empty_he["lastPayload"]["preferred_cabins"] == ["BUSINESS"], empty_he
+                assert empty_he["cardCount"] == 0, empty_he
+                assert empty_he["rtOnlyFlag"] is True, empty_he
+                assert empty_he["noticeVis"] is True, empty_he
+                assert "הלוך־חזור בלבד" in empty_he["noticeText"], empty_he
+                assert "מבצע יום שלישי · הלוך־חזור בלבד" in empty_he["emptyText"], empty_he
+                assert "לא נמצאו טיסות הלוך־חזור במבצע" in empty_he["emptyText"], empty_he
+                assert empty_he["hasFallbackBtn"] is True, empty_he
+                assert empty_he["hasShowAllCabinsBtn"] is False, (
+                    f"Cabin-filtered empty state must NOT shadow Tuesday round-trip-only empty state: {empty_he}"
+                )
+                _assert_clean_layout(browser, "tuesday-rt-only-empty-he")
+
+                # Verify EN localization of notice & dedicated empty state, then switch back to HE
+                browser.real_click("#btn-header-locale", after_ms=300)
+                browser.wait_until(
+                    "document.documentElement.getAttribute('dir') === 'ltr'",
+                    "Switched to EN LTR",
+                    timeout_ms=6000,
+                )
+                browser.pump(200)
+                empty_en = browser.eval(
+                    """
+                    (() => ({
+                      noticeText: (document.getElementById('tuesday-prefilled-notice')?.textContent || '').trim(),
+                      emptyText: (document.querySelector('#proposals-container .awaiting-flights-showcase')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                      hasFallbackBtn: window.__fvpTest.vis('[data-tuesday-fallback-oneway="true"]')
+                    }))()
+                    """
+                )
+                assert "round-trip only" in empty_en["noticeText"], empty_en
+                assert "Tuesday Deal · Round-trip only" in empty_en["emptyText"], empty_en
+                assert empty_en["hasFallbackBtn"] is True, empty_en
+                _assert_clean_layout(browser, "tuesday-rt-only-empty-en")
+
+                browser.real_click("#btn-header-locale", after_ms=300)
+                browser.wait_until(
+                    "document.documentElement.getAttribute('dir') === 'rtl'",
+                    "Switched back to HE RTL",
+                    timeout_ms=6000,
+                )
+                browser.pump(200)
+
+                # 2. Adjusting duration (SHORT 2-4 nights) & clicking #btn-run-search on same Tuesday destination
+                #    MUST preserve allow_one_way_fallback: false and #tuesday-prefilled-notice
+                prev_settled = empty_he["settledCount"]
+                browser.real_click('.flex-dur-pill[data-flex-dur="SHORT"]', after_ms=200)
+                browser.real_click("#btn-run-search", after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled} && !window.FVP_BRIDGE.getState().isSearching",
+                    "Duration refinement search settled",
+                    timeout_ms=12000,
+                )
+                browser.pump(250)
+                after_dur = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      settledCount: window.__searchSettled,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice'),
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                      hasFallbackBtn: window.__fvpTest.vis('[data-tuesday-fallback-oneway="true"]')
+                    }))()
+                    """
+                )
+                assert after_dur["lastPayload"]["allow_one_way_fallback"] is False, after_dur
+                assert after_dur["lastPayload"]["min_trip_nights"] == 2, after_dur
+                assert after_dur["lastPayload"]["max_trip_nights"] == 4, after_dur
+                assert after_dur["noticeVis"] is True, after_dur
+                assert after_dur["rtOnlyFlag"] is True, after_dur
+                assert after_dur["hasFallbackBtn"] is True, after_dur
+
+                # 3. Clicking [data-tuesday-fallback-oneway="true"] clears tuesdayDealRoundTripOnly,
+                #    sends allow_one_way_fallback: true, and displays VIE Business one-way card WITHOUT -50% badge
+                prev_settled2 = after_dur["settledCount"]
+                browser.real_click('[data-tuesday-fallback-oneway="true"]', after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled2} "
+                    "&& !window.FVP_BRIDGE.getState().isSearching "
+                    "&& document.querySelectorAll('#proposals-container .proposal-card').length >= 1",
+                    "One-way fallback search returned VIE one-way card",
+                    timeout_ms=15000,
+                )
+                browser.pump(250)
+                after_fallback = browser.eval(
+                    """
+                    (() => {
+                      const card = document.querySelector('#proposals-container .proposal-card');
+                      const cell = card ? card.querySelector('[data-kpi="bonus-points"]') : null;
+                      return {
+                        lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                        settledCount: window.__searchSettled,
+                        rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                        noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice'),
+                        hasTuesdayBadge: Boolean(card && card.querySelector('.points-chip-tuesday')),
+                        cardText: card ? card.textContent.replace(/\\s+/g, ' ').trim() : '',
+                        tier: cell ? cell.getAttribute('data-points-tier') : null,
+                        activePts: cell ? cell.getAttribute('data-active-points') : null
+                      };
+                    })()
+                    """
+                )
+                assert after_fallback["lastPayload"]["allow_one_way_fallback"] is True, after_fallback
+                assert after_fallback["rtOnlyFlag"] is False, after_fallback
+                assert after_fallback["noticeVis"] is False, after_fallback
+                assert after_fallback["hasTuesdayBadge"] is False, after_fallback
+                assert "-50%" not in after_fallback["cardText"], after_fallback
+                assert after_fallback["tier"] == "FLYCARD", after_fallback
+                assert after_fallback["activePts"] == "36000", after_fallback
+                _assert_clean_layout(browser, "tuesday-after-oneway-fallback")
+
+                # 4. In-place refinement (sorting results) while in Tuesday Deal search preserves allow_one_way_fallback: false,
+                #    while switching to a manual search resets to allow_one_way_fallback: true
+                prev_settled3 = after_fallback["settledCount"]
+                browser.real_click("#btn-tuesday-deal", after_ms=300)
+                browser.wait_until(
+                    "window.__fvpTest.vis('#tuesday-deal-modal')",
+                    "Tuesday modal reopened for WAW round-trip test",
+                    timeout_ms=8000,
+                )
+                browser.real_click(
+                    ".tuesday-period-card[data-period-start='2027-01-01'] "
+                    ".tuesday-dest-chip[data-tuesday-iata='WAW'][data-tuesday-cabin='ECONOMY']",
+                    after_ms=500,
+                )
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled3} "
+                    "&& !window.FVP_BRIDGE.getState().isSearching "
+                    "&& document.querySelectorAll('#proposals-container .proposal-card').length >= 2 "
+                    "&& window.__fvpTest.vis('#results-sort-bar')",
+                    "WAW Tuesday Deal round-trip results & sort bar rendered",
+                    timeout_ms=15000,
+                )
+                browser.pump(250)
+                before_sort = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      settledCount: window.__searchSettled
+                    }))()
+                    """
+                )
+                assert before_sort["lastPayload"]["allow_one_way_fallback"] is False, before_sort
+
+                # Click sort bar -> in-place refinement MUST preserve allow_one_way_fallback: false & notice
+                browser.real_click('#results-sort-bar [data-sort-by="POINTS_LOW_TO_HIGH"]', after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {before_sort['settledCount']} "
+                    "&& !window.FVP_BRIDGE.getState().isSearching "
+                    "&& document.querySelector('#results-sort-bar [data-sort-by=\"POINTS_LOW_TO_HIGH\"]')?.getAttribute('aria-checked') === 'true'",
+                    "In-place sort refinement settled",
+                    timeout_ms=12000,
+                )
+                browser.pump(200)
+                after_sort = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      settledCount: window.__searchSettled,
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice')
+                    }))()
+                    """
+                )
+                assert after_sort["lastPayload"]["allow_one_way_fallback"] is False, after_sort
+                assert after_sort["lastPayload"]["sort_by"] == "POINTS_LOW_TO_HIGH", after_sort
+                assert after_sort["rtOnlyFlag"] is True, after_sort
+                assert after_sort["noticeVis"] is True, after_sort
+
+                # Switch to a manual search (different destination ROM) -> resets to allow_one_way_fallback: true
+                browser.eval(
+                    """
+                    (() => {
+                      const sel = document.getElementById('select-destination');
+                      if (sel) {
+                        Array.from(sel.options).forEach((o) => { o.selected = (o.value === 'ROM'); });
+                        sel.dispatchEvent(new Event('change', { bubbles: true }));
+                      }
+                    })()
+                    """
+                )
+                browser.pump(150)
+                browser.real_click("#btn-run-search", after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {after_sort['settledCount']} && !window.FVP_BRIDGE.getState().isSearching",
+                    "Manual search after destination change settled",
+                    timeout_ms=12000,
+                )
+                browser.pump(200)
+                after_manual = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice')
+                    }))()
+                    """
+                )
+                assert after_manual["lastPayload"]["allow_one_way_fallback"] is True, after_manual
+                assert after_manual["rtOnlyFlag"] is False, after_manual
+                assert after_manual["noticeVis"] is False, after_manual
+                assert browser.js_errors() == []
+
+
+def test_tuesday_deal_prefill_resets_on_cabin_dates_and_oneway_sort_regressions() -> None:
+    """Permanent regression checks for Tuesday Deal round-trip state reset boundaries:
+    1. Changing cabin away from the Tuesday prefill cabin (BUSINESS -> ECONOMY) and running search
+       clears `tuesdayDealRoundTripOnly` & `#tuesday-prefilled-notice` and sends `allow_one_way_fallback: true`.
+    2. Changing dates completely outside the Tuesday deal window and running search
+       clears `tuesdayDealRoundTripOnly` & `#tuesday-prefilled-notice` and sends `allow_one_way_fallback: true`.
+    3. Switching to One-Way tab (`#tab-mode-oneway`) and clicking a sort pill (`#results-sort-bar [data-sort-by]`)
+       clears `#tuesday-prefilled-notice` and `tuesdayDealRoundTripOnly` (Decision 2).
+    """
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+
+    tuesday_dt = datetime(2026, 11, 24, 10, 0, 0, tzinfo=timezone.utc)
+
+    with M7TestEnv() as env:
+        fc_user, _ = env.make_user_client(
+            "tue.regressions@gmail.com",
+            profile={"has_flycard": True, "adults_count": 2},
+        )
+        env.clear_all_bonus_rows()
+        assert (
+            env.sync_flights(
+                [
+                    env.flight_row("VIE", "2027-01-10", "OUTBOUND", economy_seats="2+", business_seats=2),
+                    env.flight_row("WAW", "2027-01-10", "OUTBOUND", flight_number="LY563", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-11", "OUTBOUND", flight_number="LY563", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-17", "INBOUND", flight_number="LY564", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-01-18", "INBOUND", flight_number="LY564", economy_seats="2+"),
+                    env.flight_row("WAW", "2027-05-03", "OUTBOUND", flight_number="LY563", economy_seats="2+"),
+                ],
+                destinations=["VIE", "WAW"],
+                start_date="2027-01-01",
+                end_date="2027-05-31",
+                client=fc_user,
+            ).status_code
+            == 200
+        )
+        assert (
+            fc_user.post(
+                "/api/v1/elal-tuesday-deal/sync",
+                json={"raw_text": FIXTURE_24_11_2026_TEXT, "ingestion_method": "browser_extension"},
+            ).status_code
+            == 200
+        )
+        base_url, _ = env.start_live_server()
+
+        with patch("backend.app.tuesday_deal_service.datetime") as mock_dt:
+            mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
+            mock_dt.now.return_value = tuesday_dt
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.strptime.side_effect = datetime.strptime
+
+            with ChromeCDPSession(width=1440, height=900) as browser:
+                browser.inject_session_cookie(base_url, fc_user)
+                browser.navigate(f"{base_url}/?as_of=2026-11-24")
+                _wait_tuesday_strip_ready(browser, "active")
+                browser.wait_until(
+                    "document.querySelector('#proposals-container') !== null",
+                    "SPA booted",
+                    timeout_ms=15000,
+                )
+                browser.pump(350)
+
+                browser.eval(
+                    """
+                    (() => {
+                      window.__searchPayloads = [];
+                      window.__searchSettled = 0;
+                      const origFetch = window.fetch.bind(window);
+                      window.fetch = function(input, init) {
+                        const url = typeof input === 'string' ? input : (input && input.url) || '';
+                        const isSearch = url.includes('/api/v1/vacations/search');
+                        if (isSearch && init && typeof init.body === 'string') {
+                          try {
+                            window.__searchPayloads.push(JSON.parse(init.body));
+                          } catch (_e) {
+                            window.__searchPayloads.push({});
+                          }
+                        }
+                        const p = origFetch(input, init);
+                        if (isSearch && p && typeof p.finally === 'function') {
+                          return p.finally(() => { window.__searchSettled += 1; });
+                        }
+                        return p;
+                      };
+                    })()
+                    """
+                )
+
+                # --- Regression 1: Changing cabin away from Tuesday prefill cabin (BUSINESS -> ECONOMY) ---
+                browser.real_click("#btn-tuesday-deal", after_ms=300)
+                browser.wait_until("window.__fvpTest.vis('#tuesday-deal-modal')", "Tuesday modal open", timeout_ms=8000)
+                browser.real_click(
+                    ".tuesday-period-card[data-period-start='2027-01-01'] "
+                    ".tuesday-dest-chip[data-tuesday-iata='VIE'][data-tuesday-cabin='BUSINESS']",
+                    after_ms=500,
+                )
+                browser.wait_until(
+                    "window.__searchSettled >= 1 && !window.FVP_BRIDGE.getState().isSearching "
+                    "&& window.__fvpTest.vis('#tuesday-prefilled-notice')",
+                    "VIE Business Tuesday search settled",
+                    timeout_ms=15000,
+                )
+                prev_settled = int(browser.eval("window.__searchSettled"))
+                is_drawer_open = browser.eval(
+                    "Boolean(document.getElementById('search-secondary-drawer') && !document.getElementById('search-secondary-drawer').hidden)"
+                )
+                if not is_drawer_open:
+                    browser.real_click("#btn-toggle-search-filters", after_ms=250)
+                browser.wait_until(
+                    "Boolean(document.getElementById('search-secondary-drawer') && !document.getElementById('search-secondary-drawer').hidden)",
+                    "Filters drawer open",
+                    timeout_ms=8000,
+                )
+                # Switch cabin from BUSINESS to ECONOMY
+                browser.real_click("#cabin-filter-selector [data-cabin='ECONOMY']", after_ms=150)
+                browser.real_click("#cabin-filter-selector [data-cabin='BUSINESS']", after_ms=150)
+                browser.real_click("#btn-run-search", after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled} && !window.FVP_BRIDGE.getState().isSearching",
+                    "Cabin-changed search settled",
+                    timeout_ms=15000,
+                )
+                browser.pump(200)
+                after_cabin_change = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      settledCount: window.__searchSettled,
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice')
+                    }))()
+                    """
+                )
+                assert after_cabin_change["lastPayload"]["allow_one_way_fallback"] is True, after_cabin_change
+                assert after_cabin_change["lastPayload"]["preferred_cabins"] == ["ECONOMY"], after_cabin_change
+                assert after_cabin_change["rtOnlyFlag"] is False, after_cabin_change
+                assert after_cabin_change["noticeVis"] is False, after_cabin_change
+
+                # --- Regression 2: Changing dates completely outside Tuesday deal window ---
+                prev_settled2 = after_cabin_change["settledCount"]
+                browser.real_click("#btn-tuesday-deal", after_ms=300)
+                browser.wait_until("window.__fvpTest.vis('#tuesday-deal-modal')", "Tuesday modal open for WAW", timeout_ms=8000)
+                browser.real_click(
+                    ".tuesday-period-card[data-period-start='2027-01-01'] "
+                    ".tuesday-dest-chip[data-tuesday-iata='WAW'][data-tuesday-cabin='ECONOMY']",
+                    after_ms=500,
+                )
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled2} "
+                    "&& !window.FVP_BRIDGE.getState().isSearching "
+                    "&& window.__fvpTest.vis('#tuesday-prefilled-notice')",
+                    "WAW Economy Tuesday search settled",
+                    timeout_ms=15000,
+                )
+                prev_settled3 = int(browser.eval("window.__searchSettled"))
+                browser.real_click("#btn-dw-mode-exact", after_ms=200)
+                browser.eval(
+                    """
+                    (() => {
+                      const dep = document.getElementById('input-dep-date');
+                      const ret = document.getElementById('input-ret-date');
+                      dep.value = '2027-05-03';
+                      ret.value = '2027-05-10';
+                      dep.dispatchEvent(new Event('input', { bubbles: true }));
+                      dep.dispatchEvent(new Event('change', { bubbles: true }));
+                      ret.dispatchEvent(new Event('input', { bubbles: true }));
+                      ret.dispatchEvent(new Event('change', { bubbles: true }));
+                    })()
+                    """
+                )
+                browser.pump(150)
+                browser.real_click("#btn-run-search", after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled3} && !window.FVP_BRIDGE.getState().isSearching",
+                    "Out-of-window date search settled",
+                    timeout_ms=15000,
+                )
+                browser.pump(200)
+                after_date_change = browser.eval(
+                    """
+                    (() => ({
+                      lastPayload: window.__searchPayloads.slice(-1)[0] || null,
+                      settledCount: window.__searchSettled,
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice')
+                    }))()
+                    """
+                )
+                assert after_date_change["lastPayload"]["allow_one_way_fallback"] is True, after_date_change
+                assert after_date_change["rtOnlyFlag"] is False, after_date_change
+                assert after_date_change["noticeVis"] is False, after_date_change
+
+                # --- Regression 3: Switching to One-Way tab and clicking a sort pill clears #tuesday-prefilled-notice ---
+                prev_settled4 = after_date_change["settledCount"]
+                browser.real_click("#btn-tuesday-deal", after_ms=300)
+                browser.wait_until("window.__fvpTest.vis('#tuesday-deal-modal')", "Tuesday modal open for WAW sort", timeout_ms=8000)
+                browser.real_click(
+                    ".tuesday-period-card[data-period-start='2027-01-01'] "
+                    ".tuesday-dest-chip[data-tuesday-iata='WAW'][data-tuesday-cabin='ECONOMY']",
+                    after_ms=500,
+                )
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled4} "
+                    "&& !window.FVP_BRIDGE.getState().isSearching "
+                    "&& window.__fvpTest.vis('#tuesday-prefilled-notice') "
+                    "&& window.__fvpTest.vis('#results-sort-bar')",
+                    "WAW Tuesday search with sort bar & notice ready",
+                    timeout_ms=15000,
+                )
+                prev_settled5 = int(browser.eval("window.__searchSettled"))
+                browser.real_click("#tab-mode-oneway", after_ms=200)
+                browser.real_click('#results-sort-bar [data-sort-by="POINTS_LOW_TO_HIGH"]', after_ms=500)
+                browser.wait_until(
+                    f"window.__searchSettled > {prev_settled5} && !window.FVP_BRIDGE.getState().isSearching",
+                    "Sort click in One-Way tab settled",
+                    timeout_ms=15000,
+                )
+                browser.pump(200)
+                after_ow_sort = browser.eval(
+                    """
+                    (() => ({
+                      rtOnlyFlag: window.FVP_BRIDGE.getState().tuesdayDealRoundTripOnly,
+                      noticeVis: window.__fvpTest.vis('#tuesday-prefilled-notice')
+                    }))()
+                    """
+                )
+                assert after_ow_sort["rtOnlyFlag"] is False, after_ow_sort
+                assert after_ow_sort["noticeVis"] is False, after_ow_sort
+                assert browser.js_errors() == []
+
+

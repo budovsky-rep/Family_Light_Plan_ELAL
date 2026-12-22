@@ -743,12 +743,18 @@ class ElAlAwardChartService:
         inbound_quote: Optional[LegPointsQuote] = None
         in_iata = str(return_origin_iata or dest_iata or "").strip().upper()
         out_iata = str(dest_iata or "").strip().upper()
+        # EL AL Tuesday 50% Deal is redeemable on round-trip bookings ONLY (never one-way).
+        tuesday_eligible_coverage = cov == "BOTH_DIRECTIONS"
 
         if cov in ("BOTH_DIRECTIONS", "OUTBOUND_ONLY"):
             if dep_date is None:
                 return None
-            out_tue = is_tuesday_discount_active_for_leg(
-                tuesday_deal, out_iata, dep_date, cabin_u
+            out_tue = (
+                is_tuesday_discount_active_for_leg(
+                    tuesday_deal, out_iata, dep_date, cabin_u
+                )
+                if tuesday_eligible_coverage
+                else False
             )
             outbound_quote = self._price_leg_with_chart(
                 chart,
@@ -763,8 +769,12 @@ class ElAlAwardChartService:
         if cov in ("BOTH_DIRECTIONS", "INBOUND_ONLY"):
             if ret_date is None:
                 return None
-            in_tue = is_tuesday_discount_active_for_leg(
-                tuesday_deal, in_iata, ret_date, cabin_u
+            in_tue = (
+                is_tuesday_discount_active_for_leg(
+                    tuesday_deal, in_iata, ret_date, cabin_u
+                )
+                if tuesday_eligible_coverage
+                else False
             )
             inbound_quote = self._price_leg_with_chart(
                 chart,

@@ -1084,6 +1084,7 @@ def _validate_search_payload_strict(payload: dict[str, Any]) -> None:
         "search_elal_bonus_tickets",
         "include_sundor_flights",
         "allow_hybrid_bonus_cash",
+        "allow_one_way_fallback",
         "direct_flights_only",
         "include_open_jaw",
         "allow_school_absences",
