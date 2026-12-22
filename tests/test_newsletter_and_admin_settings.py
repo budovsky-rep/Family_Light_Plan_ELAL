@@ -2600,13 +2600,14 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                     self.assertEqual(p.get("weekend_tier"), 1)
                     self.assertGreaterEqual(p["nights"], 3)
 
-                # Brand copy verification: Option 1 ("בנקודות"), <= 42 chars, zero "בבונוס"
-                self.assertEqual(camp_t1["subject_he"], "3 סופ״שים קרובים באירופה בנקודות")
+                # Brand copy verification: lead-destination minimalist subject, <= 42 chars, zero "בבונוס"
+                lead_city_t1 = picks_t1[0]["city_he"]
+                self.assertEqual(camp_t1["subject_he"], f"{lead_city_t1} ועוד 2 סופ״שים באירופה")
                 self.assertLessEqual(len(camp_t1["subject_he"]), 42)
                 self.assertNotIn("בבונוס", camp_t1["subject_he"])
                 self.assertNotIn("בבונוס", camp_t1["html_snapshot_he"])
                 self.assertIn("סופ״ש קרוב באירופה", camp_t1["html_snapshot_he"])
-                self.assertIn("לכל סופי השבוע הזמינים בנקודות", camp_t1["html_snapshot_he"])
+                self.assertIn("לכל סופי השבוע הפנויים", camp_t1["html_snapshot_he"])
 
                 # Case 2: Only 1 Tier-1 destination (CDG) + Tier-2 (LCA, ATH) -> CDG first, Tier-2 fills slots 2 & 3
                 with repo.connection() as conn:
@@ -2621,7 +2622,7 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 self.assertEqual({p["ui_dest_code"] for p in picks_mix[1:]}, {"LCA", "ATH"})
                 self.assertTrue(all(p.get("weekend_tier") == 2 for p in picks_mix[1:]))
 
-                # Case 3: Zero Tier-1 -> clean fallback to Tier-2 (LCA, ATH)
+                # Case 3: Zero Tier-1 -> clean fallback to Tier-2 (LCA, ATH) with singular n=2 Hebrew grammar
                 with repo.connection() as conn:
                     conn.execute("DELETE FROM elal_bonus_availability WHERE destination_iata = 'CDG'")
                 res_t2 = ns.create_or_refresh_draft(
@@ -2630,10 +2631,11 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 camp_t2 = res_t2["campaign"]
                 picks_t2 = json.loads(camp_t2["metadata_json"]).get("picks") or []
                 self.assertEqual({p["ui_dest_code"] for p in picks_t2}, {"LCA", "ATH"})
-                self.assertEqual(camp_t2["subject_he"], "2 סופ״שים קרובים באירופה בנקודות")
+                lead_city_t2 = picks_t2[0]["city_he"]
+                self.assertEqual(camp_t2["subject_he"], f"{lead_city_t2} ועוד סופ״ש באירופה")
                 self.assertLessEqual(len(camp_t2["subject_he"]), 42)
 
-                # Case 4: holiday_radar also uses Option 1 ("בנקודות") with zero "בבונוס"
+                # Case 4: holiday_radar uses lead-destination minimalist subject with zero "בבונוס"
                 _seed_live_bonus_pair(
                     repo, dest_iata="ATH", dep_date=date(2027, 4, 24), ret_date=date(2027, 4, 29), points=8500, flight_prefix="LY54"
                 )
@@ -2647,7 +2649,9 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                     as_of_date=date(2027, 2, 15),
                 )
                 camp_hol = res_hol["campaign"]
-                self.assertIn("בנקודות", camp_hol["subject_he"])
+                picks_hol = json.loads(camp_hol["metadata_json"]).get("picks") or []
+                lead_hol_city = picks_hol[0]["city_he"]
+                self.assertEqual(camp_hol["subject_he"], f"פסח: {lead_hol_city} ועוד יעד פנוי")
                 self.assertNotIn("בבונוס", camp_hol["subject_he"])
                 self.assertNotIn("בבונוס", camp_hol["html_snapshot_he"])
                 self.assertLessEqual(len(camp_hol["subject_he"]), 42)

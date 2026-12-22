@@ -1220,7 +1220,7 @@ def render_campaign_email(
         browse_lbl = (
             "Browse all weekend getaways"
             if is_en
-            else "לכל סופי השבוע הזמינים בנקודות"
+            else "לכל סופי השבוע הפנויים"
         )
         body_html_parts.append(
             f'<div style="margin-top:10px;text-align:center;">'

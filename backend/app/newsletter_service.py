@@ -1720,34 +1720,51 @@ class NewsletterService:
             else (hol_he, hol_en)
         )
         n = len(top_picks)
-        if n >= 2:
+        top_city_he = str(top_picks[0]["city_he"]) if top_picks else ""
+        top_city_en = str(top_picks[0]["city_en"]) if top_picks else ""
+        if n >= 3:
+            more = n - 1
             subj_he = _fit_subject_42(
-                f"{hol_short_he}: {n} יעדים שעוד פנויים בנקודות",
-                f"{n} יעדים שעוד פנויים בנקודות לחג",
-                "יעדים פנויים בנקודות לחג הקרוב",
+                f"{hol_short_he}: {top_city_he} ועוד {more} יעדים פנויים",
+                f"{hol_short_he}: {n} יעדים שעוד פנויים",
+                f"{n} יעדים שעוד פנויים לחג",
+                "יעדים פנויים לחג הקרוב",
             )
             subj_en = _fit_subject_42(
-                f"{hol_short_en}: {n} routes open on points",
-                f"{n} holiday routes open on points",
-                "Holiday routes open on points",
+                f"{hol_short_en}: {top_city_en} & {more} more open",
+                f"{hol_short_en}: {n} routes still open",
+                f"{n} holiday routes open",
+            )
+        elif n == 2:
+            subj_he = _fit_subject_42(
+                f"{hol_short_he}: {top_city_he} ועוד יעד פנוי",
+                f"{hol_short_he}: 2 יעדים שעוד פנויים",
+                "2 יעדים שעוד פנויים לחג",
+            )
+            subj_en = _fit_subject_42(
+                f"{hol_short_en}: {top_city_en} & 1 more open",
+                f"{hol_short_en}: 2 routes still open",
+                "2 holiday routes open",
             )
         elif n == 1:
             subj_he = _fit_subject_42(
-                f"{hol_short_he}: יעד אחד שעוד פנוי בנקודות",
-                "יעד פנוי בנקודות לחג הקרוב",
+                f"{hol_short_he}: {top_city_he} עוד פנויה",
+                f"{hol_short_he}: יעד אחד שעוד פנוי",
+                "יעד פנוי לחג הקרוב",
             )
             subj_en = _fit_subject_42(
-                f"{hol_short_en}: 1 route open on points",
-                "1 holiday route open on points",
+                f"{hol_short_en}: {top_city_en} still open",
+                f"{hol_short_en}: 1 route still open",
+                "1 holiday route open",
             )
         else:
             subj_he = _fit_subject_42(
-                f"{hol_short_he}: חלונות פנויים בנקודות",
-                "חלונות פנויים בנקודות לחג הקרוב",
+                f"{hol_short_he}: חלונות פנויים לחופשה",
+                "חלונות פנויים לחג הקרוב",
             )
             subj_en = _fit_subject_42(
-                f"{hol_short_en}: open points windows",
-                "Open points windows for the holiday",
+                f"{hol_short_en}: open holiday windows",
+                "Open holiday windows",
             )
 
         prev_he = "מקסימום ימי חופשה על מינימום ימי עבודה — לפני שהמושבים נסגרים."
@@ -1822,23 +1839,43 @@ class NewsletterService:
         top_picks = (tier1_picks + tier2_picks)[:3]
 
         n = len(top_picks)
-        if n >= 2:
+        top_city_he = str(top_picks[0]["city_he"]) if top_picks else ""
+        top_city_en = str(top_picks[0]["city_en"]) if top_picks else ""
+        if n >= 3:
+            more = n - 1
             subj_he = _fit_subject_42(
-                f"{n} סופ״שים קרובים באירופה בנקודות",
-                f"{n} סופ״שים קרובים בנקודות",
-                "סופ״שים קרובים בנקודות",
+                f"{top_city_he} ועוד {more} סופ״שים באירופה",
+                f"{top_city_he} ועוד {more} סופ״שים קרובים",
+                f"{n} סופ״שים קרובים באירופה",
             )
             subj_en = _fit_subject_42(
-                f"{n} European weekends on points",
-                f"{n} upcoming weekends on points",
-                "Upcoming weekends on points",
+                f"{top_city_en} & {more} more European weekends",
+                f"{top_city_en} & {more} more weekends",
+                f"{n} European weekends",
+            )
+        elif n == 2:
+            subj_he = _fit_subject_42(
+                f"{top_city_he} ועוד סופ״ש באירופה",
+                f"{top_city_he} ועוד סופ״ש קרוב",
+                "2 סופ״שים קרובים באירופה",
+            )
+            subj_en = _fit_subject_42(
+                f"{top_city_en} & 1 more European weekend",
+                f"{top_city_en} & 1 more weekend",
+                "2 European weekends",
             )
         elif n == 1:
-            subj_he = "סופ״ש קרוב באירופה בנקודות"
-            subj_en = "1 European weekend on points"
+            subj_he = _fit_subject_42(
+                f"סופ״ש קרוב ב{top_city_he}",
+                "סופ״ש קרוב באירופה",
+            )
+            subj_en = _fit_subject_42(
+                f"Quick weekend in {top_city_en}",
+                "Quick European weekend",
+            )
         else:
-            subj_he = "סופ״שים קרובים באירופה בנקודות"
-            subj_en = "European weekends on points"
+            subj_he = "סופ״שים קרובים באירופה"
+            subj_en = "Upcoming European weekends"
 
         prev_he = "חמישי עד ראשון/שני ב-30 הימים הקרובים, עם מינימום ימי חופש מהעבודה."
         prev_en = "Thu–Sun/Mon European escapes in the next 30 days with minimal workdays off."
