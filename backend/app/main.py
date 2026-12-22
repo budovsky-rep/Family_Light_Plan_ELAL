@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 from typing import Any, Optional
 import urllib.parse
 
@@ -134,6 +136,48 @@ _MIME_OVERRIDES: dict[str, str] = {
 }
 
 
+_ASSET_HASH_CACHE: dict[str, tuple[int, int, str]] = {}
+_INDEX_SRC_ASSET_RE = re.compile(
+    r"""(?P<attr>\b(?:src|href)=["'])(?P<path>/src/[A-Za-z0-9_./-]+\.(?:js|css))(?P<quote>["'])"""
+)
+
+
+def _get_frontend_asset_hash(rel_web_path: str) -> str:
+    """Return a short content SHA-256 for a local `/src/*` asset, cached by (mtime_ns, size)."""
+    clean = str(rel_web_path or "").lstrip("/")
+    if not clean or ".." in clean:
+        return ""
+    try:
+        resolved = (FRONTEND_DIR / clean).resolve()
+        resolved.relative_to(FRONTEND_DIR)
+        st = resolved.stat()
+    except Exception:
+        return ""
+    cached = _ASSET_HASH_CACHE.get(clean)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    try:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:10]
+    except Exception:
+        return ""
+    if len(_ASSET_HASH_CACHE) >= 32:
+        _ASSET_HASH_CACHE.clear()
+    _ASSET_HASH_CACHE[clean] = (st.st_mtime_ns, st.st_size, digest)
+    return digest
+
+
+def _stamp_index_html_assets(html_text: str) -> str:
+    """Append content-hash `?v=<sha>` to local `/src/*.js` and `/src/*.css` tags in index.html."""
+    def _repl(match: re.Match[str]) -> str:
+        asset_path = match.group("path")
+        h = _get_frontend_asset_hash(asset_path)
+        if not h:
+            return match.group(0)
+        return f"{match.group('attr')}{asset_path}?v={h}{match.group('quote')}"
+
+    return _INDEX_SRC_ASSET_RE.sub(_repl, html_text)
+
+
 def serve_static_asset(raw_path: str) -> tuple[int, dict[str, str], str | bytes]:
     """Resolve and return a static frontend asset with strict path-traversal rejection."""
     parsed = urllib.parse.urlsplit(raw_path)
@@ -182,13 +226,27 @@ def serve_static_asset(raw_path: str) -> tuple[int, dict[str, str], str | bytes]
     content_type = _MIME_OVERRIDES.get(ext) or (
         mimetypes.guess_type(str(resolved))[0] or "application/octet-stream"
     )
+    is_index_html = clean_path in ("", "index.html")
+    is_src_bundle = clean_path.startswith("src/") and ext in (".js", ".mjs", ".css")
+    has_version_qs = bool(parsed.query and "v=" in parsed.query)
+    if is_index_html:
+        cache_control = "no-store, no-cache, must-revalidate"
+    elif is_src_bundle and has_version_qs:
+        cache_control = "public, max-age=31536000, immutable"
+    elif is_src_bundle:
+        cache_control = "no-store, no-cache, must-revalidate"
+    else:
+        cache_control = "no-cache"
     headers = {
         "Content-Type": content_type,
-        "Cache-Control": "no-cache",
+        "Cache-Control": cache_control,
     }
     raw_bytes = resolved.read_bytes()
     try:
-        return 200, headers, raw_bytes.decode("utf-8")
+        decoded = raw_bytes.decode("utf-8")
+        if is_index_html:
+            decoded = _stamp_index_html_assets(decoded)
+        return 200, headers, decoded
     except UnicodeDecodeError:
         return 200, headers, raw_bytes
 
