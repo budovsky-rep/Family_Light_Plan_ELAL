@@ -7378,8 +7378,57 @@
     return `https://www.google.com/travel/flights?${params.toString()}`;
   }
 
+  function resolveTuesdayDealDirectBookingContext(it, direction) {
+    const ap =
+      it && it.elal_award_pricing && typeof it.elal_award_pricing === 'object'
+        ? it.elal_award_pricing
+        : null;
+    const outTue = Boolean(ap && ap.outbound_leg && ap.outbound_leg.tuesday_deal_applied);
+    const inTue = Boolean(ap && ap.inbound_leg && ap.inbound_leg.tuesday_deal_applied);
+    const anyTue = Boolean(ap && (ap.tuesday_deal_applied || outTue || inTue));
+    let legTue = anyTue;
+    if (direction === 'outbound') {
+      legTue = outTue || (anyTue && !(ap && ap.outbound_leg));
+    } else if (direction === 'inbound') {
+      legTue = inTue || (anyTue && !(ap && ap.inbound_leg));
+    }
+    const isAuthed = Boolean(state.auth && state.auth.authenticated);
+    const tier = String((ap && ap.active_rate_tier) || 'MATMID').trim().toUpperCase();
+    const isRegularMatmidAuthed = isAuthed && tier === 'MATMID';
+    const useTuesdayDirect = Boolean(legTue && !isRegularMatmidAuthed);
+
+    let coverage = 'NONE';
+    if (!direction && ap && ap.outbound_leg && ap.inbound_leg) {
+      if (outTue && inTue) coverage = 'BOTH';
+      else if (outTue) coverage = 'OUTBOUND_ONLY';
+      else if (inTue) coverage = 'INBOUND_ONLY';
+    } else if (legTue) {
+      coverage = 'SINGLE';
+    }
+
+    const info =
+      typeof getEffectiveTuesdayStatus === 'function' ? getEffectiveTuesdayStatus() : null;
+    const rawUrl = String((info && info.deal_url) || DEFAULT_TUESDAY_DEAL_URL || '').trim();
+    const dealUrl = /^https:\/\/(www\.)?elal\.com\//i.test(rawUrl)
+      ? rawUrl
+      : DEFAULT_TUESDAY_DEAL_URL;
+    const discountPct = Number((info && info.deal && info.deal.discount_pct) || 50);
+
+    return {
+      isTuesdayDeal: legTue,
+      useTuesdayDirect,
+      coverage,
+      dealUrl,
+      discountPct,
+    };
+  }
+
   function resolveElAlDirectionalBookingUrl(it, direction, singleAdultOnly) {
     if (!isItineraryBookableOnElAl(it)) return null;
+    const tuesdayCtx = resolveTuesdayDealDirectBookingContext(it, direction);
+    if (tuesdayCtx.useTuesdayDirect) {
+      return tuesdayCtx.dealUrl;
+    }
     const dirInfo = resolveBonusDirectionInfo(it);
     if (dirInfo.coverage === 'OUTBOUND_ONLY' || dirInfo.coverage === 'INBOUND_ONLY') {
       return singleAdultOnly ? resolveElAlSingleAdultGoogleFlightsUrl(it) : resolveElAlBookingUrl(it);
@@ -7571,16 +7620,43 @@
       step3CalloutHtml = `<div class="handoff-warning-callout" data-handoff-warning="info"><span aria-hidden="true">ℹ️</span> <span>${tipText}</span></div>`;
     }
 
-    const step1Title = isHe
-      ? (ow.isOneWay ? 'עוברים תחילה ל-Google Flights ובוחרים את טיסת הכיוון האחד' : 'עוברים תחילה ל-Google Flights ובוחרים את הטיסות')
-      : (ow.isOneWay ? 'Start on Google Flights & pick this one-way EL AL flight' : 'Start on Google Flights & pick the EL AL flights');
-    const step1Body = isHe
-      ? (ow.isOneWay
-          ? 'הכפתור למטה פותח תחילה את Google Flights עם היעד ותאריך טיסת הכיוון האחד ממולאים מראש. בחרו שם את טיסת אל על שמופיעה למעלה והמשיכו דרכה לאתר אל על.'
-          : 'הכפתור למטה פותח תחילה את Google Flights עם היעד והתאריכים ממולאים מראש. בחרו שם את טיסות אל על שמופיעות למעלה והמשיכו דרכן לאתר אל על.')
-      : (ow.isOneWay
-          ? 'The booking button opens Google Flights pre-filled for this one-way flight. Select the EL AL flight shown above and continue to EL AL\'s site.'
-          : 'The booking button opens Google Flights pre-filled with your destination and dates. Select the EL AL flights shown above and continue to EL AL\'s site.');
+    const handoffDir = ow.isOutboundOnly
+      ? 'outbound'
+      : ow.isInboundOnly
+        ? 'inbound'
+        : isOpenJaw && (state.bookingHandoffDirection === 'outbound' || state.bookingHandoffDirection === 'inbound')
+          ? state.bookingHandoffDirection
+          : null;
+    const tuesdayCtx = resolveTuesdayDealDirectBookingContext(it, handoffDir);
+
+    const step1Title = tuesdayCtx.useTuesdayDirect
+      ? (isHe
+          ? 'עוברים ישירות לעמוד מבצע יום שלישי באתר אל על'
+          : `Go directly to EL AL's Tuesday ${tuesdayCtx.discountPct}% Deal page`)
+      : (isHe
+          ? (ow.isOneWay ? 'עוברים תחילה ל-Google Flights ובוחרים את טיסת הכיוון האחד' : 'עוברים תחילה ל-Google Flights ובוחרים את הטיסות')
+          : (ow.isOneWay ? 'Start on Google Flights & pick this one-way EL AL flight' : 'Start on Google Flights & pick the EL AL flights'));
+    const step1Body = tuesdayCtx.useTuesdayDirect
+      ? (isHe
+          ? `הנחת ${tuesdayCtx.discountPct}% הנקודות למחזיקי FLY CARD אינה מופיעה במעבר דרך Google Flights. הכפתור למטה פותח ישירות את עמוד המבצע של אל על — בחרו שם את היעד, התאריכים והטיסות שמופיעות למעלה.`
+          : `EL AL's ${tuesdayCtx.discountPct}% FLY CARD points discount does not appear when coming from Google Flights. The button below opens EL AL's promotion page directly — select the destination, dates, and flights shown above.`)
+      : (isHe
+          ? (ow.isOneWay
+              ? 'הכפתור למטה פותח תחילה את Google Flights עם היעד ותאריך טיסת הכיוון האחד ממולאים מראש. בחרו שם את טיסת אל על שמופיעה למעלה והמשיכו דרכה לאתר אל על.'
+              : 'הכפתור למטה פותח תחילה את Google Flights עם היעד והתאריכים ממולאים מראש. בחרו שם את טיסות אל על שמופיעות למעלה והמשיכו דרכן לאתר אל על.')
+          : (ow.isOneWay
+              ? 'The booking button opens Google Flights pre-filled for this one-way flight. Select the EL AL flight shown above and continue to EL AL\'s site.'
+              : 'The booking button opens Google Flights pre-filled with your destination and dates. Select the EL AL flights shown above and continue to EL AL\'s site.'));
+    let step1TuesdayPartialHtml = '';
+    if (
+      tuesdayCtx.useTuesdayDirect &&
+      (tuesdayCtx.coverage === 'OUTBOUND_ONLY' || tuesdayCtx.coverage === 'INBOUND_ONLY')
+    ) {
+      const partialTxt = isHe
+        ? `שימו לב: הנחת ${tuesdayCtx.discountPct}% שלישי חלה על טיסת ${tuesdayCtx.coverage === 'OUTBOUND_ONLY' ? 'ההלוך' : 'החזור'} בלבד.`
+        : `Note: the ${tuesdayCtx.discountPct}% Tuesday discount applies to the ${tuesdayCtx.coverage === 'OUTBOUND_ONLY' ? 'outbound' : 'return'} leg only.`;
+      step1TuesdayPartialHtml = `<div class="handoff-tuesday-note" data-handoff-tuesday-partial="${escapeHtml(tuesdayCtx.coverage)}"><span aria-hidden="true">🏷️</span> <span>${escapeHtml(partialTxt)}</span></div>`;
+    }
 
     const step2Title = isHe ? 'התחברו קודם לחשבון הנוסע המתמיד (Login)' : 'Sign in (Login) to your Matmid account first';
     const step2Body = isHe
@@ -7766,6 +7842,7 @@
           <div class="handoff-step-content">
             <strong class="handoff-step-title">${escapeHtml(step1Title)}</strong>
             <p class="handoff-step-desc">${escapeHtml(step1Body)}</p>
+            ${step1TuesdayPartialHtml}
           </div>
         </li>
         <li class="handoff-step">
@@ -7788,13 +7865,6 @@
       </ol>
     `;
 
-    const handoffDir = ow.isOutboundOnly
-      ? 'outbound'
-      : ow.isInboundOnly
-        ? 'inbound'
-        : isOpenJaw && (state.bookingHandoffDirection === 'outbound' || state.bookingHandoffDirection === 'inbound')
-          ? state.bookingHandoffDirection
-          : null;
     const dirTagHe =
       handoffDir === 'outbound'
         ? `הלוך (\u2066${orig} → ${dest}\u2069)`
@@ -7816,7 +7886,21 @@
       : (totalTravelers === 1 ? '1 traveler' : `${totalTravelers} travelers`);
 
     let ctaHtml = '';
-    if (seatedCount <= 1) {
+    if (tuesdayCtx.useTuesdayDirect) {
+      const tueLabel = isHe
+        ? (dirTagHe
+            ? `🏷️ המשך לעמוד מבצע יום שלישי · ${dirTagHe}`
+            : `🏷️ המשך לעמוד מבצע יום שלישי (${tuesdayCtx.discountPct}% הנחה)`)
+        : (dirTagEn
+            ? `🏷️ Continue to Tuesday Deal · ${dirTagEn}`
+            : `🏷️ Continue to EL AL Tuesday ${tuesdayCtx.discountPct}% Deal`);
+      ctaHtml = `
+        <a class="btn-handoff-primary" id="btn-handoff-book-full" href="${escapeHtml(tuesdayCtx.dealUrl)}" target="_blank" rel="noopener noreferrer" data-handoff-cta="tuesday-deal-direct" data-handoff-priority="primary">
+          <span>${escapeHtml(tueLabel)}</span>
+          <span dir="ltr" aria-hidden="true">↗</span>
+        </a>
+      `;
+    } else if (seatedCount <= 1) {
       const label = isHe
         ? (dirTagHe ? `✈️ המשך להזמנת ${dirTagHe}` : '✈️ המשך להזמנת כרטיס בונוס')
         : (dirTagEn ? `✈️ Continue to ${dirTagEn}` : '✈️ Continue to Bonus Booking');
@@ -12263,7 +12347,10 @@
 
     const strategyCode = String(it.fulfillment_strategy || 'FULL_BONUS_SAME_CABIN');
     const effectiveBookable = options.isBookable !== false && dirInfo.coverage !== 'NONE';
-    const elalBookUrl = effectiveBookable ? resolveElAlBookingUrl(it) : null;
+    const cardDefaultDir = ow.isOutboundOnly ? 'outbound' : (ow.isInboundOnly ? 'inbound' : null);
+    const elalBookUrl = effectiveBookable
+      ? resolveElAlDirectionalBookingUrl(it, cardDefaultDir, false)
+      : null;
     const outLeg = (it.outbound_legs && it.outbound_legs[0]) || null;
     const inLeg = (it.inbound_legs && it.inbound_legs[0]) || null;
     const outHasBonus = Boolean(dirInfo.outbound && dirInfo.outbound.hasBonus);

@@ -821,3 +821,127 @@ def test_authenticated_regular_matmid_chip_and_handoff_profile_switch() -> None:
                 )
                 browser.real_click("#btn-close-profile-sheet", after_ms=250)
                 browser.wait_until("!window.__fvpTest.vis('#zone-profile')", "Profile sheet closed", timeout_ms=8000)
+
+
+# ---------------------------------------------------------------------------
+# 9. Tuesday 50% Deal Direct Handoff -> EL AL Weekly Points Promo Page
+# ---------------------------------------------------------------------------
+def test_tuesday_deal_direct_handoff_routes_to_elal_promo_page() -> None:
+    """When a flight participates in EL AL's active Tuesday 50% Deal, FLY CARD holders and guests
+    route directly to EL AL's `weekly_points` promo page (single primary CTA, no Google Flights
+    secondary button), while Regular Matmid authenticated users and non-deal flights keep Google Flights.
+    """
+    from unittest.mock import patch
+    from datetime import datetime, timezone
+
+    tuesday_dt = datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc)  # Tuesday in Asia/Jerusalem
+    deal_url = "https://www.elal.com/heb/frequentflyer/deals/weeklypoints/weekly_points"
+
+    with M7TestEnv() as env:
+        fc_user, _ = env.make_user_client(
+            "tue.handoff.fc@gmail.com",
+            profile={"has_flycard": True, "adults_count": 2},
+        )
+        reg_user, _ = env.make_user_client(
+            "tue.handoff.reg@gmail.com",
+            profile={"has_flycard": False, "adults_count": 2},
+        )
+        env.clear_all_bonus_rows()
+        # Seed MAD (in Tuesday deal) and FCO (NOT in Tuesday deal)
+        assert env.sync_roundtrip("MAD", "2027-03-18", "2027-03-24", out_econ="2+", in_econ="2+", client=fc_user).status_code == 200
+        assert env.sync_roundtrip("FCO", "2027-03-18", "2027-03-24", out_econ="2+", in_econ="2+", client=fc_user).status_code == 200
+        fc_user.router.repository.set_elal_tuesday_deal_feature_enabled(True)
+        fc_user.router.repository.upsert_elal_tuesday_deal(
+            {
+                "deal_date": "2026-12-22",
+                "discount_pct": 50,
+                "headline_he": "50% הנחה על הנקודות",
+                "subtitle_he": "למחזיקי FLY CARD",
+                "source_url": deal_url,
+                "ingestion_method": "manual_api",
+                "periods": [
+                    {
+                        "start_date": "2027-03-01",
+                        "end_date": "2027-03-31",
+                        "economy_destinations": [
+                            {"search_code": "MAD", "airport_iatas": ["MAD"], "city_he": "מדריד", "city_en": "Madrid"}
+                        ],
+                        "premium_destinations": [],
+                        "business_destinations": [],
+                    }
+                ],
+            }
+        )
+        base_url, _ = env.start_live_server()
+
+        with patch("backend.app.tuesday_deal_service.datetime") as mock_dt:
+            mock_dt.now.return_value = tuesday_dt
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            mock_dt.strptime.side_effect = datetime.strptime
+
+            with ChromeCDPSession(width=1440, height=900) as browser:
+                # 1. Authenticated FLY CARD user on Tuesday Deal flight (MAD) -> direct to weekly_points
+                browser.inject_session_cookie(base_url, fc_user)
+                browser.navigate(f"{base_url}/?now=2026-12-22T10:00:00Z")
+                _wait_spa_ready(browser)
+                _run_specific_search(browser, dep_date="2027-03-18", ret_date="2027-03-24", dests=["MAD"])
+
+                card_href = browser.eval(
+                    "document.querySelector('.proposal-card a.btn-elal-book[data-elal-book-link=\"true\"]')?.getAttribute('href') || ''"
+                )
+                assert card_href == deal_url, f"Expected card href to point to Tuesday deal URL, got {card_href!r}"
+
+                browser.real_click(".proposal-card a.btn-elal-book[data-elal-book-link='true']", after_ms=350)
+                browser.wait_until("window.__fvpTest.vis('#booking-handoff-modal')", "Tuesday handoff modal opened", timeout_ms=8000)
+                tue_modal = browser.eval(
+                    """
+                    (() => {
+                      const modal = document.getElementById('booking-handoff-modal');
+                      const steps = modal ? modal.querySelectorAll('ol.handoff-steps > li.handoff-step') : [];
+                      const step1 = steps[0] ? steps[0].textContent.replace(/\\s+/g, ' ').trim() : '';
+                      const ctas = Array.from(modal ? modal.querySelectorAll('#booking-handoff-cta-group a[data-handoff-cta]') : []).map(a => ({
+                        id: a.id,
+                        cta: a.getAttribute('data-handoff-cta'),
+                        href: a.getAttribute('href'),
+                        text: a.textContent.replace(/\\s+/g, ' ').trim()
+                      }));
+                      return { stepCount: steps.length, step1, ctas };
+                    })()
+                    """
+                )
+                assert tue_modal["stepCount"] == 3, tue_modal
+                assert "מבצע יום שלישי" in tue_modal["step1"], tue_modal
+                assert len(tue_modal["ctas"]) == 1, f"Expected single clean primary CTA without Google Flights secondary, got {tue_modal['ctas']}"
+                assert tue_modal["ctas"][0]["cta"] == "tuesday-deal-direct", tue_modal
+                assert tue_modal["ctas"][0]["href"] == deal_url, tue_modal
+                _assert_clean_layout(browser, "tuesday-deal-direct-handoff")
+                browser.real_click("#btn-close-booking-handoff", after_ms=250)
+
+                # 2. Same FLY CARD user on NON-Tuesday flight (FCO) -> still routes via Google Flights
+                _run_specific_search(browser, dep_date="2027-03-18", ret_date="2027-03-24", dests=["ROM"])
+                fco_href = browser.eval(
+                    "document.querySelector('.proposal-card a.btn-elal-book[data-elal-book-link=\"true\"]')?.getAttribute('href') || ''"
+                )
+                assert "google.com/travel/flights" in fco_href, f"Non-deal flight must still use Google Flights, got {fco_href!r}"
+
+                # 3. Authenticated Regular Matmid user (FLY CARD off) on MAD -> still routes via Google Flights
+                browser.inject_session_cookie(base_url, reg_user)
+                browser.navigate(f"{base_url}/?now=2026-12-22T10:00:00Z")
+                _wait_spa_ready(browser)
+                _run_specific_search(browser, dep_date="2027-03-18", ret_date="2027-03-24", dests=["MAD"])
+                reg_href = browser.eval(
+                    "document.querySelector('.proposal-card a.btn-elal-book[data-elal-book-link=\"true\"]')?.getAttribute('href') || ''"
+                )
+                assert "google.com/travel/flights" in reg_href, f"Regular Matmid user must stay on Google Flights, got {reg_href!r}"
+
+            # 4. Guest user on MAD Tuesday Deal flight -> also routes directly to weekly_points
+            with ChromeCDPSession(width=1440, height=900) as guest_browser:
+                guest_browser.navigate(f"{base_url}/?now=2026-12-22T10:00:00Z")
+                _wait_spa_ready(guest_browser)
+                _run_specific_search(guest_browser, dep_date="2027-03-18", ret_date="2027-03-24", dests=["MAD"])
+                guest_href = guest_browser.eval(
+                    "document.querySelector('.proposal-card a.btn-elal-book[data-elal-book-link=\"true\"]')?.getAttribute('href') || ''"
+                )
+                assert guest_href == deal_url, f"Guest on Tuesday deal flight must route to weekly_points, got {guest_href!r}"
+
+

@@ -9361,6 +9361,22 @@ body.is-keyboard-open .profile-sheet-footer {
   line-height: 1.4;
 }
 
+.handoff-tuesday-note {
+  margin-block-start: 6px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--pine-tint);
+  border: 1px solid var(--pine-border);
+  color: var(--pine-ink);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
 .handoff-warning-callout {
   display: flex;
   align-items: flex-start;
