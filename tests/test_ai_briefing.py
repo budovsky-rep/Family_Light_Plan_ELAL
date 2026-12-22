@@ -1684,6 +1684,60 @@ class TestAIBriefing(unittest.TestCase):
             f"Missing 'flex: 0 1 auto' inside @media (max-width: 640px) for selectors: {missing_mobile_flex}",
         )
 
+    def test_gemini3_thinking_level_low_timeout_and_thought_part_filtering(self) -> None:
+        from backend.app.ai_briefing_service import AIBriefingService, DEFAULT_TIMEOUT_SECONDS
+
+        self.assertGreaterEqual(DEFAULT_TIMEOUT_SECONDS, 55.0)
+        body_g3 = json.loads(
+            AIBriefingService._build_llm_request_body({"range": "30d"}, model="gemini-3.8-flash").decode("utf-8")
+        )
+        gen3 = body_g3["generationConfig"]
+        self.assertEqual(gen3["thinkingConfig"], {"thinkingLevel": "LOW"})
+        self.assertEqual(gen3["maxOutputTokens"], 4096)
+
+        # Older non-3/4 models should not receive thinkingLevel
+        body_g2 = json.loads(
+            AIBriefingService._build_llm_request_body({"range": "30d"}, model="gemini-2.5-flash").decode("utf-8")
+        )
+        self.assertNotIn("thinkingConfig", body_g2["generationConfig"])
+
+        # Thought parts with {"thought": true, "text": "..."} must be skipped before JSON parsing
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "thought_filter.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            ai_svc = AIBriefingService(
+                client.router.repository,
+                client.router.analytics_service,
+                http_request_fn=lambda url, hdrs, body, timeout: (
+                    200,
+                    json.dumps(
+                        {
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [
+                                            {"thought": True, "text": "Internal reasoning trace..."},
+                                            {"text": '{"executive_headline_he":"תקציר","items":[]}'},
+                                        ],
+                                    }
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+                metadata_fetch_fn=lambda url, timeout: (
+                    (200, json.dumps({"access_token": "test-tok", "expires_in": 3600}))
+                    if "token" in url
+                    else (200, "family-trip-planner-514920")
+                ),
+            )
+            with _EnvCtx({"AI_PROVIDER": "vertex", "VERTEX_PROJECT_ID": "family-trip-planner-514920"}):
+                cfg = ai_svc.resolve_provider_config()
+                parsed = ai_svc._call_llm(cfg, {"range": "30d"})
+                self.assertEqual(parsed["executive_headline_he"], "תקציר")
+
 
 if __name__ == "__main__":
     unittest.main()

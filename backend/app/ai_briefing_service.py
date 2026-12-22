@@ -57,7 +57,9 @@ GCE_METADATA_TOKEN_URL = (
 
 DEFAULT_VERTEX_LOCATION = "global"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_TIMEOUT_SECONDS = 25.0
+DEFAULT_TIMEOUT_SECONDS = 55.0
+DEFAULT_THINKING_LEVEL = "LOW"
+_VALID_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"})
 DEFAULT_STALE_HOURS = 6.0
 DEFAULT_COOLDOWN_SECONDS = 10.0
 
@@ -1165,12 +1167,27 @@ class AIBriefingService:
         )
 
     @staticmethod
-    def _build_llm_request_body(grounded_payload: dict[str, Any]) -> bytes:
+    def _build_llm_request_body(
+        grounded_payload: dict[str, Any],
+        *,
+        model: str = DEFAULT_GEMINI_MODEL,
+    ) -> bytes:
         prompt_text = (
             "Analyze the following verified, PII-free analytics snapshot for bonusflights.co.il "
             "and produce the executive briefing JSON matching the required response schema.\n\n"
             + json.dumps(grounded_payload, ensure_ascii=False, separators=(",", ":"))
         )
+        gen_cfg: dict[str, Any] = {
+            "temperature": 0.2,
+            "maxOutputTokens": 4096,
+            "responseMimeType": "application/json",
+            "responseSchema": BRIEFING_RESPONSE_SCHEMA,
+        }
+        model_l = str(model or "").strip().lower()
+        raw_think = str(os.getenv("AI_BRIEFING_THINKING_LEVEL") or DEFAULT_THINKING_LEVEL).strip().upper()
+        if raw_think in _VALID_THINKING_LEVELS and model_l.startswith(("gemini-3", "gemini-4")):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": raw_think}
+
         body_obj: dict[str, Any] = {
             "systemInstruction": {
                 "parts": [{"text": _build_system_instruction()}],
@@ -1181,11 +1198,7 @@ class AIBriefingService:
                     "parts": [{"text": prompt_text}],
                 }
             ],
-            "generationConfig": {
-                "temperature": 0.2,
-                "responseMimeType": "application/json",
-                "responseSchema": BRIEFING_RESPONSE_SCHEMA,
-            },
+            "generationConfig": gen_cfg,
         }
         return json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
 
@@ -1200,7 +1213,8 @@ class AIBriefingService:
             )
 
         url, headers = self._build_provider_endpoint(cfg)
-        body_bytes = self._build_llm_request_body(grounded_payload)
+        model_name = str(cfg.get("model") or DEFAULT_GEMINI_MODEL)
+        body_bytes = self._build_llm_request_body(grounded_payload, model=model_name)
         timeout = float(cfg.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS)
 
         try:
@@ -1262,7 +1276,9 @@ class AIBriefingService:
         text_chunks = [
             str(p.get("text"))
             for p in parts
-            if isinstance(p, dict) and isinstance(p.get("text"), str)
+            if isinstance(p, dict)
+            and isinstance(p.get("text"), str)
+            and not bool(p.get("thought"))
         ]
         raw_json_text = "".join(text_chunks).strip()
         if not raw_json_text:
