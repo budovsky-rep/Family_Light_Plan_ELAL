@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -46,6 +47,9 @@ from backend.app.analytics_service import (
 from backend.app.auth_service import redact_pii
 from backend.app.demand_heatmap_service import DemandHeatmapService
 from backend.app.storage_cache.repository import SQLiteRepository
+
+
+logger = logging.getLogger(__name__)
 
 
 GCE_METADATA_PROJECT_URL = (
@@ -1181,15 +1185,20 @@ class AIBriefingService:
             "and produce the executive briefing JSON matching the required response schema.\n\n"
             + json.dumps(grounded_payload, ensure_ascii=False, separators=(",", ":"))
         )
+        model_l = str(model or "").strip().lower()
+        is_gemini_3_or_4 = model_l.startswith(("gemini-3", "gemini-4"))
         gen_cfg: dict[str, Any] = {
-            "temperature": 0.2,
-            "maxOutputTokens": 8192,
+            # Gemini 3/4 reasoning models work best at temperature=1.0; lower values can
+            # trigger reasoning loops and burn output budget.
+            "temperature": 1.0 if is_gemini_3_or_4 else 0.2,
+            # Thinking tokens count toward maxOutputTokens on Gemini 3.x; 32768 gives
+            # full headroom for HIGH thinking + complete bilingual JSON without MAX_TOKENS truncation.
+            "maxOutputTokens": 32768 if is_gemini_3_or_4 else 8192,
             "responseMimeType": "application/json",
             "responseSchema": BRIEFING_RESPONSE_SCHEMA,
         }
-        model_l = str(model or "").strip().lower()
         raw_think = str(os.getenv("AI_BRIEFING_THINKING_LEVEL") or DEFAULT_THINKING_LEVEL).strip().upper()
-        if raw_think in _VALID_THINKING_LEVELS and model_l.startswith(("gemini-3", "gemini-4")):
+        if raw_think in _VALID_THINKING_LEVELS and is_gemini_3_or_4:
             gen_cfg["thinkingConfig"] = {"thinkingLevel": raw_think}
 
         body_obj: dict[str, Any] = {
@@ -1275,6 +1284,15 @@ class AIBriefingService:
             )
 
         first = candidates[0] if isinstance(candidates[0], dict) else {}
+        finish_reason = str(first.get("finishReason") or "").strip()
+        usage_meta = outer.get("usageMetadata") if isinstance(outer.get("usageMetadata"), dict) else {}
+        usage_summary = (
+            f"finishReason={finish_reason or 'unknown'} "
+            f"promptTok={usage_meta.get('promptTokenCount')} "
+            f"thoughtTok={usage_meta.get('thoughtsTokenCount')} "
+            f"candTok={usage_meta.get('candidatesTokenCount')} "
+            f"totalTok={usage_meta.get('totalTokenCount')}"
+        )
         content = first.get("content") if isinstance(first.get("content"), dict) else {}
         parts = content.get("parts") if isinstance(content.get("parts"), list) else []
         text_chunks = [
@@ -1287,19 +1305,31 @@ class AIBriefingService:
         raw_json_text = "".join(text_chunks).strip()
         if not raw_json_text:
             raise _BriefingCallError(
-                "invalid_response", "LLM candidate returned empty text."
+                "invalid_response",
+                f"LLM candidate returned empty text ({usage_summary}, parts={len(parts)}).",
             )
 
         fence_match = _CODE_FENCE_RE.match(raw_json_text)
         if fence_match:
             raw_json_text = fence_match.group(1).strip()
 
+        parsed: Any = None
         try:
             parsed = json.loads(raw_json_text)
         except (ValueError, TypeError) as exc:
-            raise _BriefingCallError(
-                "invalid_response", "LLM text payload is not valid JSON."
-            ) from exc
+            # Last-resort extraction if JSON object was wrapped with stray text
+            first_brace = raw_json_text.find("{")
+            last_brace = raw_json_text.rfind("}")
+            if first_brace >= 0 and last_brace > first_brace:
+                try:
+                    parsed = json.loads(raw_json_text[first_brace : last_brace + 1])
+                except (ValueError, TypeError):
+                    parsed = None
+            if parsed is None:
+                raise _BriefingCallError(
+                    "invalid_response",
+                    f"LLM text payload is not valid JSON ({usage_summary}, len={len(raw_json_text)}).",
+                ) from exc
 
         if not isinstance(parsed, dict):
             raise _BriefingCallError(
@@ -2038,6 +2068,14 @@ class AIBriefingService:
                     generated_at_iso=generated_at_iso,
                 )
             except _BriefingCallError as exc:
+                logger.warning(
+                    "AI briefing fallback cache_key=%s provider=%s model=%s reason=%s detail=%s",
+                    cache_key,
+                    cfg.get("provider"),
+                    cfg.get("model"),
+                    exc.reason_code,
+                    exc.safe_detail,
+                )
                 fallback_briefing = self._build_fallback_briefing(
                     reason_code=exc.reason_code,
                     cfg=cfg,
@@ -2060,6 +2098,13 @@ class AIBriefingService:
                     briefing=fallback_briefing,
                 )
             except Exception as exc:
+                logger.warning(
+                    "AI briefing unexpected fallback cache_key=%s provider=%s model=%s err=%s",
+                    cache_key,
+                    cfg.get("provider"),
+                    cfg.get("model"),
+                    redact_pii(str(exc)),
+                )
                 fallback_briefing = self._build_fallback_briefing(
                     reason_code="provider_http_error",
                     cfg=cfg,

@@ -1693,7 +1693,8 @@ class TestAIBriefing(unittest.TestCase):
         )
         gen3 = body_g3["generationConfig"]
         self.assertEqual(gen3["thinkingConfig"], {"thinkingLevel": "HIGH"})
-        self.assertEqual(gen3["maxOutputTokens"], 8192)
+        self.assertEqual(gen3["maxOutputTokens"], 32768)
+        self.assertEqual(gen3["temperature"], 1.0)
 
         # Older non-3/4 models should not receive thinkingLevel
         body_g2 = json.loads(
