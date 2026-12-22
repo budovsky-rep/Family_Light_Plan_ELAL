@@ -11941,7 +11941,8 @@
                   <div class="score-pill kpi-cell kpi-cell-points" data-kpi="bonus-points" data-points-tier="${escapeHtml(tier)}" data-active-points="${activePts}" tabindex="0" aria-describedby="${escapeHtml(tipIdPts)}">
                     <div class="kpi-cell-head">
                       <span class="kpi-cell-label">${escapeHtml(labelText)}</span>
-                      <span class="kpi-cell-head-end">${chipHtml}${pointsInfoTriggerHtml}</span>
+                      ${chipHtml}
+                      <span class="kpi-cell-head-end">${pointsInfoTriggerHtml}</span>
                     </div>${primaryValHtml}${stripHtml}
                     ${pointsTooltipHtml}
                   </div>`;

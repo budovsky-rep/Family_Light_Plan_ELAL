@@ -12827,8 +12827,8 @@ html[dir="ltr"] .tuesday-deal-modal-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px 6px;
+  justify-content: flex-start;
+  gap: 4px 8px;
 }
 
 .points-chip {
@@ -13477,6 +13477,10 @@ html[dir="ltr"] .tuesday-deal-modal-header {
 
   .proposal-card.has-facts-strip .pass-facts-strip > .kpi-cell:not(.kpi-cell-points) .kpi-cell-head-end {
     margin-inline-start: 0;
+  }
+
+  .kpi-cell-points .kpi-cell-head-end {
+    display: none;
   }
 
   .oneway-narrow-facts-grid > .kpi-cell-points:hover,
