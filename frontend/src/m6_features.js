@@ -102,6 +102,12 @@
     adminRange: '1d',
     adminTab: 'overview',
     adminBriefingFilter: 'all',
+    adminAiBriefing: null,
+    adminAiBriefingKey: '',
+    adminAiBriefingLoading: false,
+    adminAiBriefingError: null,
+    adminAiBriefingReqSeq: 0,
+    adminAiBriefingAutoTriggeredKeys: new Set(),
     adminDataCache: null,
     adminSettingsLoaded: false,
     adminSettingsData: null,
@@ -6691,8 +6697,165 @@
     });
   }
 
+  function resetAdminAiBriefingState(opts) {
+    const clearAutoKeys = Boolean(opts && opts.clearAutoKeys === true);
+    m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
+    m6State.adminAiBriefing = null;
+    m6State.adminAiBriefingKey = '';
+    m6State.adminAiBriefingLoading = false;
+    m6State.adminAiBriefingError = null;
+    if (
+      clearAutoKeys &&
+      m6State.adminAiBriefingAutoTriggeredKeys &&
+      typeof m6State.adminAiBriefingAutoTriggeredKeys.clear === 'function'
+    ) {
+      m6State.adminAiBriefingAutoTriggeredKeys.clear();
+    }
+  }
+
+  function getActiveBriefingPayload(deterministicBriefingSafe, activeAiKey) {
+    const aiResp =
+      m6State.adminAiBriefing &&
+      typeof m6State.adminAiBriefing === 'object' &&
+      (!activeAiKey || m6State.adminAiBriefingKey === activeAiKey)
+        ? m6State.adminAiBriefing
+        : null;
+    if (aiResp && aiResp.briefing && typeof aiResp.briefing === 'object') {
+      return aiResp.briefing;
+    }
+    return deterministicBriefingSafe && typeof deterministicBriefingSafe === 'object'
+      ? deterministicBriefingSafe
+      : {};
+  }
+
+  function computeBriefingCounts(payload) {
+    const safe = payload && typeof payload === 'object' ? payload : {};
+    const items = Array.isArray(safe.items) ? safe.items : [];
+    const raw = safe.counts && typeof safe.counts === 'object' ? safe.counts : null;
+    return {
+      total: Number(raw && raw.total != null ? raw.total : items.length),
+      problem: Number(
+        raw && raw.problem != null
+          ? raw.problem
+          : items.filter((it) => it && it.category === 'problem').length
+      ),
+      strength: Number(
+        raw && raw.strength != null
+          ? raw.strength
+          : items.filter((it) => it && it.category === 'strength').length
+      ),
+      opportunity: Number(
+        raw && raw.opportunity != null
+          ? raw.opportunity
+          : items.filter((it) => it && it.category === 'opportunity').length
+      ),
+      critical: Number(
+        raw && raw.critical != null
+          ? raw.critical
+          : items.filter((it) => it && it.severity === 'critical').length
+      )
+    };
+  }
+
+  function computeBriefingBadgeTone(counts) {
+    const c = counts && typeof counts === 'object' ? counts : { total: 0, problem: 0, critical: 0 };
+    return c.critical > 0 || c.problem > 0
+      ? 'is-alert'
+      : c.total > 0
+        ? 'is-positive'
+        : 'is-muted';
+  }
+
+  function updateBriefingTabBadgeDom(viewEl, activePayload) {
+    if (!viewEl) return;
+    const badgeEl = viewEl.querySelector('#atc-tab-briefing-count');
+    if (!badgeEl) return;
+    const counts = computeBriefingCounts(activePayload);
+    const tone = computeBriefingBadgeTone(counts);
+    badgeEl.textContent = counts.total.toLocaleString();
+    badgeEl.classList.remove('is-alert', 'is-positive', 'is-muted');
+    badgeEl.classList.add(tone);
+  }
+
+  function formatAiBriefingTime(isoStr, he) {
+    if (!isoStr) return '';
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return '';
+    try {
+      const locale = he ? 'he-IL' : 'en-GB';
+      const nowDay = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Jerusalem',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date());
+      const dtDay = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Jerusalem',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(dt);
+      const hhmm = new Intl.DateTimeFormat(locale, {
+        timeZone: 'Asia/Jerusalem',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).format(dt);
+      if (nowDay === dtDay) return hhmm;
+      const ddm = new Intl.DateTimeFormat(locale, {
+        timeZone: 'Asia/Jerusalem',
+        day: '2-digit',
+        month: '2-digit'
+      }).format(dt);
+      return `${ddm} ${hhmm}`;
+    } catch (_e) {
+      return dt.toTimeString().slice(0, 5);
+    }
+  }
+
+  function formatAiFallbackReason(reasonCode, he) {
+    const code = String(reasonCode || '').trim().toLowerCase();
+    if (code === 'ai_not_configured') {
+      return he ? 'ספק ה-AI אינו מוגדר בסביבה זו' : 'AI provider is not configured in this environment';
+    }
+    if (code === 'timeout') {
+      return he ? 'קריאת המודל חרגה מזמן ההמתנה' : 'Model request timed out';
+    }
+    if (code === 'auth_error') {
+      return he ? 'שגיאת הרשאה מול ספק ה-AI' : 'AI provider authentication error';
+    }
+    if (code === 'provider_http_error') {
+      return he ? 'שגיאה זמנית בשירות ה-AI' : 'Temporary AI provider error';
+    }
+    if (code === 'invalid_response') {
+      return he ? 'פלט המודל לא תאם לסכמה הנדרשת' : 'Model response did not match required schema';
+    }
+    return he ? 'שירות ה-AI אינו זמין זמנית' : 'AI service is temporarily unavailable';
+  }
+
+  function pulseAdminTargetElement(targetEl) {
+    if (!targetEl) return;
+    const reducedMotion = Boolean(
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+    if (typeof targetEl.scrollIntoView === 'function') {
+      targetEl.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+    }
+    if (targetEl._atcPulseTimer) {
+      clearTimeout(targetEl._atcPulseTimer);
+      targetEl._atcPulseTimer = null;
+    }
+    targetEl.classList.remove('atc-panel-pulse');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('atc-panel-pulse');
+    targetEl._atcPulseTimer = setTimeout(() => {
+      targetEl.classList.remove('atc-panel-pulse');
+      targetEl._atcPulseTimer = null;
+    }, 1800);
+  }
+
   function renderAdminBriefingCardsHtml(briefingSafe, filterKey, he) {
-    const allowedTabs = ['overview', 'alerts', 'audience'];
+    const allowedTabs = ['overview', 'alerts', 'audience', 'mailing', 'settings'];
     const allItems = Array.isArray(briefingSafe.items) ? briefingSafe.items : [];
     const totalCount = allItems.length;
     const hasSufficient = briefingSafe.has_sufficient_data !== false;
@@ -6770,9 +6933,13 @@
             const bodyText = he ? item.body_he || item.body_en : item.body_en || item.body_he;
             const actionText = he ? item.action_he || item.action_en : item.action_en || item.action_he;
             const badgeText = item.metric_badge ? String(item.metric_badge) : '';
-            const canJump =
-              allowedTabs.includes(String(item.target_tab || '')) &&
-              Boolean(item.target_element_id);
+            const targetTab = String(item.target_tab || '').trim();
+            const targetEl = String(item.target_element_id || '').trim();
+            const canJump = allowedTabs.includes(targetTab);
+            const jumpLabel =
+              targetTab === 'mailing'
+                ? (he ? 'פתח בסטודיו הדיוור ←' : 'Open in Mailing Studio →')
+                : (he ? 'הצג נתונים ←' : 'View data →');
             return `
               <article class="atc-briefing-card ${meta.cls}" data-briefing-rule="${esc(item.rule || item.id || '')}">
                 <div class="atc-briefing-card-head">
@@ -6790,7 +6957,7 @@
                   </div>
                   ${
                     canJump
-                      ? `<button type="button" class="atc-btn atc-btn-sm atc-briefing-jump-btn" data-briefing-jump-tab="${esc(item.target_tab)}" data-briefing-jump-el="${esc(item.target_element_id)}">${he ? 'הצג נתונים ←' : 'View data →'}</button>`
+                      ? `<button type="button" class="atc-btn atc-btn-sm atc-briefing-jump-btn" data-briefing-jump-tab="${esc(targetTab)}" data-briefing-jump-el="${esc(targetEl)}">${esc(jumpLabel)}</button>`
                       : ''
                   }
                 </div>
@@ -6799,6 +6966,304 @@
           })
           .join('')}
       </div>
+    `;
+  }
+
+  function renderAdminBriefingTabHtml(ctx) {
+    const {
+      deterministicBriefing,
+      aiResp,
+      aiKey,
+      r,
+      isAllTimeRange,
+      uniqueOrganicVal,
+      totalSearchesVal,
+      filterKey,
+      isLoading,
+      errorMsg,
+      he
+    } = ctx;
+
+    const allowedTabs = ['overview', 'alerts', 'audience', 'mailing', 'settings'];
+    const validCampaignTypes = ['tuesday_deal', 'heatmap_hot_drop', 'holiday_radar', 'weekend_escape', 'opt_in_invite'];
+    const activeBriefing = getActiveBriefingPayload(deterministicBriefing, aiKey);
+    const counts = computeBriefingCounts(activeBriefing);
+    const activeFilter = ['all', 'problem', 'strength', 'opportunity'].includes(filterKey) ? filterKey : 'all';
+
+    const hasAiRespObj = Boolean(aiResp && typeof aiResp === 'object');
+    const aiConfigured = hasAiRespObj ? aiResp.ai_configured !== false : true;
+    const isAiLive = Boolean(activeBriefing && activeBriefing.source === 'ai' && !activeBriefing.is_fallback);
+    const isFallbackPayload = Boolean(activeBriefing && activeBriefing.is_fallback === true);
+    const isStale = Boolean(hasAiRespObj && aiResp.is_stale === true);
+    const modelName = String(
+      (activeBriefing && activeBriefing.model) ||
+      (hasAiRespObj && aiResp.model) ||
+      'gemini-3.8-flash'
+    ).trim();
+    const updatedStr = formatAiBriefingTime(activeBriefing && activeBriefing.generated_at, he);
+
+    const headerTitleHtml =
+      isAiLive || (aiConfigured && !isFallbackPayload && !errorMsg)
+        ? `✨ ${he ? 'תדריך מנהלים · Gemini AI' : 'Executive Brief · Gemini AI'}`
+        : `💡 ${he ? 'תובנות והמלצות · אותות תפעוליים' : 'Executive Brief · Operational Signals'}`;
+
+    let metaPillHtml = '';
+    if (isAiLive) {
+      const staleTag = isStale ? (he ? ' · מיושן' : ' · Stale') : '';
+      const timePart = updatedStr
+        ? (he ? `עודכן ב־${updatedStr}` : `Updated ${updatedStr}`)
+        : (he ? 'מוכן' : 'Ready');
+      metaPillHtml = `<span class="atc-ai-meta-pill ${isStale ? 'is-stale' : ''}" id="atc-ai-meta-pill"><span class="m6-num" dir="ltr">${esc(modelName)}</span> · ${esc(timePart)}${esc(staleTag)}</span>`;
+    } else if (isFallbackPayload || !aiConfigured || errorMsg) {
+      metaPillHtml = `<span class="atc-ai-meta-pill is-fallback" id="atc-ai-meta-pill">${he ? 'אותות תפעוליים ישירים' : 'Direct operational signals'}</span>`;
+    } else if (aiConfigured) {
+      metaPillHtml = `<span class="atc-ai-meta-pill" id="atc-ai-meta-pill"><span class="m6-num" dir="ltr">${esc(modelName)}</span> · ${he ? 'מוכן להפקה' : 'Ready to generate'}</span>`;
+    }
+
+    const briefingSummaryLine = he
+      ? `${counts.problem} בעיות · ${counts.strength} חוזקות · ${counts.opportunity} הזדמנויות בטווח הנבחר`
+      : `${counts.problem} issues · ${counts.strength} strengths · ${counts.opportunity} opportunities in range`;
+
+    const briefingFiltersSpec = [
+      ['all', he ? 'הכל' : 'All', counts.total],
+      ['problem', he ? '⚠️ בעיות' : '⚠️ Issues', counts.problem],
+      ['strength', he ? '🚀 עובד טוב' : '🚀 Working well', counts.strength],
+      ['opportunity', he ? '💡 הזדמנויות' : '💡 Opportunities', counts.opportunity]
+    ];
+
+    const refreshDisabled = Boolean(isLoading || !aiConfigured);
+    const refreshBtnLabel = isLoading
+      ? (he ? '⏳ מפיק תדריך...' : '⏳ Generating brief...')
+      : (he ? '↻ הפק תדריך מחדש' : '↻ Regenerate brief');
+
+    const loadingHtml = isLoading
+      ? `
+        <section class="atc-panel atc-ai-loading-state" id="atc-ai-loading-state" role="status" aria-live="polite">
+          <div class="atc-ai-spinner" aria-hidden="true"></div>
+          <div class="atc-ai-loading-copy">
+            <strong>${he ? 'מפיק תדריך מנהלים מהנתונים החיים...' : 'Generating executive brief from live telemetry...'}</strong>
+            <p>${he ? 'מעבד משפך המרה, חיפושים ללא מושבי בונוס, התראות, UTM ומפת הביקוש.' : 'Synthesizing conversion funnel, zero-bonus demand, alerts, UTM attribution, and Demand Heatmap.'}</p>
+          </div>
+        </section>
+      `
+      : '';
+
+    const showFallbackBanner = !isLoading && (Boolean(errorMsg) || isFallbackPayload || !aiConfigured);
+    let fallbackBannerHtml = '';
+    if (showFallbackBanner) {
+      let fbTitle = he ? 'מוצגים האותות התפעוליים הישירים' : 'Showing direct operational signals';
+      let fbDesc = '';
+      if (!aiConfigured) {
+        fbTitle = he ? 'מצב אותות תפעוליים ישירים' : 'Direct operational signals mode';
+        fbDesc = he
+          ? 'שירות Gemini AI אינו מוגדר בסביבה זו — מוצגים ממצאי הניטור הדטרמיניסטיים מהנתונים החיים.'
+          : 'Gemini AI is not configured in this environment — displaying live deterministic operational signals.';
+      } else if (errorMsg) {
+        fbTitle = he ? 'תדריך ה-AI לא נטען כרגע' : 'AI briefing unavailable right now';
+        fbDesc = he
+          ? `מוצגים האותות התפעוליים הישירים מהנתונים החיים (${errorMsg}).`
+          : `Displaying live deterministic operational signals (${errorMsg}).`;
+      } else {
+        const reasonTxt = formatAiFallbackReason(activeBriefing && activeBriefing.fallback_reason, he);
+        fbTitle = he ? 'מצב גיבוי תפעולי פעיל' : 'Operational fallback active';
+        fbDesc = he
+          ? `מוצגים האותות התפעוליים הישירים מהנתונים החיים (${reasonTxt}).`
+          : `Displaying live deterministic operational signals (${reasonTxt}).`;
+      }
+      fallbackBannerHtml = `
+        <section class="atc-ai-fallback-banner" id="atc-ai-fallback-banner" role="status">
+          <div class="atc-ai-fallback-copy">
+            <strong>${esc(fbTitle)}</strong>
+            <p>${esc(fbDesc)}</p>
+          </div>
+          ${
+            aiConfigured
+              ? `<button type="button" class="atc-btn atc-btn-sm" data-ai-briefing-retry="1">${he ? '↻ נסה שוב' : '↻ Try again'}</button>`
+              : ''
+          }
+        </section>
+      `;
+    }
+
+    const briefingHasSufficient = activeBriefing.has_sufficient_data !== false;
+    const briefingSample =
+      activeBriefing.sample_stats && typeof activeBriefing.sample_stats === 'object'
+        ? activeBriefing.sample_stats
+        : { visitors: uniqueOrganicVal, searches: totalSearchesVal };
+    const showSwitch30d = r !== '30d' && r !== '90d' && !isAllTimeRange;
+    const showSwitchAll = !isAllTimeRange;
+    const briefingLowVolHtml = !briefingHasSufficient
+      ? `
+        <section class="atc-briefing-lowvol" id="atc-briefing-lowvol-banner" role="status">
+          <div class="atc-briefing-lowvol-copy">
+            <strong>🧭 ${
+              isAllTimeRange
+                ? (he ? 'המערכת עדיין אוספת נתונים ראשוניים' : 'Still collecting initial activity data')
+                : (he ? 'נפח נתונים נמוך בטווח הנבחר' : 'Low traffic volume in this range')
+            }</strong>
+            <p>${
+              isAllTimeRange
+                ? (he
+                    ? `נמדדו עד כה <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> מבקרים ו-<span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> חיפושים — מגמות סטטיסטיות יוצגו אוטומטית עם הצטברות פעילות. התראות תפעוליות קריטיות (מלאי מיושן, כשלי SMTP ודיווחי באג) ממשיכות להופיע כאן.`
+                    : `Recorded <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> visitors and <span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> searches so far — trend rules unlock automatically as volume grows. Critical operational alerts still appear here.`)
+                : (he
+                    ? `בטווח זה נרשמו <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> מבקרים ו-<span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> חיפושים — מעט מדי לניתוח מגמות מהימן (התראות תפעוליות קריטיות עדיין מוצגות).`
+                    : `Only <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> visitors and <span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> searches in this window — too small for reliable trend signals (critical operational alerts remain active).`)
+            }</p>
+          </div>
+          ${
+            showSwitch30d || showSwitchAll
+              ? `
+                <div class="atc-briefing-lowvol-actions">
+                  ${showSwitch30d ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-switch-range="30d">${he ? 'עבור ל-30 ימים' : 'Switch to 30 days'}</button>` : ''}
+                  ${showSwitchAll ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-switch-range="all">${he ? 'עבור לכל הזמן' : 'Switch to all time'}</button>` : ''}
+                </div>
+              `
+              : ''
+          }
+        </section>
+      `
+      : '';
+
+    const execHeadline = String(
+      he
+        ? activeBriefing.executive_headline_he || activeBriefing.executive_headline_en || ''
+        : activeBriefing.executive_headline_en || activeBriefing.executive_headline_he || ''
+    ).trim();
+    const topAction =
+      activeBriefing.top_priority_action && typeof activeBriefing.top_priority_action === 'object'
+        ? activeBriefing.top_priority_action
+        : null;
+    const topActionTitle = topAction
+      ? String(he ? topAction.title_he || topAction.title_en || '' : topAction.title_en || topAction.title_he || '').trim()
+      : '';
+    const topActionBody = topAction
+      ? String(he ? topAction.action_he || topAction.action_en || '' : topAction.action_en || topAction.action_he || '').trim()
+      : '';
+    const topActionTab = topAction ? String(topAction.target_tab || '').trim() : '';
+    const topActionEl = topAction ? String(topAction.target_element_id || '').trim() : '';
+    const topActionCanJump = allowedTabs.includes(topActionTab);
+    const topActionJumpLabel =
+      topActionTab === 'mailing'
+        ? (he ? 'פתח בסטודיו הדיוור ←' : 'Open in Mailing Studio →')
+        : (he ? 'הצג נתונים ←' : 'View data →');
+
+    let heroHtml = '';
+    if (execHeadline || topActionTitle || topActionBody) {
+      heroHtml = `
+        <section class="atc-panel atc-ai-hero" id="atc-ai-briefing-hero">
+          ${
+            execHeadline
+              ? `
+                <div class="atc-ai-hero-lead">
+                  <span class="atc-ai-hero-kicker">${he ? 'שורה תחתונה למנהל' : 'Executive takeaway'}</span>
+                  <p class="atc-ai-hero-headline">${esc(execHeadline)}</p>
+                </div>
+              `
+              : ''
+          }
+          ${
+            topActionTitle || topActionBody
+              ? `
+                <div class="atc-ai-priority-strip" id="atc-ai-priority-strip">
+                  <div class="atc-ai-priority-body">
+                    <span class="atc-ai-priority-label">${he ? 'פעולה #1 להיום' : 'Top priority today'}</span>
+                    ${topActionTitle ? `<strong class="atc-ai-priority-title">${esc(topActionTitle)}</strong>` : ''}
+                    ${topActionBody ? `<p class="atc-ai-priority-text">${esc(topActionBody)}</p>` : ''}
+                  </div>
+                  ${
+                    topActionCanJump
+                      ? `<button type="button" class="atc-btn atc-btn-sm atc-briefing-jump-btn atc-ai-priority-jump" data-briefing-jump-tab="${esc(topActionTab)}" data-briefing-jump-el="${esc(topActionEl)}">${esc(topActionJumpLabel)}</button>`
+                      : ''
+                  }
+                </div>
+              `
+              : ''
+          }
+        </section>
+      `;
+    }
+
+    const camp =
+      activeBriefing.campaign_idea && typeof activeBriefing.campaign_idea === 'object'
+        ? activeBriefing.campaign_idea
+        : null;
+    const campTitle = camp
+      ? String(he ? camp.title_he || camp.title_en || '' : camp.title_en || camp.title_he || '').trim()
+      : '';
+    const campRationale = camp
+      ? String(he ? camp.rationale_he || camp.rationale_en || '' : camp.rationale_en || camp.rationale_he || '').trim()
+      : '';
+    const campHook = camp ? String(camp.suggested_hook_he || '').trim() : '';
+    const rawCampType = camp ? String(camp.suggested_campaign_type || '').trim() : '';
+    const campType = validCampaignTypes.includes(rawCampType) ? rawCampType : 'heatmap_hot_drop';
+
+    const campaignHtml =
+      camp && (campTitle || campRationale)
+        ? `
+          <section class="atc-panel atc-ai-campaign-card" id="atc-ai-campaign-idea">
+            <div class="atc-ai-campaign-copy">
+              <span class="atc-ai-campaign-kicker">✉️ ${he ? 'רעיון לקמפיין / ניוזלטר הבא' : 'Next campaign / newsletter idea'}</span>
+              ${campTitle ? `<h4 class="atc-ai-campaign-title">${esc(campTitle)}</h4>` : ''}
+              ${campRationale ? `<p class="atc-ai-campaign-rationale">${esc(campRationale)}</p>` : ''}
+              ${
+                campHook
+                  ? `<div class="atc-ai-campaign-hook"><span class="atc-ai-campaign-hook-label">${he ? 'הצעת כותרת:' : 'Suggested subject:'}</span> <strong dir="auto">${esc(campHook)}</strong></div>`
+                  : ''
+              }
+            </div>
+            <div class="atc-ai-campaign-cta">
+              <button
+                type="button"
+                class="atc-btn atc-btn-primary-gold"
+                id="atc-ai-campaign-jump-btn"
+                data-ai-campaign-type="${esc(campType)}"
+                data-ai-campaign-hook="${esc(campHook)}"
+              >${he ? 'פתח בסטודיו הדיוור ←' : 'Open in Mailing Studio →'}</button>
+            </div>
+          </section>
+        `
+        : '';
+
+    const suppressCardsWhileInitialLoading = Boolean(isLoading && !isAiLive);
+
+    return `
+      <section class="atc-panel atc-briefing-header" id="atc-briefing-header">
+        <div class="atc-briefing-header-top">
+          <div class="atc-briefing-header-copy">
+            <div class="atc-briefing-title-row">
+              <h3 class="atc-panel-title" style="margin:0;">${headerTitleHtml}</h3>
+              ${metaPillHtml}
+            </div>
+            <p class="atc-briefing-sub">${esc(briefingSummaryLine)}</p>
+          </div>
+          <div class="atc-ai-header-actions">
+            <button
+              type="button"
+              class="atc-btn atc-btn-sm atc-ai-refresh-btn"
+              id="atc-ai-briefing-refresh"
+              ${refreshDisabled ? 'disabled' : ''}
+              ${!aiConfigured ? `title="${esc(he ? 'ספק ה-AI אינו מוגדר בסביבה זו' : 'AI provider is not configured in this environment')}"` : ''}
+            >${esc(refreshBtnLabel)}</button>
+          </div>
+        </div>
+        <div class="atc-briefing-filters" role="group" aria-label="${he ? 'סינון לפי קטגוריה' : 'Filter by category'}">
+          ${briefingFiltersSpec
+            .map(([fk, flabel, fcnt]) => {
+              const isOn = activeFilter === fk;
+              return `<button type="button" class="atc-briefing-filter-btn ${isOn ? 'is-active' : ''}" data-briefing-filter="${fk}" aria-pressed="${isOn ? 'true' : 'false'}">${esc(flabel)} <span class="atc-briefing-filter-cnt m6-num" dir="ltr">(${fcnt})</span></button>`;
+            })
+            .join('')}
+        </div>
+      </section>
+      ${loadingHtml}
+      ${fallbackBannerHtml}
+      ${suppressCardsWhileInitialLoading ? '' : heroHtml}
+      ${suppressCardsWhileInitialLoading ? '' : briefingLowVolHtml}
+      <div id="atc-briefing-list-wrap">
+        ${suppressCardsWhileInitialLoading ? '' : renderAdminBriefingCardsHtml(activeBriefing, activeFilter, he)}
+      </div>
+      ${suppressCardsWhileInitialLoading ? '' : campaignHtml}
     `;
   }
 
@@ -6868,8 +7333,15 @@
       }
 
       const exAdm = m6State.adminExcludeAdmin ? '1' : '0';
+      const aiKey = `${r}|${exAdm}`;
       const cacheKey = `${r}|${exAdm}|${tueAsOf}`;
       const canUseCache = !forceFetch && m6State.adminDataCache && m6State.adminDataCache.key === cacheKey;
+
+      if (aiKey !== m6State.adminAiBriefingKey || forceFetch) {
+        m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
+        m6State.adminAiBriefingLoading = false;
+        m6State.adminAiBriefingError = null;
+      }
 
       if (!canUseCache) {
         if (!alreadyMounted) {
@@ -6886,30 +7358,40 @@
       let alertsData;
       let audienceData;
       let briefingData;
+      let aiBriefingResp;
       let tuesdayFeat;
       let mailOverview;
       let bonusSyncResp;
       let updatedTimeStr;
 
       if (canUseCache) {
-        ({ summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat, mailOverview, bonusSyncResp, updatedTimeStr } = m6State.adminDataCache);
+        ({ summary, funnel, zr, alertsData, audienceData, briefingData, aiBriefingResp, tuesdayFeat, mailOverview, bonusSyncResp, updatedTimeStr } = m6State.adminDataCache);
         if (m6State.adminMailingOverview) {
           mailOverview = m6State.adminMailingOverview;
         }
+        if (m6State.adminAiBriefingKey === aiKey && m6State.adminAiBriefing) {
+          aiBriefingResp = m6State.adminAiBriefing;
+        } else {
+          m6State.adminAiBriefing = aiBriefingResp && typeof aiBriefingResp === 'object' ? aiBriefingResp : null;
+          m6State.adminAiBriefingKey = aiKey;
+        }
       } else {
         // Never swallow 401/403 on the 6 core analytics endpoints; auxiliary endpoints fail gracefully
-        [summary, funnel, zr, alertsData, audienceData, briefingData, tuesdayFeat, mailOverview, bonusSyncResp] = await Promise.all([
+        [summary, funnel, zr, alertsData, audienceData, briefingData, aiBriefingResp, tuesdayFeat, mailOverview, bonusSyncResp] = await Promise.all([
           apiReq('GET', `/api/v1/admin/analytics/summary?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/funnel?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/zero-results?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}&limit=25`),
           apiReq('GET', `/api/v1/admin/analytics/alerts?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/audience?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
           apiReq('GET', `/api/v1/admin/analytics/briefing?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`),
+          apiReq('GET', `/api/v1/admin/analytics/briefing/ai?range=${encodeURIComponent(r)}&exclude_admin=${exAdm}`).catch(() => null),
           apiReq('GET', `/api/v1/admin/tuesday-deal-feature${tueQs}`).catch(() => null),
           apiReq('GET', '/api/v1/admin/mailing/overview').catch(() => null),
           apiReq('GET', `/api/v1/admin/bonus-sync-status${tueQs}`).catch(() => null)
         ]);
         if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
+        m6State.adminAiBriefing = aiBriefingResp && typeof aiBriefingResp === 'object' ? aiBriefingResp : null;
+        m6State.adminAiBriefingKey = aiKey;
         if (mailOverview && typeof mailOverview === 'object') {
           m6State.adminMailingOverview = mailOverview;
         }
@@ -6933,6 +7415,7 @@
           alertsData,
           audienceData,
           briefingData,
+          aiBriefingResp: m6State.adminAiBriefing,
           tuesdayFeat,
           mailOverview,
           bonusSyncResp,
@@ -8158,106 +8641,30 @@
       const proposalsEmailedVal = Number(k.proposals_emailed || 0);
       const hasCrossFilter = Boolean(m6State.adminCrossFilter && (m6State.adminCrossFilter.dest || m6State.adminCrossFilter.holiday));
 
-      // --- Tab 4: Briefing & Signals Data Preparation ---
+      // --- Tab 4: Executive AI Briefing & Operational Signals Data Preparation ---
       const briefingSafe = briefingData && typeof briefingData === 'object' ? briefingData : {};
-      const briefingItemsAll = Array.isArray(briefingSafe.items) ? briefingSafe.items : [];
-      const briefingCounts =
-        briefingSafe.counts && typeof briefingSafe.counts === 'object'
-          ? briefingSafe.counts
-          : {
-              total: briefingItemsAll.length,
-              problem: briefingItemsAll.filter((it) => it && it.category === 'problem').length,
-              strength: briefingItemsAll.filter((it) => it && it.category === 'strength').length,
-              opportunity: briefingItemsAll.filter((it) => it && it.category === 'opportunity').length,
-              critical: briefingItemsAll.filter((it) => it && it.severity === 'critical').length
-            };
-      const briefingTotal = Number(briefingCounts.total || 0);
-      const briefingProblem = Number(briefingCounts.problem || 0);
-      const briefingStrength = Number(briefingCounts.strength || 0);
-      const briefingOpportunity = Number(briefingCounts.opportunity || 0);
-      const briefingCritical = Number(briefingCounts.critical || 0);
-      const briefingHasSufficient = briefingSafe.has_sufficient_data !== false;
-      const briefingSample =
-        briefingSafe.sample_stats && typeof briefingSafe.sample_stats === 'object'
-          ? briefingSafe.sample_stats
-          : { visitors: uniqueOrganicVal, searches: totalSearchesVal };
-      const briefingBadgeTone =
-        briefingCritical > 0 || briefingProblem > 0
-          ? 'is-alert'
-          : briefingTotal > 0
-            ? 'is-positive'
-            : 'is-muted';
+      const activeBriefingPayload = getActiveBriefingPayload(briefingSafe, aiKey);
+      const briefingCounts = computeBriefingCounts(activeBriefingPayload);
+      const briefingTotal = briefingCounts.total;
+      const briefingBadgeTone = computeBriefingBadgeTone(briefingCounts);
       const activeBriefingFilter = ['all', 'problem', 'strength', 'opportunity'].includes(m6State.adminBriefingFilter)
         ? m6State.adminBriefingFilter
         : 'all';
       m6State.adminBriefingFilter = activeBriefingFilter;
 
-      const briefingSummaryLine = he
-        ? `${briefingProblem} בעיות · ${briefingStrength} חוזקות · ${briefingOpportunity} הזדמנויות בטווח הנבחר`
-        : `${briefingProblem} issues · ${briefingStrength} strengths · ${briefingOpportunity} opportunities in range`;
-
-      const showSwitch30d = r !== '30d' && r !== '90d' && !isAllTimeRange;
-      const showSwitchAll = !isAllTimeRange;
-      const briefingLowVolHtml = !briefingHasSufficient
-        ? `
-          <section class="atc-briefing-lowvol" id="atc-briefing-lowvol-banner" role="status">
-            <div class="atc-briefing-lowvol-copy">
-              <strong>🧭 ${
-                isAllTimeRange
-                  ? (he ? 'המערכת עדיין אוספת נתונים ראשוניים' : 'Still collecting initial activity data')
-                  : (he ? 'נפח נתונים נמוך בטווח הנבחר' : 'Low traffic volume in this range')
-              }</strong>
-              <p>${
-                isAllTimeRange
-                  ? (he
-                      ? `נמדדו עד כה <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> מבקרים ו-<span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> חיפושים — מגמות סטטיסטיות יוצגו אוטומטית עם הצטברות פעילות. התראות תפעוליות קריטיות (מלאי מיושן, כשלי SMTP ודיווחי באג) ממשיכות להופיע כאן.`
-                      : `Recorded <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> visitors and <span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> searches so far — trend rules unlock automatically as volume grows. Critical operational alerts still appear here.`)
-                  : (he
-                      ? `בטווח זה נרשמו <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> מבקרים ו-<span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> חיפושים — מעט מדי לניתוח מגמות מהימן (התראות תפעוליות קריטיות עדיין מוצגות).`
-                      : `Only <span class="m6-num" dir="ltr">${Number(briefingSample.visitors || 0).toLocaleString()}</span> visitors and <span class="m6-num" dir="ltr">${Number(briefingSample.searches || 0).toLocaleString()}</span> searches in this window — too small for reliable trend signals (critical operational alerts remain active).`)
-              }</p>
-            </div>
-            ${
-              showSwitch30d || showSwitchAll
-                ? `
-                  <div class="atc-briefing-lowvol-actions">
-                    ${showSwitch30d ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-switch-range="30d">${he ? 'עבור ל-30 ימים' : 'Switch to 30 days'}</button>` : ''}
-                    ${showSwitchAll ? `<button type="button" class="atc-btn atc-btn-sm" data-briefing-switch-range="all">${he ? 'עבור לכל הזמן' : 'Switch to all time'}</button>` : ''}
-                  </div>
-                `
-                : ''
-            }
-          </section>
-        `
-        : '';
-
-      const briefingFiltersSpec = [
-        ['all', he ? 'הכל' : 'All', briefingTotal],
-        ['problem', he ? '⚠️ בעיות' : '⚠️ Issues', briefingProblem],
-        ['strength', he ? '🚀 עובד טוב' : '🚀 Working well', briefingStrength],
-        ['opportunity', he ? '💡 הזדמנויות' : '💡 Opportunities', briefingOpportunity]
-      ];
-
-      const briefingTabHtml = `
-        <section class="atc-panel atc-briefing-header" id="atc-briefing-header">
-          <div class="atc-briefing-header-copy">
-            <h3 class="atc-panel-title" style="margin:0;">💡 ${he ? 'תובנות והמלצות אוטומטיות' : 'Automated briefing & signals'}</h3>
-            <p class="atc-briefing-sub">${esc(briefingSummaryLine)}</p>
-          </div>
-          <div class="atc-briefing-filters" role="group" aria-label="${he ? 'סינון לפי קטגוריה' : 'Filter by category'}">
-            ${briefingFiltersSpec
-              .map(([fk, flabel, fcnt]) => {
-                const isOn = activeBriefingFilter === fk;
-                return `<button type="button" class="atc-briefing-filter-btn ${isOn ? 'is-active' : ''}" data-briefing-filter="${fk}" aria-pressed="${isOn ? 'true' : 'false'}">${esc(flabel)} <span class="atc-briefing-filter-cnt m6-num" dir="ltr">(${fcnt})</span></button>`;
-              })
-              .join('')}
-          </div>
-        </section>
-        ${briefingLowVolHtml}
-        <div id="atc-briefing-list-wrap">
-          ${renderAdminBriefingCardsHtml(briefingSafe, activeBriefingFilter, he)}
-        </div>
-      `;
+      const briefingTabHtml = renderAdminBriefingTabHtml({
+        deterministicBriefing: briefingSafe,
+        aiResp: m6State.adminAiBriefingKey === aiKey ? m6State.adminAiBriefing : null,
+        aiKey,
+        r,
+        isAllTimeRange,
+        uniqueOrganicVal,
+        totalSearchesVal,
+        filterKey: activeBriefingFilter,
+        isLoading: Boolean(m6State.adminAiBriefingLoading),
+        errorMsg: m6State.adminAiBriefingError,
+        he
+      });
 
       // --- Tab 5: Mailing (Newsletter Studio, Quota, Onboarding & History) ---
       const mailOverviewSafe = mailOverview && typeof mailOverview === 'object' ? mailOverview : {};
@@ -9195,6 +9602,110 @@
       // Instant client-side tab switching with full RTL keyboard navigation (zero network requests)
       const tabOrder = ['overview', 'alerts', 'audience', 'briefing', 'mailing', 'settings'];
       const tabBtns = Array.from(viewEl.querySelectorAll('[data-atc-tab]'));
+      const briefingPanelEl = viewEl.querySelector('#atc-tabpanel-briefing');
+
+      const rerenderBriefingPanelInPlace = () => {
+        if (!briefingPanelEl || !briefingPanelEl.isConnected) {
+          renderAdminAnalyticsView();
+          return;
+        }
+        const liveHe = isHe();
+        const curFilter = ['all', 'problem', 'strength', 'opportunity'].includes(m6State.adminBriefingFilter)
+          ? m6State.adminBriefingFilter
+          : 'all';
+        const curAiResp = m6State.adminAiBriefingKey === aiKey ? m6State.adminAiBriefing : null;
+        briefingPanelEl.innerHTML = renderAdminBriefingTabHtml({
+          deterministicBriefing: briefingSafe,
+          aiResp: curAiResp,
+          aiKey,
+          r,
+          isAllTimeRange,
+          uniqueOrganicVal,
+          totalSearchesVal,
+          filterKey: curFilter,
+          isLoading: Boolean(m6State.adminAiBriefingLoading),
+          errorMsg: m6State.adminAiBriefingError,
+          he: liveHe
+        });
+        updateBriefingTabBadgeDom(viewEl, getActiveBriefingPayload(briefingSafe, aiKey));
+      };
+
+      const triggerAdminAiBriefingGenerate = async (genOpts) => {
+        const force = Boolean(genOpts && genOpts.force === true);
+        if (m6State.adminAiBriefingLoading) return;
+        m6State.adminAiBriefingReqSeq = (m6State.adminAiBriefingReqSeq || 0) + 1;
+        const myAiSeq = m6State.adminAiBriefingReqSeq;
+        m6State.adminAiBriefingLoading = true;
+        m6State.adminAiBriefingError = null;
+        rerenderBriefingPanelInPlace();
+
+        try {
+          await ensureCsrfTokenForAdmin();
+          const resp = await apiReq('POST', '/api/v1/admin/analytics/briefing/ai', {
+            range: r,
+            exclude_admin: Boolean(m6State.adminExcludeAdmin),
+            force
+          });
+          if (
+            myAiSeq !== m6State.adminAiBriefingReqSeq ||
+            m6State.dedicatedView !== 'admin_analytics' ||
+            m6State.adminAiBriefingKey !== aiKey
+          ) {
+            return;
+          }
+          m6State.adminAiBriefing = resp && typeof resp === 'object' ? resp : null;
+          m6State.adminAiBriefingKey = aiKey;
+          if (m6State.adminDataCache && m6State.adminDataCache.key === cacheKey) {
+            m6State.adminDataCache.aiBriefingResp = m6State.adminAiBriefing;
+          }
+          const liveHe = isHe();
+          if (force && resp && resp.cooldown_active === true) {
+            const remSec = Math.max(1, Number(resp.cooldown_remaining_seconds || 1));
+            showToast(
+              liveHe
+                ? `התדריך הופק לפני רגע — ניתן להפיק שוב בעוד ${remSec} שניות.`
+                : `Briefing was just generated — you can regenerate in ${remSec}s.`,
+              false
+            );
+          } else if (force && resp && resp.regenerated === true && resp.briefing && !resp.briefing.is_fallback) {
+            showToast(
+              liveHe ? 'תדריך המנהלים עודכן מהנתונים החיים.' : 'Executive brief updated from live data.',
+              false
+            );
+          }
+        } catch (aiErr) {
+          if (
+            myAiSeq !== m6State.adminAiBriefingReqSeq ||
+            m6State.dedicatedView !== 'admin_analytics' ||
+            m6State.adminAiBriefingKey !== aiKey
+          ) {
+            return;
+          }
+          const liveHe = isHe();
+          m6State.adminAiBriefingError =
+            (aiErr && aiErr.message)
+              ? String(aiErr.message)
+              : (liveHe ? 'שגיאת תקשורת מול שירות ה-AI' : 'AI service communication error');
+        } finally {
+          if (myAiSeq === m6State.adminAiBriefingReqSeq) {
+            m6State.adminAiBriefingLoading = false;
+            if (m6State.dedicatedView === 'admin_analytics' && m6State.adminAiBriefingKey === aiKey) {
+              rerenderBriefingPanelInPlace();
+            }
+          }
+        }
+      };
+
+      const maybeAutoGenerateAiBriefing = () => {
+        const curAiResp = m6State.adminAiBriefingKey === aiKey ? m6State.adminAiBriefing : null;
+        if (!curAiResp || curAiResp.ai_configured !== true) return;
+        if (curAiResp.cached === true && curAiResp.is_stale !== true && curAiResp.briefing) return;
+        if (m6State.adminAiBriefingLoading) return;
+        if (m6State.adminAiBriefingAutoTriggeredKeys.has(aiKey)) return;
+        m6State.adminAiBriefingAutoTriggeredKeys.add(aiKey);
+        triggerAdminAiBriefingGenerate({ force: false });
+      };
+
       const switchAdminTab = (nextTab, moveFocus) => {
         if (!tabOrder.includes(nextTab)) return;
         hideAtcTooltipImmediate();
@@ -9216,6 +9727,9 @@
             }
           }
         });
+        if (nextTab === 'briefing') {
+          maybeAutoGenerateAiBriefing();
+        }
       };
 
       viewEl.querySelectorAll('[data-atc-jump-tab]').forEach((pillBtn) => {
@@ -9230,30 +9744,20 @@
         switchAdminTab(targetTab, false);
         const targetEl = targetElId ? document.getElementById(targetElId) : null;
         if (!targetEl) return;
-        const reducedMotion = Boolean(
-          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        );
-        if (typeof targetEl.scrollIntoView === 'function') {
-          targetEl.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
-        }
-        if (targetEl._atcPulseTimer) {
-          clearTimeout(targetEl._atcPulseTimer);
-          targetEl._atcPulseTimer = null;
-        }
-        targetEl.classList.remove('atc-panel-pulse');
-        void targetEl.offsetWidth;
-        targetEl.classList.add('atc-panel-pulse');
-        targetEl._atcPulseTimer = setTimeout(() => {
-          targetEl.classList.remove('atc-panel-pulse');
-          targetEl._atcPulseTimer = null;
-        }, 1800);
+        pulseAdminTargetElement(targetEl);
       };
 
-      const briefingPanelEl = viewEl.querySelector('#atc-tabpanel-briefing');
       if (briefingPanelEl) {
-        briefingPanelEl.addEventListener('click', (ev) => {
+        briefingPanelEl.addEventListener('click', async (ev) => {
           const target = ev.target;
           if (!target || typeof target.closest !== 'function') return;
+
+          const refreshAiBtn = target.closest('#atc-ai-briefing-refresh, [data-ai-briefing-retry]');
+          if (refreshAiBtn) {
+            if (refreshAiBtn.disabled) return;
+            triggerAdminAiBriefingGenerate({ force: true });
+            return;
+          }
 
           const filterBtn = target.closest('[data-briefing-filter]');
           if (filterBtn) {
@@ -9267,7 +9771,14 @@
             });
             const listWrap = briefingPanelEl.querySelector('#atc-briefing-list-wrap');
             if (listWrap) {
-              listWrap.innerHTML = renderAdminBriefingCardsHtml(briefingSafe, nextFilter, he);
+              const liveBriefingPayload = getActiveBriefingPayload(briefingSafe, aiKey);
+              const isInitialAiLoading = Boolean(
+                m6State.adminAiBriefingLoading &&
+                (liveBriefingPayload.source !== 'ai' || liveBriefingPayload.is_fallback === true)
+              );
+              if (!isInitialAiLoading) {
+                listWrap.innerHTML = renderAdminBriefingCardsHtml(liveBriefingPayload, nextFilter, isHe());
+              }
             }
             return;
           }
@@ -9283,13 +9794,41 @@
             return;
           }
 
-          const jumpBtn = target.closest('[data-briefing-jump-tab][data-briefing-jump-el]');
+          const campaignJumpBtn = target.closest('#atc-ai-campaign-jump-btn');
+          if (campaignJumpBtn) {
+            const rawCampType = String(campaignJumpBtn.getAttribute('data-ai-campaign-type') || '').trim();
+            const validCampType = mailingTypeOptions.some(([kType]) => kType === rawCampType)
+              ? rawCampType
+              : 'heatmap_hot_drop';
+            const suggestedHook = String(campaignJumpBtn.getAttribute('data-ai-campaign-hook') || '').trim();
+            m6State.adminMailingType = validCampType;
+            m6State.adminMailingOverride = '';
+            m6State.adminMailingCandidates = [];
+            m6State.adminMailingIntroHe = '';
+            m6State.adminMailingIntroDirty = false;
+            m6State.adminMailingSendConfirmOpen = false;
+            m6State.adminMailingSubjectHe = suggestedHook;
+            m6State.adminMailingSubjectDirty = Boolean(suggestedHook);
+            m6State.adminTab = 'mailing';
+            await renderAdminAnalyticsView();
+            const freshStudioEl = document.getElementById('atc-mailing-studio');
+            if (freshStudioEl) {
+              pulseAdminTargetElement(freshStudioEl);
+            }
+            return;
+          }
+
+          const jumpBtn = target.closest('[data-briefing-jump-tab]');
           if (jumpBtn) {
             const jTab = jumpBtn.getAttribute('data-briefing-jump-tab');
-            const jEl = jumpBtn.getAttribute('data-briefing-jump-el');
+            const jEl = jumpBtn.getAttribute('data-briefing-jump-el') || '';
             jumpToAdminPanel(jTab, jEl);
           }
         });
+      }
+
+      if (activeTab === 'briefing') {
+        maybeAutoGenerateAiBriefing();
       }
 
       tabBtns.forEach((tabBtn) => {
@@ -9345,6 +9884,9 @@
           if (sObj && typeof sObj.analytics_default_exclude_admin === 'boolean') {
             m6State.adminExcludeAdmin = Boolean(sObj.analytics_default_exclude_admin);
           }
+        }
+        if (patchPayload && Object.prototype.hasOwnProperty.call(patchPayload, 'analytics_extra_excluded_emails')) {
+          resetAdminAiBriefingState({ clearAutoKeys: true });
         }
         if (successMsgHe || successMsgEn) {
           showToast(he ? successMsgHe : successMsgEn, false);
@@ -10046,6 +10588,7 @@
             m6State.adminResetConfirmPending = false;
             m6State.adminResetPanelOpen = false;
             m6State.adminDataCache = null;
+            resetAdminAiBriefingState({ clearAutoKeys: true });
             showToast(
               he
                 ? `נמחקו לצמיתות ${delCnt.toLocaleString()} אירועי אנליטיקס ממסד הנתונים.`
@@ -10096,6 +10639,7 @@
       if (mySeq !== m6State.adminRenderSeq || m6State.dedicatedView !== 'admin_analytics') return;
       stopAdminMailingPoll();
       m6State.adminDataCache = null;
+      resetAdminAiBriefingState({ clearAutoKeys: false });
       viewEl.innerHTML = `
         <div class="admin-analytics-shell" id="admin-analytics-error-view">
           <div class="atc-container atc-error-container">
@@ -11050,6 +11594,7 @@
       stopAdminMailingPoll();
       m6State.adminMailingPollFailures = 0;
       m6State.adminDataCache = null;
+      resetAdminAiBriefingState({ clearAutoKeys: true });
     }
     m6State.dedicatedView = null;
     m6State.confirmDeleteAlertId = null;
@@ -11074,6 +11619,7 @@
       stopAdminMailingPoll();
       m6State.adminMailingPollFailures = 0;
       m6State.adminDataCache = null;
+      resetAdminAiBriefingState({ clearAutoKeys: true });
     }
     const params = new URLSearchParams(window.location.search || '');
     const view = String(params.get('view') || '').toLowerCase();

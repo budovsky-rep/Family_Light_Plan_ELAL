@@ -27,6 +27,7 @@ import sqlite3
 from typing import Any, Optional
 import urllib.parse
 
+from backend.app.ai_briefing_service import AIBriefingService
 from backend.app.alert_service import (
     AlertError,
     AlertEvaluatorWorker,
@@ -1515,6 +1516,11 @@ class VacationPlannerAPIRouter:
             self.repository,
             self.calendar_service,
         )
+        self.ai_briefing_service = AIBriefingService(
+            self.repository,
+            self.analytics_service,
+            self.demand_heatmap_service,
+        )
         self.newsletter_service = NewsletterService(
             repository=self.repository,
             share_email_service=self.share_email_service,
@@ -1971,6 +1977,45 @@ class VacationPlannerAPIRouter:
                 briefing = self.analytics_service.get_briefing(q_params)
                 return 200, private_json_headers, json.dumps(briefing, ensure_ascii=False)
 
+            if method_u == "GET" and path == "/api/v1/admin/analytics/briefing/ai":
+                self.auth_service.require_admin(request_headers)
+                ai_briefing = self.ai_briefing_service.get_cached_briefing(q_params)
+                return 200, private_json_headers, json.dumps(ai_briefing, ensure_ascii=False)
+
+            if method_u == "POST" and path == "/api/v1/admin/analytics/briefing/ai":
+                session = self.auth_service.require_admin(request_headers)
+                self.auth_service.verify_csrf(session, request_headers)
+                if json_body is not None and not isinstance(json_body, dict):
+                    raise AnalyticsError(
+                        422,
+                        "Request body must be a JSON object or empty.",
+                        error_code="invalid_briefing_body",
+                    )
+                body_dict = dict(json_body) if isinstance(json_body, dict) else {}
+                raw_force = body_dict.get("force", False)
+                if not isinstance(raw_force, bool):
+                    raise AnalyticsError(
+                        422,
+                        "'force' must be a boolean (true or false).",
+                        error_code="invalid_force_flag",
+                    )
+                merged_params: dict[str, Any] = dict(q_params)
+                for p_key in (
+                    "range",
+                    "start_date",
+                    "end_date",
+                    "exclude_admin",
+                    "exclude_admins",
+                ):
+                    if p_key in body_dict:
+                        merged_params[p_key] = body_dict[p_key]
+                ai_briefing = self.ai_briefing_service.generate_ai_briefing(
+                    merged_params,
+                    force=raw_force,
+                    updated_by_user_id=session["user_id"],
+                )
+                return 200, private_json_headers, json.dumps(ai_briefing, ensure_ascii=False)
+
             if method_u == "GET" and path == "/api/v1/admin/analytics/export.csv":
                 self.auth_service.require_admin(request_headers)
                 fname, csv_text = self.analytics_service.export_csv(q_params)
@@ -1987,6 +2032,7 @@ class VacationPlannerAPIRouter:
                 self.auth_service.verify_csrf(session, request_headers)
                 reset_res = self.analytics_service.reset_events(json_body)
                 self.demand_heatmap_service.invalidate_cache()
+                self.repository.clear_ai_briefing_caches()
                 return 200, private_json_headers, json.dumps(reset_res, ensure_ascii=False)
 
             # 1c-2. Public Read-Only Demand & Competition Heatmap (Phase 3)
@@ -2338,6 +2384,8 @@ class VacationPlannerAPIRouter:
                     json_body if isinstance(json_body, dict) else json_body,
                     updated_by_user_id=session["user_id"],
                 )
+                if isinstance(json_body, dict) and "analytics_extra_excluded_emails" in json_body:
+                    self.repository.clear_ai_briefing_caches()
                 return (
                     200,
                     private_json_headers,

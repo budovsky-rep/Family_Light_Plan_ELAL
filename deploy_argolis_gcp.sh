@@ -102,6 +102,7 @@ if [[ "$MODE" == "gce-vm" ]]; then
       --image-family=debian-12 \
       --image-project=debian-cloud \
       --address="$STATIC_IP" \
+      --scopes=https://www.googleapis.com/auth/cloud-platform \
       --tags=vacation-planner-web
     echo "Waiting 20s for SSH on VM..."
     sleep 20

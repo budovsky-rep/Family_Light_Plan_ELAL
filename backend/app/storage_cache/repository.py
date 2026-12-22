@@ -3539,6 +3539,8 @@ class SQLiteRepository:
     # ------------------------------------------------------------------
     # Admin Settings (Table #21: app_admin_settings)
     # ------------------------------------------------------------------
+    AI_BRIEFING_CACHE_PREFIX: str = "ai_briefing_cache:"
+
     DEFAULT_ADMIN_SETTINGS: dict[str, Any] = {
         "analytics_default_exclude_admin": True,
         "analytics_extra_excluded_emails": [],
@@ -3567,11 +3569,12 @@ class SQLiteRepository:
         merged = self._default_admin_settings_copy()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT key, value_json FROM app_admin_settings"
+                "SELECT key, value_json FROM app_admin_settings WHERE key NOT GLOB ?",
+                (f"{self.AI_BRIEFING_CACHE_PREFIX}*",),
             ).fetchall()
         for row in rows:
             k = str(row["key"] or "").strip()
-            if not k:
+            if not k or k.startswith(self.AI_BRIEFING_CACHE_PREFIX):
                 continue
             try:
                 merged[k] = json.loads(str(row["value_json"]))
@@ -3636,6 +3639,84 @@ class SQLiteRepository:
                         (key, value_json, now_iso, actor_uid),
                     )
         return self.get_admin_settings()
+
+    def _normalize_ai_briefing_cache_key(self, cache_key: str) -> str:
+        clean = str(cache_key or "").strip()
+        if not clean:
+            raise ValueError("cache_key must be a non-empty string")
+        if clean.startswith(self.AI_BRIEFING_CACHE_PREFIX):
+            return clean
+        return f"{self.AI_BRIEFING_CACHE_PREFIX}{clean}"
+
+    def get_ai_briefing_cache(self, cache_key: str) -> Optional[dict[str, Any]]:
+        """Read a cached AI briefing payload from `app_admin_settings` under `ai_briefing_cache:*`."""
+        clean = str(cache_key or "").strip()
+        if not clean:
+            return None
+        full_key = (
+            clean
+            if clean.startswith(self.AI_BRIEFING_CACHE_PREFIX)
+            else f"{self.AI_BRIEFING_CACHE_PREFIX}{clean}"
+        )
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_admin_settings WHERE key = ?",
+                (full_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            parsed = json.loads(str(row["value_json"]))
+        except (ValueError, TypeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def set_ai_briefing_cache(
+        self,
+        cache_key: str,
+        payload: dict[str, Any],
+        *,
+        updated_by_user_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Persist an AI briefing payload in `app_admin_settings` without touching schema tables."""
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be a dict")
+        full_key = self._normalize_ai_briefing_cache_key(cache_key)
+        value_json = json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        now_iso = _now_iso()
+        actor_uid = (
+            str(updated_by_user_id).strip() or None
+            if updated_by_user_id is not None
+            else None
+        )
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_admin_settings (
+                    key, value_json, updated_at, updated_by_user_id
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at,
+                    updated_by_user_id = excluded.updated_by_user_id
+                """,
+                (full_key, value_json, now_iso, actor_uid),
+            )
+        return json.loads(value_json)
+
+    def clear_ai_briefing_caches(self) -> int:
+        """Delete all cached AI briefings (`ai_briefing_cache:*`) from `app_admin_settings`."""
+        with self.connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM app_admin_settings WHERE key GLOB ?",
+                (f"{self.AI_BRIEFING_CACHE_PREFIX}*",),
+            )
+            return int(cur.rowcount or 0)
 
     # ------------------------------------------------------------------
     # Email Campaigns & Idempotent Delivery Ledger (Tables #22 & #23)
