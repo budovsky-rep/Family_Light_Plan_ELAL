@@ -19,6 +19,7 @@ Design tokens strictly follow the bonusflights "Golden Hour & Riviera Blue" pale
 
 from __future__ import annotations
 
+from datetime import date
 import html
 import urllib.parse
 from typing import Any, Optional
@@ -67,6 +68,26 @@ _EN_MONTH_SHORT: dict[int, str] = {
     10: "Oct",
     11: "Nov",
     12: "Dec",
+}
+
+_HE_WEEKDAY_SHORT: dict[int, str] = {
+    0: "ב׳",
+    1: "ג׳",
+    2: "ד׳",
+    3: "ה׳",
+    4: "ו׳",
+    5: "ש׳",
+    6: "א׳",
+}
+
+_EN_WEEKDAY_SHORT: dict[int, str] = {
+    0: "Mon",
+    1: "Tue",
+    2: "Wed",
+    3: "Thu",
+    4: "Fri",
+    5: "Sat",
+    6: "Sun",
 }
 
 _CABIN_LABELS: dict[str, tuple[str, str]] = {
@@ -123,11 +144,16 @@ def _format_short_date(iso_date: str, locale: str) -> str:
         year = int(raw[0:4])
         month = int(raw[5:7])
         day = int(raw[8:10])
+        wd = date(year, month, day).weekday()
     except ValueError:
         return raw
     if locale == "en":
-        return f"{_EN_MONTH_SHORT.get(month, str(month))} {day}, {year}"
-    return f"{day} ב{_HE_MONTH_SHORT.get(month, str(month))} {year}"
+        wd_en = _EN_WEEKDAY_SHORT.get(wd, "")
+        base_en = f"{_EN_MONTH_SHORT.get(month, str(month))} {day}, {year}"
+        return f"{wd_en}, {base_en}" if wd_en else base_en
+    wd_he = _HE_WEEKDAY_SHORT.get(wd, "")
+    base_he = f"{day} ב{_HE_MONTH_SHORT.get(month, str(month))} {year}"
+    return f"{wd_he}, {base_he}" if wd_he else base_he
 
 
 def _format_points(points: Any) -> str:

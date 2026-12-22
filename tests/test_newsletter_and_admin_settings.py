@@ -2705,6 +2705,11 @@ class TestOptionAEmailRedesignAndCopyContracts(unittest.TestCase):
                 self.assertEqual(meta_auto["spotlight"]["ui_dest_code"], "PAR")
                 self.assertEqual(meta_auto["spotlight"]["spotlight_tier"], 1)
                 self.assertIn("פריז", res_auto["campaign"]["subject_he"])
+                # Boarding Pass dates include Hebrew & English day-of-week (2027-02-04 Thu -> 2027-02-09 Tue)
+                self.assertIn("ה׳, 4 בפבר׳ 2027", res_auto["campaign"]["html_snapshot_he"])
+                self.assertIn("ג׳, 9 בפבר׳ 2027", res_auto["campaign"]["html_snapshot_he"])
+                self.assertIn("Thu, Feb 4, 2027", res_auto["campaign"]["html_snapshot_en"])
+                self.assertIn("Tue, Feb 9, 2027", res_auto["campaign"]["html_snapshot_en"])
                 # Tier-1 candidates sorted first in override dropdown
                 self.assertEqual(res_auto["candidates"][0]["code"], "PAR")
 
