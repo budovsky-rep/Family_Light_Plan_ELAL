@@ -557,7 +557,13 @@ def _build_system_instruction() -> str:
         "6. Set `campaign_idea` to null if there is no clear data-backed campaign/newsletter opportunity. "
         "When present, `suggested_hook_he` MUST be <= 42 characters in Hebrew and `suggested_campaign_type` MUST be one of: "
         "tuesday_deal, heatmap_hot_drop, holiday_radar, weekend_escape, opt_in_invite.\n"
-        "7. Set `top_priority_action` to null only if there is zero actionable data."
+        "7. Set `top_priority_action` to null only if there is zero actionable data.\n"
+        "PRODUCT UX REALITY (CRITICAL — DO NOT MISINTERPRET FUNNEL METRICS):\n"
+        "- Search result cards render FULLY OPEN upfront (dates, flight times, points, taxes, leave days, and live bonus seats are already visible on the results list). There is NO \"expand/open card\" step.\n"
+        "- Funnel step 3 (`open_proposal`, labeled \"Proposal Action\" in English) fires ONLY on explicit advanced intent actions (`booking_modal`, `booking_guide`, `direct_book`, `favorite`, `share_modal`, `oneway_alert`). A 12%+ rate in `funnel.handoff_conversion.search_with_bonus_to_action_pct` is healthy — NEVER flag 12–25% as a severe card-opening drop-off.\n"
+        "- To diagnose booking-modal friction, use `funnel.handoff_conversion.booking_handoff_to_elal_pct` (booking intent -> actual EL AL booking click). IMPORTANT: `GOOGLE_FLIGHTS` is the Google Flights -> EL AL booking bridge used for standard EL AL bonus bookings (NOT a separate cash price comparison escape); ALL `outbound_booking_click` events (Google Flights bridge + direct EL AL + RBD verify) count as EL AL booking clicks across KPIs, funnel Step 5, `booking_handoff_to_elal_pct`, and UTM attribution. Note also `funnel.handoff_conversion.direct_elal_without_search_visitors` for users clicking EL AL directly from Bonus Hunter or Favorites without manual search.\n"
+        "- For zero-bonus searchers (`funnel.search_quality.searchers_only_zero_bonus`), creating a Bonus Hunter alert (`alert_created` / `zero_bonus_rescued_to_alert` / `zero_bonus_rescue_pct`) is the desired success conversion — NEVER treat zero-bonus searchers without `open_proposal` as results-screen failures.\n"
+        "- EL AL has NO per-flight bonus deep-link; Bonus Hunter alert emails intentionally link to `/?view=hunter` (where live matched flights and the booking guide live). NEVER recommend deep-linking Bonus Hunter emails straight to a specific EL AL flight page — instead recommend sharper email subjects, clearer `/?view=hunter` landing CTAs, or lower booking-modal friction."
     )
 
 
@@ -985,8 +991,18 @@ class AIBriefingService:
         )
         alerts = self.analytics_service.get_alerts_analytics(norm_params)
         audience = self.analytics_service.get_audience_analytics(norm_params)
+
+        summary = summary if isinstance(summary, dict) else {}
+        funnel = funnel if isinstance(funnel, dict) else {}
+        zero_results = zero_results if isinstance(zero_results, dict) else {}
+        alerts = alerts if isinstance(alerts, dict) else {}
+        audience = audience if isinstance(audience, dict) else {}
+
         deterministic_briefing = build_analytics_briefing(
             summary, funnel, zero_results, alerts, audience
+        )
+        deterministic_briefing = (
+            deterministic_briefing if isinstance(deterministic_briefing, dict) else {}
         )
         demand_heatmap = self._collect_demand_heatmap_summary()
 
@@ -1007,10 +1023,26 @@ class AIBriefingService:
             if isinstance(row, dict)
         ]
 
-        ref_split = audience.get("referrer_split") or {}
-        utm_camp = audience.get("utm_campaigns") or {}
-        browser_split = audience.get("browser_split") or {}
-        israel_time = audience.get("activity_israel_time") or {}
+        ref_split = (
+            audience.get("referrer_split")
+            if isinstance(audience.get("referrer_split"), dict)
+            else {}
+        )
+        utm_camp = (
+            audience.get("utm_campaigns")
+            if isinstance(audience.get("utm_campaigns"), dict)
+            else {}
+        )
+        browser_split = (
+            audience.get("browser_split")
+            if isinstance(audience.get("browser_split"), dict)
+            else {}
+        )
+        israel_time = (
+            audience.get("activity_israel_time")
+            if isinstance(audience.get("activity_israel_time"), dict)
+            else {}
+        )
         by_hour = [
             h
             for h in (israel_time.get("by_hour") or [])
@@ -1052,6 +1084,21 @@ class AIBriefingService:
                 "ordered_steps": funnel.get("ordered_steps") or [],
                 "outbound_targets": funnel.get("outbound_targets") or [],
                 "outbound_by_source": funnel.get("outbound_by_source") or [],
+                "search_quality": (
+                    funnel.get("search_quality")
+                    if isinstance(funnel.get("search_quality"), dict)
+                    else {}
+                ),
+                "intent_breakdown": (
+                    funnel.get("intent_breakdown")
+                    if isinstance(funnel.get("intent_breakdown"), dict)
+                    else {}
+                ),
+                "handoff_conversion": (
+                    funnel.get("handoff_conversion")
+                    if isinstance(funnel.get("handoff_conversion"), dict)
+                    else {}
+                ),
             },
             "zero_results": {
                 "count": len(zr_items),

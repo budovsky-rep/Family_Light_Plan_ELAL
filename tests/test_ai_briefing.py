@@ -1825,6 +1825,155 @@ class TestAIBriefing(unittest.TestCase):
             self.assertFalse(final_body["briefing"]["is_fallback"])
             self.assertEqual(llm_calls["count"], 1)
 
+    def test_funnel_redesign_ux_reality_prompt_and_grounded_funnel_blocks(self) -> None:
+        """Verify PRODUCT UX REALITY grounding in system instruction and funnel diagnostic blocks in Gemini payload."""
+        from backend.app.ai_briefing_service import AIBriefingService, _build_system_instruction
+
+        # 1. System instruction includes all PRODUCT UX REALITY grounding statements
+        sys_inst = _build_system_instruction()
+        sys_lower = sys_inst.lower()
+        for required_phrase in (
+            "PRODUCT UX REALITY",
+            "open_proposal",
+            "booking_modal",
+            "booking_guide",
+            "direct_book",
+            "favorite",
+            "share_modal",
+            "oneway_alert",
+            "12%+",
+            "search_with_bonus_to_action_pct",
+            "booking_handoff_to_elal_pct",
+            "direct_elal_without_search_visitors",
+            "searchers_only_zero_bonus",
+            "alert_created",
+            "zero_bonus_rescued_to_alert",
+            "/?view=hunter",
+            "GOOGLE_FLIGHTS",
+        ):
+            self.assertIn(
+                required_phrase,
+                sys_inst,
+                f"System instruction missing PRODUCT UX REALITY token {required_phrase!r}",
+            )
+        self.assertIn("fully open", sys_lower)
+        self.assertIn("deep-link", sys_lower)
+        self.assertIn("booking bridge", sys_lower)
+
+        # Verify the system instruction is actually embedded in the outgoing LLM request payload
+        llm_body = json.loads(
+            AIBriefingService._build_llm_request_body({"range": "30d"}, model="gemini-3.8-flash").decode("utf-8")
+        )
+        sent_sys_text = "".join(
+            part.get("text", "")
+            for part in llm_body.get("systemInstruction", {}).get("parts", [])
+            if isinstance(part, dict)
+        )
+        self.assertIn("PRODUCT UX REALITY", sent_sys_text)
+        self.assertIn("booking_handoff_to_elal_pct", sent_sys_text)
+
+        # 2. Grounded payload passes search_quality, intent_breakdown, and handoff_conversion cleanly with zero PII
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            _base_env(AI_PROVIDER="aistudio", GEMINI_API_KEY="funnel-grounding-key")
+        ):
+            client = VacationPlannerTestClient(db_path=Path(tmpdir) / "funnel_grounding.db")
+            _seed_rich_analytics_db(client, fresh_inventory=True)
+
+            svc = AIBriefingService(
+                client.router.repository,
+                client.router.analytics_service,
+                client.router.demand_heatmap_service,
+            )
+            grounded = svc.build_grounded_briefing_payload({"range": "30d", "exclude_admin": "1"})
+            payload = grounded[0] if isinstance(grounded, tuple) else grounded
+            funnel_sec = payload["funnel"]
+
+            for block_key in ("search_quality", "intent_breakdown", "handoff_conversion"):
+                self.assertIn(block_key, funnel_sec, f"Grounded payload['funnel'] missing {block_key!r}")
+                self.assertIsInstance(funnel_sec[block_key], dict)
+
+            for sq_key in (
+                "searchers_with_bonus_results",
+                "searchers_only_zero_bonus",
+                "bonus_result_searcher_pct",
+                "zero_bonus_rescued_to_alert",
+                "zero_bonus_rescue_pct",
+            ):
+                self.assertIn(sq_key, funnel_sec["search_quality"])
+
+            for ib_key in (
+                "booking_handoff_visitors",
+                "favorites_visitors",
+                "alerts_visitors",
+                "share_visitors",
+            ):
+                self.assertIn(ib_key, funnel_sec["intent_breakdown"])
+
+            for hc_key in (
+                "search_with_bonus_action_visitors",
+                "search_with_bonus_to_action_pct",
+                "booking_handoff_elal_visitors",
+                "booking_handoff_to_elal_pct",
+                "direct_elal_without_search_visitors",
+            ):
+                self.assertIn(hc_key, funnel_sec["handoff_conversion"])
+
+            leaked_keys = sorted(_walk_keys(funnel_sec) & FORBIDDEN_PII_KEYS)
+            self.assertEqual(leaked_keys, [], f"Forbidden PII keys leaked in funnel payload: {leaked_keys}")
+
+            # 3. Graceful fallback to empty dicts when get_funnel() omits the 3 diagnostic blocks
+            orig_get_funnel = client.router.analytics_service.get_funnel
+
+            def _legacy_funnel_stub(params: dict) -> dict:
+                base = dict(orig_get_funnel(params))
+                base.pop("search_quality", None)
+                base.pop("intent_breakdown", None)
+                base.pop("handoff_conversion", None)
+                return base
+
+            client.router.analytics_service.get_funnel = _legacy_funnel_stub  # type: ignore[method-assign]
+            try:
+                grounded_legacy = svc.build_grounded_briefing_payload({"range": "30d", "exclude_admin": "1"})
+                legacy_payload = grounded_legacy[0] if isinstance(grounded_legacy, tuple) else grounded_legacy
+                self.assertEqual(legacy_payload["funnel"]["search_quality"], {})
+                self.assertEqual(legacy_payload["funnel"]["intent_breakdown"], {})
+                self.assertEqual(legacy_payload["funnel"]["handoff_conversion"], {})
+
+                # 4. Gate 2 defensive normalization: get_funnel() returning None, non-dict, or non-dict diagnostic blocks
+                malformed_funnel_cases = [
+                    ("none_funnel", None),
+                    ("non_dict_funnel", "bad"),
+                    (
+                        "malformed_blocks",
+                        {
+                            "search_quality": None,
+                            "intent_breakdown": "bad",
+                            "handoff_conversion": [],
+                        },
+                    ),
+                ]
+                for case_name, bad_ret in malformed_funnel_cases:
+                    client.router.analytics_service.get_funnel = lambda _params, _ret=bad_ret: _ret  # type: ignore[method-assign]
+                    res_bad = svc.build_grounded_briefing_payload({"range": "30d", "exclude_admin": "1"})
+                    bad_payload = res_bad[0] if isinstance(res_bad, tuple) else res_bad
+                    self.assertEqual(
+                        bad_payload["funnel"]["search_quality"],
+                        {},
+                        f"{case_name}: expected search_quality normalized to {{}}",
+                    )
+                    self.assertEqual(
+                        bad_payload["funnel"]["intent_breakdown"],
+                        {},
+                        f"{case_name}: expected intent_breakdown normalized to {{}}",
+                    )
+                    self.assertEqual(
+                        bad_payload["funnel"]["handoff_conversion"],
+                        {},
+                        f"{case_name}: expected handoff_conversion normalized to {{}}",
+                    )
+            finally:
+                client.router.analytics_service.get_funnel = orig_get_funnel  # type: ignore[method-assign]
+
 
 if __name__ == "__main__":
     unittest.main()

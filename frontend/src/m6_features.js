@@ -5762,7 +5762,7 @@
   }
 
   // ========================================================================
-  // ATC Night-Deck Desktop Metric Glossary (41 keys, HE + EN) & Floating Tooltip
+  // ATC Night-Deck Desktop Metric Glossary (44 keys, HE + EN) & Floating Tooltip
   // ========================================================================
   const ATC_FUNNEL_STEP_TIP_KEYS = {
     page_visit: 'funnel_step_visit',
@@ -5773,7 +5773,7 @@
   };
 
   const ATC_METRIC_GLOSSARY = {
-    // --- Tab 1: Overview (18 keys) ---
+    // --- Tab 1: Overview (21 keys) ---
     kpi_organic_visits: {
       he: {
         title: 'ביקורים אורגניים',
@@ -5861,15 +5861,15 @@
     funnel_cohort_vs_raw: {
       he: {
         title: 'קוהורט יומי מדורג מול סה״כ גולמי',
-        what: '״קוהורט יומי מדורג״ סופר רק מבקר שהתקדם שלב אחר שלב בסדר הנכון באותו יום; ״גולמי״ סופר כל מבקר שביצע את הפעולה גם אם דילג על שלב קודם.',
-        how: 'שלב 5 (מעבר לאל על) מתפצל ישירות משלב 3 (פתיחת הצעה) ולא משלב 4 — כי כניסת Gmail היא אופציונלית ורוב הגולשים עוברים לאל על גם כאורחים.',
-        good: 'השתמשו בקוהורט כדי לזהות היכן יש נפילה אמיתית במסע המשתמש, ובגולמי כדי לראות נפח פעילות כולל.'
+        what: '״קוהורט יומי מדורג״ סופר רק מבקרים שהתקדמו שלב אחר שלב בסדר הכרונולוגי באותו יום לאורך 4 תחנות מסלול ההזמנה הראשי; ״גולמי״ סופר כל מבקר שביצע את הפעולה גם אם דילג על שלב קודם.',
+        how: 'המסלול הראשי מודד ביקור → חיפוש → פעולה על הצעה → מעבר לאל על (כולל מרווח חסד של 5 שניות ל-direct_book), בעוד איכות תוצאות החיפוש, פילוח הכוונות וענף השימור האופציונלי (כניסת Gmail ויציאות ישירות) מוצגים בנפרד ברצועת האבחון מטה.',
+        good: 'השתמשו בקוהורט כדי לזהות נשירה אמיתית במסע ההזמנה, וברצועת האבחון מטה כדי להפריד בין מחסור במושבי בונוס, נשירת מודאל ושימור חוזר.'
       },
       en: {
         title: 'Ordered daily cohort vs. raw totals',
-        what: 'Ordered cohort counts only visitors who progressed step by step in sequence on the same day; raw counts every visitor who performed the action regardless of prior steps.',
-        how: 'Step 5 (EL AL click) branches directly from step 3 (proposal open) because Gmail sign-in in step 4 is optional for booking.',
-        good: 'Use ordered cohort numbers to locate real drop-offs and raw counts to gauge total activity.'
+        what: 'Ordered cohort counts only visitors who progressed chronologically step by step on the same day across the 4 primary booking steps; raw counts every visitor who performed the action regardless of prior steps.',
+        how: 'The primary path tracks Visit → Search → Proposal Action → EL AL Click (with a 5-second grace window for parallel direct_book beacons), while search quality, action breakdown, and optional retention (Gmail sign-in and direct clicks) sit cleanly in the diagnostic strip below.',
+        good: 'Use ordered cohort numbers to locate real drop-offs and the diagnostic strip below to separate bonus scarcity, modal friction, and optional retention.'
       }
     },
     funnel_step_visit: {
@@ -5902,58 +5902,100 @@
     },
     funnel_step_open: {
       he: {
-        title: 'תחנה 3 · פתיחת הצעה',
-        what: 'מחפשים שלחצו על הצעת טיסה כדי לבחון שעות, נקודות ומיסים.',
-        how: 'ימי-מבקר שהתקדמו מחיפוש ל-open_proposal באותו יום.',
-        good: 'מעבר של 30% ומעלה מעיד שהתוצאות רלוונטיות וכוללות מושבי בונוס.'
+        title: 'תחנה 3 · פעולה על הצעה',
+        what: 'מחפשים שביצעו פעולת כוונה מתקדמת על הצעת טיסה — כרטיסי התוצאות מוצגים פתוחים במלואם מראש (תאריכים, שעות, נקודות, מיסים ומושבי בונוס), ולכן אין שלב ״פתיחת כרטיס״.',
+        how: 'ימי-מבקר שהתקדמו מחיפוש יזום לאירוע open_proposal באותו יום (מודאל/מדריך הזמנה, הזמנה ישירה, שמירה למועדפים, שיתוף או פתיחת התראה מכרטיס).',
+        good: 'שיעור של 12% ומעלה מתוך מחפשים שראו מושבי בונוס נחשב בריא; את פילוח סוגי הפעולות רואים ברצועת האבחון מטה.'
       },
       en: {
-        title: 'Step 3 · Open proposal',
-        what: 'Searchers who opened a flight proposal card to inspect schedules, points, and taxes.',
-        how: 'Visitor-days progressing from search_executed to open_proposal on the same day.',
-        good: '30% or higher indicates relevant results with available bonus inventory.'
+        title: 'Step 3 · Proposal Action',
+        what: 'Searchers who took an explicit advanced intent action on a flight proposal — result cards render fully open upfront (dates, times, points, taxes, and bonus seats), so there is no expand-card step.',
+        how: 'Visitor-days progressing from manual search_executed to open_proposal on the same day (booking modal/guide, direct book, favorite save, share, or one-way alert).',
+        good: '12% or higher among searchers who saw bonus seats is healthy; inspect the exact action mix in the diagnostic strip below.'
       }
     },
     funnel_step_signin: {
       he: {
-        title: 'תחנה 4 · כניסת Gmail (אופציונלי)',
-        what: 'שלב אופציונלי — התחברות לחשבון Google לשמירת מועדפים או הפעלת צייד הבונוסים.',
-        how: 'מחושב כענף ישיר מתוך שלב 1 (ביקור): ימי-מבקר שהתחברו ב-Gmail באותו יום לאחר הכניסה לאתר. אינו חובה כדי לעבור לשלב 5.',
-        good: 'אחוז נמוך כאן אינו תקלה — אורחים יכולים להזמין באל על גם בלי להתחבר.'
+        title: 'כניסת Gmail (אופציונלי)',
+        what: 'ענף שימור אופציונלי — התחברות לחשבון Google לשמירת מועדפים או הפעלת צייד הבונוסים.',
+        how: 'מחושב כענף ישיר מתוך תחנה 1 (ביקור): ימי-מבקר שהתחברו ב-Gmail באותו יום לאחר הכניסה לאתר. אינו חובה כדי לעבור להזמנה באל על.',
+        good: 'אחוז צנוע כאן תקין לחלוטין — אורחים יכולים להזמין באל על גם בלי להתחבר.'
       },
       en: {
-        title: 'Step 4 · Gmail sign-in (optional)',
-        what: 'Optional step — signing in with Google to save favorites or activate Bonus Hunter alerts.',
-        how: 'Measured directly from step 1 (visit): visitor-days completing gmail_signin on the same day after landing; not required to reach step 5.',
-        good: 'A modest rate here is normal since guests can click through to EL AL without signing in.'
+        title: 'Gmail Sign-In (Optional)',
+        what: 'Optional retention branch — signing in with Google to save favorites or activate Bonus Hunter alerts.',
+        how: 'Measured directly from Step 1 (Visit): visitor-days completing gmail_signin on the same day after landing; not required to click through to EL AL.',
+        good: 'A modest rate here is completely normal since guests can book on EL AL without signing in.'
       }
     },
     funnel_step_outbound: {
       he: {
-        title: 'תחנה 5 · מעבר לאל על',
-        what: 'משתמשים שלחצו להמשך הזמנה או אימות מושבים באתר אל על.',
-        how: 'מחושב כאחוז מתוך שלב 3 (פתיחת הצעה), כי גם אורחים שלא עברו בשלב 4 מגיעים לכאן.',
-        good: 'שיעור של 20% ומעלה מפתיחת הצעה למעבר לאל על נחשב חזק.'
+        title: 'תחנה 4 · מעבר לאל על',
+        what: 'מבקרים שלחצו להמשך הזמנת טיסת בונוס באל על (כולל דרך גשר Google Flights להזמנה באל על, הזמנה ישירה באתר אל על ואימות מושבים RBD).',
+        how: 'מחושב מתוך תחנה 3 (פעולה על הצעה) עם מרווח חסד של 5 שניות עבור direct_book במקביל — כולל את כל יעדי יציאת ההזמנה ללא החרגת גשר Google Flights. למעקב ממוקד אחר נשירה במודאל ההזמנה ראו את רצועת האבחון מטה.',
+        good: 'השוו לצד שיעור ההמרה ממודאל ההזמנה לאל על (35%+ נחשב חזק), ושימו לב שיציאות ישירות מצייד/מועדפים ללא חיפוש מוצגות בענף השימור.'
       },
       en: {
-        title: 'Step 5 · EL AL click',
-        what: 'Visitors who clicked through to book or verify bonus seats on EL AL.',
-        how: 'Measured as a percentage of step 3 (proposal open), since guests bypass optional step 4.',
-        good: '20% or higher from opened proposals to EL AL clicks indicates strong offer clarity.'
+        title: 'Step 4 · EL AL Click',
+        what: 'Visitors who clicked through to book an EL AL bonus flight (including the Google Flights → EL AL Booking Bridge, direct EL AL booking, and RBD seat verification).',
+        how: 'Measured from Step 3 (Proposal Action) with a 5-second grace window for parallel direct_book beacons — counts all outbound booking targets including the Google Flights bridge. Track modal-specific drop-off in the diagnostic strip below.',
+        good: 'Review alongside booking-modal handoff conversion (35%+ is strong), noting that direct Bonus Hunter or Favorites clicks without manual search appear in the retention branch.'
+      }
+    },
+    funnel_search_quality: {
+      he: {
+        title: 'איכות תוצאות חיפוש',
+        what: 'מפצל את מחפשי הקוהורט (תחנה 2) בין מי שראו לפחות תוצאת בונוס אחת לבין מי שראו 0 מושבי בונוס בלבד, ומודד כמה מהם הוצלו לצייד הבונוסים.',
+        how: 'משווה searchers_with_bonus_results מול searchers_only_zero_bonus, ובודק כמה ממחפשי ה-0 בונוס יצרו alert_created באותו יום (zero_bonus_rescue_pct).',
+        good: 'אחוז גבוה של רואי בונוס מראה מלאי טרי ורלוונטי; עבור מחפשי 0-בונוס, הצלה של 10%+ לצייד הבונוסים היא המרה מצוינת.'
+      },
+      en: {
+        title: 'Search result quality',
+        what: 'Splits cohort searchers (Step 2) between those who saw at least one bonus-seat result vs. zero-bonus-only searchers, and tracks how many were rescued to Bonus Hunter.',
+        how: 'Compares searchers_with_bonus_results vs. searchers_only_zero_bonus, and counts zero-bonus searchers who created an alert_created event the same day (zero_bonus_rescue_pct).',
+        good: 'A high bonus-result share reflects fresh inventory coverage; for zero-bonus searchers, a 10%+ Bonus Hunter rescue rate is a strong conversion.'
+      }
+    },
+    funnel_intent_handoff: {
+      he: {
+        title: 'פעולות על הצעה ונשירת מודאל',
+        what: 'מפרט אילו פעולות כוונה בוצעו על הצעות (התחלת הזמנה, מועדפים, שיתופים, צייד) ומבודד את שיעור ההשלמה מתוך מודאל ההזמנה לאל על.',
+        how: 'מחשב booking_handoff_to_elal_pct רק מתוך מבקרים שפתחו מודאל/מדריך הזמנה או לחצו direct_book (עם מרווח 5 שניות), כדי ששמירות ושיתופים לא יעוותו את מדידת המודאל.',
+        good: '35% ומעלה ממודאל ההזמנה לאל על נחשב בריא; מתחת ל-20% (כשיש נפח מספק) כדאי לקצר חיכוך במודאל המעבר.'
+      },
+      en: {
+        title: 'Proposal actions & modal handoff',
+        what: 'Breaks down proposal intent actions (booking handoff, favorites, shares, alerts) and isolates click-through completion from the booking modal to EL AL.',
+        how: 'Computes booking_handoff_to_elal_pct strictly among visitors who opened the booking modal/guide or clicked direct_book (with a 5-second grace window), preventing saves and shares from skewing modal drop-off.',
+        good: '35%+ from booking modal to EL AL is healthy; below 20% (with sufficient volume), simplify friction inside the handoff modal.'
+      }
+    },
+    funnel_retention_branch: {
+      he: {
+        title: 'ענף שימור ויציאות ישירות',
+        what: 'עוקב אחר פעולות שימור אופציונליות (כניסת Gmail, צייד בונוסים, מועדפים) ואחר גולשים שלחצו לאל על ישירות בלי חיפוש יזום.',
+        how: 'מציג את קוהורט כניסת Gmail (ענף מתחנה 1) ואת direct_elal_without_search_visitors — מבקרים עם מעבר לאל על באותו יום ללא search_executed (לרוב ממייל צייד או מועדפים).',
+        good: 'עלייה ביציאות ישירות לאל על מעידה שמשתמשים חוזרים ממיילי צייד הבונוסים ומהמועדפים וממירים ישירות להזמנה.'
+      },
+      en: {
+        title: 'Optional retention & direct clicks',
+        what: 'Tracks optional retention actions (Gmail sign-in, Bonus Hunter, Favorites) alongside visitors clicking through to EL AL directly without a manual search.',
+        how: 'Displays the Gmail sign-in cohort (branched from Step 1) and direct_elal_without_search_visitors — same-day EL AL clicks with zero manual search_executed (typically from alert emails or favorites).',
+        good: 'Growing direct EL AL clicks show returning users converting straight from Bonus Hunter emails and saved Favorites.'
       }
     },
     outbound_targets: {
       he: {
         title: 'יעדי מעבר (Outbound targets)',
-        what: 'מראה לאיזה אתר חיצוני לחצו המשתמשים מתוך ההצעות.',
-        how: 'מפצל את כלל לחיצות היציאה להזמנה באל על, אימות מושבים (RBD) או השוואת מחיר כסף ב-Google Flights.',
-        good: 'רוב גבוה ללחיצות אל על מאשר שהמשתמשים מתמקדים במימוש נקודות.'
+        what: 'מראה באיזה נתיב הזמנה בחרו המשתמשים במעבר מהצעת הטיסה לאל על.',
+        how: 'מפצל את כלל יציאות ההזמנה באל על בין גשר Google Flights להזמנה באל על, הזמנה ישירה באתר אל על ואימות מושבים (RBD).',
+        good: 'כל שלושת היעדים מייצגים כוונת הזמנה באל על; הפילוח עוזר להבין באיזה מסלול הזמנה המשתמשים מרגישים הכי בנוח.'
       },
       en: {
         title: 'Outbound targets',
-        what: 'Shows which external destination users clicked from proposal cards.',
-        how: 'Splits outbound clicks across EL AL booking, EL AL seat verification (RBD), and Google Flights cash comparison.',
-        good: 'A strong EL AL majority confirms high points-redemption intent.'
+        what: 'Shows which EL AL booking path users clicked from flight proposals.',
+        how: 'Splits all outbound booking clicks across the Google Flights → EL AL Booking Bridge, direct EL AL booking, and EL AL seat verification (RBD).',
+        good: 'All three targets represent EL AL booking handoffs; the mix shows which booking flow users prefer.'
       }
     },
     outbound_sources: {
@@ -6258,14 +6300,14 @@
       he: {
         title: 'קמפיינים ומודעות (UTM Attribution)',
         what: 'מדידת משפך מלאה לכל קמפיין ומודעה (Meta Ads, פייסבוק אורגני ועוד) ללא קוקיז וללא חסימות פיקסל.',
-        how: 'לוכד utm_source / utm_medium / utm_campaign / utm_content בכניסה ומייחס למודעה האחרונה רק פעולות שבוצעו אחרי הכניסה באותו יום: חיפושים יזומים, התחברויות, יצירת ציידים וקליקים אמיתיים ליציאה לאל על (לא פתיחת חלון ההזמנה ולא Google Flights).',
-        good: 'מאפשר להצליב ישירות מול Meta Ads Manager ולראות איזו מודעה באמת מייצרת חיפושים וציידים — גם כשחוסמי פרסומות או iOS מסתירים אירועים.'
+        how: 'לוכד utm_source / utm_medium / utm_campaign / utm_content בכניסה ומייחס למודעה האחרונה רק פעולות שבוצעו אחרי הכניסה באותו יום: חיפושים יזומים, התחברויות, יצירת ציידים וקליקים אמיתיים ליציאה לאל על (כולל גשר Google Flights להזמנה באל על, ללא פתיחת חלון ההזמנה בלבד).',
+        good: 'מאפשר להצליב ישירות מול Meta Ads Manager ולראות איזו מודעה באמת מייצרת חיפושים, ציידים ומעברים לאל על — גם כשחוסמי פרסומות או iOS מסתירים אירועים.'
       },
       en: {
-        title: 'Campaigns & ads (UTM attribution)',
+        title: 'Campaigns & ads (UTM Attribution)',
         what: 'Cookie-free first-party funnel attribution per UTM campaign and ad creative (Meta Ads, organic social, etc.).',
-        how: 'Captures utm_source / utm_medium / utm_campaign / utm_content on landing and chronologically attributes only post-landing same-day actions (manual searches, Gmail sign-ins, Bonus Hunter alerts, and outbound EL AL clicks, excluding modal opens and Google Flights).',
-        good: 'Cross-checks Meta Ads Manager directly so you can see which ad truly drives searches and alerts even under Safari/iOS or ad-blocker restrictions.'
+        how: 'Captures utm_source / utm_medium / utm_campaign / utm_content on landing and chronologically attributes only post-landing same-day actions: manual searches, Gmail sign-ins, Bonus Hunter alerts, and outbound EL AL booking clicks (including the Google Flights → EL AL Booking Bridge, excluding modal-only opens).',
+        good: 'Cross-checks Meta Ads Manager directly so you can see which ad truly drives searches, alerts, and EL AL clicks even under Safari/iOS or ad-blocker restrictions.'
       }
     },
     calendar_mode_split: {
@@ -7603,7 +7645,9 @@
         const key = String(tgt || '').trim().toUpperCase();
         if (key === 'ELAL_BOOKING') return he ? 'אל על — הזמנה' : 'EL AL Booking';
         if (key === 'ELAL_RBD_VERIFY') return he ? 'אל על — אימות מושבים' : 'EL AL Seat Verify';
-        if (key === 'GOOGLE_FLIGHTS') return 'Google Flights';
+        if (key === 'GOOGLE_FLIGHTS') {
+          return he ? 'גשר Google Flights להזמנה באל על' : 'Google Flights → EL AL Booking Bridge';
+        }
         return key || '—';
       };
 
@@ -7616,35 +7660,172 @@
       };
 
       // --- Tab 1: Overview Data Preparation ---
-      const steps = funnel.ordered_steps || [];
-      const funnelHtml = steps
+      const toNonNegInt = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+      };
+      const toSafePct = (v) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return 0;
+        return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
+      };
+
+      const allFunnelSteps = Array.isArray(funnel.ordered_steps) ? funnel.ordered_steps : [];
+      const funnelStepByType = new Map(allFunnelSteps.map((s) => [String((s && s.event_type) || ''), s]));
+      const primaryStepOrder = ['page_visit', 'search_executed', 'open_proposal', 'outbound_booking_click'];
+      const primarySteps = primaryStepOrder.map((et) => funnelStepByType.get(et)).filter(Boolean);
+      const signinStep = funnelStepByType.get('gmail_signin') || null;
+
+      const sq = funnel && funnel.search_quality && typeof funnel.search_quality === 'object' ? funnel.search_quality : {};
+      const ib = funnel && funnel.intent_breakdown && typeof funnel.intent_breakdown === 'object' ? funnel.intent_breakdown : {};
+      const hc = funnel && funnel.handoff_conversion && typeof funnel.handoff_conversion === 'object' ? funnel.handoff_conversion : {};
+
+      const sqWithBonus = toNonNegInt(sq.searchers_with_bonus_results);
+      const sqOnlyZero = toNonNegInt(sq.searchers_only_zero_bonus);
+      const sqTotalSearchers = sqWithBonus + sqOnlyZero;
+      const sqBonusPct =
+        sqTotalSearchers > 0
+          ? sq.bonus_result_searcher_pct != null
+            ? toSafePct(sq.bonus_result_searcher_pct)
+            : toSafePct((100 * sqWithBonus) / sqTotalSearchers)
+          : 0;
+      const sqZeroPct = sqTotalSearchers > 0 ? Math.max(0, Math.min(100, Math.round((100 - sqBonusPct) * 10) / 10)) : 0;
+      const sqRescued = toNonNegInt(sq.zero_bonus_rescued_to_alert);
+      const sqRescuePct = sqOnlyZero > 0 ? toSafePct(sq.zero_bonus_rescue_pct) : 0;
+
+      const ibBooking = toNonNegInt(ib.booking_handoff_visitors);
+      const ibFavorites = toNonNegInt(ib.favorites_visitors);
+      const ibAlerts = toNonNegInt(ib.alerts_visitors);
+      const ibShare = toNonNegInt(ib.share_visitors);
+      const ibTotal = ibBooking + ibFavorites + ibAlerts + ibShare;
+
+      const hcBonusActionCnt = toNonNegInt(hc.search_with_bonus_action_visitors);
+      const hcBonusToActionPct = sqWithBonus > 0 ? toSafePct(hc.search_with_bonus_to_action_pct) : 0;
+      const hcBookingElalCnt = toNonNegInt(hc.booking_handoff_elal_visitors);
+      const hcBookingToElalPct = ibBooking > 0 ? toSafePct(hc.booking_handoff_to_elal_pct) : 0;
+      const hcDirectNoSearch = toNonNegInt(hc.direct_elal_without_search_visitors);
+
+      const funnelHtml = primarySteps
         .map((s, idx) => {
-          const isOptionalStep = s.event_type === 'gmail_signin';
-          const isBranchFromStep1 = s.event_type === 'gmail_signin';
-          const isBranchFromStep3 = s.event_type === 'outbound_booking_click';
-          const stepTipKey = ATC_FUNNEL_STEP_TIP_KEYS[s.event_type];
+          const displayStep = idx + 1;
+          const evType = String(s.event_type || '');
+          const stepTipKey = ATC_FUNNEL_STEP_TIP_KEYS[evType];
+          const stepConvPct = toSafePct(s.step_conversion_pct);
+          const stepDropPct = toSafePct(s.drop_off_pct);
+          const pctOfVisits = toSafePct(s.pct_of_visits);
+          const stepCount = toNonNegInt(s.count);
+          const rawCount = toNonNegInt(s.raw_count);
+          let dropSubHtml = '';
+          if (evType === 'open_proposal' && sqWithBonus > 0 && sqOnlyZero > 0) {
+            dropSubHtml = `<span class="atc-gate-dropoff-sub">${he ? 'מרואי בונוס:' : 'of bonus:'} <span class="m6-num" dir="ltr">${hcBonusToActionPct}%</span></span>`;
+          } else if (evType === 'outbound_booking_click' && ibBooking > 0) {
+            dropSubHtml = `<span class="atc-gate-dropoff-sub">${he ? 'ממודאל:' : 'modal→EL AL:'} <span class="m6-num" dir="ltr">${hcBookingToElalPct}%</span></span>`;
+          }
           const drop =
             idx > 0
-              ? `<div class="atc-gate-dropoff"><span class="m6-num" dir="ltr">${s.step_conversion_pct}%</span><span class="m6-num" dir="ltr">(-${s.drop_off_pct}%)</span>${
-                  isBranchFromStep1
-                    ? `<span class="atc-gate-dropoff-sub">${he ? 'משלב 1' : 'from step 1'}</span>`
-                    : isBranchFromStep3
-                      ? `<span class="atc-gate-dropoff-sub">${he ? 'משלב 3' : 'from step 3'}</span>`
-                      : ''
-                }</div>`
+              ? `<div class="atc-gate-dropoff"><span class="m6-num" dir="ltr">${stepConvPct}%</span><span class="m6-num" dir="ltr">(-${stepDropPct}%)</span>${dropSubHtml}</div>`
               : '';
           return `
             ${drop}
-            <div class="atc-gate-node${isOptionalStep ? ' is-optional' : ''}">
-              <span class="atc-gate-step">${s.step}. ${esc(he ? s.label_he : s.label_en)}${
-                isOptionalStep ? ` <span class="atc-gate-badge">${he ? 'אופציונלי' : 'Optional'}</span>` : ''
-              }${stepTipKey ? renderAtcTipBtn(stepTipKey, he) : ''}</span>
-              <span class="atc-gate-count"><span class="m6-num" dir="ltr">${Number(s.count || 0).toLocaleString()}</span></span>
-              <span class="atc-gate-meta"><span class="m6-num" dir="ltr">${s.pct_of_visits}%</span> · ${he ? 'גולמי:' : 'raw:'} <span class="m6-num" dir="ltr">${s.raw_count}</span></span>
+            <div class="atc-gate-node" data-funnel-step="${esc(evType)}">
+              <span class="atc-gate-step"><span><span class="m6-num" dir="ltr">${displayStep}</span>. ${esc(he ? s.label_he : s.label_en)}</span>${stepTipKey ? renderAtcTipBtn(stepTipKey, he) : ''}</span>
+              <span class="atc-gate-count"><span class="m6-num" dir="ltr">${stepCount.toLocaleString()}</span></span>
+              <span class="atc-gate-meta"><span class="m6-num" dir="ltr">${pctOfVisits}%</span> · ${he ? 'גולמי:' : 'raw:'} <span class="m6-num" dir="ltr">${rawCount.toLocaleString()}</span></span>
             </div>
           `;
         })
         .join('');
+
+      const searchQualityCardBodyHtml =
+        sqTotalSearchers > 0
+          ? `
+            <div class="atc-funnel-qual-bar" aria-label="${he ? 'יחס מחפשים שראו מושבי בונוס מול 0 בונוס' : 'Share of searchers seeing bonus seats vs. zero bonus'}">
+              <div class="atc-funnel-qual-seg-bonus" style="width:${sqBonusPct}%"></div>
+              <div class="atc-funnel-qual-seg-zero" style="width:${sqZeroPct}%"></div>
+            </div>
+            <div class="atc-chip-row">
+              <span class="atc-telemetry-pill is-signal">${he ? 'ראו בונוס' : 'Saw bonus'} <strong class="m6-num" dir="ltr">${sqWithBonus.toLocaleString()} (${sqBonusPct}%)</strong></span>
+              <span class="atc-telemetry-pill${sqOnlyZero > 0 ? ' is-coral' : ''}">${he ? '0 בונוס בלבד' : '0-bonus only'} <strong class="m6-num" dir="ltr">${sqOnlyZero.toLocaleString()} (${sqZeroPct}%)</strong></span>
+              <span class="atc-telemetry-pill is-brass">${he ? 'הוצלו לצייד' : 'Rescued to Hunter'} <strong class="m6-num" dir="ltr">${sqRescued.toLocaleString()}${sqOnlyZero > 0 ? ` (${sqRescuePct}%)` : ''}</strong></span>
+            </div>
+            <div class="atc-funnel-diag-foot">
+              <span>${he ? 'המרה מרואי בונוס לפעולה:' : 'Bonus-result → action:'}</span>
+              ${
+                sqWithBonus > 0
+                  ? `<strong class="m6-num" dir="ltr">${hcBonusToActionPct}%</strong> <span class="atc-funnel-retention-sub">(<span class="m6-num" dir="ltr">${hcBonusActionCnt.toLocaleString()}/${sqWithBonus.toLocaleString()}</span>)</span>`
+                  : `<strong class="m6-num" dir="ltr">—</strong>`
+              }
+            </div>
+          `
+          : `
+            <div class="atc-funnel-qual-bar" aria-hidden="true">
+              <div class="atc-funnel-qual-seg-bonus" style="width:0%"></div>
+              <div class="atc-funnel-qual-seg-zero" style="width:0%"></div>
+            </div>
+            <div class="atc-panel-empty">${he ? 'אין עדיין מחפשים בקוהורט בטווח זה.' : 'No cohort searchers in range yet.'}</div>
+          `;
+
+      const handoffToneClass =
+        ibBooking === 0
+          ? ''
+          : hcBookingToElalPct >= 35
+            ? ' is-signal'
+            : hcBookingToElalPct >= 20
+              ? ' is-brass'
+              : ' is-coral';
+      const handoffPctDisplay = ibBooking > 0 ? `${hcBookingToElalPct}%` : '—';
+      const intentHandoffCardBodyHtml =
+        ibTotal > 0
+          ? `
+            <div class="atc-funnel-handoff-row${handoffToneClass}">
+              <span>${he ? 'התחלת הזמנה' : 'Booking start'} (<span class="m6-num" dir="ltr">${ibBooking.toLocaleString()}</span>)</span>
+              <span class="atc-funnel-handoff-arrow" aria-hidden="true">${he ? '←' : '→'}</span>
+              <span>${he ? 'מעבר לאל על' : 'EL AL click'} (<strong class="m6-num" dir="ltr">${hcBookingElalCnt.toLocaleString()}</strong> · <strong class="m6-num" dir="ltr">${handoffPctDisplay}</strong>)</span>
+            </div>
+            <div class="atc-chip-row">
+              <span class="atc-telemetry-pill">${he ? 'מועדפים' : 'Favorites'} <strong class="m6-num" dir="ltr">${ibFavorites.toLocaleString()}</strong></span>
+              <span class="atc-telemetry-pill">${he ? 'שיתופים' : 'Shares'} <strong class="m6-num" dir="ltr">${ibShare.toLocaleString()}</strong></span>
+              <span class="atc-telemetry-pill">${he ? 'צייד' : 'Alerts'} <strong class="m6-num" dir="ltr">${ibAlerts.toLocaleString()}</strong></span>
+            </div>
+          `
+          : `<div class="atc-panel-empty">${he ? 'אין עדיין פעולות על הצעות בטווח זה.' : 'No proposal actions recorded in range yet.'}</div>`;
+
+      const signinCnt = toNonNegInt(signinStep && signinStep.count);
+      const signinConvPct = toSafePct(signinStep && signinStep.step_conversion_pct);
+      const signinRawCnt = toNonNegInt(signinStep && signinStep.raw_count);
+
+      const funnelDiagStripHtml = `
+        <div class="atc-funnel-diag-grid">
+          <div class="atc-funnel-diag-card" data-funnel-diag="search-quality">
+            <div class="atc-split-subhead atc-funnel-diag-head">${he ? 'איכות תוצאות חיפוש' : 'Search Result Quality'}${renderAtcTipBtn('funnel_search_quality', he)}</div>
+            ${searchQualityCardBodyHtml}
+          </div>
+          <div class="atc-funnel-diag-card" data-funnel-diag="intent-handoff">
+            <div class="atc-split-subhead atc-funnel-diag-head">${he ? 'פירוט פעולות על הצעה ונשירת מודאל' : 'Proposal Actions & Modal Handoff'}${renderAtcTipBtn('funnel_intent_handoff', he)}</div>
+            ${intentHandoffCardBodyHtml}
+          </div>
+          <div class="atc-funnel-diag-card is-optional" data-funnel-diag="retention-branch">
+            <div class="atc-split-subhead atc-funnel-diag-head">${he ? 'ענף שימור אופציונלי' : 'Optional Retention Branch'}${renderAtcTipBtn('funnel_retention_branch', he)}</div>
+            <div class="atc-funnel-retention-list">
+              <div class="atc-funnel-retention-row">
+                <span class="atc-funnel-retention-label">${he ? 'כניסת Gmail' : 'Gmail Sign-In'}${renderAtcTipBtn('funnel_step_signin', he)}</span>
+                <span class="atc-funnel-retention-val">
+                  <strong class="m6-num" dir="ltr">${signinCnt.toLocaleString()}</strong>
+                  <span class="atc-funnel-retention-sub">(<span class="m6-num" dir="ltr">${signinConvPct}%</span> ${he ? 'מביקורים' : 'of visits'} · ${he ? 'גולמי:' : 'raw:'} <span class="m6-num" dir="ltr">${signinRawCnt.toLocaleString()}</span>)</span>
+                </span>
+              </div>
+              <div class="atc-funnel-retention-row">
+                <span class="atc-funnel-retention-label">${he ? 'יציאות ישירות לאל על (ללא חיפוש)' : 'Direct EL AL clicks (no search)'}</span>
+                <span class="atc-telemetry-pill${hcDirectNoSearch > 0 ? ' is-brass' : ''}"><strong class="m6-num" dir="ltr">${hcDirectNoSearch.toLocaleString()}</strong></span>
+              </div>
+            </div>
+            <div class="atc-chip-row atc-funnel-retention-chips">
+              <span class="atc-telemetry-pill${ibAlerts > 0 ? ' is-brass' : ''}">${he ? 'צייד בונוסים' : 'Bonus Hunter'} <strong class="m6-num" dir="ltr">${ibAlerts.toLocaleString()}</strong></span>
+              <span class="atc-telemetry-pill">${he ? 'מועדפים' : 'Favorites'} <strong class="m6-num" dir="ltr">${ibFavorites.toLocaleString()}</strong></span>
+            </div>
+          </div>
+        </div>
+      `;
 
       const outboundTargets = Array.isArray(funnel.outbound_targets) ? funnel.outbound_targets : [];
       const outboundSources = Array.isArray(funnel.outbound_by_source) ? funnel.outbound_by_source : [];
@@ -7662,10 +7843,14 @@
                     outboundTargets.length
                       ? outboundTargets
                           .map((t) => {
-                            const cnt = Number(t.click_count || 0);
+                            const cnt = toNonNegInt(t.click_count);
                             const pct = totalOutboundTargets > 0 ? Math.round((1000 * cnt) / totalOutboundTargets) / 10 : 0;
-                            const isElal = String(t.outbound_target || '').toUpperCase() !== 'GOOGLE_FLIGHTS';
-                            return `<span class="atc-telemetry-pill ${isElal ? 'is-signal' : ''}">${esc(formatOutboundTargetLabel(t.outbound_target))} <strong class="m6-num" dir="ltr">${cnt.toLocaleString()} (${pct}%)</strong></span>`;
+                            const targetKey = String(t.outbound_target || '').trim().toUpperCase();
+                            const isElalBridge =
+                              targetKey === 'ELAL_BOOKING' ||
+                              targetKey === 'ELAL_RBD_VERIFY' ||
+                              targetKey === 'GOOGLE_FLIGHTS';
+                            return `<span class="atc-telemetry-pill ${isElalBridge ? 'is-signal' : ''}">${esc(formatOutboundTargetLabel(t.outbound_target))} <strong class="m6-num" dir="ltr">${cnt.toLocaleString()} (${pct}%)</strong></span>`;
                           })
                           .join('')
                       : `<span class="atc-panel-empty">${he ? 'אין לחיצות יציאה בטווח זה.' : 'No outbound clicks in range.'}</span>`
@@ -7678,10 +7863,10 @@
                   ${
                     totalOutboundSources > 0
                       ? outboundSources
-                          .filter((s) => Number(s.click_count || 0) > 0)
+                          .filter((s) => toNonNegInt(s.click_count) > 0)
                           .map((s) => {
                             const isHunter = s.source === 'hunter_alert';
-                            return `<span class="atc-telemetry-pill ${isHunter ? 'is-brass' : ''}">${esc(formatOutboundSourceLabel(s.source))} <strong class="m6-num" dir="ltr">${Number(s.click_count || 0).toLocaleString()} (${s.share_pct || 0}%)</strong></span>`;
+                            return `<span class="atc-telemetry-pill ${isHunter ? 'is-brass' : ''}">${esc(formatOutboundSourceLabel(s.source))} <strong class="m6-num" dir="ltr">${toNonNegInt(s.click_count).toLocaleString()} (${toSafePct(s.share_pct)}%)</strong></span>`;
                           })
                           .join('')
                       : `<span class="atc-panel-empty">${he ? 'אין פילוח מקורות בטווח זה.' : 'No source breakdown in range.'}</span>`
@@ -9494,8 +9679,9 @@
               </section>
 
               <section class="atc-panel" id="atc-funnel-panel">
-                <h3 class="atc-panel-title">★ ${he ? 'משפך המרה — 5 תחנות יציאה (קוהורט יומי מדורג + סה״כ גולמי)' : '5-Gate Departure Conversion Funnel'}${renderAtcTipBtn('funnel_cohort_vs_raw', he)}</h3>
-                <div class="atc-gate-pipeline">${funnelHtml}</div>
+                <h3 class="atc-panel-title">★ ${he ? 'משפך המרה להזמנה — 4 תחנות ראשיות + אבחון ושימור' : '4-Step Booking Funnel + Diagnostics & Retention'}${renderAtcTipBtn('funnel_cohort_vs_raw', he)}</h3>
+                <div class="atc-gate-pipeline atc-gate-pipeline-4">${funnelHtml}</div>
+                ${funnelDiagStripHtml}
                 ${outboundMetaStripHtml}
               </section>
 

@@ -1593,7 +1593,8 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
                     "חלוקת חיפושים (אורחים מול מחוברים)",
                     "חיפושי אורחים:",
                     "אופציונלי",
-                    "משלב 3",
+                    "atc-gate-pipeline-4",
+                    "פעולה על הצעה",
                     "atc-refresh-btn",
                     "atc-last-updated",
                     "atc-export-zr-csv-link",
@@ -3184,14 +3185,14 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 self.assertEqual(smtp_items[0]["target_element_id"], "atc-alerts-smtp-panel")
 
         # --- Rule 3: funnel_bottleneck (all 3 steps, worst drop wins, drop_off_pct omission fallback, non-trigger) ---
-        # Step 1->2 triggers (drop 70%) AND step 2->3 triggers (drop 80%) -> step 2->3 wins!
+        # Step 1->2 triggers (drop 70%) AND step 2->3 triggers (< 12% threshold -> drop 90%) -> step 2->3 wins!
         s, f, z, al, au = self._base_inputs()
         f["ordered_steps"] = [
             {"event_type": "page_visit", "count": 100, "step_conversion_pct": 100.0},
             {"event_type": "search_executed", "count": 30, "step_conversion_pct": 30.0},  # drop 70% (omitted drop_off_pct!)
-            {"event_type": "open_proposal", "count": 6, "step_conversion_pct": 20.0},     # drop 80% (omitted drop_off_pct!)
-            {"event_type": "gmail_signin", "count": 2, "step_conversion_pct": 33.3},
-            {"event_type": "outbound_booking_click", "count": 1, "step_conversion_pct": 16.7},  # s3.count=6 < 10 -> ineligible
+            {"event_type": "open_proposal", "count": 3, "step_conversion_pct": 10.0},      # drop 90% (< 12.0% threshold!)
+            {"event_type": "gmail_signin", "count": 2, "step_conversion_pct": 66.7},
+            {"event_type": "outbound_booking_click", "count": 1, "step_conversion_pct": 33.3},  # s3.count=3 < 10 -> ineligible
         ]
         r3 = build_analytics_briefing(s, f, z, al, au)
         self._assert_briefing_schema_and_invariants(r3)
@@ -3199,7 +3200,21 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
         self.assertEqual(len(fb_items), 1)
         self.assertEqual(fb_items[0]["target_tab"], "overview")
         self.assertEqual(fb_items[0]["target_element_id"], "atc-funnel-panel")
-        self.assertIn("80", fb_items[0]["metric_badge"])
+        self.assertIn("90", fb_items[0]["metric_badge"])
+
+        # Healthy Step 2->3 rate (15.2% >= 12.0% threshold) MUST NOT fire a false bottleneck alarm
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"] = [
+            {"event_type": "page_visit", "count": 200, "step_conversion_pct": 100.0},
+            {"event_type": "search_executed", "count": 100, "step_conversion_pct": 50.0},
+            {"event_type": "open_proposal", "count": 15, "step_conversion_pct": 15.2},
+            {"event_type": "gmail_signin", "count": 10, "step_conversion_pct": 5.0},
+            {"event_type": "outbound_booking_click", "count": 6, "step_conversion_pct": 40.0},
+        ]
+        self.assertEqual(
+            [i for i in build_analytics_briefing(s, f, z, al, au)["items"] if i["rule"] == "funnel_bottleneck"],
+            [],
+        )
 
         # Step 3->5 triggers when s3.count >= 10 and s5.step_conversion_pct < 20
         s, f, z, al, au = self._base_inputs()
@@ -3836,9 +3851,9 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
         s["kpis"]["total_searches"] = 5002
         s["kpis"]["guest_share_pct"] = 93.1
         f["ordered_steps"][1]["count"] = 1606
-        f["ordered_steps"][2]["count"] = 459
-        f["ordered_steps"][2]["step_conversion_pct"] = 28.6
-        f["ordered_steps"][2]["drop_off_pct"] = 71.4
+        f["ordered_steps"][2]["count"] = 160
+        f["ordered_steps"][2]["step_conversion_pct"] = 10.0
+        f["ordered_steps"][2]["drop_off_pct"] = 90.0
         res_fmt = build_analytics_briefing(s, f, z, al, au)
         all_bodies = " ".join(i["body_he"] + " " + i["body_en"] for i in res_fmt["items"])
         self.assertIn("1,606", all_bodies)
@@ -4174,8 +4189,10 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 self.assertEqual(csv_contents["ad1_launch_pain"]["alerts_created"], "1")
                 self.assertEqual(csv_contents["ad2_holidays_bridges"]["search_visitors"], "1")
 
-                # 7. Chronological guard: an earlier organic EL AL click BEFORE a UTM visit MUST NOT
-                #    be retroactively attributed to the later UTM visit, and Google Flights clicks are excluded.
+                # 7. Chronological guard + Google Flights EL AL booking bridge alignment:
+                #    an earlier organic EL AL click BEFORE a UTM visit (08:00:00Z) MUST NOT be retroactively
+                #    attributed to the later UTM visit (10:00:00Z), while the post-UTM GOOGLE_FLIGHTS EL AL
+                #    booking bridge click (10:02:00Z) MUST count (yielding 1, not 0 and not 2).
                 today_iso = datetime.now(UTC).date().isoformat()
                 v_chron = "c" * 32
                 an.record_event(
@@ -4223,7 +4240,8 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 ad3 = {it["utm_content"]: it for it in aud_chron["utm_campaigns"]["items"]}["ad3_oneway_hunter"]
                 self.assertEqual(ad3["unique_visitors"], 1)
                 self.assertEqual(ad3["search_visitors"], 1)
-                self.assertEqual(ad3["outbound_clicks"], 0)
+                self.assertEqual(ad3["outbound_clicks"], 1)
+                self.assertEqual(ad3["outbound_visitors"], 1)
 
     def test_admin_control_tower_mailing_and_settings_tabs_and_endpoints(self) -> None:
         """Verify upgraded Admin Control Tower exposes Mailing & Settings tabs and admin endpoints."""
@@ -4516,6 +4534,586 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
             [],
             f"Found forbidden design-system colors/selectors in m6_features.css: {forbidden_hits}",
         )
+
+    def test_funnel_redesign_steps_grace_window_google_flights_bridge_and_diagnostics(self) -> None:
+        """Verify redesigned get_funnel(): Step 3 labels, 5-step compat, GOOGLE_FLIGHTS EL AL bridge, -5s grace window, diagnostics & UTM."""
+        today_iso = datetime.now(UTC).date().isoformat()
+        owner_email = "owner-funnel-redesign@gmail.com"
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            {
+                "VACATION_PLANNER_ADMIN_EMAILS": owner_email,
+                "VACATION_PLANNER_AUTH_TEST_MODE": "1",
+                "ELAL_LIVE_FETCH_ENABLED": "0",
+            }
+        ):
+            owner = VacationPlannerTestClient(db_path=Path(tmpdir) / "funnel_redesign.db")
+            self._login_user(owner, owner_email)
+            an = owner.router.analytics_service
+
+            # 1. Empty DB zero-safety & Step 3 labels + 5-step backward compatibility
+            empty_resp = owner.get("/api/v1/admin/analytics/funnel?range=7d&exclude_admin=1")
+            self.assertEqual(empty_resp.status_code, 200, empty_resp.text)
+            empty_f = empty_resp.json()
+            expected_step_order = [
+                "page_visit",
+                "search_executed",
+                "open_proposal",
+                "gmail_signin",
+                "outbound_booking_click",
+            ]
+            self.assertEqual([s["event_type"] for s in empty_f["ordered_steps"]], expected_step_order)
+            self.assertEqual([s["event_type"] for s in empty_f["raw_steps"]], expected_step_order)
+            step3_empty = empty_f["ordered_steps"][2]
+            self.assertEqual(step3_empty["event_type"], "open_proposal")
+            self.assertEqual(step3_empty["label_he"], "פעולה על הצעה")
+            self.assertEqual(step3_empty["label_en"], "Proposal Action")
+            self.assertEqual(
+                empty_f["search_quality"],
+                {
+                    "searchers_with_bonus_results": 0,
+                    "searchers_only_zero_bonus": 0,
+                    "bonus_result_searcher_pct": 0.0,
+                    "zero_bonus_rescued_to_alert": 0,
+                    "zero_bonus_rescue_pct": 0.0,
+                },
+            )
+            self.assertEqual(
+                empty_f["intent_breakdown"],
+                {
+                    "booking_handoff_visitors": 0,
+                    "favorites_visitors": 0,
+                    "alerts_visitors": 0,
+                    "share_visitors": 0,
+                },
+            )
+            self.assertEqual(
+                empty_f["handoff_conversion"],
+                {
+                    "search_with_bonus_action_visitors": 0,
+                    "search_with_bonus_to_action_pct": 0.0,
+                    "booking_handoff_elal_visitors": 0,
+                    "booking_handoff_to_elal_pct": 0.0,
+                    "direct_elal_without_search_visitors": 0,
+                },
+            )
+
+            # 2. Seed 8 distinct visitors covering all funnel diagnostics, grace window, mixed timestamps & GOOGLE_FLIGHTS bridge
+            def rec(vh: str, ev: str, ts: str, **kw: object) -> None:
+                an.record_event(
+                    event_type=ev,
+                    visitor_day_hash_override=vh,
+                    event_date_override=today_iso,
+                    created_at_override=ts,
+                    skip_bots=False,
+                    **kw,
+                )
+
+            # v1: Bonus search -> booking_modal -> GOOGLE_FLIGHTS EL AL booking bridge (2s after)
+            v1 = "1" * 32
+            rec(v1, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(v1, "search_executed", f"{today_iso}T10:01:00Z", destination_iata="ROM", metadata={"trigger": "user"})
+            rec(v1, "open_proposal", f"{today_iso}T10:02:00Z", destination_iata="ROM", metadata={"trigger": "booking_modal"})
+            rec(
+                v1,
+                "outbound_booking_click",
+                f"{today_iso}T10:02:02Z",
+                destination_iata="ROM",
+                outbound_target="GOOGLE_FLIGHTS",
+                metadata={"source": "search"},
+            )
+
+            # v2: Mixed ISO-8601 (T...Z) & space-separated (YYYY-MM-DD HH:MM:SS) + -5s grace window (click 3s BEFORE open_proposal)
+            v2 = "2" * 32
+            rec(v2, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(v2, "search_executed", f"{today_iso} 10:01:00", destination_iata="ATH", metadata={"trigger": "user"})
+            rec(
+                v2,
+                "outbound_booking_click",
+                f"{today_iso} 10:01:57",
+                destination_iata="ATH",
+                outbound_target="ELAL_BOOKING",
+                metadata={"source": "search"},
+            )
+            rec(v2, "open_proposal", f"{today_iso}T10:02:00Z", destination_iata="ATH", metadata={"trigger": "direct_book"})
+
+            # v3: Out-of-window (>5s before open_proposal: 6s earlier) MUST NOT count in ordered s5 or booking_handoff_elal
+            v3 = "3" * 32
+            rec(v3, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(v3, "search_executed", f"{today_iso}T10:01:00Z", destination_iata="PAR", metadata={"trigger": "user"})
+            rec(
+                v3,
+                "outbound_booking_click",
+                f"{today_iso}T10:01:54Z",
+                destination_iata="PAR",
+                outbound_target="ELAL_BOOKING",
+                metadata={"source": "search"},
+            )
+            rec(v3, "open_proposal", f"{today_iso}T10:02:00Z", destination_iata="PAR", metadata={"trigger": "booking_guide"})
+
+            # v4: Bonus searcher with no proposal action
+            v4 = "4" * 32
+            rec(v4, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(v4, "search_executed", f"{today_iso}T10:01:00Z", destination_iata="LON", metadata={"trigger": "user"})
+
+            # v5: Zero-bonus searcher rescued to Bonus Hunter alert
+            v5 = "5" * 32
+            rec(v5, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(
+                v5,
+                "search_executed",
+                f"{today_iso}T10:01:00Z",
+                destination_iata="TYO",
+                is_zero_bonus_seats=True,
+                metadata={"trigger": "user"},
+            )
+            rec(v5, "alert_created", f"{today_iso}T10:03:00Z", destination_iata="TYO")
+
+            # v6: Strict zero-result searcher NOT rescued (counts in searchers_only_zero_bonus)
+            v6 = "6" * 32
+            rec(v6, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(
+                v6,
+                "search_executed",
+                f"{today_iso}T10:01:00Z",
+                destination_iata="LIS",
+                is_zero_result=True,
+                metadata={"trigger": "user"},
+            )
+
+            # v7: Multi-intent visitor (favorites + share + alert + Gmail signin; deduped per bucket)
+            v7 = "7" * 32
+            rec(v7, "page_visit", f"{today_iso}T10:00:00Z")
+            rec(v7, "search_executed", f"{today_iso}T10:01:00Z", destination_iata="MAD", metadata={"trigger": "user"})
+            rec(v7, "open_proposal", f"{today_iso}T10:02:00Z", destination_iata="MAD", metadata={"trigger": "favorite"})
+            rec(v7, "proposal_saved", f"{today_iso}T10:02:05Z", destination_iata="MAD")
+            rec(v7, "open_proposal", f"{today_iso}T10:02:10Z", destination_iata="MAD", metadata={"trigger": "share_modal"})
+            rec(v7, "proposal_emailed", f"{today_iso}T10:02:15Z", destination_iata="MAD")
+            rec(v7, "open_proposal", f"{today_iso}T10:02:20Z", destination_iata="MAD", metadata={"trigger": "oneway_alert"})
+            rec(v7, "gmail_signin", f"{today_iso}T10:03:00Z")
+
+            # v8: Direct EL AL click via GOOGLE_FLIGHTS from Bonus Hunter WITHOUT any manual search
+            v8 = "8" * 32
+            rec(v8, "page_visit", f"{today_iso}T11:00:00Z")
+            rec(
+                v8,
+                "outbound_booking_click",
+                f"{today_iso}T11:00:30Z",
+                destination_iata="ROM",
+                outbound_target="GOOGLE_FLIGHTS",
+                metadata={"source": "hunter_alert"},
+            )
+
+            fun = owner.get("/api/v1/admin/analytics/funnel?range=7d&exclude_admin=1").json()
+            summary = owner.get("/api/v1/admin/analytics/summary?range=7d&exclude_admin=1").json()
+
+            # Summary includes GOOGLE_FLIGHTS bridge clicks in elal_clicks_total (v1, v2, v3, v8)
+            self.assertEqual(summary["kpis"]["elal_clicks_total"], 4)
+            self.assertEqual(summary["kpis"]["outbound_clicks_total"], 4)
+
+            # 5-step ordered & raw counts
+            ord_counts = {s["event_type"]: s["count"] for s in fun["ordered_steps"]}
+            raw_counts = {s["event_type"]: s["count"] for s in fun["raw_steps"]}
+            self.assertEqual(
+                ord_counts,
+                {
+                    "page_visit": 8,
+                    "search_executed": 7,
+                    "open_proposal": 4,
+                    "gmail_signin": 1,
+                    "outbound_booking_click": 2,  # v1 (GOOGLE_FLIGHTS) + v2 (-3s grace window); v3 (-6s) excluded
+                },
+            )
+            self.assertEqual(
+                raw_counts,
+                {
+                    "page_visit": 8,
+                    "search_executed": 7,
+                    "open_proposal": 4,
+                    "gmail_signin": 1,
+                    "outbound_booking_click": 4,  # v1, v2, v3, v8
+                },
+            )
+
+            # Diagnostic blocks
+            sq = fun["search_quality"]
+            self.assertEqual(sq["searchers_with_bonus_results"], 5)
+            self.assertEqual(sq["searchers_only_zero_bonus"], 2)
+            self.assertEqual(sq["searchers_with_bonus_results"] + sq["searchers_only_zero_bonus"], ord_counts["search_executed"])
+            self.assertEqual(sq["bonus_result_searcher_pct"], 71.4)
+            self.assertEqual(sq["zero_bonus_rescued_to_alert"], 1)
+            self.assertEqual(sq["zero_bonus_rescue_pct"], 50.0)
+
+            ib = fun["intent_breakdown"]
+            self.assertEqual(ib["booking_handoff_visitors"], 3)
+            self.assertEqual(ib["favorites_visitors"], 1)
+            self.assertEqual(ib["alerts_visitors"], 2)
+            self.assertEqual(ib["share_visitors"], 1)
+
+            hc = fun["handoff_conversion"]
+            self.assertEqual(hc["search_with_bonus_action_visitors"], 4)
+            self.assertEqual(hc["search_with_bonus_to_action_pct"], 80.0)
+            self.assertEqual(hc["booking_handoff_elal_visitors"], 2)
+            self.assertEqual(hc["booking_handoff_to_elal_pct"], 66.7)
+            self.assertEqual(hc["direct_elal_without_search_visitors"], 1)
+
+            # Funnel CSV export stays backward compatible with all 5 steps
+            csv_resp = owner.get("/api/v1/admin/analytics/export.csv?range=7d&dataset=funnel&exclude_admin=1")
+            self.assertEqual(csv_resp.status_code, 200)
+            for step_key in expected_step_order:
+                self.assertIn(step_key, csv_resp.text)
+
+            # 3. UTM attribution alignment: post-UTM GOOGLE_FLIGHTS bridge click counts, pre-UTM ELAL click stays blocked
+            v9 = "9" * 32
+            rec(v9, "outbound_booking_click", f"{today_iso}T07:00:00Z", destination_iata="ROM", outbound_target="ELAL_BOOKING")
+            rec(
+                v9,
+                "page_visit",
+                f"{today_iso}T09:00:00Z",
+                referrer_host="facebook.com",
+                metadata={
+                    "utm_source": "meta",
+                    "utm_medium": "paid_social",
+                    "utm_campaign": "bridge_utm_check",
+                    "utm_content": "bridge_ad_1",
+                },
+            )
+            rec(v9, "outbound_booking_click", f"{today_iso}T09:05:00Z", destination_iata="ROM", outbound_target="GOOGLE_FLIGHTS")
+            aud = owner.get("/api/v1/admin/analytics/audience?range=7d&exclude_admin=1").json()
+            utm_ad = {it["utm_content"]: it for it in aud["utm_campaigns"]["items"]}["bridge_ad_1"]
+            self.assertEqual(utm_ad["outbound_clicks"], 1)
+            self.assertEqual(utm_ad["outbound_visitors"], 1)
+
+    def test_funnel_bottleneck_thresholds_diagnostics_and_clamping(self) -> None:
+        """Verify build_analytics_briefing() funnel_bottleneck <12% threshold, bonus-denom, modal-handoff, fallback, and [0,100] clamping."""
+        from backend.app.analytics_service import build_analytics_briefing
+
+        def get_fb(summary: dict, funnel: dict, zr: dict, al: dict, au: dict) -> list[dict]:
+            res = build_analytics_briefing(summary, funnel, zr, al, au)
+            self._assert_briefing_schema_and_invariants(res)
+            return [it for it in res["items"] if it["rule"] == "funnel_bottleneck"]
+
+        # 1. Step 2->3 with search_quality: 15.2% is healthy (NO alarm), 10.0% fires with bonus-searcher wording
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"][1]["count"] = 50
+        f["ordered_steps"][2] = {"event_type": "open_proposal", "count": 6, "step_conversion_pct": 12.0}
+        f["search_quality"] = {"searchers_with_bonus_results": 40, "searchers_only_zero_bonus": 10}
+        f["handoff_conversion"] = {"search_with_bonus_to_action_pct": 15.2}
+        self.assertEqual(get_fb(s, f, z, al, au), [])
+
+        f["handoff_conversion"]["search_with_bonus_to_action_pct"] = 10.0
+        fb_bonus = get_fb(s, f, z, al, au)
+        self.assertEqual(len(fb_bonus), 1)
+        self.assertIn("פעולה על הצעה", fb_bonus[0]["title_he"])
+        self.assertIn("proposal action", fb_bonus[0]["title_en"].lower())
+        self.assertIn("40", fb_bonus[0]["body_he"])
+        self.assertIn("90", fb_bonus[0]["metric_badge"])
+
+        # 2. Zero-bonus skew guard: 30 searchers total, only 10 saw bonus (<15) -> NO false Step 2->3 alarm
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"][1]["count"] = 30
+        f["ordered_steps"][2] = {"event_type": "open_proposal", "count": 2, "step_conversion_pct": 6.7}
+        f["search_quality"] = {"searchers_with_bonus_results": 10, "searchers_only_zero_bonus": 20}
+        f["handoff_conversion"] = {"search_with_bonus_to_action_pct": 5.0}
+        self.assertEqual(get_fb(s, f, z, al, au), [])
+
+        # 3. Fallback when search_quality is absent/zero: uses s2_cnt >= 15 and s3_conv < 12.0%
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"][1]["count"] = 25
+        f["ordered_steps"][2] = {"event_type": "open_proposal", "count": 2, "step_conversion_pct": 8.0}
+        fb_fallback = get_fb(s, f, z, al, au)
+        self.assertEqual(len(fb_fallback), 1)
+        self.assertIn("25", fb_fallback[0]["body_he"])
+        self.assertIn("92", fb_fallback[0]["metric_badge"])
+
+        # 4. Modal-handoff-aware Step 3->5 (open_to_elal):
+        #    (a) 20 favorites + only 3 booking_handoff_visitors (<10) -> NO false alarm even at 0% handoff
+        s, f, z, al, au = self._base_inputs()
+        f["ordered_steps"][2]["count"] = 23
+        f["ordered_steps"][4] = {"event_type": "outbound_booking_click", "count": 0, "step_conversion_pct": 0.0}
+        f["intent_breakdown"] = {
+            "booking_handoff_visitors": 3,
+            "favorites_visitors": 20,
+            "alerts_visitors": 0,
+            "share_visitors": 0,
+        }
+        f["handoff_conversion"] = {"booking_handoff_to_elal_pct": 0.0}
+        self.assertEqual(get_fb(s, f, z, al, au), [])
+
+        #    (b) 15 booking_handoff_visitors + 20.0% (< 35.0%) -> FIRES with modal handoff wording
+        f["intent_breakdown"]["booking_handoff_visitors"] = 15
+        f["handoff_conversion"]["booking_handoff_to_elal_pct"] = 20.0
+        fb_modal = get_fb(s, f, z, al, au)
+        self.assertEqual(len(fb_modal), 1)
+        self.assertIn("מודאל", fb_modal[0]["title_he"])
+        self.assertIn("modal", fb_modal[0]["title_en"].lower())
+        self.assertIn("80", fb_modal[0]["metric_badge"])
+
+        #    (c) 15 booking_handoff_visitors + 53.3% (>= 35.0%) -> healthy, NO alarm
+        f["handoff_conversion"]["booking_handoff_to_elal_pct"] = 53.3
+        self.assertEqual(get_fb(s, f, z, al, au), [])
+
+        # 5. [0.0, 100.0] clamping for negative synthetic conversion percentages across primary & fallback paths
+        clamp_cases = [
+            ("bonus_primary", {"search_quality": {"searchers_with_bonus_results": 20, "searchers_only_zero_bonus": 5}, "handoff_conversion": {"search_with_bonus_to_action_pct": -15.0}}, None),
+            ("s2_fallback", {}, (2, {"event_type": "open_proposal", "count": 0, "step_conversion_pct": -10.0})),
+            ("modal_primary", {"intent_breakdown": {"booking_handoff_visitors": 15, "favorites_visitors": 0, "alerts_visitors": 0, "share_visitors": 0}, "handoff_conversion": {"booking_handoff_to_elal_pct": -5.0}}, None),
+            ("s3_fallback", {}, (4, {"event_type": "outbound_booking_click", "count": 0, "step_conversion_pct": -20.0})),
+        ]
+        for label, extra_funnel, step_override in clamp_cases:
+            s, f, z, al, au = self._base_inputs()
+            f["ordered_steps"][1]["count"] = 20
+            f["ordered_steps"][2]["count"] = 12
+            f.update(extra_funnel)
+            if step_override is not None:
+                f["ordered_steps"][step_override[0]] = step_override[1]
+            fb_c = get_fb(s, f, z, al, au)
+            self.assertEqual(len(fb_c), 1, f"Expected clamped funnel_bottleneck for {label}")
+            m_pct = re.search(r"-([0-9]+(?:\.[0-9]+)?)%", fb_c[0]["metric_badge"])
+            self.assertIsNotNone(m_pct, f"Missing drop pct in badge for {label}: {fb_c[0]['metric_badge']}")
+            self.assertLessEqual(float(m_pct.group(1)), 100.0, f"Unclamped drop > 100% for {label}: {fb_c[0]['metric_badge']}")
+            self.assertNotIn("-", fb_c[0]["body_en"].split("%")[0], f"Negative conversion rendered for {label}: {fb_c[0]['body_en']}")
+
+    def test_funnel_redesign_frontend_glossary_bridge_and_css_invariants(self) -> None:
+        """Verify GOOGLE_FLIGHTS bridge copy, diagnostic glossary keys, 4-step panel empty-state guard, mobile CSS, and palette/insights rules."""
+        repo_root = Path(__file__).resolve().parents[1]
+        m6_js = (repo_root / "frontend/src/m6_features.js").read_text(encoding="utf-8")
+        m6_css = (repo_root / "frontend/src/styles/m6_features.css").read_text(encoding="utf-8")
+        m6_css_clean = re.sub(r"/\*.*?\*/", "", m6_css, flags=re.DOTALL)
+
+        # 1. Zero 'insights' and zero forbidden design-system colors
+        self.assertNotIn("insights", m6_js.lower())
+        self.assertNotIn("insights", m6_css.lower())
+        forbidden_re = re.compile(
+            r"#1452A6|#0E3D7E|#F27D65|#062C3A|#0B5D69|#138D97|#0E7480|"
+            r"--thai-|rgba\(\s*20\s*,\s*82\s*,\s*166\b|rgba\(\s*242\s*,\s*125\s*,\s*101\b",
+            re.IGNORECASE,
+        )
+        self.assertEqual(forbidden_re.findall(m6_css), [])
+
+        # 2. GOOGLE_FLIGHTS display label describes the Google Flights -> EL AL booking bridge
+        fmt_target_fn = _extract_js_brace_block(
+            m6_js,
+            r"(?:(?:const|let|var)\s+formatOutboundTargetLabel\s*=\s*\([^)]*\)\s*=>|function\s+formatOutboundTargetLabel\s*\([^)]*\))\s*\{",
+        )
+        self.assertIn("GOOGLE_FLIGHTS", fmt_target_fn)
+        self.assertIn("גשר Google Flights", fmt_target_fn)
+        self.assertRegex(fmt_target_fn, r"Google Flights\s*(?:→|->)\s*EL AL")
+        self.assertNotIn("השוואת מחיר", fmt_target_fn)
+        self.assertNotIn("cash comparison", fmt_target_fn.lower())
+
+        # 3. Glossary entries: outbound_targets & utm_campaigns drop stale cash-comparison / exclusion wording,
+        #    and all 3 new diagnostic keys exist with non-empty HE + EN entries
+        glossary_block = _extract_js_brace_block(m6_js, r"(?:const|let|var)\s+ATC_METRIC_GLOSSARY\s*=\s*\{")
+        glossary_entries = _extract_top_level_js_object_entries(glossary_block)
+        for stale_phrase in ("השוואת מחיר כסף", "cash comparison", "ולא Google Flights", "and Google Flights"):
+            self.assertNotIn(
+                stale_phrase.lower(),
+                glossary_entries["outbound_targets"].lower(),
+                f"Stale phrase {stale_phrase!r} still in ATC_METRIC_GLOSSARY.outbound_targets",
+            )
+            self.assertNotIn(
+                stale_phrase.lower(),
+                glossary_entries["utm_campaigns"].lower(),
+                f"Stale phrase {stale_phrase!r} still in ATC_METRIC_GLOSSARY.utm_campaigns",
+            )
+        for diag_key in ("funnel_search_quality", "funnel_intent_handoff", "funnel_retention_branch"):
+            self.assertIn(diag_key, glossary_entries, f"Missing glossary key {diag_key!r}")
+            self.assertRegex(m6_js, rf"""renderAtcTipBtn\(\s*["']{diag_key}["']""")
+
+        # 4. 4-step primary funnel + 3 diagnostic cards + empty-state safety when booking_handoff_visitors === 0
+        for tok in (
+            "atc-gate-pipeline-4",
+            'data-funnel-diag="search-quality"',
+            'data-funnel-diag="intent-handoff"',
+            'data-funnel-diag="retention-branch"',
+            "searchers_with_bonus_results",
+            "searchers_only_zero_bonus",
+            "zero_bonus_rescued_to_alert",
+            "booking_handoff_visitors",
+            "booking_handoff_to_elal_pct",
+            "direct_elal_without_search_visitors",
+        ):
+            self.assertIn(tok, m6_js, f"Missing funnel redesign token {tok!r} in m6_features.js")
+
+        # Empty-state guard, RTL step dot isolation & outbound_by_source pct safety inside the REAL funnel builder section
+        funnel_start = m6_js.find("const allFunnelSteps")
+        funnel_end = m6_js.find("const rawDays = summary.daily_searches", funnel_start)
+        self.assertGreater(funnel_start, 0, "Missing `const allFunnelSteps` in m6_features.js")
+        self.assertGreater(funnel_end, funnel_start, "Missing end anchor after funnel builder in m6_features.js")
+        self.assertLess(
+            funnel_end - funnel_start,
+            15000,
+            "Funnel builder slice unexpectedly wide (prevent tautological scan window)",
+        )
+        funnel_builder = m6_js[funnel_start:funnel_end]
+
+        # (a) searchQualityCardBodyHtml empty-state branch renders width:0% + .atc-panel-empty
+        sq_start = funnel_builder.find("const searchQualityCardBodyHtml")
+        sq_end = funnel_builder.find("const handoffToneClass", sq_start)
+        self.assertGreater(sq_start, 0)
+        self.assertGreater(sq_end, sq_start)
+        sq_section = funnel_builder[sq_start:sq_end]
+        self.assertIn("width:0%", sq_section, "searchQualityCardBodyHtml empty branch must set `width:0%`")
+        self.assertIn("atc-panel-empty", sq_section, "searchQualityCardBodyHtml empty branch must render `.atc-panel-empty`")
+
+        # (b) handoffToneClass returns neutral '' (no is-coral) and handoffPctDisplay returns '—' when ibBooking === 0
+        ih_start = sq_end
+        ih_end = funnel_builder.find("const signinCnt", ih_start)
+        self.assertGreater(ih_end, ih_start)
+        ih_section = funnel_builder[ih_start:ih_end]
+        self.assertRegex(
+            ih_section,
+            r"const\s+handoffToneClass\s*=\s*ibBooking\s*===\s*0\s*\?\s*''",
+            "handoffToneClass must return neutral '' when ibBooking === 0 (never is-coral)",
+        )
+        self.assertRegex(
+            ih_section,
+            r"const\s+handoffPctDisplay\s*=\s*ibBooking\s*>\s*0\s*\?[^:]+:\s*'—'",
+            "handoffPctDisplay must return neutral '—' when ibBooking === 0",
+        )
+        self.assertIn("atc-panel-empty", ih_section, "intentHandoffCardBodyHtml must render `.atc-panel-empty` when ibTotal === 0")
+
+        # (c) .atc-gate-step renders '.' outside `<span class="m6-num" dir="ltr">` so RTL dot order stays fixed
+        self.assertIn(
+            'class="atc-gate-step"><span><span class="m6-num" dir="ltr">${displayStep}</span>. ${esc(',
+            funnel_builder,
+            "`.atc-gate-step` must place '.' outside the LTR `.m6-num` span (`</span>. ${esc(`) for RTL correctness",
+        )
+        self.assertNotIn(
+            'dir="ltr">${displayStep}.</span>',
+            funnel_builder,
+            "`.atc-gate-step` must NOT place '.' inside the LTR `.m6-num` span",
+        )
+
+        # (d) outbound_by_source uses toSafePct(s.share_pct)
+        ob_start = funnel_builder.find("const outboundTargets")
+        self.assertGreater(ob_start, 0)
+        ob_section = funnel_builder[ob_start:]
+        self.assertIn(
+            "toSafePct(s.share_pct)",
+            ob_section,
+            "outbound_by_source must sanitize percentages via `toSafePct(s.share_pct)`",
+        )
+
+        # 5. CSS invariants: diagnostic grid/cards, specificity guard on diag head & mobile .atc-gate-pipeline-4 flex: 0 1 auto
+        for css_sel in (
+            ".atc-funnel-diag-grid",
+            ".atc-funnel-diag-card",
+            ".atc-funnel-diag-card.is-optional",
+            ".atc-funnel-qual-bar",
+            ".atc-split-subhead.atc-funnel-diag-head",
+        ):
+            self.assertIn(css_sel, m6_css_clean, f"Missing CSS selector {css_sel!r} in m6_features.css")
+
+        found_pipeline4_mobile_flex = False
+        for m_media in re.finditer(r"@media\s*\([^)]*max-width\s*:\s*\d+px[^)]*\)\s*\{", m6_css_clean):
+            block = _extract_js_brace_block(m6_css_clean[m_media.start() :], r"@media\s*[^{]+\{")
+            if ".atc-gate-pipeline-4 .atc-gate-node" in block:
+                node_block = _extract_js_brace_block(block, r"\.atc-gate-pipeline-4\s+\.atc-gate-node\s*\{")
+                if re.search(r"flex\s*:\s*0\s+1\s+auto\b", node_block):
+                    found_pipeline4_mobile_flex = True
+                    break
+        self.assertTrue(
+            found_pipeline4_mobile_flex,
+            "Expected mobile @media rule setting `flex: 0 1 auto` on `.atc-gate-pipeline-4 .atc-gate-node` in m6_features.css",
+        )
+
+    def test_utm_candidate_actions_explain_query_plan_avoids_full_table_scan_on_180d_db(self) -> None:
+        """Gate 2 regression: get_audience_analytics() UTM candidate_actions query uses idx_usage_events_type_date with ZERO SCAN usage_events."""
+        from contextlib import contextmanager
+
+        today_dt = datetime.now(UTC).date()
+        owner_email = "owner-eqp@gmail.com"
+        with tempfile.TemporaryDirectory() as tmpdir, _EnvCtx(
+            {
+                "VACATION_PLANNER_ADMIN_EMAILS": owner_email,
+                "VACATION_PLANNER_AUTH_TEST_MODE": "1",
+                "ELAL_LIVE_FETCH_ENABLED": "0",
+            }
+        ):
+            owner = VacationPlannerTestClient(db_path=Path(tmpdir) / "utm_eqp_180d.db")
+            self._login_user(owner, owner_email)
+            repo = owner.router.repository
+
+            # Seed realistic 180-day history across event types + recent 7d UTM traffic + ANALYZE
+            bulk_rows: list[tuple[str, str, str, str | None, str, str]] = []
+            for day_offset in range(180):
+                d_iso = (today_dt - timedelta(days=day_offset)).isoformat()
+                vh = f"{day_offset + 1:032x}"
+                meta_pv = (
+                    '{"utm_source":"meta","utm_medium":"paid_social","utm_campaign":"eqp_camp","utm_content":"eqp_ad"}'
+                    if day_offset < 5
+                    else '{"path":"/"}'
+                )
+                bulk_rows.append(("page_visit", d_iso, vh, None, meta_pv, f"{d_iso}T10:00:00Z"))
+                bulk_rows.append(("search_executed", d_iso, vh, None, '{"trigger":"user"}', f"{d_iso}T10:01:00Z"))
+                bulk_rows.append(("outbound_booking_click", d_iso, vh, "GOOGLE_FLIGHTS", '{"source":"search"}', f"{d_iso}T10:02:00Z"))
+                if day_offset % 3 == 0:
+                    bulk_rows.append(("alert_created", d_iso, vh, None, "{}", f"{d_iso}T10:03:00Z"))
+                if day_offset % 5 == 0:
+                    bulk_rows.append(("gmail_signin", d_iso, vh, None, "{}", f"{d_iso}T10:04:00Z"))
+
+            with repo.connection() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO usage_events (
+                        event_type, event_date, visitor_day_hash,
+                        outbound_target, metadata_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    bulk_rows,
+                )
+                conn.execute("ANALYZE")
+
+            # Trace the exact SQL emitted by get_audience_analytics() for a 7d window
+            traced_sqls: list[str] = []
+            orig_connection = repo.connection
+
+            @contextmanager
+            def _traced_connection():
+                with orig_connection() as conn:
+                    conn.set_trace_callback(traced_sqls.append)
+                    try:
+                        yield conn
+                    finally:
+                        conn.set_trace_callback(None)
+
+            repo.connection = _traced_connection  # type: ignore[method-assign]
+            try:
+                aud = owner.router.analytics_service.get_audience_analytics({"range": "7d", "exclude_admin": "1"})
+            finally:
+                repo.connection = orig_connection  # type: ignore[method-assign]
+
+            utm_items = aud["utm_campaigns"]["items"]
+            self.assertEqual(len(utm_items), 1)
+            self.assertEqual(utm_items[0]["utm_content"], "eqp_ad")
+            self.assertEqual(utm_items[0]["outbound_clicks"], 5)
+
+            cand_sqls = [sql for sql in traced_sqls if "candidate_actions" in sql]
+            self.assertGreaterEqual(len(cand_sqls), 1, "Expected candidate_actions UTM SQL to be traced")
+
+            with repo.connection() as conn:
+                plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {cand_sqls[0]}").fetchall()
+            plan_details = [str(row["detail"]) for row in plan_rows]
+            plan_dump = "\n".join(plan_details)
+
+            for detail in plan_details:
+                self.assertNotRegex(
+                    detail,
+                    r"\bSCAN\s+(?:TABLE\s+)?usage_events\b",
+                    f"UTM candidate_actions query fell back to full table SCAN on usage_events:\n{plan_dump}",
+                )
+
+            has_type_date_pushdown = any(
+                "idx_usage_events_type_date" in detail
+                and "event_type=" in detail
+                and ("event_date>" in detail or "event_date>=" in detail or "event_date=" in detail)
+                for detail in plan_details
+            )
+            self.assertTrue(
+                has_type_date_pushdown,
+                f"Expected idx_usage_events_type_date with event_type AND event_date range pushdown in EQP:\n{plan_dump}",
+            )
 
 
 if __name__ == "__main__":

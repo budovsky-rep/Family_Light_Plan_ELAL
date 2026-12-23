@@ -2016,7 +2016,7 @@ class AnalyticsService:
         }
 
     def get_funnel(self, query_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        """Run verified Metric 5 (ordered chronological + raw 5-step funnel & outbound target/source breakdown)."""
+        """Run verified Metric 5 (ordered chronological + raw 5-step funnel, diagnostics, intent/handoff & outbound breakdown)."""
         exclude_admin = self._resolve_exclude_admin(query_params)
 
         with self.repository.connection() as conn:
@@ -2032,8 +2032,19 @@ class AnalyticsService:
 
             row = conn.execute(
                 f"""
-                WITH funnel_events AS (
-                    SELECT event_date, visitor_day_hash, event_type, created_at
+                WITH funnel_events AS MATERIALIZED (
+                    SELECT
+                        event_date,
+                        visitor_day_hash,
+                        event_type,
+                        COALESCE(datetime(created_at), created_at) AS created_dt,
+                        COALESCE(is_zero_result, 0) AS is_zero_result,
+                        COALESCE(is_zero_bonus_seats, 0) AS is_zero_bonus_seats,
+                        CASE
+                            WHEN json_valid(metadata_json)
+                            THEN LOWER(TRIM(COALESCE(json_extract(metadata_json, '$.trigger'), '')))
+                            ELSE ''
+                        END AS trigger_val
                     FROM usage_events
                     WHERE 1=1
                       {ev_date_sql}
@@ -2043,7 +2054,11 @@ class AnalyticsService:
                           'search_executed',
                           'open_proposal',
                           'gmail_signin',
-                          'outbound_booking_click'
+                          'outbound_booking_click',
+                          'proposal_saved',
+                          'proposal_shared',
+                          'proposal_emailed',
+                          'alert_created'
                       )
                       AND (
                           event_type != 'search_executed'
@@ -2058,55 +2073,95 @@ class AnalyticsService:
                         MAX(CASE WHEN event_type = 'search_executed' THEN 1 ELSE 0 END) AS s2_raw,
                         MAX(CASE WHEN event_type = 'open_proposal' THEN 1 ELSE 0 END) AS s3_raw,
                         MAX(CASE WHEN event_type = 'gmail_signin' THEN 1 ELSE 0 END) AS s4_raw,
-                        MAX(CASE WHEN event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS s5_raw
+                        MAX(CASE WHEN event_type = 'outbound_booking_click' THEN 1 ELSE 0 END) AS s5_raw,
+                        MAX(CASE WHEN event_type = 'open_proposal' AND trigger_val IN ('booking_modal', 'booking_guide', 'direct_book') THEN 1 ELSE 0 END) AS intent_booking,
+                        MAX(CASE WHEN event_type = 'proposal_saved' OR (event_type = 'open_proposal' AND trigger_val = 'favorite') THEN 1 ELSE 0 END) AS intent_favorites,
+                        MAX(CASE WHEN event_type = 'alert_created' OR (event_type = 'open_proposal' AND trigger_val = 'oneway_alert') THEN 1 ELSE 0 END) AS intent_alerts,
+                        MAX(CASE WHEN event_type IN ('proposal_shared', 'proposal_emailed') OR (event_type = 'open_proposal' AND trigger_val = 'share_modal') THEN 1 ELSE 0 END) AS intent_share
                     FROM funnel_events
                     GROUP BY event_date, visitor_day_hash
                 ),
                 s1 AS (
-                    SELECT event_date, visitor_day_hash, MIN(created_at) AS t_visit
+                    SELECT event_date, visitor_day_hash, MIN(created_dt) AS t_visit
                     FROM funnel_events
                     WHERE event_type = 'page_visit'
                     GROUP BY event_date, visitor_day_hash
                 ),
                 s2 AS (
-                    SELECT s1.event_date, s1.visitor_day_hash, MIN(e.created_at) AS t_search
+                    SELECT
+                        s1.event_date,
+                        s1.visitor_day_hash,
+                        MIN(e.created_dt) AS t_search,
+                        MAX(CASE WHEN e.is_zero_bonus_seats = 0 AND e.is_zero_result = 0 THEN 1 ELSE 0 END) AS saw_bonus
                     FROM s1
                     JOIN funnel_events e
                       ON e.event_date = s1.event_date
                      AND e.visitor_day_hash = s1.visitor_day_hash
                      AND e.event_type = 'search_executed'
-                     AND e.created_at >= s1.t_visit
+                     AND e.created_dt >= s1.t_visit
                     GROUP BY s1.event_date, s1.visitor_day_hash
                 ),
                 s3 AS (
-                    SELECT s2.event_date, s2.visitor_day_hash, MIN(e.created_at) AS t_open
+                    SELECT
+                        s2.event_date,
+                        s2.visitor_day_hash,
+                        MIN(e.created_dt) AS t_open,
+                        MAX(s2.saw_bonus) AS saw_bonus
                     FROM s2
                     JOIN funnel_events e
                       ON e.event_date = s2.event_date
                      AND e.visitor_day_hash = s2.visitor_day_hash
                      AND e.event_type = 'open_proposal'
-                     AND e.created_at >= s2.t_search
+                     AND e.created_dt >= s2.t_search
                     GROUP BY s2.event_date, s2.visitor_day_hash
                 ),
                 s4 AS (
-                    SELECT s1.event_date, s1.visitor_day_hash, MIN(e.created_at) AS t_signin
+                    SELECT s1.event_date, s1.visitor_day_hash, MIN(e.created_dt) AS t_signin
                     FROM s1
                     JOIN funnel_events e
                       ON e.event_date = s1.event_date
                      AND e.visitor_day_hash = s1.visitor_day_hash
                      AND e.event_type = 'gmail_signin'
-                     AND e.created_at >= s1.t_visit
+                     AND e.created_dt >= s1.t_visit
                     GROUP BY s1.event_date, s1.visitor_day_hash
                 ),
                 s5 AS (
-                    SELECT s3.event_date, s3.visitor_day_hash, MIN(e.created_at) AS t_outbound
+                    SELECT s3.event_date, s3.visitor_day_hash, MIN(e.created_dt) AS t_outbound
                     FROM s3
                     JOIN funnel_events e
                       ON e.event_date = s3.event_date
                      AND e.visitor_day_hash = s3.visitor_day_hash
                      AND e.event_type = 'outbound_booking_click'
-                     AND e.created_at >= s3.t_open
+                     AND e.created_dt >= COALESCE(datetime(s3.t_open, '-5 seconds'), s3.t_open)
                     GROUP BY s3.event_date, s3.visitor_day_hash
+                ),
+                zb_rescued AS (
+                    SELECT s2.event_date, s2.visitor_day_hash
+                    FROM s2
+                    JOIN funnel_events e
+                      ON e.event_date = s2.event_date
+                     AND e.visitor_day_hash = s2.visitor_day_hash
+                     AND e.event_type = 'alert_created'
+                     AND e.created_dt >= s2.t_search
+                    WHERE s2.saw_bonus = 0
+                    GROUP BY s2.event_date, s2.visitor_day_hash
+                ),
+                booking_handoff AS (
+                    SELECT event_date, visitor_day_hash, MIN(created_dt) AS t_handoff
+                    FROM funnel_events
+                    WHERE event_type = 'open_proposal'
+                      AND trigger_val IN ('booking_modal', 'booking_guide', 'direct_book')
+                    GROUP BY event_date, visitor_day_hash
+                ),
+                booking_handoff_elal AS (
+                    SELECT bh.event_date, bh.visitor_day_hash
+                    FROM booking_handoff bh
+                    JOIN funnel_events e
+                      ON e.event_date = bh.event_date
+                     AND e.visitor_day_hash = bh.visitor_day_hash
+                     AND e.event_type = 'outbound_booking_click'
+                     AND e.created_dt >= COALESCE(datetime(bh.t_handoff, '-5 seconds'), bh.t_handoff)
+                    GROUP BY bh.event_date, bh.visitor_day_hash
                 )
                 SELECT
                     (SELECT COUNT(*) FROM s1) AS step1_visit_ordered,
@@ -2118,7 +2173,17 @@ class AnalyticsService:
                     COALESCE(SUM(s2_raw), 0) AS step2_search_raw,
                     COALESCE(SUM(s3_raw), 0) AS step3_open_proposal_raw,
                     COALESCE(SUM(s4_raw), 0) AS step4_gmail_signin_raw,
-                    COALESCE(SUM(s5_raw), 0) AS step5_outbound_click_raw
+                    COALESCE(SUM(s5_raw), 0) AS step5_outbound_click_raw,
+                    (SELECT COALESCE(SUM(CASE WHEN saw_bonus = 1 THEN 1 ELSE 0 END), 0) FROM s2) AS searchers_with_bonus_results,
+                    (SELECT COALESCE(SUM(CASE WHEN saw_bonus = 0 THEN 1 ELSE 0 END), 0) FROM s2) AS searchers_only_zero_bonus,
+                    (SELECT COUNT(*) FROM zb_rescued) AS zero_bonus_rescued_to_alert,
+                    COALESCE(SUM(intent_booking), 0) AS booking_handoff_visitors,
+                    COALESCE(SUM(intent_favorites), 0) AS favorites_visitors,
+                    COALESCE(SUM(intent_alerts), 0) AS alerts_visitors,
+                    COALESCE(SUM(intent_share), 0) AS share_visitors,
+                    (SELECT COALESCE(SUM(CASE WHEN saw_bonus = 1 THEN 1 ELSE 0 END), 0) FROM s3) AS search_with_bonus_action_visitors,
+                    (SELECT COUNT(*) FROM booking_handoff_elal) AS booking_handoff_elal_visitors,
+                    COALESCE(SUM(CASE WHEN s5_raw = 1 AND s2_raw = 0 THEN 1 ELSE 0 END), 0) AS direct_elal_without_search_visitors
                 FROM raw_steps
                 """,
                 q_args,
@@ -2185,7 +2250,7 @@ class AnalyticsService:
         step_defs = [
             ("page_visit", "ביקור", "Visit", "step1_visit_ordered", "step1_visit_raw"),
             ("search_executed", "חיפוש", "Search", "step2_search_ordered", "step2_search_raw"),
-            ("open_proposal", "פתיחת הצעה", "Open Proposal", "step3_open_proposal_ordered", "step3_open_proposal_raw"),
+            ("open_proposal", "פעולה על הצעה", "Proposal Action", "step3_open_proposal_ordered", "step3_open_proposal_raw"),
             ("gmail_signin", "כניסת Gmail", "Gmail Sign-In", "step4_gmail_signin_ordered", "step4_gmail_signin_raw"),
             ("outbound_booking_click", "מעבר לאל על", "Booking Click", "step5_outbound_click_ordered", "step5_outbound_click_raw"),
         ]
@@ -2193,13 +2258,14 @@ class AnalyticsService:
         ordered_steps: list[dict[str, Any]] = []
         raw_steps: list[dict[str, Any]] = []
         first_ord = int((row["step1_visit_ordered"] if row else 0) or 0)
+        step2_ord = int((row["step2_search_ordered"] if row else 0) or 0)
         step3_ord = int((row["step3_open_proposal_ordered"] if row else 0) or 0)
         prev_ord = first_ord
         for idx, (key, label_he, label_en, ord_col, raw_col) in enumerate(step_defs, start=1):
             ord_cnt = int((row[ord_col] if row else 0) or 0)
             raw_cnt = int((row[raw_col] if row else 0) or 0)
             # Step 4 (Gmail sign-in) is an optional branch from Step 1 (Visit);
-            # Step 5 (Booking Click) branches directly from Step 3 (Open Proposal).
+            # Step 5 (Booking Click) branches directly from Step 3 (Proposal Action).
             if key == "gmail_signin":
                 parent_ord = first_ord
             elif key == "outbound_booking_click":
@@ -2240,6 +2306,45 @@ class AnalyticsService:
         last_ord = ordered_steps[-1]["count"] if ordered_steps else 0
         overall_conv = round(100.0 * last_ord / first_ord, 1) if first_ord > 0 else 0.0
 
+        searchers_with_bonus_results = int((row["searchers_with_bonus_results"] if row else 0) or 0)
+        searchers_only_zero_bonus = int((row["searchers_only_zero_bonus"] if row else 0) or 0)
+        zero_bonus_rescued_to_alert = int((row["zero_bonus_rescued_to_alert"] if row else 0) or 0)
+        bonus_result_searcher_pct = (
+            round(100.0 * searchers_with_bonus_results / step2_ord, 1)
+            if step2_ord > 0
+            else 0.0
+        )
+        zero_bonus_rescue_pct = (
+            round(100.0 * zero_bonus_rescued_to_alert / searchers_only_zero_bonus, 1)
+            if searchers_only_zero_bonus > 0
+            else 0.0
+        )
+
+        booking_handoff_visitors = int((row["booking_handoff_visitors"] if row else 0) or 0)
+        favorites_visitors = int((row["favorites_visitors"] if row else 0) or 0)
+        alerts_visitors = int((row["alerts_visitors"] if row else 0) or 0)
+        share_visitors = int((row["share_visitors"] if row else 0) or 0)
+
+        search_with_bonus_action_visitors = int(
+            (row["search_with_bonus_action_visitors"] if row else 0) or 0
+        )
+        search_with_bonus_to_action_pct = (
+            round(100.0 * search_with_bonus_action_visitors / searchers_with_bonus_results, 1)
+            if searchers_with_bonus_results > 0
+            else 0.0
+        )
+        booking_handoff_elal_visitors = int(
+            (row["booking_handoff_elal_visitors"] if row else 0) or 0
+        )
+        booking_handoff_to_elal_pct = (
+            round(100.0 * booking_handoff_elal_visitors / booking_handoff_visitors, 1)
+            if booking_handoff_visitors > 0
+            else 0.0
+        )
+        direct_elal_without_search_visitors = int(
+            (row["direct_elal_without_search_visitors"] if row else 0) or 0
+        )
+
         src_map = {
             str(r["src_bucket"]): (int(r["click_count"] or 0), int(r["unique_visitors"] or 0))
             for r in outbound_src_rows
@@ -2263,6 +2368,26 @@ class AnalyticsService:
             "overall_conversion_pct": overall_conv,
             "ordered_steps": ordered_steps,
             "raw_steps": raw_steps,
+            "search_quality": {
+                "searchers_with_bonus_results": searchers_with_bonus_results,
+                "searchers_only_zero_bonus": searchers_only_zero_bonus,
+                "bonus_result_searcher_pct": bonus_result_searcher_pct,
+                "zero_bonus_rescued_to_alert": zero_bonus_rescued_to_alert,
+                "zero_bonus_rescue_pct": zero_bonus_rescue_pct,
+            },
+            "intent_breakdown": {
+                "booking_handoff_visitors": booking_handoff_visitors,
+                "favorites_visitors": favorites_visitors,
+                "alerts_visitors": alerts_visitors,
+                "share_visitors": share_visitors,
+            },
+            "handoff_conversion": {
+                "search_with_bonus_action_visitors": search_with_bonus_action_visitors,
+                "search_with_bonus_to_action_pct": search_with_bonus_to_action_pct,
+                "booking_handoff_elal_visitors": booking_handoff_elal_visitors,
+                "booking_handoff_to_elal_pct": booking_handoff_to_elal_pct,
+                "direct_elal_without_search_visitors": direct_elal_without_search_visitors,
+            },
             "outbound_targets": [
                 {
                     "outbound_target": str(r["outbound_target"]),
@@ -2901,14 +3026,8 @@ class AnalyticsService:
                         outbound_target,
                         created_at
                     FROM usage_events
-                    WHERE (
-                        (event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL})
-                        OR event_type IN ('gmail_signin', 'alert_created')
-                        OR (
-                            event_type = 'outbound_booking_click'
-                            AND COALESCE(outbound_target, 'ELAL_BOOKING') != 'GOOGLE_FLIGHTS'
-                        )
-                    )
+                    WHERE event_type IN ('search_executed', 'gmail_signin', 'alert_created', 'outbound_booking_click')
+                      AND (event_type != 'search_executed' OR {_NON_AUTOLOAD_SQL})
                       {ev_date_sql}
                       {adm_sql}
                 ),
@@ -3078,10 +3197,8 @@ class AnalyticsService:
                 f"""
                 SELECT event_type, created_at
                 FROM usage_events
-                WHERE (
-                    (event_type = 'search_executed' AND {_NON_AUTOLOAD_SQL})
-                    OR event_type = 'outbound_booking_click'
-                )
+                WHERE event_type IN ('search_executed', 'outbound_booking_click')
+                  AND (event_type != 'search_executed' OR {_NON_AUTOLOAD_SQL})
                   {ev_date_sql}
                   {adm_sql}
                 """,
@@ -4012,37 +4129,87 @@ def build_analytics_briefing(
         s2 = steps_by_event.get("search_executed", {})
         s3 = steps_by_event.get("open_proposal", {})
         s5 = steps_by_event.get("outbound_booking_click", {})
+        sq = _as_dict(funnel_d.get("search_quality"))
+        ib = _as_dict(funnel_d.get("intent_breakdown"))
+        hc = _as_dict(funnel_d.get("handoff_conversion"))
 
-        bottleneck_candidates: list[tuple[float, int, str, float, int]] = []
+        # (drop_pct, stage_idx, stage_key, conv_pct, base_cnt, used_specialized_metric)
+        bottleneck_candidates: list[tuple[float, int, str, float, int, bool]] = []
         # (a) page_visit -> search_executed
         s1_cnt = _as_int(s1.get("count"), 0)
         s2_conv = _as_float(s2.get("step_conversion_pct"))
+        if s2_conv is not None:
+            s2_conv = max(0.0, min(100.0, s2_conv))
         if s1_cnt >= 15 and s2_conv is not None and s2_conv < 35.0:
             s2_drop = _as_float(s2.get("drop_off_pct"))
             if s2_drop is None:
                 s2_drop = round(100.0 - s2_conv, 1)
-            bottleneck_candidates.append((s2_drop, 0, "visit_to_search", s2_conv, s1_cnt))
-        # (b) search_executed -> open_proposal
-        s2_cnt = _as_int(s2.get("count"), 0)
-        s3_conv = _as_float(s3.get("step_conversion_pct"))
-        if s2_cnt >= 15 and s3_conv is not None and s3_conv < 30.0:
-            s3_drop = _as_float(s3.get("drop_off_pct"))
-            if s3_drop is None:
-                s3_drop = round(100.0 - s3_conv, 1)
-            bottleneck_candidates.append((s3_drop, 1, "search_to_open", s3_conv, s2_cnt))
-        # (c) open_proposal -> outbound_booking_click
-        s3_cnt = _as_int(s3.get("count"), 0)
-        s5_conv = _as_float(s5.get("step_conversion_pct"))
-        if s3_cnt >= 10 and s5_conv is not None and s5_conv < 20.0:
-            s5_drop = _as_float(s5.get("drop_off_pct"))
-            if s5_drop is None:
-                s5_drop = round(100.0 - s5_conv, 1)
-            bottleneck_candidates.append((s5_drop, 2, "open_to_elal", s5_conv, s3_cnt))
+            else:
+                s2_drop = max(0.0, min(100.0, s2_drop))
+            bottleneck_candidates.append((s2_drop, 0, "visit_to_search", s2_conv, s1_cnt, False))
+        # (b) search_executed -> open_proposal (prefer bonus-result searchers denominator)
+        sq_bonus_cnt = _as_int(sq.get("searchers_with_bonus_results"), 0)
+        sq_zero_cnt = _as_int(sq.get("searchers_only_zero_bonus"), 0)
+        sq_has_data = ("searchers_with_bonus_results" in sq) and ((sq_bonus_cnt + sq_zero_cnt) > 0)
+        if sq_has_data:
+            hc_bonus_conv = _as_float(hc.get("search_with_bonus_to_action_pct"))
+            if hc_bonus_conv is not None:
+                hc_bonus_conv = max(0.0, min(100.0, hc_bonus_conv))
+            if sq_bonus_cnt >= 15 and hc_bonus_conv is not None and hc_bonus_conv < 12.0:
+                s3_drop = round(100.0 - hc_bonus_conv, 1)
+                bottleneck_candidates.append(
+                    (s3_drop, 1, "search_to_open", hc_bonus_conv, sq_bonus_cnt, True)
+                )
+        else:
+            s2_cnt = _as_int(s2.get("count"), 0)
+            s3_conv = _as_float(s3.get("step_conversion_pct"))
+            if s3_conv is not None:
+                s3_conv = max(0.0, min(100.0, s3_conv))
+            if s2_cnt >= 15 and s3_conv is not None and s3_conv < 12.0:
+                s3_drop = _as_float(s3.get("drop_off_pct"))
+                if s3_drop is None:
+                    s3_drop = round(100.0 - s3_conv, 1)
+                else:
+                    s3_drop = max(0.0, min(100.0, s3_drop))
+                bottleneck_candidates.append((s3_drop, 1, "search_to_open", s3_conv, s2_cnt, False))
+        # (c) open_proposal -> outbound_booking_click (prefer booking handoff modal conversion)
+        bh_cnt = _as_int(ib.get("booking_handoff_visitors"), 0)
+        bh_conv = _as_float(hc.get("booking_handoff_to_elal_pct"))
+        ib_total = (
+            bh_cnt
+            + _as_int(ib.get("favorites_visitors"), 0)
+            + _as_int(ib.get("alerts_visitors"), 0)
+            + _as_int(ib.get("share_visitors"), 0)
+        )
+        if (
+            "booking_handoff_visitors" in ib
+            and "booking_handoff_to_elal_pct" in hc
+            and ib_total > 0
+        ):
+            if bh_conv is not None:
+                bh_conv = max(0.0, min(100.0, bh_conv))
+            if bh_cnt >= 10 and bh_conv is not None and bh_conv < 35.0:
+                bh_drop = round(100.0 - bh_conv, 1)
+                bottleneck_candidates.append((bh_drop, 2, "open_to_elal", bh_conv, bh_cnt, True))
+        else:
+            s3_cnt = _as_int(s3.get("count"), 0)
+            s5_conv = _as_float(s5.get("step_conversion_pct"))
+            if s5_conv is not None:
+                s5_conv = max(0.0, min(100.0, s5_conv))
+            if s3_cnt >= 10 and s5_conv is not None and s5_conv < 20.0:
+                s5_drop = _as_float(s5.get("drop_off_pct"))
+                if s5_drop is None:
+                    s5_drop = round(100.0 - s5_conv, 1)
+                else:
+                    s5_drop = max(0.0, min(100.0, s5_drop))
+                bottleneck_candidates.append((s5_drop, 2, "open_to_elal", s5_conv, s3_cnt, False))
 
         if bottleneck_candidates:
             # Highest drop-off wins; tie-break by earlier stage.
             bottleneck_candidates.sort(key=lambda c: (-c[0], c[1]))
-            top_drop, _stage_idx, stage_key, stage_conv, base_cnt = bottleneck_candidates[0]
+            top_drop, _stage_idx, stage_key, stage_conv, base_cnt, used_specialized = (
+                bottleneck_candidates[0]
+            )
             drop_str = _fmt_num(top_drop)
             conv_str = _fmt_num(stage_conv)
             if stage_key == "visit_to_search":
@@ -4057,27 +4224,43 @@ def build_analytics_briefing(
                 action_he = "חדדו את כפתור החיפוש ואת קיצורי החגים הפופולריים בחלק העליון של הדף."
                 action_en = "Make the primary search bar and popular holiday presets clearer above the fold."
             elif stage_key == "search_to_open":
-                title_he = "צוואר בקבוק בין חיפוש לפתיחת הצעה"
-                title_en = "Drop-off from search to opening a deal"
-                body_he = (
-                    f"רק {conv_str}% מתוך {base_cnt:,} המחפשים פתחו כרטיס הצעה (נשירה של {drop_str}% במסך התוצאות)."
-                )
-                body_en = (
-                    f"Only {conv_str}% of {base_cnt:,} searchers opened a flight proposal ({drop_str}% dropped off on results)."
-                )
-                action_he = "בדקו האם התוצאות הראשונות מציגות זמינות בונוס ומחיר נקודות ברור כבר בתצוגת הכרטיס."
-                action_en = "Check whether top results highlight bonus-seat availability and points cost clearly on each card."
+                title_he = "צוואר בקבוק בין חיפוש לפעולה על הצעה"
+                title_en = "Drop-off from search to proposal action"
+                if used_specialized:
+                    body_he = (
+                        f"רק {conv_str}% מתוך {base_cnt:,} המחפשים שראו מושבי בונוס ביצעו פעולה על הצעה (הזמנה, שמירה, שיתוף או ציד — נשירה של {drop_str}% במסך התוצאות)."
+                    )
+                    body_en = (
+                        f"Only {conv_str}% of {base_cnt:,} searchers who saw bonus seats took a proposal action (booking, save, share, or alert — {drop_str}% drop-off on results)."
+                    )
+                else:
+                    body_he = (
+                        f"רק {conv_str}% מתוך {base_cnt:,} המחפשים ביצעו פעולה על הצעה (הזמנה, שמירה, שיתוף או ציד — נשירה של {drop_str}% במסך התוצאות)."
+                    )
+                    body_en = (
+                        f"Only {conv_str}% of {base_cnt:,} searchers took a proposal action (booking, save, share, or alert — {drop_str}% drop-off on results)."
+                    )
+                action_he = "בדקו שכפתור ההזמנה באל על ופירוט הנקודות, המיסים וימי החופש בולטים וברורים כבר בתוך הכרטיסים הראשונים."
+                action_en = "Verify the EL AL booking CTA and points, taxes, and leave-day breakdown stand out clearly on the top result cards."
             else:
-                title_he = "צוואר בקבוק בין פתיחת הצעה למעבר לאל על"
-                title_en = "Drop-off from opening a deal to El Al"
-                body_he = (
-                    f"רק {conv_str}% מתוך {base_cnt:,} פותחי הצעות לחצו להזמנה באל על (נשירה של {drop_str}% במסך הפירוט)."
-                )
-                body_en = (
-                    f"Only {conv_str}% of {base_cnt:,} users who opened a proposal clicked through to El Al ({drop_str}% drop-off)."
-                )
-                action_he = "וודאו שכפתור המעבר לאל על בולט במסך הפירוט ושמיסים, נקודות והסבר הזמינות ברורים."
-                action_en = "Ensure the El Al booking CTA stands out in the proposal drawer and taxes/points breakdown is clear."
+                title_he = "צוואר בקבוק במודאל המעבר להזמנה באל על"
+                title_en = "Drop-off in the EL AL booking handoff modal"
+                if used_specialized:
+                    body_he = (
+                        f"רק {conv_str}% מתוך {base_cnt:,} הגולשים שפתחו את מודאל ההזמנה המשיכו בפועל לאתר אל על (נשירה של {drop_str}% בתוך המודאל)."
+                    )
+                    body_en = (
+                        f"Only {conv_str}% of {base_cnt:,} users who opened the booking handoff modal clicked through to EL AL ({drop_str}% drop-off inside the modal)."
+                    )
+                else:
+                    body_he = (
+                        f"רק {conv_str}% מתוך {base_cnt:,} המבקרים שביצעו פעולה על הצעה המשיכו בפועל להזמנה באל על (נשירה של {drop_str}% במעבר להזמנה)."
+                    )
+                    body_en = (
+                        f"Only {conv_str}% of {base_cnt:,} users who took a proposal action clicked through to EL AL ({drop_str}% booking handoff drop-off)."
+                    )
+                action_he = "בדקו שמודאל המעבר להזמנה קצר וברור, שכפתור 'המשך לאל על' בולט מעל הקיפול ושאין חיכוך מיותר בהעתקת התאריכים."
+                action_en = "Ensure the booking handoff modal is concise, the 'Continue to EL AL' CTA stands out above the fold, and date-copy steps have zero friction."
             items.append(
                 {
                     "id": "funnel_bottleneck",
