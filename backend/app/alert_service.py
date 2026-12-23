@@ -32,13 +32,16 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import queue
 import re
+import sqlite3
 import threading
 from typing import Any, Callable, Optional
 import urllib.parse
 import uuid
+from zoneinfo import ZoneInfo
 
 from backend.app.analytics_service import AnalyticsService
 from backend.app.calendar_engine.moe_calendar_service import (
@@ -75,6 +78,223 @@ def _sha256_hex(raw: str) -> str:
 _MAX_ACTIVE_ALERTS = 15
 _ELAL_BOOKING_URL = "https://www.elal.com/heb/israel"
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
+_DEFAULT_ALERT_MAX_MATCH_AGE_HOURS = 4.0
+_MAX_RESOLVED_MATCHES = 200
+_EN_MONTH_ABBR = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 or SQLite UTC timestamp string into an aware UTC datetime, else None."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.endswith("Z") or s.endswith("z"):
+        s = s[:-1] + "+00:00"
+    elif " " in s and "T" not in s and "t" not in s:
+        s = s.replace(" ", "T", 1)
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _format_iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    return dt.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _resolve_max_match_age_hours(max_match_age_hours: Optional[float]) -> float:
+    raw: Any = (
+        max_match_age_hours
+        if max_match_age_hours is not None
+        else os.environ.get("ALERT_MAX_MATCH_AGE_HOURS", "").strip()
+    )
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return _DEFAULT_ALERT_MAX_MATCH_AGE_HOURS
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return _DEFAULT_ALERT_MAX_MATCH_AGE_HOURS
+    if not math.isfinite(val) or val <= 0.0 or val > 8760.0:
+        return _DEFAULT_ALERT_MAX_MATCH_AGE_HOURS
+    return val
+
+
+def _is_match_fresh(
+    match: dict[str, Any],
+    *,
+    now_dt: datetime,
+    max_age_h: float,
+) -> bool:
+    v_dt = _parse_iso_utc(match.get("verified_at"))
+    if v_dt is None:
+        return False
+    if not math.isfinite(max_age_h) or max_age_h <= 0.0:
+        return False
+    return (now_dt - v_dt).total_seconds() <= float(max_age_h) * 3600.0
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_token_set(raw_json: Optional[str]) -> set[str]:
+    if not raw_json or not isinstance(raw_json, str):
+        return set()
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(parsed, list):
+        return set()
+    return {str(tok).strip() for tok in parsed if isinstance(tok, str) and tok.strip()}
+
+
+def _extract_tokens_from_delivery_matches(raw_json: Optional[str]) -> set[str]:
+    """Extract canonical `fp_token`s from `alert_deliveries.matched_flights_json` (with legacy fallback)."""
+    if not raw_json or not isinstance(raw_json, str):
+        return set()
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(parsed, list):
+        return set()
+    tokens: set[str] = set()
+    for m in parsed:
+        if not isinstance(m, dict):
+            continue
+        direct_tok = m.get("fp_token")
+        if isinstance(direct_tok, str) and direct_tok.strip():
+            tokens.add(direct_tok.strip())
+            continue
+        m_type = str(m.get("match_type") or m.get("type") or "").strip().upper()
+        if m_type == "ROUND_TRIP":
+            ob = m.get("outbound_flight")
+            ib = m.get("inbound_flight")
+            if not isinstance(ob, dict) or not isinstance(ib, dict):
+                continue
+            ob_num = str(ob.get("flight_number") or "").strip()
+            ob_date = str(ob.get("flight_date") or "").strip()[:10]
+            ib_num = str(ib.get("flight_number") or "").strip()
+            ib_date = str(ib.get("flight_date") or "").strip()[:10]
+            if not (ob_num and ob_date and ib_num and ib_date):
+                continue
+            ob_id = f"{ob_num}_{ob_date}"
+            ib_id = f"{ib_num}_{ib_date}"
+            ob_seats = _safe_int(m.get("outbound_seats"), 0)
+            ib_seats = _safe_int(m.get("inbound_seats"), 0)
+            ob_tier = "2+" if (bool(m.get("outbound_is_two_plus")) or ob_seats >= 2) else "1"
+            ib_tier = "2+" if (bool(m.get("inbound_is_two_plus")) or ib_seats >= 2) else "1"
+            tokens.add(f"RT:{ob_id}:{ob_tier}|{ib_id}:{ib_tier}")
+        elif m_type == "ONE_WAY":
+            leg = m.get("outbound_flight") or m.get("inbound_flight")
+            if not isinstance(leg, dict):
+                continue
+            leg_num = str(leg.get("flight_number") or "").strip()
+            leg_date = str(leg.get("flight_date") or "").strip()[:10]
+            if not (leg_num and leg_date):
+                continue
+            leg_id = f"{leg_num}_{leg_date}"
+            raw_tier = m.get("seat_tier")
+            if isinstance(raw_tier, str) and raw_tier.strip() in ("1", "2+"):
+                tier = raw_tier.strip()
+            else:
+                ob_seats = _safe_int(m.get("outbound_seats"), 0)
+                ib_seats = _safe_int(m.get("inbound_seats"), 0)
+                tier = (
+                    "2+"
+                    if (
+                        bool(m.get("outbound_is_two_plus"))
+                        or bool(m.get("inbound_is_two_plus"))
+                        or ob_seats >= 2
+                        or ib_seats >= 2
+                    )
+                    else "1"
+                )
+            tokens.add(f"OW:{leg_id}:{tier}")
+    return tokens
+
+
+def _build_known_token_index(known_tokens: set[str]) -> tuple[set[str], dict[str, int]]:
+    """Build O(1) lookup index mapping known RT leg flight IDs to their max seen tier (1 or 2)."""
+    rt_leg_max_tier: dict[str, int] = {}
+    for tok in known_tokens:
+        if not isinstance(tok, str) or not tok.startswith("RT:"):
+            continue
+        body = tok[3:]
+        if "|" not in body:
+            continue
+        ob_part, ib_part = body.split("|", 1)
+        for part in (ob_part, ib_part):
+            if ":" not in part:
+                continue
+            fid, tier = part.rsplit(":", 1)
+            if not fid:
+                continue
+            rank = 2 if tier == "2+" else 1
+            if rank > rt_leg_max_tier.get(fid, 0):
+                rt_leg_max_tier[fid] = rank
+    return known_tokens, rt_leg_max_tier
+
+
+def _is_token_covered_by_index(
+    token: str,
+    known_index: tuple[set[str], dict[str, int]],
+) -> bool:
+    """Return True if `token` is already known or represents a downgrade of a known token."""
+    known_tokens, rt_leg_max_tier = known_index
+    if not token or not known_tokens:
+        return False
+    if token in known_tokens:
+        return True
+    if token.startswith("OW:"):
+        body = token[3:]
+        if ":" not in body:
+            return False
+        fid, tier = body.rsplit(":", 1)
+        if not fid:
+            return False
+        if tier == "1" and f"OW:{fid}:2+" in known_tokens:
+            return True
+        cand_rank = 2 if tier == "2+" else 1
+        if rt_leg_max_tier.get(fid, 0) >= cand_rank:
+            return True
+        return False
+    if token.startswith("RT:"):
+        body = token[3:]
+        if "|" not in body:
+            return False
+        ob_part, ib_part = body.split("|", 1)
+        if ":" not in ob_part or ":" not in ib_part:
+            return False
+        ob_id, ob_t = ob_part.rsplit(":", 1)
+        ib_id, ib_t = ib_part.rsplit(":", 1)
+        if not ob_id or not ib_id:
+            return False
+        ob_cands = ("1", "2+") if ob_t == "1" else (ob_t,)
+        ib_cands = ("1", "2+") if ib_t == "1" else (ib_t,)
+        for ob_k in ob_cands:
+            for ib_k in ib_cands:
+                if f"RT:{ob_id}:{ob_k}|{ib_id}:{ib_k}" in known_tokens:
+                    return True
+        return False
+    return False
 
 
 def _parse_strict_iso_date(
@@ -1033,15 +1253,15 @@ class AlertService:
     # ------------------------------------------------------------------
     # Phase A: Live Match Resolution & State Sync (Decoupled from Email)
     # ------------------------------------------------------------------
-    def _resolve_live_matches_for_alert(
+    def _resolve_live_matches_with_pool(
         self,
         conn: Any,
         alert_row: dict[str, Any],
         *,
         now_iso: str,
         today_str: str,
-    ) -> tuple[list[dict[str, Any]], Optional[str]]:
-        """Resolve, rank, and slice top-6 live matches for a single alert against `#live` flights."""
+    ) -> tuple[list[dict[str, Any]], Optional[str], list[dict[str, Any]]]:
+        """Resolve and rank live matches (bounded to `_MAX_RESOLVED_MATCHES`), returning `(top_6, match_fp, all_ranked)`."""
         origin_iata = str(alert_row.get("origin_iata") or "TLV").strip().upper()
         expanded_json = str(alert_row.get("expanded_airport_iatas_json") or "[]")
         cabins_json = str(alert_row.get("preferred_cabins_json") or '["ECONOMY"]')
@@ -1070,6 +1290,7 @@ class AlertService:
                 f.flight_date,
                 f.departure_time_local,
                 f.arrival_time_local,
+                f.fetched_at,
                 f.economy_award_seats,
                 f.economy_seats_is_two_plus,
                 f.economy_points_per_pax,
@@ -1150,6 +1371,7 @@ class AlertService:
                 "flight_date": str(fl["flight_date"])[:10],
                 "departure_time_local": fl.get("departure_time_local"),
                 "arrival_time_local": fl.get("arrival_time_local"),
+                "fetched_at": str(fl.get("fetched_at") or "").strip(),
                 "candidates": cands,
             }
             if leg_entry["direction"] == "OUTBOUND":
@@ -1210,6 +1432,13 @@ class AlertService:
             )
             ob_pub = _leg_public_dict(ob)
             ib_pub = _leg_public_dict(ib)
+            ob_dt = _parse_iso_utc(ob.get("fetched_at"))
+            ib_dt = _parse_iso_utc(ib.get("fetched_at"))
+            verified_at = (
+                _format_iso_utc(min(ob_dt, ib_dt))
+                if (ob_dt is not None and ib_dt is not None)
+                else None
+            )
 
             proposal_dict: dict[str, Any] = {
                 "id": f"hunter-{dest_iata.lower()}-{ob['flight_date']}-{ib['flight_date']}",
@@ -1296,8 +1525,9 @@ class AlertService:
                 "min_points_basis": "ROUND_TRIP",
                 "booking_url": _ELAL_BOOKING_URL,
                 "google_flights_url": gf_url,
+                "verified_at": verified_at,
+                "fp_token": f"RT:{ob['flight_id']}:{ob_c['seat_tier']}|{ib['flight_id']}:{ib_c['seat_tier']}",
                 "proposal": proposal_dict,
-                "_fp_token": f"RT:{ob['flight_id']}:{ob_c['seat_tier']}|{ib['flight_id']}:{ib_c['seat_tier']}",
             }
 
         def _build_ow_match(leg: dict[str, Any], cand: dict[str, Any]) -> dict[str, Any]:
@@ -1305,6 +1535,8 @@ class AlertService:
             dest_iata = leg["destination_iata"] if is_ob else leg["origin_iata"]
             city_he, city_en = _resolve_city_names(dest_iata)
             leg_pub = _leg_public_dict(leg)
+            v_dt = _parse_iso_utc(leg.get("fetched_at"))
+            verified_at = _format_iso_utc(v_dt)
             gf_url = _build_one_way_google_flights_url(
                 origin_iata=leg["origin_iata"],
                 dest_iata=leg["destination_iata"],
@@ -1336,8 +1568,9 @@ class AlertService:
                 "min_points_basis": "ONE_WAY",
                 "booking_url": _ELAL_BOOKING_URL,
                 "google_flights_url": gf_url,
+                "verified_at": verified_at,
+                "fp_token": f"OW:{leg['flight_id']}:{cand['seat_tier']}",
                 "proposal": None,
-                "_fp_token": f"OW:{leg['flight_id']}:{cand['seat_tier']}",
             }
 
         def _collect_rt_pairs() -> tuple[list[dict[str, Any]], set[str]]:
@@ -1404,21 +1637,35 @@ class AlertService:
                     all_matches.append(_build_ow_match(leg, leg["candidates"][0]))
 
         if not all_matches:
-            return [], None
+            return [], None, []
 
-        # Rank ALL matches BEFORE taking top 6
+        # Rank ALL matches BEFORE bounding to _MAX_RESOLVED_MATCHES and slicing top 6 for Phase A
         all_matches.sort(key=_match_rank_key)
-        top_matches = all_matches[:6]
-        fp_tokens = sorted(str(m["_fp_token"]) for m in top_matches)
+        ranked_pool = all_matches[:_MAX_RESOLVED_MATCHES]
+        top_matches = ranked_pool[:6]
+        fp_tokens = sorted(str(m["fp_token"]) for m in top_matches)
         match_fp = _sha256_hex("|".join(fp_tokens))
 
-        cleaned: list[dict[str, Any]] = []
-        for m in top_matches:
-            cm = {k: v for k, v in m.items() if not k.startswith("_")}
-            cleaned.append(cm)
-        return cleaned, match_fp
+        cleaned_pool: list[dict[str, Any]] = [
+            {k: v for k, v in m.items() if not k.startswith("_")} for m in ranked_pool
+        ]
+        return cleaned_pool[:6], match_fp, cleaned_pool
 
-    def _sync_alert_live_state(
+    def _resolve_live_matches_for_alert(
+        self,
+        conn: Any,
+        alert_row: dict[str, Any],
+        *,
+        now_iso: str,
+        today_str: str,
+    ) -> tuple[list[dict[str, Any]], Optional[str]]:
+        """Resolve, rank, and slice top-6 live matches for a single alert against `#live` flights."""
+        top_matches, match_fp, _ = self._resolve_live_matches_with_pool(
+            conn, alert_row, now_iso=now_iso, today_str=today_str
+        )
+        return top_matches, match_fp
+
+    def _sync_alert_live_state_with_pool(
         self,
         conn: Any,
         alert_row: Any,
@@ -1426,14 +1673,14 @@ class AlertService:
         now_iso: str,
         today_str: str,
         update_last_checked: bool,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], Optional[str]]:
-        """Phase A state sync for a single alert row. Never sends emails."""
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], Optional[str], list[dict[str, Any]]]:
+        """Phase A state sync for a single alert row, also returning the ranked pool (`<= 200`). Never sends emails."""
         rd = dict(alert_row)
         aid = str(rd["id"])
         curr_status = str(rd["status"])
 
         if curr_status in ("PAUSED", "EXPIRED"):
-            return rd, [], None
+            return rd, [], None, []
 
         # Expire past window
         if str(rd["window_end_date"])[:10] < today_str:
@@ -1442,6 +1689,7 @@ class AlertService:
                 "live_matches_count = 0",
                 "last_matched_fingerprint = NULL",
                 "last_seen_match_fingerprint = NULL",
+                "baseline_match_tokens_json = NULL",
                 "last_matched_at = NULL",
                 "updated_at = ?",
             ]
@@ -1454,9 +1702,10 @@ class AlertService:
             refreshed = conn.execute("SELECT * FROM saved_alerts WHERE id = ?", (aid,)).fetchone()
             rd_refreshed = dict(refreshed)
             rd_refreshed["last_seen_match_fingerprint"] = None
-            return rd_refreshed, [], None
+            rd_refreshed["baseline_match_tokens_json"] = None
+            return rd_refreshed, [], None, []
 
-        live_matches, match_fp = self._resolve_live_matches_for_alert(
+        live_matches, match_fp, all_ranked = self._resolve_live_matches_with_pool(
             conn, rd, now_iso=now_iso, today_str=today_str
         )
 
@@ -1464,6 +1713,7 @@ class AlertService:
         prev_cnt = int(rd.get("live_matches_count") or 0)
         prev_fp = rd.get("last_matched_fingerprint")
         prev_seen_fp = rd.get("last_seen_match_fingerprint")
+        prev_baseline = rd.get("baseline_match_tokens_json")
         prev_matched_at = rd.get("last_matched_at")
 
         if live_matches and match_fp:
@@ -1471,13 +1721,15 @@ class AlertService:
             new_cnt = len(live_matches)
             new_fp: Optional[str] = match_fp
             new_seen_fp: Optional[str] = prev_seen_fp
+            new_baseline: Optional[str] = prev_baseline
             new_matched_at: Optional[str] = prev_matched_at if (prev_fp == match_fp and prev_matched_at) else now_iso
         else:
-            # Sold-out clearing: return to ACTIVE and clear phantom fingerprint/seen state/timestamp
+            # Sold-out clearing: return to ACTIVE and clear phantom fingerprint/seen/baseline state/timestamp
             new_status = "ACTIVE"
             new_cnt = 0
             new_fp = None
             new_seen_fp = None
+            new_baseline = None
             new_matched_at = None
 
         state_changed = (
@@ -1485,6 +1737,7 @@ class AlertService:
             or new_cnt != prev_cnt
             or new_fp != prev_fp
             or new_seen_fp != prev_seen_fp
+            or new_baseline != prev_baseline
             or new_matched_at != prev_matched_at
         )
 
@@ -1494,9 +1747,10 @@ class AlertService:
                 "live_matches_count = ?",
                 "last_matched_fingerprint = ?",
                 "last_seen_match_fingerprint = ?",
+                "baseline_match_tokens_json = ?",
                 "last_matched_at = ?",
             ]
-            params = [new_status, new_cnt, new_fp, new_seen_fp, new_matched_at]
+            params = [new_status, new_cnt, new_fp, new_seen_fp, new_baseline, new_matched_at]
             if update_last_checked:
                 set_clauses.append("last_checked_at = ?")
                 params.append(now_iso)
@@ -1509,7 +1763,28 @@ class AlertService:
             rd = dict(refreshed)
             if new_seen_fp is None:
                 rd["last_seen_match_fingerprint"] = None
+            if new_baseline is None:
+                rd["baseline_match_tokens_json"] = None
 
+        return rd, live_matches, match_fp, all_ranked
+
+    def _sync_alert_live_state(
+        self,
+        conn: Any,
+        alert_row: Any,
+        *,
+        now_iso: str,
+        today_str: str,
+        update_last_checked: bool,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], Optional[str]]:
+        """Phase A state sync for a single alert row. Never sends emails."""
+        rd, live_matches, match_fp, _ = self._sync_alert_live_state_with_pool(
+            conn,
+            alert_row,
+            now_iso=now_iso,
+            today_str=today_str,
+            update_last_checked=update_last_checked,
+        )
         return rd, live_matches, match_fp
 
     # ------------------------------------------------------------------
@@ -1931,13 +2206,23 @@ class AlertService:
             ).fetchone()
 
             # Immediate Phase A live evaluation (send_emails=False)
-            synced_row, live_matches, _ = self._sync_alert_live_state(
+            synced_row, live_matches, _, all_ranked = self._sync_alert_live_state_with_pool(
                 conn,
                 saved_row,
                 now_iso=now_iso,
                 today_str=today_str,
                 update_last_checked=True,
             )
+            if all_ranked:
+                baseline_tokens_json = json.dumps(
+                    sorted({str(m["fp_token"]) for m in all_ranked}),
+                    ensure_ascii=False,
+                )
+                conn.execute(
+                    "UPDATE saved_alerts SET baseline_match_tokens_json = ? WHERE id = ? AND user_id = ?",
+                    (baseline_tokens_json, alert_id, user_id),
+                )
+                synced_row["baseline_match_tokens_json"] = baseline_tokens_json
 
         if self.analytics_service is not None:
             self.analytics_service.record_event(
@@ -2318,9 +2603,10 @@ class AlertService:
                         extra={"existing_alert_id": dup_id},
                     )
 
-            # Reset fingerprints if criteria changed (or if paused, zero live_matches_count)
+            # Reset fingerprints/baseline if criteria changed (or if paused, zero live_matches_count)
             new_last_matched_fp = None if criteria_changed else ex.get("last_matched_fingerprint")
             new_last_seen_fp = None if criteria_changed else ex.get("last_seen_match_fingerprint")
+            new_baseline_tokens_json = None if criteria_changed else ex.get("baseline_match_tokens_json")
             new_last_matched_at = None if criteria_changed else ex.get("last_matched_at")
             new_live_cnt = 0 if (criteria_changed or eff_status == "PAUSED") else int(ex.get("live_matches_count") or 0)
 
@@ -2350,6 +2636,7 @@ class AlertService:
                     status = ?,
                     last_matched_fingerprint = ?,
                     last_seen_match_fingerprint = ?,
+                    baseline_match_tokens_json = ?,
                     last_matched_at = ?,
                     live_matches_count = ?,
                     updated_at = ?
@@ -2379,6 +2666,7 @@ class AlertService:
                     eff_status,
                     new_last_matched_fp,
                     new_last_seen_fp,
+                    new_baseline_tokens_json,
                     new_last_matched_at,
                     new_live_cnt,
                     now_iso,
@@ -2393,13 +2681,23 @@ class AlertService:
             ).fetchone()
 
             if is_resulting_active:
-                synced_row, live_matches, _ = self._sync_alert_live_state(
+                synced_row, live_matches, _, all_ranked = self._sync_alert_live_state_with_pool(
                     conn,
                     updated_row,
                     now_iso=now_iso,
                     today_str=today_str,
                     update_last_checked=True,
                 )
+                if criteria_changed and all_ranked:
+                    baseline_tokens_json = json.dumps(
+                        sorted({str(m["fp_token"]) for m in all_ranked}),
+                        ensure_ascii=False,
+                    )
+                    conn.execute(
+                        "UPDATE saved_alerts SET baseline_match_tokens_json = ? WHERE id = ? AND user_id = ?",
+                        (baseline_tokens_json, alert_id, user_id),
+                    )
+                    synced_row["baseline_match_tokens_json"] = baseline_tokens_json
             else:
                 synced_row = dict(updated_row)
                 live_matches = []
@@ -2588,6 +2886,34 @@ class AlertService:
         else:
             subject = f"🎯 EL AL Bonus Seats Opened for {dest_name} ({window_lbl}) — {req_seats} seats | BonusFlights"
 
+        # Conservative earliest verified_at across displayed matches (Asia/Jerusalem)
+        verified_dts = [
+            dt
+            for m in matches[:5]
+            if (dt := _parse_iso_utc(m.get("verified_at"))) is not None
+        ]
+        verified_at_min_dt = min(verified_dts) if verified_dts else None
+        if verified_at_min_dt is not None:
+            il_dt = verified_at_min_dt.astimezone(_ISRAEL_TZ)
+            if is_he:
+                il_ts_str = f"{il_dt.strftime('%d/%m')} ב־{il_dt.strftime('%H:%M')}"
+                verified_line = (
+                    f"אומת מול מאגר אל על: {il_ts_str} (שעון ישראל) · "
+                    f"זמינות מושבי בונוס משתנה בזמן אמת — מומלץ לאמת בהקדם באתר אל על."
+                )
+            else:
+                en_ts_str = f"{_EN_MONTH_ABBR[il_dt.month - 1]} {il_dt.day} at {il_dt.strftime('%H:%M')}"
+                verified_line = (
+                    f"Verified against EL AL inventory: {en_ts_str} (Israel time) · "
+                    f"Bonus-seat availability changes in real time — please verify promptly on elal.com."
+                )
+        else:
+            verified_line = (
+                "זמינות מושבי בונוס משתנה בזמן אמת — מומלץ לאמת בהקדם באתר אל על."
+                if is_he
+                else "Bonus-seat availability changes in real time — please verify promptly on elal.com."
+            )
+
         # Plain-text body
         lines: list[str] = []
         if is_he:
@@ -2619,6 +2945,8 @@ class AlertService:
                     f"הערה חשובה: מאגר אל על מדווח עד 2+ מושבים — מומלץ לאמת {req_seats} מושבים (או שילוב מחלקות) בצ׳ק-אאוט של אל על."
                 )
             lines.append("")
+            lines.append(verified_line)
+            lines.append("")
             lines.append(f"צפייה בהתאמות והזמנה באתר: {hunter_deep_link}")
             lines.append(f"הסרה בלחיצה אחת מהתראה זו: {unsubscribe_url}")
             lines.append("אפליקציית BonusFlights היא מתכנן חופשות עצמאי ואינה שייכת לאל על.")
@@ -2649,6 +2977,8 @@ class AlertService:
                 lines.append(
                     f"Important: EL AL reports up to 2+ seats per cabin — please verify {req_seats} seats at checkout on elal.com."
                 )
+            lines.append("")
+            lines.append(verified_line)
             lines.append("")
             lines.append(f"View matches & book on site: {hunter_deep_link}")
             lines.append(f"One-click pause/unsubscribe: {unsubscribe_url}")
@@ -2735,6 +3065,11 @@ class AlertService:
                 f"ℹ️ {esc(note_txt)}</div>"
             )
 
+        verified_html = (
+            f'<div style="margin:12px 0;padding:10px 13px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:9px;color:#475569;font-size:12px;line-height:1.5;text-align:{align};">'
+            f"🕒 {esc(verified_line)}</div>"
+        )
+
         cta_lbl = "צפייה בהתאמות והזמנה באתר" if is_he else "View Matches & Book on Site"
         manage_lbl = "ניהול הצידים באתר" if is_he else "Manage Alerts"
         unsub_lbl = "הסרה בלחיצה אחת מהתראה זו" if is_he else "Pause / Unsubscribe from this alert"
@@ -2761,6 +3096,7 @@ class AlertService:
     <div style="padding:18px 22px;">
       {''.join(cards_html)}
       {two_plus_html}
+      {verified_html}
       <div style="margin:18px 0 8px 0;text-align:center;">
         <a href="{esc(hunter_deep_link)}" style="display:inline-block;padding:12px 22px;background:#1452A6;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;">{esc(cta_lbl)}</a>
       </div>
@@ -2783,12 +3119,18 @@ class AlertService:
         base_url: str = "https://bonusflights.co.il",
         request_headers: Optional[dict[str, str]] = None,
         override_unsubscribe_tokens: Optional[dict[str, str]] = None,
+        max_match_age_hours: Optional[float] = None,
     ) -> dict[str, Any]:
-        """Two-phase evaluation across all ACTIVE/TRIGGERED hunts: Phase A in-app sync + Phase B optional email."""
+        """Three-phase evaluation across all ACTIVE/TRIGGERED hunts:
+        Phase 1: Short SQLite read, Phase A live state sync, Freshness + New-or-Upgraded + Cooldown/Consent gates.
+        Phase 2: Lock-free SMTP dispatch (zero SQLite locks held across network I/O).
+        Phase 3: Short SQLite persistence with per-item SAVEPOINT FK isolation + post-transaction analytics.
+        """
         now_dt = _utc_now()
         now_iso = now_dt.isoformat().replace("+00:00", "Z")
         today_str = now_dt.date().isoformat()
         touched_set = set(expand_destination_airports(touched_destinations or []))
+        max_age_h = _resolve_max_match_age_hours(max_match_age_hours)
 
         expired_count = 0
         checked_count = 0
@@ -2798,9 +3140,16 @@ class AlertService:
         skipped_cooldown = 0
         skipped_opt_out = 0
         skipped_in_app_only = 0
+        skipped_stale = 0
+        skipped_baseline = 0
+        skipped_no_new_matches = 0
         failed_smtp = 0
+        pending_dispatches: list[dict[str, Any]] = []
         pending_analytics_events: list[dict[str, Any]] = []
 
+        # ------------------------------------------------------------------
+        # Phase 1: Short SQLite transaction (Phase A sync + Phase B gating)
+        # ------------------------------------------------------------------
         with self.repository.connection() as conn:
             # 1. Auto-expire past-window ACTIVE & TRIGGERED alerts
             exp_cur = conn.execute(
@@ -2810,6 +3159,7 @@ class AlertService:
                     live_matches_count = 0,
                     last_matched_fingerprint = NULL,
                     last_seen_match_fingerprint = NULL,
+                    baseline_match_tokens_json = NULL,
                     last_matched_at = NULL,
                     updated_at = ?
                 WHERE status IN ('ACTIVE', 'TRIGGERED') AND window_end_date < ?
@@ -2848,7 +3198,7 @@ class AlertService:
                 checked_count += 1
 
                 # Phase A: Live resolution & state sync (always updates last_checked_at!)
-                synced_row, live_matches, match_fp = self._sync_alert_live_state(
+                synced_row, live_matches, phase_a_fp, all_ranked = self._sync_alert_live_state_with_pool(
                     conn,
                     rd,
                     now_iso=now_iso,
@@ -2856,7 +3206,7 @@ class AlertService:
                     update_last_checked=True,
                 )
 
-                if not live_matches or not match_fp:
+                if not live_matches or not phase_a_fp:
                     if prev_status == "TRIGGERED":
                         cleared_count += 1
                     continue
@@ -2864,9 +3214,56 @@ class AlertService:
                 triggered_count += 1
 
                 # Phase B: Optional Non-Blocking Email Delivery
+                # 1) Check notify_email == 0 FIRST (preserves in-app-only semantics & counters)
                 if int(synced_row.get("notify_email", 1) or 0) == 0:
                     skipped_in_app_only += 1
                     continue
+
+                # 2) Freshness Gate over ranked pool BEFORE slicing to top 6
+                fresh_matches = [
+                    m for m in all_ranked if _is_match_fresh(m, now_dt=now_dt, max_age_h=max_age_h)
+                ]
+                if not fresh_matches:
+                    skipped_stale += 1
+                    continue
+
+                # 3) New-or-Upgraded Match Gate (O(1) coverage index + single indexed prev_deliv query)
+                baseline_tokens = _parse_token_set(synced_row.get("baseline_match_tokens_json"))
+                prev_deliv = conn.execute(
+                    """
+                    SELECT matched_flights_json FROM alert_deliveries
+                    WHERE alert_id = ? AND delivery_status IN ('SENT', 'TEST_OUTBOX')
+                    ORDER BY sent_at DESC
+                    LIMIT 1
+                    """,
+                    (aid,),
+                ).fetchone()
+                last_sent_tokens = (
+                    _extract_tokens_from_delivery_matches(prev_deliv["matched_flights_json"])
+                    if prev_deliv is not None
+                    else set()
+                )
+                known_tokens = baseline_tokens | last_sent_tokens
+                known_index = _build_known_token_index(known_tokens)
+                novel_matches = [
+                    m
+                    for m in fresh_matches
+                    if not _is_token_covered_by_index(str(m["fp_token"]), known_index)
+                ]
+                if not novel_matches:
+                    if prev_deliv is not None:
+                        skipped_no_new_matches += 1
+                    else:
+                        skipped_baseline += 1
+                    continue
+
+                # Prioritize novel fresh matches first, then other fresh matches, bounded to top 6
+                novel_token_set = {str(m["fp_token"]) for m in novel_matches}
+                ordered_fresh = (
+                    novel_matches
+                    + [m for m in fresh_matches if str(m["fp_token"]) not in novel_token_set]
+                )[:6]
+                match_fp = _sha256_hex("|".join(sorted(str(m["fp_token"]) for m in ordered_fresh)))
 
                 # Dedup against alert_deliveries (already delivered for this exact match fingerprint)
                 already_sent = conn.execute(
@@ -2896,45 +3293,40 @@ class AlertService:
                     continue
                 next_retry_count = (max_rc + 1) if fail_cnt > 0 else 0
 
-                # Compact audit payload (without heavyweight nested proposal dict)
+                # Compact audit payload (without heavyweight nested proposal dict; keeps fp_token & verified_at)
                 audit_matches = [
-                    {k: v for k, v in m.items() if k != "proposal"} for m in live_matches
+                    {k: v for k, v in m.items() if k != "proposal"} for m in ordered_fresh
                 ]
+                audit_matches_json = json.dumps(audit_matches, ensure_ascii=False)
 
-                # Cooldown check with Upgrade Override (ONE_WAY -> ROUND_TRIP or 1 -> 2+)
+                # Cooldown check with Upgrade Override evaluated ONLY over novel_matches (reusing prev_deliv!)
                 in_cooldown = False
                 last_notified = synced_row.get("last_notified_at")
                 if last_notified:
-                    try:
-                        ln_dt = datetime.fromisoformat(str(last_notified).replace("Z", "+00:00"))
+                    ln_dt = _parse_iso_utc(last_notified)
+                    if ln_dt is not None:
                         cd_h = int(synced_row.get("cooldown_hours") or 24)
                         if (now_dt - ln_dt) < timedelta(hours=cd_h):
                             in_cooldown = True
-                    except ValueError:
-                        in_cooldown = False
 
                 if in_cooldown:
-                    prev_deliv = conn.execute(
-                        """
-                        SELECT matched_flights_json FROM alert_deliveries
-                        WHERE alert_id = ? AND delivery_status IN ('SENT', 'TEST_OUTBOX')
-                        ORDER BY sent_at DESC LIMIT 1
-                        """,
-                        (aid,),
-                    ).fetchone()
                     is_upgrade = False
                     if prev_deliv is not None:
                         try:
                             prev_matches = json.loads(str(prev_deliv["matched_flights_json"] or "[]"))
-                            prev_had_rt = any(
-                                (pm.get("match_type") or pm.get("type")) == "ROUND_TRIP"
-                                for pm in prev_matches
-                            )
-                            curr_has_rt = any(cm.get("match_type") == "ROUND_TRIP" for cm in live_matches)
-                            prev_had_two_plus = any(pm.get("seat_tier") == "2+" for pm in prev_matches)
-                            curr_has_two_plus = any(cm.get("seat_tier") == "2+" for cm in live_matches)
-                            if (curr_has_rt and not prev_had_rt) or (curr_has_two_plus and not prev_had_two_plus):
-                                is_upgrade = True
+                            if isinstance(prev_matches, list):
+                                prev_had_rt = any(
+                                    isinstance(pm, dict) and (pm.get("match_type") or pm.get("type")) == "ROUND_TRIP"
+                                    for pm in prev_matches
+                                )
+                                curr_has_rt = any(cm.get("match_type") == "ROUND_TRIP" for cm in novel_matches)
+                                prev_had_two_plus = any(
+                                    isinstance(pm, dict) and pm.get("seat_tier") == "2+"
+                                    for pm in prev_matches
+                                )
+                                curr_has_two_plus = any(cm.get("seat_tier") == "2+" for cm in novel_matches)
+                                if (curr_has_rt and not prev_had_rt) or (curr_has_two_plus and not prev_had_two_plus):
+                                    is_upgrade = True
                         except Exception:
                             is_upgrade = False
                     if not is_upgrade:
@@ -2951,7 +3343,7 @@ class AlertService:
                                 aid,
                                 str(synced_row["user_id"]),
                                 match_fp,
-                                json.dumps(audit_matches, ensure_ascii=False),
+                                audit_matches_json,
                                 now_iso,
                             ),
                         )
@@ -2980,7 +3372,7 @@ class AlertService:
                             aid,
                             str(synced_row["user_id"]),
                             match_fp,
-                            json.dumps(audit_matches, ensure_ascii=False),
+                            audit_matches_json,
                             now_iso,
                         ),
                     )
@@ -3010,99 +3402,205 @@ class AlertService:
                 unsub_url = f"{base_url.rstrip('/')}/api/v1/alerts/unsubscribe/{raw_unsub}"
                 subject, plain_body, html_body = self._compose_alert_email(
                     alert_row=synced_row,
-                    matches=live_matches,
+                    matches=ordered_fresh,
                     base_url=base_url,
                     unsubscribe_url=unsub_url,
                     locale=locale,
                 )
 
-                try:
-                    send_res = self.share_email_service.send_raw_email(
-                        recipients=[recipient],
-                        subject=subject,
-                        plain_body=plain_body,
-                        html_body=html_body,
-                        extra_headers={
-                            "List-Unsubscribe": f"<{unsub_url}>",
-                            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-                        },
-                        request_headers=request_headers,
-                        outbox_meta={
-                            "kind": "bonus_seat_alert",
-                            "alert_id": aid,
-                            "user_id": str(synced_row["user_id"]),
-                            "unsubscribe_url": unsub_url,
-                            "unsubscribe_token": raw_unsub,
-                            "locale": locale,
-                        },
-                    )
-                    deliv_status = "TEST_OUTBOX" if send_res.get("delivery_mode") == "test_outbox" else "SENT"
-                    conn.execute(
-                        """
-                        INSERT INTO alert_deliveries (
-                            id, alert_id, user_id, match_fingerprint, matched_flights_json,
-                            delivery_status, retry_count, sent_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-                        """,
-                        (
-                            str(uuid.uuid4()),
-                            aid,
-                            str(synced_row["user_id"]),
-                            match_fp,
-                            json.dumps(audit_matches, ensure_ascii=False),
-                            deliv_status,
-                            now_iso,
-                        ),
-                    )
-                    conn.execute(
-                        """
-                        UPDATE saved_alerts
-                        SET last_notified_at = ?,
-                            notification_count = notification_count + 1,
-                            updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (now_iso, now_iso, aid),
-                    )
-                    sent_count += 1
-                    if self.analytics_service is not None:
-                        dests = json.loads(str(synced_row.get("destination_iatas_json") or "[]"))
-                        pending_analytics_events.append(
-                            {
-                                "event_type": "alert_triggered",
-                                "user_id": str(synced_row["user_id"]),
-                                "is_authenticated": True,
-                                "destination_iata": dests[0] if dests else None,
-                                "holiday_code": synced_row.get("holiday_code"),
-                                "travel_month": str(synced_row.get("window_start_date") or "")[:7],
-                                "metadata": {
-                                    "alert_id": aid,
-                                    "delivery_status": deliv_status,
-                                    "matches_count": len(live_matches),
-                                },
-                                "skip_bots": False,
-                            }
-                        )
-                except ShareEmailError as se:
-                    failed_smtp += 1
-                    conn.execute(
-                        """
-                        INSERT INTO alert_deliveries (
-                            id, alert_id, user_id, match_fingerprint, matched_flights_json,
-                            delivery_status, retry_count, error_code, sent_at
-                        ) VALUES (?, ?, ?, ?, ?, 'FAILED_SMTP', ?, ?, ?)
-                        """,
-                        (
-                            str(uuid.uuid4()),
-                            aid,
-                            str(synced_row["user_id"]),
-                            match_fp,
-                            json.dumps(audit_matches, ensure_ascii=False),
-                            next_retry_count,
-                            se.error_code[:64],
-                            now_iso,
-                        ),
-                    )
+                all_live_tokens = {str(m["fp_token"]) for m in all_ranked}
+                fresh_tokens = {str(m["fp_token"]) for m in fresh_matches}
+                merged_baseline_json = json.dumps(
+                    sorted((baseline_tokens & all_live_tokens) | fresh_tokens)[:_MAX_RESOLVED_MATCHES],
+                    ensure_ascii=False,
+                )
+                dests = json.loads(str(synced_row.get("destination_iatas_json") or "[]"))
+
+                pending_dispatches.append(
+                    {
+                        "alert_id": aid,
+                        "user_id": str(synced_row["user_id"]),
+                        "recipient": recipient,
+                        "subject": subject,
+                        "plain_body": plain_body,
+                        "html_body": html_body,
+                        "unsub_url": unsub_url,
+                        "raw_unsub": raw_unsub,
+                        "locale": locale,
+                        "match_fp": match_fp,
+                        "audit_matches_json": audit_matches_json,
+                        "matches_count": len(ordered_fresh),
+                        "next_retry_count": next_retry_count,
+                        "merged_baseline_json": merged_baseline_json,
+                        "expected_updated_at": str(synced_row.get("updated_at") or ""),
+                        "expected_baseline_json": str(synced_row.get("baseline_match_tokens_json") or ""),
+                        "expected_phase_a_fp": str(synced_row.get("last_matched_fingerprint") or ""),
+                        "expected_expanded_iatas": str(synced_row.get("expanded_airport_iatas_json") or ""),
+                        "expected_window_start": str(synced_row.get("window_start_date") or ""),
+                        "expected_window_end": str(synced_row.get("window_end_date") or ""),
+                        "expected_match_direction": str(synced_row.get("match_direction") or ""),
+                        "expected_required_seats": int(synced_row.get("required_seats") or 1),
+                        "expected_preferred_cabins": str(synced_row.get("preferred_cabins_json") or ""),
+                        "first_dest": dests[0] if dests else None,
+                        "holiday_code": synced_row.get("holiday_code"),
+                        "travel_month": str(synced_row.get("window_start_date") or "")[:7],
+                    }
+                )
+
+        # ------------------------------------------------------------------
+        # Phase 2: Lock-free SMTP dispatch (zero SQLite locks held)
+        # ------------------------------------------------------------------
+        dispatch_results: list[tuple[dict[str, Any], str, Optional[str]]] = []
+        for item in pending_dispatches:
+            try:
+                send_res = self.share_email_service.send_raw_email(
+                    recipients=[item["recipient"]],
+                    subject=item["subject"],
+                    plain_body=item["plain_body"],
+                    html_body=item["html_body"],
+                    extra_headers={
+                        "List-Unsubscribe": f"<{item['unsub_url']}>",
+                        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                    },
+                    request_headers=request_headers,
+                    outbox_meta={
+                        "kind": "bonus_seat_alert",
+                        "alert_id": item["alert_id"],
+                        "user_id": item["user_id"],
+                        "unsubscribe_url": item["unsub_url"],
+                        "unsubscribe_token": item["raw_unsub"],
+                        "locale": item["locale"],
+                    },
+                )
+                deliv_status = "TEST_OUTBOX" if send_res.get("delivery_mode") == "test_outbox" else "SENT"
+                dispatch_results.append((item, deliv_status, None))
+            except ShareEmailError as se:
+                dispatch_results.append((item, "FAILED_SMTP", se.error_code[:64]))
+            except Exception:
+                dispatch_results.append((item, "FAILED_SMTP", "smtp_unexpected_error"))
+
+        # ------------------------------------------------------------------
+        # Phase 3: Short SQLite persistence with per-item SAVEPOINT isolation
+        # ------------------------------------------------------------------
+        if dispatch_results:
+            with self.repository.connection() as conn:
+                for item, deliv_status, error_code in dispatch_results:
+                    aid = item["alert_id"]
+                    uid = item["user_id"]
+                    conn.execute("SAVEPOINT sp_alert_deliv")
+                    try:
+                        still_exists = conn.execute(
+                            "SELECT 1 FROM saved_alerts WHERE id = ? AND user_id = ?",
+                            (aid, uid),
+                        ).fetchone()
+                        if still_exists is None:
+                            conn.execute("RELEASE SAVEPOINT sp_alert_deliv")
+                            continue
+
+                        if deliv_status in ("SENT", "TEST_OUTBOX"):
+                            conn.execute(
+                                """
+                                INSERT INTO alert_deliveries (
+                                    id, alert_id, user_id, match_fingerprint, matched_flights_json,
+                                    delivery_status, retry_count, sent_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                                """,
+                                (
+                                    str(uuid.uuid4()),
+                                    aid,
+                                    uid,
+                                    item["match_fp"],
+                                    item["audit_matches_json"],
+                                    deliv_status,
+                                    now_iso,
+                                ),
+                            )
+                            conn.execute(
+                                """
+                                UPDATE saved_alerts
+                                SET last_notified_at = ?,
+                                    notification_count = notification_count + 1,
+                                    baseline_match_tokens_json = CASE
+                                        WHEN updated_at = ?
+                                         AND COALESCE(baseline_match_tokens_json, '') = ?
+                                         AND COALESCE(last_matched_fingerprint, '') = ?
+                                         AND expanded_airport_iatas_json = ?
+                                         AND window_start_date = ?
+                                         AND window_end_date = ?
+                                         AND match_direction = ?
+                                         AND required_seats = ?
+                                         AND preferred_cabins_json = ?
+                                        THEN ?
+                                        ELSE baseline_match_tokens_json
+                                    END,
+                                    updated_at = CASE
+                                        WHEN updated_at > ? THEN updated_at
+                                        ELSE ?
+                                    END
+                                WHERE id = ? AND user_id = ?
+                                """,
+                                (
+                                    now_iso,
+                                    item["expected_updated_at"],
+                                    item["expected_baseline_json"],
+                                    item["expected_phase_a_fp"],
+                                    item["expected_expanded_iatas"],
+                                    item["expected_window_start"],
+                                    item["expected_window_end"],
+                                    item["expected_match_direction"],
+                                    item["expected_required_seats"],
+                                    item["expected_preferred_cabins"],
+                                    item["merged_baseline_json"],
+                                    now_iso,
+                                    now_iso,
+                                    aid,
+                                    uid,
+                                ),
+                            )
+                            conn.execute("RELEASE SAVEPOINT sp_alert_deliv")
+                            sent_count += 1
+                            if self.analytics_service is not None:
+                                pending_analytics_events.append(
+                                    {
+                                        "event_type": "alert_triggered",
+                                        "user_id": uid,
+                                        "is_authenticated": True,
+                                        "destination_iata": item["first_dest"],
+                                        "holiday_code": item["holiday_code"],
+                                        "travel_month": item["travel_month"],
+                                        "metadata": {
+                                            "alert_id": aid,
+                                            "delivery_status": deliv_status,
+                                            "matches_count": item["matches_count"],
+                                        },
+                                        "skip_bots": False,
+                                    }
+                                )
+                        else:
+                            conn.execute(
+                                """
+                                INSERT INTO alert_deliveries (
+                                    id, alert_id, user_id, match_fingerprint, matched_flights_json,
+                                    delivery_status, retry_count, error_code, sent_at
+                                ) VALUES (?, ?, ?, ?, ?, 'FAILED_SMTP', ?, ?, ?)
+                                """,
+                                (
+                                    str(uuid.uuid4()),
+                                    aid,
+                                    uid,
+                                    item["match_fp"],
+                                    item["audit_matches_json"],
+                                    item["next_retry_count"],
+                                    error_code,
+                                    now_iso,
+                                ),
+                            )
+                            conn.execute("RELEASE SAVEPOINT sp_alert_deliv")
+                            failed_smtp += 1
+                    except sqlite3.IntegrityError:
+                        conn.execute("ROLLBACK TO SAVEPOINT sp_alert_deliv")
+                        conn.execute("RELEASE SAVEPOINT sp_alert_deliv")
+                        continue
 
         if self.analytics_service is not None and pending_analytics_events:
             for ev_payload in pending_analytics_events:
@@ -3118,6 +3616,9 @@ class AlertService:
             "skipped_cooldown": skipped_cooldown,
             "skipped_opt_out": skipped_opt_out,
             "skipped_in_app_only": skipped_in_app_only,
+            "skipped_stale": skipped_stale,
+            "skipped_baseline": skipped_baseline,
+            "skipped_no_new_matches": skipped_no_new_matches,
             "failed_smtp": failed_smtp,
             "evaluated_at": now_iso,
         }

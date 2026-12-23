@@ -467,6 +467,7 @@ CREATE TABLE IF NOT EXISTS saved_alerts (
     unsubscribe_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(unsubscribe_token_sha256) = 64),
     notify_email INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1)),
     last_seen_match_fingerprint TEXT,
+    baseline_match_tokens_json TEXT,
     live_matches_count INTEGER NOT NULL DEFAULT 0,
     last_matched_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),

@@ -521,7 +521,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             print(
                 f"Checked {res['checked_alerts']} alerts: sent={res['sent_alerts']}, "
-                f"expired={res['expired_alerts']}, cooldown={res['skipped_cooldown']}, "
+                f"expired={res['expired_alerts']}, stale={res.get('skipped_stale', 0)}, "
+                f"baseline={res.get('skipped_baseline', 0)}, "
+                f"no_new={res.get('skipped_no_new_matches', 0)}, "
+                f"cooldown={res['skipped_cooldown']}, "
                 f"opt_out={res['skipped_opt_out']}, failed={res['failed_smtp']}"
             )
         return 0

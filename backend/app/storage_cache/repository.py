@@ -731,6 +731,7 @@ class SQLiteRepository:
             for col_name, col_ddl in (
                 ("notify_email", "INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1))"),
                 ("last_seen_match_fingerprint", "TEXT"),
+                ("baseline_match_tokens_json", "TEXT"),
                 ("live_matches_count", "INTEGER NOT NULL DEFAULT 0"),
                 ("last_matched_at", "TEXT"),
             ):
@@ -783,6 +784,7 @@ class SQLiteRepository:
                         unsubscribe_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(unsubscribe_token_sha256) = 64),
                         notify_email INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1)),
                         last_seen_match_fingerprint TEXT,
+                        baseline_match_tokens_json TEXT,
                         live_matches_count INTEGER NOT NULL DEFAULT 0,
                         last_matched_at TEXT,
                         created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -797,7 +799,8 @@ class SQLiteRepository:
                         max_points_per_ticket, created_from_zero_bonus, status, cooldown_hours,
                         last_checked_at, last_matched_fingerprint, last_notified_at,
                         notification_count, unsubscribe_token_sha256, notify_email,
-                        last_seen_match_fingerprint, live_matches_count, last_matched_at,
+                        last_seen_match_fingerprint, baseline_match_tokens_json,
+                        live_matches_count, last_matched_at,
                         created_at, updated_at
                     )
                     SELECT
@@ -809,7 +812,8 @@ class SQLiteRepository:
                         max_points_per_ticket, created_from_zero_bonus, status, cooldown_hours,
                         last_checked_at, last_matched_fingerprint, last_notified_at,
                         notification_count, unsubscribe_token_sha256, notify_email,
-                        last_seen_match_fingerprint, live_matches_count, last_matched_at,
+                        last_seen_match_fingerprint, baseline_match_tokens_json,
+                        live_matches_count, last_matched_at,
                         created_at, updated_at
                     FROM saved_alerts;
                     DROP TABLE saved_alerts;

@@ -7,7 +7,9 @@ All tests are 100% hermetic (`ELAL_LIVE_FETCH_ENABLED=0`) using `tempfile.Tempor
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import contextlib
+from datetime import date, datetime, timedelta, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -15,8 +17,11 @@ import smtplib
 import sqlite3
 import tempfile
 import time
+from typing import Optional
 import unittest
+from unittest import mock
 
+from backend.app.alert_service import _is_match_fresh, _resolve_max_match_age_hours
 from backend.app.calendar_engine.moe_calendar_service import IsraeliWorkplaceCalendarService
 from backend.app.cli.main import main as cli_main
 from backend.app.main import VacationPlannerTestClient
@@ -46,6 +51,15 @@ class _EnvCtx:
                 os.environ[k] = prev
 
 
+def _utc_iso_offset(*, hours: float = 0.0, minutes: float = 0.0) -> str:
+    return (
+        (datetime.now(timezone.utc) + timedelta(hours=hours, minutes=minutes))
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
 def _live_award(
     *,
     flight_number: str,
@@ -65,29 +79,33 @@ def _live_award(
     business_award_seats: int = 0,
     business_seats_is_two_plus: bool = False,
     business_points_per_pax: int | None = 40000,
+    fetched_at: Optional[str] = None,
 ) -> ElAlBonusAvailability:
-    return ElAlBonusAvailability(
-        id=f"{flight_number}_{flight_date}",
-        flight_number=flight_number,
-        operating_carrier=operating_carrier,
-        origin_iata=origin_iata,
-        destination_iata=destination_iata,
-        direction=direction,
-        flight_date=flight_date,
-        departure_time_local=departure_time_local,
-        arrival_time_local=arrival_time_local,
-        economy_award_seats=economy_award_seats,
-        economy_seats_is_two_plus=economy_seats_is_two_plus,
-        economy_points_per_pax=economy_points_per_pax,
-        premium_award_seats=premium_award_seats,
-        premium_seats_is_two_plus=premium_seats_is_two_plus,
-        premium_points_per_pax=premium_points_per_pax,
-        business_award_seats=business_award_seats,
-        business_seats_is_two_plus=business_seats_is_two_plus,
-        business_points_per_pax=business_points_per_pax,
-        source_url="https://www.elal.com/rbddataclients/#live",
-        expires_at="2029-12-31T00:00:00Z",
-    )
+    kwargs: dict[str, object] = {
+        "id": f"{flight_number}_{flight_date}",
+        "flight_number": flight_number,
+        "operating_carrier": operating_carrier,
+        "origin_iata": origin_iata,
+        "destination_iata": destination_iata,
+        "direction": direction,
+        "flight_date": flight_date,
+        "departure_time_local": departure_time_local,
+        "arrival_time_local": arrival_time_local,
+        "economy_award_seats": economy_award_seats,
+        "economy_seats_is_two_plus": economy_seats_is_two_plus,
+        "economy_points_per_pax": economy_points_per_pax,
+        "premium_award_seats": premium_award_seats,
+        "premium_seats_is_two_plus": premium_seats_is_two_plus,
+        "premium_points_per_pax": premium_points_per_pax,
+        "business_award_seats": business_award_seats,
+        "business_seats_is_two_plus": business_seats_is_two_plus,
+        "business_points_per_pax": business_points_per_pax,
+        "source_url": "https://www.elal.com/rbddataclients/#live",
+        "expires_at": "2029-12-31T00:00:00Z",
+    }
+    if fetched_at is not None:
+        kwargs["fetched_at"] = fetched_at
+    return ElAlBonusAvailability(**kwargs)
 
 
 class TestM6BonusHunter(unittest.TestCase):
@@ -422,19 +440,41 @@ class TestM6BonusHunter(unittest.TestCase):
             self.assertTrue(r_optin.json()["notify_email"])
             self.assertTrue(r_optin.json()["notifications_enabled"])
 
-            # (d) notify_email=True + notifications_enabled=1 -> 201 without enable_notifications & sends email on evaluate
+            # (d) notify_email=True + notifications_enabled=1 -> 201 without enable_notifications & sends email on fresh post-create sync
             r_email = client.post(
                 "/api/v1/alerts",
                 json={
                     "destination_iatas": ["FCO"],
                     "date_selection_mode": "SPECIFIC_DATES",
-                    "window_start_date": "2027-04-13",
-                    "window_end_date": "2027-04-21",
+                    "window_start_date": "2027-05-10",
+                    "window_end_date": "2027-05-20",
                     "notify_email": True,
                 },
                 headers=hdr,
             )
             self.assertEqual(r_email.status_code, 201, r_email.text)
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-05-12",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                    ),
+                    _live_award(
+                        flight_number="LY386",
+                        origin_iata="FCO",
+                        destination_iata="TLV",
+                        direction="INBOUND",
+                        flight_date="2027-05-17",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                    ),
+                ]
+            )
             with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
                 client.router.share_email_service.clear_test_outbox()
                 ev2 = client.router.alert_service.evaluate_alerts()
@@ -1487,6 +1527,22 @@ class TestM6BonusHunter(unittest.TestCase):
             sess = self._login(client, "smtp_fail@gmail.com")
             hdr = {"X-CSRF-Token": sess["csrf_token"]}
 
+            # Create alert BEFORE seeding LY385/LY386 so the sync opens fresh post-create seats
+            r_cr = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-04-12",
+                    "window_end_date": "2027-04-22",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_cr.status_code, 201)
+            aid = r_cr.json()["id"]
+
             client.router.repository.upsert_elal_bonus(
                 [
                     _live_award(
@@ -1509,21 +1565,6 @@ class TestM6BonusHunter(unittest.TestCase):
                     ),
                 ]
             )
-
-            r_cr = client.post(
-                "/api/v1/alerts",
-                json={
-                    "destination_iatas": ["FCO"],
-                    "date_selection_mode": "SPECIFIC_DATES",
-                    "window_start_date": "2027-04-12",
-                    "window_end_date": "2027-04-22",
-                    "notify_email": True,
-                    "enable_notifications": True,
-                },
-                headers=hdr,
-            )
-            self.assertEqual(r_cr.status_code, 201)
-            aid = r_cr.json()["id"]
 
             # Part A: Unconfigured SMTP -> email_configured=False, yet TRIGGERED + full live_matches preserved
             with _EnvCtx(
@@ -2313,6 +2354,1557 @@ class TestM6BonusHunter(unittest.TestCase):
             )
             self.assertEqual(r_patch_end.status_code, 422, r_patch_end.text)
             self.assertEqual(r_patch_end.json()["error_code"], "invalid_dates")
+
+    # 22. Freshness Gate: stale > 4h blocked, mixed RT fails closed, missing/invalid fetched_at fails closed, env & kwarg override
+    def test_freshness_gate_stale_rt_partial_missing_invalid_and_env_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_22_freshness.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "freshness@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            # (a) ONE_WAY stale (5h old): Phase A stays TRIGGERED in-app, Phase B skips as stale with 0 deliveries
+            r_ow = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-06-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_ow.status_code, 201, r_ow.text)
+            ow_aid = r_ow.json()["id"]
+
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-06-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(hours=-5),
+                    )
+                ]
+            )
+
+            in_app = client.get("/api/v1/alerts").json()["alerts"]
+            ow_item = next(a for a in in_app if a["id"] == ow_aid)
+            self.assertEqual(ow_item["status"], "TRIGGERED")
+            self.assertGreaterEqual(ow_item["live_matches_count"], 1)
+
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0", "ALERT_MAX_MATCH_AGE_HOURS": None}):
+                client.router.share_email_service.clear_test_outbox()
+                ev_stale = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_stale["sent_alerts"], 0)
+                self.assertEqual(ev_stale["skipped_stale"], 1)
+                self.assertEqual(len(client.router.share_email_service.get_test_outbox()), 0)
+
+                with client.router.repository.connection() as conn:
+                    deliv_cnt = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM alert_deliveries WHERE alert_id = ?", (ow_aid,)
+                    ).fetchone()["cnt"]
+                self.assertEqual(int(deliv_cnt), 0)
+
+                # Invalid / extreme ALERT_MAX_MATCH_AGE_HOURS values fall back safely to 4.0h
+                for bad_val in ("abc", "0", "-2", "nan", "inf", "1e12"):
+                    with _EnvCtx({"ALERT_MAX_MATCH_AGE_HOURS": bad_val}):
+                        self.assertEqual(
+                            _resolve_max_match_age_hours(None),
+                            4.0,
+                            f"bad env {bad_val!r} must resolve to 4.0h",
+                        )
+                        ev_bad = client.router.alert_service.evaluate_alerts()
+                        self.assertEqual(ev_bad["sent_alerts"], 0, f"bad env {bad_val!r} must fall back to 4h")
+                        self.assertEqual(ev_bad["skipped_stale"], 1, f"bad env {bad_val!r} must mark stale")
+
+                # Direct call with extreme max_age_h=1e12 must NOT raise OverflowError
+                self.assertIsInstance(
+                    _is_match_fresh(
+                        {"verified_at": _utc_iso_offset(hours=-5)},
+                        now_dt=datetime.now(timezone.utc),
+                        max_age_h=1e12,
+                    ),
+                    bool,
+                )
+
+                # Missing / unparseable fetched_at fails closed
+                for bad_ts in ("", "not-a-timestamp"):
+                    with client.router.repository.connection() as conn:
+                        conn.execute(
+                            "UPDATE elal_bonus_availability SET fetched_at = ? WHERE id = ?",
+                            (bad_ts, "LY385_2027-06-05"),
+                        )
+                    ev_corrupt = client.router.alert_service.evaluate_alerts()
+                    self.assertEqual(ev_corrupt["sent_alerts"], 0)
+                    self.assertEqual(ev_corrupt["skipped_stale"], 1)
+
+                # Restore 5h-old fetched_at -> ALERT_MAX_MATCH_AGE_HOURS="6.0" overrides default 4h and allows send
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE elal_bonus_availability SET fetched_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-5), "LY385_2027-06-05"),
+                    )
+                with _EnvCtx({"ALERT_MAX_MATCH_AGE_HOURS": "6.0"}):
+                    # Explicit kwarg max_match_age_hours=2.0 overrides env 6.0 -> still stale
+                    ev_kwarg_block = client.router.alert_service.evaluate_alerts(max_match_age_hours=2.0)
+                    self.assertEqual(ev_kwarg_block["sent_alerts"], 0)
+                    self.assertEqual(ev_kwarg_block["skipped_stale"], 1)
+
+                    # Env 6.0 without kwarg allows 5h-old flight
+                    ev_env_allow = client.router.alert_service.evaluate_alerts()
+                    self.assertEqual(ev_env_allow["sent_alerts"], 1)
+                    self.assertEqual(ev_env_allow["skipped_stale"], 0)
+
+            # (b) ROUND_TRIP where outbound is fresh (-10m) and inbound is stale (-6h) -> fails closed
+            r_rt = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["ATH"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-07-01",
+                    "window_end_date": "2027-07-15",
+                    "min_trip_nights": 3,
+                    "max_trip_nights": 7,
+                    "required_seats": 2,
+                    "match_direction": "BOTH_DIRECTIONS",
+                    "notify_email": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_rt.status_code, 201, r_rt.text)
+            rt_aid = r_rt.json()["id"]
+
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY541",
+                        origin_iata="TLV",
+                        destination_iata="ATH",
+                        direction="OUTBOUND",
+                        flight_date="2027-07-03",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    ),
+                    _live_award(
+                        flight_number="LY542",
+                        origin_iata="ATH",
+                        destination_iata="TLV",
+                        direction="INBOUND",
+                        flight_date="2027-07-08",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(hours=-6),
+                    ),
+                ]
+            )
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0", "ALERT_MAX_MATCH_AGE_HOURS": None}):
+                client.router.share_email_service.clear_test_outbox()
+                ev_rt_stale = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_rt_stale["sent_alerts"], 0)
+                self.assertEqual(ev_rt_stale["skipped_stale"], 1)
+                with client.router.repository.connection() as conn:
+                    rt_deliv = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM alert_deliveries WHERE alert_id = ?", (rt_aid,)
+                    ).fetchone()["cnt"]
+                self.assertEqual(int(rt_deliv), 0)
+
+                # Explicit max_match_age_hours=7.0 allows the 6h-old inbound leg
+                ev_rt_allow = client.router.alert_service.evaluate_alerts(
+                    touched_destinations=["ATH"], max_match_age_hours=7.0
+                )
+                self.assertEqual(ev_rt_allow["sent_alerts"], 1)
+
+    # 23. Baseline suppression on create/update, seat & RT upgrades break through, downgrades suppressed, sold-out clears baseline
+    def test_baseline_suppression_create_update_upgrade_downgrade_and_soldout_reopen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_23_baseline.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "baseline@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            # Seed existing fresh 1-seat OUTBOUND flight BEFORE creating alert
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-06-05",
+                        economy_award_seats=1,
+                        economy_seats_is_two_plus=False,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    )
+                ]
+            )
+
+            r_cr = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-06-15",
+                    "min_trip_nights": 3,
+                    "max_trip_nights": 7,
+                    "required_seats": 1,
+                    "match_direction": "ANY_DIRECTION",
+                    "cooldown_hours": 1,
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_cr.status_code, 201, r_cr.text)
+            aid = r_cr.json()["id"]
+            self.assertEqual(r_cr.json()["status"], "TRIGGERED")
+
+            with client.router.repository.connection() as conn:
+                base_raw = conn.execute(
+                    "SELECT baseline_match_tokens_json FROM saved_alerts WHERE id = ?", (aid,)
+                ).fetchone()["baseline_match_tokens_json"]
+            self.assertIsNotNone(base_raw)
+            self.assertIn("OW:LY385_2027-06-05:1", json.loads(base_raw))
+
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client.router.share_email_service.clear_test_outbox()
+                # Immediate evaluate -> suppressed by baseline, 0 alert_deliveries rows
+                ev1 = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev1["sent_alerts"], 0)
+                self.assertEqual(ev1["skipped_baseline"], 1)
+                with client.router.repository.connection() as conn:
+                    self.assertEqual(
+                        int(conn.execute("SELECT COUNT(*) AS c FROM alert_deliveries WHERE alert_id = ?", (aid,)).fetchone()["c"]),
+                        0,
+                    )
+
+                # Non-criteria PATCH (alert_name) keeps baseline intact -> still skipped_baseline
+                r_rename = client.patch(f"/api/v1/alerts/{aid}", json={"alert_name": "Renamed Hunt"}, headers=hdr)
+                self.assertEqual(r_rename.status_code, 200, r_rename.text)
+                ev_rename = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_rename["sent_alerts"], 0)
+                self.assertEqual(ev_rename["skipped_baseline"], 1)
+
+                # Seat upgrade (1 -> 2+) breaks through baseline -> sends email!
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY385",
+                            origin_iata="TLV",
+                            destination_iata="FCO",
+                            direction="OUTBOUND",
+                            flight_date="2027-06-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-5),
+                        )
+                    ]
+                )
+                ev_up_seats = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_up_seats["sent_alerts"], 1)
+
+                # Expire cooldown so subsequent checks prove downgrade/baseline suppression (not cooldown)
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE saved_alerts SET last_notified_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-2), aid),
+                    )
+
+                # Seat downgrade (2+ -> 1) on same flight is suppressed -> NOT a new opening!
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY385",
+                            origin_iata="TLV",
+                            destination_iata="FCO",
+                            direction="OUTBOUND",
+                            flight_date="2027-06-05",
+                            economy_award_seats=1,
+                            economy_seats_is_two_plus=False,
+                            fetched_at=_utc_iso_offset(minutes=-3),
+                        )
+                    ]
+                )
+                ev_down_seats = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_down_seats["sent_alerts"], 0)
+                self.assertEqual(ev_down_seats["skipped_no_new_matches"], 1)
+
+                # Criteria-changing PATCH refreshes baseline_match_tokens_json with currently visible matches
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY387",
+                            origin_iata="TLV",
+                            destination_iata="FCO",
+                            direction="OUTBOUND",
+                            flight_date="2027-06-18",
+                            economy_award_seats=1,
+                            economy_seats_is_two_plus=False,
+                            fetched_at=_utc_iso_offset(minutes=-2),
+                        )
+                    ]
+                )
+                r_crit = client.patch(
+                    f"/api/v1/alerts/{aid}",
+                    json={"window_end_date": "2027-06-20"},
+                    headers=hdr,
+                )
+                self.assertEqual(r_crit.status_code, 200, r_crit.text)
+                with client.router.repository.connection() as conn:
+                    base_after_crit = json.loads(
+                        conn.execute(
+                            "SELECT baseline_match_tokens_json FROM saved_alerts WHERE id = ?", (aid,)
+                        ).fetchone()["baseline_match_tokens_json"]
+                    )
+                self.assertIn("OW:LY387_2027-06-18:1", base_after_crit)
+                ev_after_crit = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_after_crit["sent_alerts"], 0)
+
+                # Upgrade ONE_WAY -> ROUND_TRIP (inbound arrives) breaks through baseline -> sends email!
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY386",
+                            origin_iata="FCO",
+                            destination_iata="TLV",
+                            direction="INBOUND",
+                            flight_date="2027-06-10",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-1),
+                        )
+                    ]
+                )
+                ev_up_rt = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_up_rt["sent_alerts"], 1)
+
+                # Downgrade ROUND_TRIP -> ONE_WAY (inbound sells out) is suppressed even outside cooldown!
+                with client.router.repository.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability WHERE id = ?", ("LY386_2027-06-10",))
+                    conn.execute(
+                        "UPDATE saved_alerts SET last_notified_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-2), aid),
+                    )
+                ev_down_rt = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_down_rt["sent_alerts"], 0)
+                self.assertEqual(ev_down_rt["skipped_cooldown"], 0)
+
+            # Separate alert: create with existing flight (baseline suppressed), wipe to sold-out -> ACTIVE clears baseline -> reopen sends email!
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY541",
+                        origin_iata="TLV",
+                        destination_iata="ATH",
+                        direction="OUTBOUND",
+                        flight_date="2027-08-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    )
+                ]
+            )
+            r_reopen = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["ATH"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-08-01",
+                    "window_end_date": "2027-08-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_reopen.status_code, 201, r_reopen.text)
+            reopen_aid = r_reopen.json()["id"]
+
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                ev_b = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_b["sent_alerts"], 0)
+                self.assertEqual(ev_b["skipped_baseline"], 1)
+
+                # Sold-out -> Phase A transitions to ACTIVE and clears baseline_match_tokens_json to NULL
+                with client.router.repository.connection() as conn:
+                    conn.execute("DELETE FROM elal_bonus_availability WHERE id = ?", ("LY541_2027-08-05",))
+                ev_soldout = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_soldout["cleared_alerts"], 1)
+                with client.router.repository.connection() as conn:
+                    row_so = conn.execute(
+                        "SELECT status, baseline_match_tokens_json FROM saved_alerts WHERE id = ?",
+                        (reopen_aid,),
+                    ).fetchone()
+                self.assertEqual(row_so["status"], "ACTIVE")
+                self.assertIsNone(row_so["baseline_match_tokens_json"])
+
+                # Same flight re-opens fresh -> MUST send email now!
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY541",
+                            origin_iata="TLV",
+                            destination_iata="ATH",
+                            direction="OUTBOUND",
+                            flight_date="2027-08-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-2),
+                        )
+                    ]
+                )
+                ev_re = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_re["sent_alerts"], 1)
+
+    # 24. Midnight drop-off suppression & legacy alert_deliveries token reconstruction + malformed JSON resilience
+    def test_midnight_dropoff_and_legacy_alert_deliveries_token_reconstruction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_24_midnight_legacy.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "midnight@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            today_d = datetime.now(timezone.utc).date()
+            yesterday_iso = (today_d - timedelta(days=1)).isoformat()
+            d_a = today_d.isoformat()
+            d_b = (today_d + timedelta(days=3)).isoformat()
+            win_end = (today_d + timedelta(days=15)).isoformat()
+
+            r_cr = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": d_a,
+                    "window_end_date": win_end,
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "cooldown_hours": 1,
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_cr.status_code, 201, r_cr.text)
+            aid = r_cr.json()["id"]
+
+            # Seed 2 fresh matches [A, B] -> Run 1 sends 1 email
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY381",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date=d_a,
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    ),
+                    _live_award(
+                        flight_number="LY383",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date=d_b,
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    ),
+                ]
+            )
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client.router.share_email_service.clear_test_outbox()
+                ev1 = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev1["sent_alerts"], 1)
+
+                # Simulate midnight drop-off: flight A falls behind today (flight_date < today) -> only B remains
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE elal_bonus_availability SET flight_date = ? WHERE id = ?",
+                        (yesterday_iso, f"LY381_{d_a}"),
+                    )
+                    conn.execute(
+                        "UPDATE saved_alerts SET last_notified_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-2), aid),
+                    )
+                ev2 = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev2["sent_alerts"], 0)
+                self.assertEqual(ev2["skipped_no_new_matches"], 1)
+                self.assertEqual(ev2["skipped_cooldown"], 0)
+                with client.router.repository.connection() as conn:
+                    self.assertEqual(
+                        int(conn.execute("SELECT COUNT(*) AS c FROM alert_deliveries WHERE alert_id = ?", (aid,)).fetchone()["c"]),
+                        1,
+                    )
+
+                # Legacy alert_deliveries reconstruction (no fp_token + malformed items in array)
+                with client.router.repository.connection() as conn:
+                    row_d = conn.execute(
+                        "SELECT id, matched_flights_json FROM alert_deliveries WHERE alert_id = ? ORDER BY sent_at DESC LIMIT 1",
+                        (aid,),
+                    ).fetchone()
+                    legacy_items = json.loads(row_d["matched_flights_json"])
+                    for it in legacy_items:
+                        it.pop("fp_token", None)
+                    legacy_items.extend(["corrupt-string-entry", {"match_type": "ONE_WAY"}, {"match_type": "ROUND_TRIP", "outbound_seats": "bad"}])
+                    conn.execute(
+                        "UPDATE alert_deliveries SET matched_flights_json = ? WHERE id = ?",
+                        (json.dumps(legacy_items), row_d["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE saved_alerts SET baseline_match_tokens_json = NULL WHERE id = ?",
+                        (aid,),
+                    )
+
+                ev_legacy = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev_legacy["sent_alerts"], 0)
+                self.assertEqual(ev_legacy["skipped_no_new_matches"], 1)
+
+                # Legacy ROUND_TRIP delivery without fp_token also reconstructs cleanly
+                r_rt = client.post(
+                    "/api/v1/alerts",
+                    json={
+                        "destination_iatas": ["ATH"],
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "window_start_date": "2027-07-01",
+                        "window_end_date": "2027-07-15",
+                        "min_trip_nights": 3,
+                        "max_trip_nights": 7,
+                        "required_seats": 2,
+                        "match_direction": "BOTH_DIRECTIONS",
+                        "cooldown_hours": 1,
+                        "notify_email": True,
+                    },
+                    headers=hdr,
+                )
+                self.assertEqual(r_rt.status_code, 201, r_rt.text)
+                rt_aid = r_rt.json()["id"]
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY541",
+                            origin_iata="TLV",
+                            destination_iata="ATH",
+                            direction="OUTBOUND",
+                            flight_date="2027-07-03",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-5),
+                        ),
+                        _live_award(
+                            flight_number="LY542",
+                            origin_iata="ATH",
+                            destination_iata="TLV",
+                            direction="INBOUND",
+                            flight_date="2027-07-08",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-5),
+                        ),
+                    ]
+                )
+                ev_rt1 = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_rt1["sent_alerts"], 1)
+                with client.router.repository.connection() as conn:
+                    rt_row = conn.execute(
+                        "SELECT id, matched_flights_json FROM alert_deliveries WHERE alert_id = ? ORDER BY sent_at DESC LIMIT 1",
+                        (rt_aid,),
+                    ).fetchone()
+                    rt_items = json.loads(rt_row["matched_flights_json"])
+                    for it in rt_items:
+                        it.pop("fp_token", None)
+                    conn.execute(
+                        "UPDATE alert_deliveries SET matched_flights_json = ? WHERE id = ?",
+                        (json.dumps(rt_items), rt_row["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE saved_alerts SET baseline_match_tokens_json = NULL, last_notified_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-2), rt_aid),
+                    )
+                ev_rt2 = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_rt2["sent_alerts"], 0)
+                self.assertEqual(ev_rt2["skipped_no_new_matches"], 1)
+
+                # Malformed non-JSON baseline & delivery JSON do not crash evaluate_alerts()
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE saved_alerts SET baseline_match_tokens_json = '{bad-json' WHERE id = ?",
+                        (rt_aid,),
+                    )
+                    conn.execute(
+                        "UPDATE alert_deliveries SET matched_flights_json = '{not-json' WHERE alert_id = ?",
+                        (rt_aid,),
+                    )
+                # Should not raise (already_sent by match_fp still suppresses duplicate)
+                ev_malformed = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_malformed["status"], "ok")
+
+    # 25. Partial 14-day sync on 60-day alert (no stale rank starvation), > 6 fresh matches dedup, & multi-email partial sync suppression
+    def test_partial_sync_stale_ranking_starvation_and_over_six_fresh_matches_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_25_partial_pool.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "partialsync@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            # Part A: 6 stale higher-ranked matches + 7th fresh match on 60-day alert -> email contains ONLY the 7th fresh match
+            r_broad = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-07-30",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_broad.status_code, 201, r_broad.text)
+            stale_awards = [
+                _live_award(
+                    flight_number=f"LY38{i}",
+                    origin_iata="TLV",
+                    destination_iata="FCO",
+                    direction="OUTBOUND",
+                    flight_date=f"2027-06-0{i + 1}",
+                    economy_award_seats=2,
+                    economy_seats_is_two_plus=True,
+                    economy_points_per_pax=10000,
+                    fetched_at=_utc_iso_offset(hours=-24),
+                )
+                for i in range(1, 7)
+            ]
+            fresh_7th = _live_award(
+                flight_number="LY399",
+                origin_iata="TLV",
+                destination_iata="FCO",
+                direction="OUTBOUND",
+                flight_date="2027-07-20",
+                economy_award_seats=1,
+                economy_seats_is_two_plus=False,
+                economy_points_per_pax=18000,
+                fetched_at=_utc_iso_offset(minutes=-15),
+            )
+            client.router.repository.upsert_elal_bonus(stale_awards + [fresh_7th])
+
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client.router.share_email_service.clear_test_outbox()
+                ev_a = client.router.alert_service.evaluate_alerts(touched_destinations=["FCO"])
+                self.assertEqual(ev_a["sent_alerts"], 1)
+                msg_a = client.router.share_email_service.get_test_outbox()[-1]
+                self.assertIn("LY399", msg_a["plain_body"])
+                self.assertIn("LY399", msg_a["html_body"])
+                for i in range(1, 7):
+                    self.assertNotIn(f"LY38{i}", msg_a["plain_body"])
+                    self.assertNotIn(f"LY38{i}", msg_a["html_body"])
+
+            # Part B: 8 fresh matches open simultaneously -> Run 1 sends 1 email; Run 2 skips as no_new_matches (0 cooldown, 0 new rows)
+            r_eight = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["ATH"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-08-01",
+                    "window_end_date": "2027-09-20",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "cooldown_hours": 24,
+                    "notify_email": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_eight.status_code, 201, r_eight.text)
+            eight_aid = r_eight.json()["id"]
+            eight_fresh = [
+                _live_award(
+                    flight_number=f"LY54{i}",
+                    origin_iata="TLV",
+                    destination_iata="ATH",
+                    direction="OUTBOUND",
+                    flight_date=f"2027-08-0{i}",
+                    economy_award_seats=2,
+                    economy_seats_is_two_plus=True,
+                    fetched_at=_utc_iso_offset(minutes=-10),
+                )
+                for i in range(1, 9)
+            ]
+            client.router.repository.upsert_elal_bonus(eight_fresh)
+
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client.router.share_email_service.clear_test_outbox()
+                ev_b1 = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_b1["sent_alerts"], 1)
+                ev_b2 = client.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_b2["sent_alerts"], 0)
+                self.assertEqual(ev_b2["skipped_cooldown"], 0)
+                self.assertEqual(ev_b2["skipped_no_new_matches"], 1)
+                with client.router.repository.connection() as conn:
+                    cnt_b = conn.execute(
+                        "SELECT COUNT(*) AS c FROM alert_deliveries WHERE alert_id = ?", (eight_aid,)
+                    ).fetchone()["c"]
+                self.assertEqual(int(cnt_b), 1)
+
+            # Part C: Multi-email partial sync re-alert suppression (X sent -> Y sent while X stale -> X re-synced fresh => suppressed!)
+            r_multi = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["LHR"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-10-01",
+                    "window_end_date": "2027-11-25",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "cooldown_hours": 1,
+                    "notify_email": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_multi.status_code, 201, r_multi.text)
+            multi_aid = r_multi.json()["id"]
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                # Sync #1: Flight X fresh -> Email #1
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY315",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-10-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-10),
+                        )
+                    ]
+                )
+                ev_c1 = client.router.alert_service.evaluate_alerts(touched_destinations=["LHR"])
+                self.assertEqual(ev_c1["sent_alerts"], 1)
+
+                # Expire cooldown before Sync #2 so Y triggers Email #2 cleanly
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE saved_alerts SET last_notified_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-2), multi_aid),
+                    )
+
+                # Sync #2: Flight X aged stale (-5h), Flight Y fresh -> Email #2 (must retain X in merged baseline)
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY315",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-10-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(hours=-5),
+                        ),
+                        _live_award(
+                            flight_number="LY317",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-10-20",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-5),
+                        ),
+                    ]
+                )
+                ev_c2 = client.router.alert_service.evaluate_alerts(touched_destinations=["LHR"])
+                self.assertEqual(ev_c2["sent_alerts"], 1)
+
+                # Expire cooldown before Sync #3 so suppression proves merged baseline (not cooldown)
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE saved_alerts SET last_notified_at = ? WHERE id = ?",
+                        (_utc_iso_offset(hours=-2), multi_aid),
+                    )
+
+                # Sync #3: Partial sync refreshes X again (Y stale) -> X already notified & retained -> NO duplicate email!
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY315",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-10-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-1),
+                        ),
+                        _live_award(
+                            flight_number="LY317",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-10-20",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(hours=-5),
+                        ),
+                    ]
+                )
+                ev_c3 = client.router.alert_service.evaluate_alerts(touched_destinations=["LHR"])
+                self.assertEqual(ev_c3["sent_alerts"], 0)
+                self.assertEqual(ev_c3["skipped_cooldown"], 0)
+                self.assertEqual(ev_c3["skipped_no_new_matches"], 1)
+
+    # 26. FAILED_SMTP retry obeys Freshness Gate (retries while fresh, stops retrying when stale)
+    def test_failed_smtp_retry_obeys_freshness_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_26_failed_fresh.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "retry_fresh@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            r_cr = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-06-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_cr.status_code, 201, r_cr.text)
+            aid = r_cr.json()["id"]
+
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-06-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-15),
+                    )
+                ]
+            )
+
+            def _boom(_msg: object, _cfg: object) -> None:
+                raise smtplib.SMTPException("transient smtp failure")
+
+            client.router.share_email_service.smtp_transport_override = _boom
+            try:
+                with _EnvCtx({"SMTP_TEST_MODE": "0", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                    # Attempt 1 & 2 while fresh -> retry_count 0 and 1
+                    ev1 = client.router.alert_service.evaluate_alerts()
+                    ev2 = client.router.alert_service.evaluate_alerts()
+                    self.assertEqual(ev1["failed_smtp"], 1)
+                    self.assertEqual(ev2["failed_smtp"], 1)
+
+                    # Age flight to 5h old (stale) -> must NOT retry SMTP!
+                    with client.router.repository.connection() as conn:
+                        conn.execute(
+                            "UPDATE elal_bonus_availability SET fetched_at = ? WHERE id = ?",
+                            (_utc_iso_offset(hours=-5), "LY385_2027-06-05"),
+                        )
+                    ev3 = client.router.alert_service.evaluate_alerts()
+                    self.assertEqual(ev3["failed_smtp"], 0)
+                    self.assertEqual(ev3["sent_alerts"], 0)
+                    self.assertEqual(ev3["skipped_stale"], 1)
+
+                with client.router.repository.connection() as conn:
+                    rows = conn.execute(
+                        "SELECT retry_count FROM alert_deliveries WHERE alert_id = ? AND delivery_status = 'FAILED_SMTP' ORDER BY retry_count ASC",
+                        (aid,),
+                    ).fetchall()
+                self.assertEqual([int(r["retry_count"]) for r in rows], [0, 1])
+            finally:
+                client.router.share_email_service.smtp_transport_override = None
+
+    # 27. Lock-free SMTP decoupling, partial failure isolation, mid-Phase-2 delete safety & PAUSED preservation
+    def test_lock_free_smtp_decoupling_partial_failure_mid_phase2_delete_and_pause_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_27_lockfree.db"
+            client1 = VacationPlannerTestClient(db_path=db_path)
+            client2 = VacationPlannerTestClient(db_path=db_path)
+
+            sess1 = self._login(client1, "lock_u1@gmail.com")
+            sess2 = self._login(client2, "lock_u2@gmail.com")
+            hdr1 = {"X-CSRF-Token": sess1["csrf_token"]}
+            hdr2 = {"X-CSRF-Token": sess2["csrf_token"]}
+
+            # Part A: Concurrent SQLite write during SMTP transport succeeds without database is locked + partial failure isolation
+            r1 = client1.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-06-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr1,
+            )
+            r2 = client2.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-06-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr2,
+            )
+            self.assertEqual(r1.status_code, 201, r1.text)
+            self.assertEqual(r2.status_code, 201, r2.text)
+            aid1 = r1.json()["id"]
+            aid2 = r2.json()["id"]
+
+            client1.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-06-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-5),
+                    )
+                ]
+            )
+
+            concurrent_write_ok: list[bool] = []
+
+            def _transport_lock_and_partial_fail(msg: object, _cfg: object) -> None:
+                to_addr = str(msg["To"]) if hasattr(msg, "__getitem__") else ""
+                # Independent connection with tight 0.1s timeout MUST write without sqlite3.OperationalError: database is locked
+                raw_conn = sqlite3.connect(str(db_path), timeout=0.1)
+                try:
+                    raw_conn.execute(
+                        "UPDATE saved_alerts SET alert_name = 'Concurrent Write OK' WHERE id = ?",
+                        (aid2,),
+                    )
+                    raw_conn.commit()
+                    concurrent_write_ok.append(True)
+                finally:
+                    raw_conn.close()
+                if "lock_u1@gmail.com" in to_addr:
+                    raise RuntimeError("unexpected transport crash for user 1")
+
+            client1.router.share_email_service.smtp_transport_override = _transport_lock_and_partial_fail
+            try:
+                with _EnvCtx({"SMTP_TEST_MODE": "0", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                    ev_a = client1.router.alert_service.evaluate_alerts(touched_destinations=["FCO"])
+                self.assertEqual(ev_a["failed_smtp"], 1)
+                self.assertEqual(ev_a["sent_alerts"], 1)
+                self.assertGreaterEqual(len(concurrent_write_ok), 2)
+                with client1.router.repository.connection() as conn:
+                    d1 = conn.execute(
+                        "SELECT delivery_status, error_code FROM alert_deliveries WHERE alert_id = ?", (aid1,)
+                    ).fetchone()
+                    d2 = conn.execute(
+                        "SELECT delivery_status FROM alert_deliveries WHERE alert_id = ?", (aid2,)
+                    ).fetchone()
+                    a2_row = conn.execute(
+                        "SELECT alert_name, last_notified_at, notification_count FROM saved_alerts WHERE id = ?",
+                        (aid2,),
+                    ).fetchone()
+                self.assertEqual(d1["delivery_status"], "FAILED_SMTP")
+                self.assertEqual(d1["error_code"], "smtp_unexpected_error")
+                self.assertEqual(d2["delivery_status"], "SENT")
+                self.assertEqual(a2_row["alert_name"], "Concurrent Write OK")
+                self.assertIsNotNone(a2_row["last_notified_at"])
+                self.assertEqual(int(a2_row["notification_count"]), 1)
+            finally:
+                client1.router.share_email_service.smtp_transport_override = None
+
+            # Part B: Mid-Phase-2 deletion of alert #1 + mid-Phase-2 PAUSED on alert #2
+            r3 = client1.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["ATH"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-07-01",
+                    "window_end_date": "2027-07-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                },
+                headers=hdr1,
+            )
+            r4 = client2.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["ATH"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-07-01",
+                    "window_end_date": "2027-07-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                },
+                headers=hdr2,
+            )
+            self.assertEqual(r3.status_code, 201, r3.text)
+            self.assertEqual(r4.status_code, 201, r4.text)
+            aid_del = r3.json()["id"]
+            aid_pause = r4.json()["id"]
+
+            client1.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY541",
+                        origin_iata="TLV",
+                        destination_iata="ATH",
+                        direction="OUTBOUND",
+                        flight_date="2027-07-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-5),
+                    )
+                ]
+            )
+
+            def _transport_mid_phase2_mutations(msg: object, _cfg: object) -> None:
+                to_addr = str(msg["To"]) if hasattr(msg, "__getitem__") else ""
+                raw_conn = sqlite3.connect(str(db_path), timeout=0.5)
+                try:
+                    raw_conn.execute("PRAGMA foreign_keys = ON;")
+                    if "lock_u1@gmail.com" in to_addr:
+                        raw_conn.execute("DELETE FROM saved_alerts WHERE id = ?", (aid_del,))
+                    elif "lock_u2@gmail.com" in to_addr:
+                        raw_conn.execute("UPDATE saved_alerts SET status = 'PAUSED' WHERE id = ?", (aid_pause,))
+                    raw_conn.commit()
+                finally:
+                    raw_conn.close()
+
+            client1.router.share_email_service.smtp_transport_override = _transport_mid_phase2_mutations
+            try:
+                with _EnvCtx({"SMTP_TEST_MODE": "0", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                    ev_b = client1.router.alert_service.evaluate_alerts(touched_destinations=["ATH"])
+                self.assertEqual(ev_b["sent_alerts"], 1)
+                with client1.router.repository.connection() as conn:
+                    self.assertIsNone(
+                        conn.execute("SELECT id FROM saved_alerts WHERE id = ?", (aid_del,)).fetchone()
+                    )
+                    self.assertEqual(
+                        int(conn.execute("SELECT COUNT(*) AS c FROM alert_deliveries WHERE alert_id = ?", (aid_del,)).fetchone()["c"]),
+                        0,
+                    )
+                    p_row = conn.execute(
+                        "SELECT status, last_notified_at, notification_count FROM saved_alerts WHERE id = ?",
+                        (aid_pause,),
+                    ).fetchone()
+                    p_deliv = conn.execute(
+                        "SELECT delivery_status FROM alert_deliveries WHERE alert_id = ?",
+                        (aid_pause,),
+                    ).fetchone()
+                self.assertEqual(p_row["status"], "PAUSED")
+                self.assertIsNotNone(p_row["last_notified_at"])
+                self.assertEqual(int(p_row["notification_count"]), 1)
+                self.assertEqual(p_deliv["delivery_status"], "SENT")
+            finally:
+                client1.router.share_email_service.smtp_transport_override = None
+
+    # 28. Cooldown Upgrade Override is NOT falsely triggered by a non-novel baseline match
+    def test_cooldown_upgrade_override_not_falsely_triggered_by_baseline_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_28_upgrade_novel.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "upgrade_novel@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            # Seed stale (10h old) 2+ seat flight A BEFORE creating alert -> captured in baseline_match_tokens_json
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-07-03",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(hours=-10),
+                    )
+                ]
+            )
+            r_cr = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-07-01",
+                    "window_end_date": "2027-07-15",
+                    "required_seats": 1,
+                    "match_direction": "ANY_DIRECTION",
+                    "cooldown_hours": 24,
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_cr.status_code, 201, r_cr.text)
+
+            # Seed fresh 1-seat flight B -> Run 1 sends Email #1 with ONLY [B] (since A is stale)
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY387",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-07-04",
+                        economy_award_seats=1,
+                        economy_seats_is_two_plus=False,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    )
+                ]
+            )
+            with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                client.router.share_email_service.clear_test_outbox()
+                ev1 = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev1["sent_alerts"], 1)
+
+                # Refresh baseline 2+ flight A to fresh AND add another 1-seat novel flight C inside 24h cooldown
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY385",
+                            origin_iata="TLV",
+                            destination_iata="FCO",
+                            direction="OUTBOUND",
+                            flight_date="2027-07-03",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=_utc_iso_offset(minutes=-5),
+                        ),
+                        _live_award(
+                            flight_number="LY389",
+                            origin_iata="TLV",
+                            destination_iata="FCO",
+                            direction="OUTBOUND",
+                            flight_date="2027-07-05",
+                            economy_award_seats=1,
+                            economy_seats_is_two_plus=False,
+                            fetched_at=_utc_iso_offset(minutes=-5),
+                        ),
+                    ]
+                )
+                # Novel match is only 1-seat LY389; non-novel baseline 2+ LY385 MUST NOT falsely override cooldown!
+                ev2 = client.router.alert_service.evaluate_alerts()
+                self.assertEqual(ev2["sent_alerts"], 0)
+                self.assertEqual(ev2["skipped_cooldown"], 1)
+
+    # 29. Verified-at Israel-time timestamp in _compose_alert_email() (HE & EN, HTML & Plain Text, conservative min & fallback)
+    def test_compose_alert_email_verified_at_israel_time_he_en_min_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_29_email_ts.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            svc = client.router.alert_service
+
+            alert_row = {
+                "id": "alert-ts-1",
+                "alert_name": "רומא פסח",
+                "destination_iatas_json": json.dumps(["FCO"]),
+                "window_start_date": "2027-04-12",
+                "window_end_date": "2027-04-22",
+                "required_seats": 2,
+                "match_direction": "BOTH_DIRECTIONS",
+            }
+            # Two matches: 07:15Z (09:15 IL) and 06:34Z (08:34 IL) -> conservative earliest is 23/12 08:34 IL
+            matches_with_ts = [
+                {
+                    "match_type": "ONE_WAY",
+                    "outbound_flight": {
+                        "flight_number": "LY385",
+                        "flight_date": "2027-04-14",
+                        "origin_iata": "TLV",
+                        "destination_iata": "FCO",
+                    },
+                    "seat_tier": "2+",
+                    "cabin": "ECONOMY",
+                    "verified_at": "2026-12-23T07:15:00Z",
+                },
+                {
+                    "match_type": "ONE_WAY",
+                    "outbound_flight": {
+                        "flight_number": "LY387",
+                        "flight_date": "2027-04-15",
+                        "origin_iata": "TLV",
+                        "destination_iata": "FCO",
+                    },
+                    "seat_tier": "2+",
+                    "cabin": "ECONOMY",
+                    "verified_at": "2026-12-23T06:34:00Z",
+                },
+            ]
+
+            _sub_he, plain_he, html_he = svc._compose_alert_email(
+                alert_row=alert_row,
+                matches=matches_with_ts,
+                base_url="https://bonusflights.co.il",
+                unsubscribe_url="https://bonusflights.co.il/api/v1/alerts/unsubscribe/tok",
+                locale="he",
+            )
+            expected_he = "אומת מול מאגר אל על: 23/12 ב־08:34 (שעון ישראל)"
+            self.assertIn(expected_he, plain_he)
+            self.assertIn(expected_he, html_he)
+            self.assertNotIn("09:15", plain_he)
+            self.assertNotIn("09:15", html_he)
+
+            _sub_en, plain_en, html_en = svc._compose_alert_email(
+                alert_row=alert_row,
+                matches=matches_with_ts,
+                base_url="https://bonusflights.co.il",
+                unsubscribe_url="https://bonusflights.co.il/api/v1/alerts/unsubscribe/tok",
+                locale="en",
+            )
+            expected_en = "Verified against EL AL inventory: Dec 23 at 08:34 (Israel time)"
+            self.assertIn(expected_en, plain_en)
+            self.assertIn(expected_en, html_en)
+            self.assertNotIn("09:15", plain_en)
+            self.assertNotIn("09:15", html_en)
+
+            # Fallback when verified_at is missing -> clean disclaimer without fake timestamp
+            matches_no_ts = [{k: v for k, v in matches_with_ts[0].items() if k != "verified_at"}]
+            _s_fb_he, p_fb_he, h_fb_he = svc._compose_alert_email(
+                alert_row=alert_row,
+                matches=matches_no_ts,
+                base_url="https://bonusflights.co.il",
+                unsubscribe_url="https://bonusflights.co.il/api/v1/alerts/unsubscribe/tok",
+                locale="he",
+            )
+            self.assertIn("זמינות מושבי בונוס משתנה בזמן אמת — מומלץ לאמת בהקדם באתר אל על.", p_fb_he)
+            self.assertIn("זמינות מושבי בונוס משתנה בזמן אמת — מומלץ לאמת בהקדם באתר אל על.", h_fb_he)
+            self.assertNotIn("אומת מול מאגר אל על:", p_fb_he)
+
+            _s_fb_en, p_fb_en, h_fb_en = svc._compose_alert_email(
+                alert_row=alert_row,
+                matches=matches_no_ts,
+                base_url="https://bonusflights.co.il",
+                unsubscribe_url="https://bonusflights.co.il/api/v1/alerts/unsubscribe/tok",
+                locale="en",
+            )
+            self.assertIn("Bonus-seat availability changes in real time — please verify promptly on elal.com.", p_fb_en)
+            self.assertIn("Bonus-seat availability changes in real time — please verify promptly on elal.com.", h_fb_en)
+            self.assertNotIn("Verified against EL AL inventory:", p_fb_en)
+
+    # 30. CLI check-alerts text & JSON new skip counters + idempotent baseline_match_tokens_json migration
+    def test_cli_check_alerts_text_and_json_counters_and_baseline_column_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_30_cli_mig.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "cli_counters@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            # Seed 1 fresh flight BEFORE alert #1 -> baseline skip
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY385",
+                        origin_iata="TLV",
+                        destination_iata="FCO",
+                        direction="OUTBOUND",
+                        flight_date="2027-06-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(minutes=-10),
+                    )
+                ]
+            )
+            r_base = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["FCO"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-06-01",
+                    "window_end_date": "2027-06-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                    "enable_notifications": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_base.status_code, 201, r_base.text)
+
+            # Create alert #2 BEFORE seeding stale ATH flight -> stale skip
+            r_stale = client.post(
+                "/api/v1/alerts",
+                json={
+                    "destination_iatas": ["ATH"],
+                    "date_selection_mode": "SPECIFIC_DATES",
+                    "window_start_date": "2027-07-01",
+                    "window_end_date": "2027-07-15",
+                    "required_seats": 1,
+                    "match_direction": "OUTBOUND_ONLY",
+                    "notify_email": True,
+                },
+                headers=hdr,
+            )
+            self.assertEqual(r_stale.status_code, 201, r_stale.text)
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY541",
+                        origin_iata="TLV",
+                        destination_iata="ATH",
+                        direction="OUTBOUND",
+                        flight_date="2027-07-05",
+                        economy_award_seats=2,
+                        economy_seats_is_two_plus=True,
+                        fetched_at=_utc_iso_offset(hours=-6),
+                    )
+                ]
+            )
+
+            # Plain text CLI output includes stale=, baseline=, no_new=
+            buf_txt = io.StringIO()
+            with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0", "SMTP_TEST_MODE": "1"}):
+                with contextlib.redirect_stdout(buf_txt):
+                    rc_txt = cli_main(["--db-path", str(db_path), "check-alerts"])
+            self.assertEqual(rc_txt, 0)
+            txt_out = buf_txt.getvalue()
+            self.assertIn("stale=1", txt_out)
+            self.assertIn("baseline=1", txt_out)
+            self.assertIn("no_new=0", txt_out)
+
+            # JSON CLI output includes all new skip keys
+            buf_json = io.StringIO()
+            with _EnvCtx({"ELAL_LIVE_FETCH_ENABLED": "0", "SMTP_TEST_MODE": "1"}):
+                with contextlib.redirect_stdout(buf_json):
+                    rc_json = cli_main(["--db-path", str(db_path), "check-alerts", "--json"])
+            self.assertEqual(rc_json, 0)
+            parsed = json.loads(buf_json.getvalue())
+            self.assertEqual(parsed["skipped_stale"], 1)
+            self.assertEqual(parsed["skipped_baseline"], 1)
+            self.assertEqual(parsed["skipped_no_new_matches"], 0)
+            self.assertEqual(parsed["sent_alerts"], 0)
+
+            # Idempotent migration on legacy DB missing baseline_match_tokens_json
+            legacy_path = Path(tmpdir) / "legacy_no_baseline.db"
+            repo_leg = SQLiteRepository(db_path=legacy_path, auto_seed=False)
+            self.assertEqual(repo_leg.get_health_status()["tables_count"], 24)
+            with sqlite3.connect(str(legacy_path)) as raw:
+                cols_before = [r[1] for r in raw.execute("PRAGMA table_info(saved_alerts)").fetchall()]
+                self.assertIn("baseline_match_tokens_json", cols_before)
+                ddl = raw.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='saved_alerts'"
+                ).fetchone()[0]
+                ddl_without_col = "\n".join(
+                    ln for ln in ddl.splitlines() if "baseline_match_tokens_json" not in ln
+                )
+                raw.execute("PRAGMA foreign_keys = OFF;")
+                raw.execute("DROP TABLE saved_alerts;")
+                raw.execute(ddl_without_col)
+                raw.commit()
+                cols_stripped = [r[1] for r in raw.execute("PRAGMA table_info(saved_alerts)").fetchall()]
+                self.assertNotIn("baseline_match_tokens_json", cols_stripped)
+
+            # Re-initializing twice idempotently restores baseline_match_tokens_json & preserves 24 tables
+            repo_up = SQLiteRepository(db_path=legacy_path, auto_seed=False)
+            repo_up.init_schema()
+            self.assertEqual(repo_up.get_health_status()["tables_count"], 24)
+            with repo_up.connection() as conn:
+                cols_after = [r["name"] for r in conn.execute("PRAGMA table_info(saved_alerts)").fetchall()]
+            self.assertIn("baseline_match_tokens_json", cols_after)
+
+    # 31. Regression (Gate 2): Mid-Phase-2 concurrent criteria update (same-second & T+2s monotonic updated_at)
+    def test_regression_mid_phase2_concurrent_criteria_update_same_second_and_monotonic_updated_at(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "hunter_31_mid_phase2_update.db"
+            client = VacationPlannerTestClient(db_path=db_path)
+            sess = self._login(client, "mid_update@gmail.com")
+            hdr = {"X-CSRF-Token": sess["csrf_token"]}
+
+            t0 = datetime.now(timezone.utc).replace(microsecond=0)
+            t0_iso = t0.isoformat().replace("+00:00", "Z")
+            t2 = t0 + timedelta(seconds=2)
+            t2_iso = t2.isoformat().replace("+00:00", "Z")
+
+            # --- Case A: Same-second concurrent update_alert(criteria_changed=True) during Phase 2 ---
+            with mock.patch("backend.app.alert_service._utc_now", return_value=t0):
+                r_cr = client.post(
+                    "/api/v1/alerts",
+                    json={
+                        "destination_iatas": ["LHR"],
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "window_start_date": "2027-06-01",
+                        "window_end_date": "2027-06-15",
+                        "required_seats": 1,
+                        "match_direction": "OUTBOUND_ONLY",
+                        "cooldown_hours": 1,
+                        "notify_email": True,
+                        "enable_notifications": True,
+                    },
+                    headers=hdr,
+                )
+                self.assertEqual(r_cr.status_code, 201, r_cr.text)
+                aid = r_cr.json()["id"]
+
+                # Seed fresh LHR + fresh ZRH flights at t0
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY315",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-06-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=t0_iso,
+                        ),
+                        _live_award(
+                            flight_number="LY347",
+                            origin_iata="TLV",
+                            destination_iata="ZRH",
+                            direction="OUTBOUND",
+                            flight_date="2027-06-06",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=t0_iso,
+                        ),
+                    ]
+                )
+
+                def _same_second_edit(_msg: object, _cfg: object) -> None:
+                    r_upd = client.patch(
+                        f"/api/v1/alerts/{aid}",
+                        json={"destination_iatas": ["ZRH"]},
+                        headers=hdr,
+                    )
+                    self.assertEqual(r_upd.status_code, 200, r_upd.text)
+
+                client.router.share_email_service.smtp_transport_override = _same_second_edit
+                try:
+                    with _EnvCtx({"SMTP_TEST_MODE": "0", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                        ev1 = client.router.alert_service.evaluate_alerts(touched_destinations=["LHR"])
+                    self.assertEqual(ev1["sent_alerts"], 1)
+                finally:
+                    client.router.share_email_service.smtp_transport_override = None
+
+                with client.router.repository.connection() as conn:
+                    row_a = conn.execute(
+                        "SELECT baseline_match_tokens_json FROM saved_alerts WHERE id = ?",
+                        (aid,),
+                    ).fetchone()
+                    base_a = json.loads(row_a["baseline_match_tokens_json"] or "[]")
+                self.assertIn("OW:LY347_2027-06-06:2+", base_a)
+                self.assertNotIn("OW:LY315_2027-06-05:2+", base_a)
+
+                # Subsequent post-cooldown evaluate_alerts() must NOT send duplicate email for ZRH baseline
+                with client.router.repository.connection() as conn:
+                    conn.execute(
+                        "UPDATE saved_alerts SET last_notified_at = ? WHERE id = ?",
+                        ((t0 - timedelta(hours=2)).isoformat().replace("+00:00", "Z"), aid),
+                    )
+                with _EnvCtx({"SMTP_TEST_MODE": "1", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                    client.router.share_email_service.clear_test_outbox()
+                    ev_post = client.router.alert_service.evaluate_alerts(touched_destinations=["ZRH"])
+                    self.assertEqual(ev_post["sent_alerts"], 0)
+                    self.assertEqual(ev_post["skipped_cooldown"], 0)
+                    self.assertEqual(ev_post["skipped_baseline"] + ev_post["skipped_no_new_matches"], 1)
+                    self.assertEqual(len(client.router.share_email_service.get_test_outbox()), 0)
+
+            # --- Case B: Later-second (T+2s) concurrent update_alert during Phase 2 -> updated_at never rewound ---
+            clock = [t0]
+            with mock.patch("backend.app.alert_service._utc_now", side_effect=lambda: clock[0]):
+                r_cr2 = client.post(
+                    "/api/v1/alerts",
+                    json={
+                        "destination_iatas": ["LHR"],
+                        "date_selection_mode": "SPECIFIC_DATES",
+                        "window_start_date": "2027-07-01",
+                        "window_end_date": "2027-07-15",
+                        "required_seats": 1,
+                        "match_direction": "OUTBOUND_ONLY",
+                        "cooldown_hours": 1,
+                        "notify_email": True,
+                    },
+                    headers=hdr,
+                )
+                self.assertEqual(r_cr2.status_code, 201, r_cr2.text)
+                aid2 = r_cr2.json()["id"]
+
+                client.router.repository.upsert_elal_bonus(
+                    [
+                        _live_award(
+                            flight_number="LY315",
+                            origin_iata="TLV",
+                            destination_iata="LHR",
+                            direction="OUTBOUND",
+                            flight_date="2027-07-05",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=t0_iso,
+                        ),
+                        _live_award(
+                            flight_number="LY347",
+                            origin_iata="TLV",
+                            destination_iata="ZRH",
+                            direction="OUTBOUND",
+                            flight_date="2027-07-06",
+                            economy_award_seats=2,
+                            economy_seats_is_two_plus=True,
+                            fetched_at=t0_iso,
+                        ),
+                    ]
+                )
+
+                def _later_second_edit(_msg: object, _cfg: object) -> None:
+                    clock[0] = t2
+                    r_upd2 = client.patch(
+                        f"/api/v1/alerts/{aid2}",
+                        json={"destination_iatas": ["ZRH"]},
+                        headers=hdr,
+                    )
+                    self.assertEqual(r_upd2.status_code, 200, r_upd2.text)
+
+                client.router.share_email_service.smtp_transport_override = _later_second_edit
+                try:
+                    with _EnvCtx({"SMTP_TEST_MODE": "0", "ELAL_LIVE_FETCH_ENABLED": "0"}):
+                        ev2 = client.router.alert_service.evaluate_alerts(touched_destinations=["LHR"])
+                    self.assertEqual(ev2["sent_alerts"], 1)
+                finally:
+                    client.router.share_email_service.smtp_transport_override = None
+
+                with client.router.repository.connection() as conn:
+                    row_b = conn.execute(
+                        "SELECT updated_at, baseline_match_tokens_json FROM saved_alerts WHERE id = ?",
+                        (aid2,),
+                    ).fetchone()
+                    base_b = json.loads(row_b["baseline_match_tokens_json"] or "[]")
+                self.assertGreaterEqual(str(row_b["updated_at"]), t2_iso)
+                self.assertIn("OW:LY347_2027-07-06:2+", base_b)
+                self.assertNotIn("OW:LY315_2027-07-05:2+", base_b)
 
 
 if __name__ == "__main__":

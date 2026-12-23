@@ -10,6 +10,7 @@ traffic to `elal.com` and never touch `data/vacation_planner.db`.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -77,6 +78,7 @@ def _live_award(
     business_points: int | None = None,
     row_id: str | None = None,
     operating_carrier: str = "LY",
+    fetched_at: str | None = None,
 ) -> ElAlBonusAvailability:
     return ElAlBonusAvailability(
         id=row_id or f"{flight_number}_{flight_date}",
@@ -98,7 +100,7 @@ def _live_award(
         business_seats_is_two_plus=business_seats >= 2,
         business_points_per_pax=business_points,
         source_url="https://www.elal.com/rbddataclients/#live",
-        fetched_at="2026-11-28T10:00:00Z",
+        fetched_at=fetched_at or "2026-11-28T10:00:00Z",
         expires_at="2029-12-31T00:00:00Z",
     )
 
@@ -1551,27 +1553,17 @@ class TestInboundOnlySeatHunter(unittest.TestCase):
         ), tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "alert_in_email.db"
             client = VacationPlannerTestClient(db_path=db_path)
-
-            # Seed 1-seat INBOUND flight on 2027-05-12
-            client.router.repository.upsert_elal_bonus(
-                [
-                    _live_award(
-                        flight_number="LY082",
-                        origin_iata="BKK",
-                        destination_iata="TLV",
-                        direction="INBOUND",
-                        flight_date="2027-05-12",
-                        dep_time="23:50",
-                        arr_time="06:30",
-                        economy_seats=1,
-                        economy_two_plus=False,
-                        economy_points=40000,
-                    )
-                ]
+            fresh_ts = (
+                datetime.now(timezone.utc)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
             )
+
             sess = _login(client, "hunter.mail@gmail.com")
             hdr = {"X-CSRF-Token": sess["csrf_token"]}
 
+            # Create alert BEFORE seeding LY082 so the fresh sync represents a new seat opening
             r_create = client.post(
                 "/api/v1/alerts",
                 json={
@@ -1589,6 +1581,25 @@ class TestInboundOnlySeatHunter(unittest.TestCase):
             )
             self.assertEqual(r_create.status_code, 201, r_create.text)
             alert_id = r_create.json()["id"]
+
+            # Seed fresh 1-seat INBOUND flight on 2027-05-12
+            client.router.repository.upsert_elal_bonus(
+                [
+                    _live_award(
+                        flight_number="LY082",
+                        origin_iata="BKK",
+                        destination_iata="TLV",
+                        direction="INBOUND",
+                        flight_date="2027-05-12",
+                        dep_time="23:50",
+                        arr_time="06:30",
+                        economy_seats=1,
+                        economy_two_plus=False,
+                        economy_points=40000,
+                        fetched_at=fresh_ts,
+                    )
+                ]
+            )
 
             # Evaluate alerts in Hebrew (default user locale) -> sends 1 email with honest INBOUND_ONLY subject & single-date label
             eval_he = client.router.alert_service.evaluate_alerts(
@@ -1623,6 +1634,7 @@ class TestInboundOnlySeatHunter(unittest.TestCase):
                         economy_seats=2,
                         economy_two_plus=True,
                         economy_points=40000,
+                        fetched_at=fresh_ts,
                     )
                 ]
             )

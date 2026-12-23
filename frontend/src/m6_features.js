@@ -194,6 +194,36 @@
     }, 4200);
   }
 
+  function formatExistingMatchesAlertToast(matchedN, he, willEmail, isUpdate = false) {
+    const count = Math.max(1, Number(matchedN) || 1);
+    const emailActive = willEmail !== false;
+    if (he) {
+      const followUp = emailActive
+        ? 'נשלח מייל רק כשייפתחו מושבים חדשים בסנכרון הבא.'
+        : 'נעדכן באתר רק כשייפתחו מושבים חדשים בסנכרון הבא.';
+      if (isUpdate) {
+        const foundPart =
+          count === 1
+            ? 'השינוי נשמר — נמצאה אפשרות קיימת אחת במאגר.'
+            : `השינוי נשמר — נמצאו ${count} אפשרויות קיימות במאגר.`;
+        return `${foundPart} ${followUp}`;
+      }
+      const foundPart =
+        count === 1
+          ? 'נמצאה אפשרות קיימת אחת במאגר — הצגנו אותה כאן.'
+          : `נמצאו ${count} אפשרויות קיימות במאגר — הצגנו אותן כאן.`;
+      return `${foundPart} ${followUp}`;
+    }
+    const followUp = emailActive
+      ? "We'll email you only when new seats open on a future sync."
+      : "We'll update you on site only when new seats open on a future sync.";
+    const optWord = count === 1 ? 'option' : 'options';
+    if (isUpdate) {
+      return `Alert updated — found ${count} existing ${optWord} in inventory. ${followUp}`;
+    }
+    return `Found ${count} existing ${optWord} in inventory — shown here. ${followUp}`;
+  }
+
   function showActionToast(message, actions, opts) {
     const root = document.getElementById('m6-toast-root');
     if (!root) return null;
@@ -1422,7 +1452,7 @@
           const matchedN = Number((created && created.live_matches_count) || 0);
           showToast(
             matchedN > 0
-              ? (isHe() ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active — ${matchedN} live matches found!`)
+              ? formatExistingMatchesAlertToast(matchedN, isHe(), Boolean(created && created.notify_email))
               : (isHe() ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked against live inventory.')
           );
         };
@@ -1449,7 +1479,7 @@
           const matchedN = Number((created && created.live_matches_count) || 0);
           showToast(
             matchedN > 0
-              ? (isHe() ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active — ${matchedN} live matches found!`)
+              ? formatExistingMatchesAlertToast(matchedN, isHe(), Boolean(created && created.notify_email))
               : (isHe() ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked against live inventory.')
           );
         });
@@ -2379,11 +2409,15 @@
           : payload.preferred_cabins;
       const cabinsTxt = formatCabinListForLocale(cabinsArr, heNow);
       const willEmail = Boolean(created && created.notify_email);
-      const channelTxt = heNow
-        ? (willEmail ? 'נעדכן גם במייל' : 'עדכון באתר בלבד')
-        : (willEmail ? "we'll also email you" : 'updates on the site only');
-      const details = `${dirDest} · ${dateRange} · ${seatsTxt} · ${cabinsTxt} · ${channelTxt}`;
       const matchedN = Number((created && created.live_matches_count) || 0);
+      const channelTxt = heNow
+        ? (willEmail
+            ? (matchedN > 0 ? 'נעדכן גם במייל רק כשייפתחו מושבים חדשים' : 'נעדכן גם במייל')
+            : 'עדכון באתר בלבד')
+        : (willEmail
+            ? (matchedN > 0 ? "we'll also email you only when new seats open" : "we'll also email you")
+            : 'updates on the site only');
+      const details = `${dirDest} · ${dateRange} · ${seatsTxt} · ${cabinsTxt} · ${channelTxt}`;
       if (matchedN > 0) {
         const prefix = heNow
           ? (matchedN === 1
@@ -2950,7 +2984,7 @@
           const matchedN = Number((created && created.live_matches_count) || 0);
           showToast(
             matchedN > 0
-              ? (heNow ? `🎉 ההתראה נשמרה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert saved — ${matchedN} live matches found!`)
+              ? formatExistingMatchesAlertToast(matchedN, heNow, Boolean(created && created.notify_email))
               : (heNow ? `🔔 ההתראה נשמרה (${dName} · ${dirLbl}) — נתריע כשייפתחו מושבים.` : `🔔 Alert saved (${dName} · ${dirLbl}) — we will alert you when seats open.`)
           );
         };
@@ -2959,15 +2993,7 @@
           const heNow = isHe();
           const matchedN = Number((updated && updated.live_matches_count) || 0);
           if (matchedN > 0) {
-            showToast(
-              heNow
-                ? (matchedN === 1
-                    ? '🎉 השינוי נשמר וכבר נמצאה טיסה מתאימה אחת!'
-                    : `🎉 השינוי נשמר וכבר נמצאו ${matchedN} טיסות מתאימות!`)
-                : (matchedN === 1
-                    ? '🎉 Alert updated — 1 matching flight is already available!'
-                    : `🎉 Alert updated — ${matchedN} matching flights are already available!`)
-            );
+            showToast(formatExistingMatchesAlertToast(matchedN, heNow, Boolean(updated && updated.notify_email), true));
           } else {
             showToast(heNow ? '✓ השינוי בהתראה נשמר.' : '✓ Alert changes saved.');
           }
@@ -3485,7 +3511,7 @@
             const matchedN = Number((created && created.live_matches_count) || 0);
             showToast(
               matchedN > 0
-                ? (he ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active with ${matchedN} live matches!`)
+                ? formatExistingMatchesAlertToast(matchedN, he, Boolean(created && created.notify_email))
                 : (he ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked against live inventory.')
             );
           } catch (err) {
@@ -5298,7 +5324,7 @@
           if (isEditing) {
             showToast(he ? 'השינויים נשמרו וההתראה נבדקה מחדש מול המלאי.' : 'Changes saved and alert re-checked.');
           } else if (matchedN > 0) {
-            showToast(he ? `🎉 ההתראה הופעלה וכבר נמצאו ${matchedN} אפשרויות זמינות!` : `🎉 Alert active — ${matchedN} live matches found!`);
+            showToast(formatExistingMatchesAlertToast(matchedN, he, Boolean(savedAlert && savedAlert.notify_email)));
           } else {
             showToast(he ? 'ההתראה הופעלה ונבדקה מול המלאי — נעדכן בסנכרון הבא.' : 'Alert active and checked — we will alert you on the next sync.');
           }
