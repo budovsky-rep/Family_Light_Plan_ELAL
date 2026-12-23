@@ -120,11 +120,18 @@ _REFERRER_SELF_HOSTS: frozenset[str] = frozenset(
     {"bonusflights.co.il", "www.bonusflights.co.il", "localhost", "testserver"}
 )
 
+# OAuth identity providers that appear as `document.referrer` when returning from sign-in
+_REFERRER_OAUTH_BOUNCE_HOSTS: frozenset[str] = frozenset(
+    {"accounts.google.com"}
+)
+
 _REFERRER_CANONICAL_MAP: dict[str, str] = {
     "l.facebook.com": "facebook.com",
     "lm.facebook.com": "facebook.com",
     "m.facebook.com": "facebook.com",
     "mbasic.facebook.com": "facebook.com",
+    "mobile.facebook.com": "facebook.com",
+    "touch.facebook.com": "facebook.com",
     "web.facebook.com": "facebook.com",
     "fb.com": "facebook.com",
     "t.co": "x.com",
@@ -156,6 +163,7 @@ _REFERRER_CANONICAL_MAP: dict[str, str] = {
     "google.com.au": "google.com",
     "m.google.com": "google.com",
     "encrypted.google.com": "google.com",
+    "com.google.android.googlequicksearchbox": "google.com",
     "com.google.android.gm": "mail.google.com",
     "com.whatsapp": "whatsapp.com",
     "org.telegram.messenger": "t.me",
@@ -446,12 +454,15 @@ def normalize_referrer_host(
                 sh_norm = sh_norm[4:]
             if sh_norm:
                 effective_self_hosts.add(sh_norm)
-    if host in effective_self_hosts or any(
+    if host in effective_self_hosts or host in _REFERRER_OAUTH_BOUNCE_HOSTS or any(
         "." in sh and host.endswith("." + sh) for sh in effective_self_hosts
     ):
         return None
 
-    host = _REFERRER_CANONICAL_MAP.get(host, host)
+    if host == "script.googleusercontent.com" or host.endswith("-script.googleusercontent.com"):
+        host = "script.google.com"
+    else:
+        host = _REFERRER_CANONICAL_MAP.get(host, host)
     if len(host) > 120 or ".." in host or not _REFERRER_HOST_RE.match(host):
         return None
     if any(not lbl or lbl.startswith("-") or lbl.endswith("-") for lbl in host.split(".")):
@@ -2802,7 +2813,7 @@ class AnalyticsService:
                   {adm_sql}
                 GROUP BY LOWER(TRIM(referrer_host))
                 ORDER BY visits DESC, referrer_host ASC
-                LIMIT 12
+                LIMIT 200
                 """,
                 q_args,
             ).fetchall()
@@ -3126,19 +3137,34 @@ class AnalyticsService:
             round(100.0 * notif_enabled / total_registered, 1) if total_registered > 0 else 0.0
         )
 
-        # Referrer post-processing
+        # Referrer post-processing (canonicalize & merge historical aliases at read time)
         ref_tracked = int((ref_counts_row["tracked_visits"] if ref_counts_row else 0) or 0)
         ref_untracked = int((ref_counts_row["untracked_visits"] if ref_counts_row else 0) or 0)
+        merged_refs: dict[str, list[int]] = {}
+        for r in ref_item_rows:
+            raw_h = str(r["referrer_host"] or "").strip().lower()
+            if not raw_h:
+                continue
+            canon_h = "direct" if raw_h == "direct" else (normalize_referrer_host(raw_h) or "direct")
+            cnt_v = int(r["visits"] or 0)
+            cnt_u = int(r["unique_visitors"] or 0)
+            slot = merged_refs.get(canon_h)
+            if slot is None:
+                merged_refs[canon_h] = [cnt_v, cnt_u]
+            else:
+                slot[0] += cnt_v
+                slot[1] = min(slot[0], slot[1] + cnt_u)
+        sorted_refs = sorted(merged_refs.items(), key=lambda kv: (-kv[1][0], kv[0]))[:12]
         ref_items = [
             {
-                "referrer_host": str(r["referrer_host"]),
-                "visits": int(r["visits"] or 0),
-                "unique_visitors": int(r["unique_visitors"] or 0),
-                "share_pct": round(100.0 * int(r["visits"] or 0) / ref_tracked, 1)
+                "referrer_host": canon_h,
+                "visits": vals[0],
+                "unique_visitors": vals[1],
+                "share_pct": round(100.0 * vals[0] / ref_tracked, 1)
                 if ref_tracked > 0
                 else 0.0,
             }
-            for r in ref_item_rows
+            for canon_h, vals in sorted_refs
         ]
 
         # UTM campaign attribution post-processing

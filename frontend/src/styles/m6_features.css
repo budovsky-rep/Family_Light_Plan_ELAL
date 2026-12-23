@@ -1671,9 +1671,21 @@ body.m6-dedicated-active:has(#admin-analytics-view) #site-footer {
 }
 
 .atc-rank-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-align: start;
   color: #F1F5F9;
   font-weight: 700;
+}
+
+.atc-rank-label > span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .atc-rank-row.is-highlighted {

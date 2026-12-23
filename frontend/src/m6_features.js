@@ -8237,7 +8237,10 @@
         }
         const friendlyMap = {
           'com.google.android.gm': he ? 'Gmail (אפליקציה)' : 'Gmail (App)',
+          'com.google.android.googlequicksearchbox': he ? 'Google (אפליקציה)' : 'Google (App)',
           'mail.google.com': 'Gmail (Web)',
+          'groups.google.com': 'Google Groups',
+          'script.google.com': 'Google Apps Script',
           'com.whatsapp': 'WhatsApp',
           'whatsapp.com': 'WhatsApp',
           'org.telegram.messenger': 'Telegram',
@@ -8249,6 +8252,9 @@
         if (friendlyMap[host]) {
           return `<span>${esc(friendlyMap[host])}</span>`;
         }
+        if (host === 'script.googleusercontent.com' || host.endsWith('-script.googleusercontent.com')) {
+          return '<span>Google Apps Script</span>';
+        }
         return `<span class="m6-num" dir="ltr">${esc(String(rawHost || '').trim())}</span>`;
       };
 
@@ -8259,10 +8265,14 @@
             .map((item) => {
               const v = Number(item.visits || 0);
               const w = Math.round((v / maxRefVisits) * 100);
-              const labelHtml = formatReferrerDisplayLabel(item.referrer_host);
+              const rawRefHost = String(item.referrer_host || '').trim();
+              const labelHtml = formatReferrerDisplayLabel(rawRefHost);
+              const titleAttr = rawRefHost && rawRefHost.toLowerCase() !== 'direct'
+                ? ` title="${esc(rawRefHost)}"`
+                : '';
               return `
                 <div class="atc-rank-row">
-                  <strong class="atc-rank-label">${labelHtml}</strong>
+                  <strong class="atc-rank-label"${titleAttr}>${labelHtml}</strong>
                   <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
                   <span class="m6-num" dir="ltr">${v} (${item.share_pct || 0}%)</span>
                 </div>

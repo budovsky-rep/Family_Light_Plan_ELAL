@@ -1938,7 +1938,16 @@ class TestM6AnalyticsAndAdmin(unittest.TestCase):
             ("https://mail.google.com/mail/u/0/#inbox/123", "mail.google.com"),
             ("https://l.facebook.com/l.php?u=https%3A%2F%2Fbonusflights.co.il", "facebook.com"),
             ("https://m.facebook.com/groups/matmid", "facebook.com"),
+            ("https://mobile.facebook.com/groups/matmid", "facebook.com"),
+            ("https://touch.facebook.com/story.php", "facebook.com"),
             ("https://fb.com/post/1", "facebook.com"),
+            ("android-app://com.google.android.googlequicksearchbox/", "google.com"),
+            ("com.google.android.googlequicksearchbox", "google.com"),
+            (
+                "https://n-23cs6zqaxzwr5jogps7lg6xvonah2kjafya-0lu-script.googleusercontent.com/userCodeAppPanel",
+                "script.google.com",
+            ),
+            ("https://accounts.google.com/o/oauth2/v2/auth", None),
             ("https://t.co/abc123", "x.com"),
             ("https://mobile.twitter.com/user/status/1", "x.com"),
             ("https://l.instagram.com/?u=test", "instagram.com"),
@@ -4257,6 +4266,63 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
                 self.assertIn("quota", ov_data)
                 self.assertIn("onboarding", ov_data)
                 self.assertIn("recent_campaigns", ov_data)
+
+    def test_audience_referrer_read_time_folding_and_display_labels(self) -> None:
+        """Historical mobile/OAuth/Android/Apps-Script referrer rows fold cleanly at read time and stay truncated in CSS."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "ref_fold.db"
+            with _EnvCtx(
+                {
+                    "VACATION_PLANNER_ADMIN_EMAILS": "owner@gmail.com",
+                    "VACATION_PLANNER_AUTH_TEST_MODE": "1",
+                    "ELAL_LIVE_FETCH_ENABLED": "0",
+                }
+            ):
+                owner = VacationPlannerTestClient(db_path=db_path)
+                self._login_user(owner, "owner@gmail.com")
+                today_iso = datetime.now(UTC).date().isoformat()
+                now_iso = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                legacy_rows = [
+                    "facebook.com",
+                    "mobile.facebook.com",
+                    "direct",
+                    "accounts.google.com",
+                    "google.com",
+                    "com.google.android.googlequicksearchbox",
+                    "n-23cs6zqaxzwr5jogps7lg6xvonah2kjafya-0lu-script.googleusercontent.com",
+                ]
+                with owner.router.repository.connection() as conn:
+                    for idx, ref_h in enumerate(legacy_rows, start=1):
+                        conn.execute(
+                            """
+                            INSERT INTO usage_events (
+                                event_type, event_date, visitor_day_hash,
+                                is_authenticated, referrer_host, created_at
+                            ) VALUES ('page_visit', ?, ?, 0, ?, ?)
+                            """,
+                            (today_iso, f"{idx:032x}", ref_h, now_iso),
+                        )
+
+                r_aud = owner.get("/api/v1/admin/analytics/audience?range=7d")
+                self.assertEqual(r_aud.status_code, 200, r_aud.text)
+                ref_block = r_aud.json()["referrer_split"]
+                self.assertEqual(ref_block["tracked_visits"], 7)
+                by_host = {it["referrer_host"]: it["visits"] for it in ref_block["items"]}
+                self.assertEqual(by_host.get("facebook.com"), 2)
+                self.assertEqual(by_host.get("direct"), 2)
+                self.assertEqual(by_host.get("google.com"), 2)
+                self.assertEqual(by_host.get("script.google.com"), 1)
+                self.assertNotIn("mobile.facebook.com", by_host)
+                self.assertNotIn("accounts.google.com", by_host)
+                self.assertNotIn("com.google.android.googlequicksearchbox", by_host)
+
+        repo_root = Path(__file__).resolve().parents[1]
+        m6_css = (repo_root / "frontend" / "src" / "styles" / "m6_features.css").read_text(encoding="utf-8")
+        self.assertIn(".atc-rank-label > span", m6_css)
+        self.assertIn("text-overflow: ellipsis", m6_css)
+        m6_js = (repo_root / "frontend" / "src" / "m6_features.js").read_text(encoding="utf-8")
+        self.assertIn("'script.google.com': 'Google Apps Script'", m6_js)
+        self.assertIn("-script.googleusercontent.com", m6_js)
 
 
 if __name__ == "__main__":
