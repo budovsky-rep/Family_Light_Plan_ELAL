@@ -7805,11 +7805,12 @@
         .map((h) => {
           const w = Math.round((h.search_count / maxHol) * 100);
           const hi = m6State.adminCrossFilter && m6State.adminCrossFilter.holiday === h.holiday_bucket;
+          const holLabel = formatAdminHolidayLabel(h.holiday_bucket);
           return `
             <div class="atc-rank-row ${hi ? 'is-highlighted' : ''}">
-              <strong class="atc-rank-label">${esc(formatAdminHolidayLabel(h.holiday_bucket))}</strong>
+              <strong class="atc-rank-label" title="${esc(holLabel)}">${esc(holLabel)}</strong>
               <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-              <span class="m6-num" dir="ltr">${h.search_count}</span>
+              <span class="atc-rank-val m6-num" dir="ltr">${h.search_count}</span>
             </div>
           `;
         })
@@ -7818,29 +7819,33 @@
       const specificDests = (summary.popular_destinations || []).filter((d) => !d.is_anywhere_bucket);
       const anywhereDest = (summary.popular_destinations || []).find((d) => d.is_anywhere_bucket);
       const maxDest = Math.max(1, ...specificDests.map((d) => d.search_count));
+      const topSpecificDests = specificDests.slice(0, 10);
+      const hasDestConvPills = topSpecificDests.some((d) => Number(d.outbound_clicks || 0) > 0);
       const destHtml =
-        specificDests
-          .slice(0, 10)
+        topSpecificDests
           .map((d) => {
             const w = Math.round((d.search_count / maxDest) * 100);
             const hi = m6State.adminCrossFilter && m6State.adminCrossFilter.dest === d.destination_iata;
+            const destLabel = formatAdminDestLabel(d.destination_iata);
             const outClicks = Number(d.outbound_clicks || 0);
             const convPct = Number(d.booking_conversion_pct || 0);
             const convBadge =
               outClicks > 0
-                ? ` <span class="atc-conv-pill" title="${he ? 'מעברים לאל על ואחוז המרה מחיפוש' : 'Booking clicks & conversion'}"><span class="m6-num" dir="ltr">${outClicks}↗ ${convPct}%</span></span>`
+                ? `<span class="atc-conv-pill" title="${he ? 'מעברים לאל על ואחוז המרה מחיפוש' : 'Booking clicks & conversion'}"><span class="m6-num" dir="ltr">${outClicks}↗ ${convPct}%</span></span>`
                 : '';
+            const pillCell = hasDestConvPills ? `<span class="atc-rank-pill-slot">${convBadge}</span>` : '';
             return `
               <div class="atc-rank-row ${hi ? 'is-highlighted' : ''}">
-                <strong class="atc-rank-label">${esc(formatAdminDestLabel(d.destination_iata))}</strong>
+                <strong class="atc-rank-label" title="${esc(destLabel)}">${esc(destLabel)}</strong>
                 <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-                <span class="atc-rank-metric"><span class="m6-num" dir="ltr">${d.search_count} (${d.share_of_searches_pct}%)</span>${convBadge}</span>
+                <span class="atc-rank-val m6-num" dir="ltr">${d.search_count} (${d.share_of_searches_pct}%)</span>
+                ${pillCell}
               </div>
             `;
           })
           .join('') +
         (anywhereDest
-          ? `<div class="atc-anywhere-foot">── ${he ? 'כל היעדים:' : 'Anywhere:'} <span class="m6-num" dir="ltr">${anywhereDest.share_of_searches_pct}%</span></div>`
+          ? `<div class="atc-anywhere-foot">${he ? 'כל היעדים (חיפוש פתוח):' : 'Anywhere (open search):'} <span class="m6-num" dir="ltr">${anywhereDest.share_of_searches_pct}%</span></div>`
           : '');
 
       const zrRowsHtml = (zr.items || [])
@@ -7916,14 +7921,13 @@
             .map((d) => {
               const cnt = Number(d.alerts_count || 0);
               const w = Math.round((cnt / maxTrackedDest) * 100);
+              const destLabel = formatAdminDestLabel(d.destination_iata);
               return `
                 <div class="atc-rank-row">
-                  <strong class="atc-rank-label">${esc(formatAdminDestLabel(d.destination_iata))}</strong>
+                  <strong class="atc-rank-label" title="${esc(destLabel)}">${esc(destLabel)}</strong>
                   <div class="atc-rank-track"><div class="atc-rank-fill is-brass" style="width:${w}%"></div></div>
-                  <span class="atc-rank-metric">
-                    <span class="m6-num" dir="ltr">${cnt}</span>
-                    <span class="atc-rank-sub-pill">${he ? 'פעילים' : 'act'} <span class="m6-num" dir="ltr">${Number(d.active_alerts_count || 0)}</span> · ${he ? 'הותאמו' : 'hit'} <span class="m6-num" dir="ltr">${Number(d.triggered_alerts_count || 0)}</span></span>
-                  </span>
+                  <span class="atc-rank-val m6-num" dir="ltr">${cnt}</span>
+                  <span class="atc-rank-pill-slot"><span class="atc-rank-sub-pill">${he ? 'פעילים' : 'act'} <span class="m6-num" dir="ltr">${Number(d.active_alerts_count || 0)}</span> · ${he ? 'הותאמו' : 'hit'} <span class="m6-num" dir="ltr">${Number(d.triggered_alerts_count || 0)}</span></span></span>
                 </div>
               `;
             })
@@ -7936,14 +7940,13 @@
             .map((h) => {
               const cnt = Number(h.alerts_count || 0);
               const w = Math.round((cnt / maxTrackedHol) * 100);
+              const holLabel = formatAdminHolidayLabel(h.holiday_bucket);
               return `
                 <div class="atc-rank-row">
-                  <strong class="atc-rank-label">${esc(formatAdminHolidayLabel(h.holiday_bucket))}</strong>
+                  <strong class="atc-rank-label" title="${esc(holLabel)}">${esc(holLabel)}</strong>
                   <div class="atc-rank-track"><div class="atc-rank-fill is-brass" style="width:${w}%"></div></div>
-                  <span class="atc-rank-metric">
-                    <span class="m6-num" dir="ltr">${cnt}</span>
-                    <span class="atc-rank-sub-pill">${he ? 'פעילים' : 'act'} <span class="m6-num" dir="ltr">${Number(h.active_alerts_count || 0)}</span> · ${he ? 'הותאמו' : 'hit'} <span class="m6-num" dir="ltr">${Number(h.triggered_alerts_count || 0)}</span></span>
-                  </span>
+                  <span class="atc-rank-val m6-num" dir="ltr">${cnt}</span>
+                  <span class="atc-rank-pill-slot"><span class="atc-rank-sub-pill">${he ? 'פעילים' : 'act'} <span class="m6-num" dir="ltr">${Number(h.active_alerts_count || 0)}</span> · ${he ? 'הותאמו' : 'hit'} <span class="m6-num" dir="ltr">${Number(h.triggered_alerts_count || 0)}</span></span></span>
                 </div>
               `;
             })
@@ -8112,11 +8115,11 @@
         <section class="atc-grid-equal">
           <div class="atc-panel" id="atc-alerts-tracked-dests-panel">
             <h3 class="atc-panel-title">📍 ${he ? 'יעדים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Destinations'}${renderAtcTipBtn('top_tracked_dests', he)}</h3>
-            <div class="atc-rank-list">${trackedDestsHtml}</div>
+            <div class="atc-rank-list${trackedDests.length ? ' has-pill-col' : ''}">${trackedDestsHtml}</div>
           </div>
           <div class="atc-panel" id="atc-alerts-tracked-holidays-panel">
             <h3 class="atc-panel-title">🗓️ ${he ? 'חגים הכי נעקבים בצייד הבונוסים' : 'Top Tracked Holidays'}${renderAtcTipBtn('top_tracked_holidays', he)}</h3>
-            <div class="atc-rank-list">${trackedHolsHtml}</div>
+            <div class="atc-rank-list${trackedHols.length ? ' has-pill-col' : ''}">${trackedHolsHtml}</div>
           </div>
         </section>
       `;
@@ -8255,7 +8258,7 @@
         if (host === 'script.googleusercontent.com' || host.endsWith('-script.googleusercontent.com')) {
           return '<span>Google Apps Script</span>';
         }
-        return `<span class="m6-num" dir="ltr">${esc(String(rawHost || '').trim())}</span>`;
+        return `<span class="atc-rank-bidi" dir="ltr">${esc(String(rawHost || '').trim())}</span>`;
       };
 
       const refItems = Array.isArray(audRef.items) ? audRef.items : [];
@@ -8274,7 +8277,7 @@
                 <div class="atc-rank-row">
                   <strong class="atc-rank-label"${titleAttr}>${labelHtml}</strong>
                   <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-                  <span class="m6-num" dir="ltr">${v} (${item.share_pct || 0}%)</span>
+                  <span class="atc-rank-val m6-num" dir="ltr">${v} (${item.share_pct || 0}%)</span>
                 </div>
               `;
             })
@@ -8286,6 +8289,7 @@
       const moeCal = calSplit.find((c) => c.calendar_mode === 'MOE') || { search_count: 0, share_pct: 0 };
       const partySplit = Array.isArray(audSearchProf.party_size_split) ? audSearchProf.party_size_split : [];
       const maxPartyCnt = Math.max(1, ...partySplit.map((p) => Number(p.search_count || 0)));
+      const hasPartyZbPills = partySplit.some((p) => Number(p.search_count || 0) > 0);
 
       const browserItems = Array.isArray(audBrowser.items) ? audBrowser.items : [];
       const maxBrowserV = Math.max(1, ...browserItems.map((b) => Number(b.visits || 0)));
@@ -8417,20 +8421,23 @@
                   </div>
                   <div class="atc-panel-divider"></div>
                   <div class="atc-split-subhead">${he ? 'הרכב נוסעים ושיעור אפס-בונוס' : 'Party size & zero-bonus rate'}${renderAtcTipBtn('party_size_zb', he)}</div>
-                  <div class="atc-rank-list">
+                  <div class="atc-rank-list${hasPartyZbPills ? ' has-pill-col' : ''}">
                     ${partySplit
                       .map((p) => {
                         const cnt = Number(p.search_count || 0);
                         const w = Math.round((cnt / maxPartyCnt) * 100);
                         const zb = Number(p.zero_bonus_rate_pct || 0);
+                        const paxLabel = he ? `${p.bucket} נוסעים` : `${p.bucket} pax`;
+                        const zbPillHtml = cnt > 0
+                          ? `<span class="atc-zb-mini-pill" title="${he ? 'אחוז חיפושים ללא בונוס להרכב זה' : 'Zero-bonus rate'}"><span class="m6-num" dir="ltr">${zb}%</span> ${he ? 'אפס' : '0-bon'}</span>`
+                          : '';
+                        const pillCell = hasPartyZbPills ? `<span class="atc-rank-pill-slot">${zbPillHtml}</span>` : '';
                         return `
                           <div class="atc-rank-row">
-                            <strong class="atc-rank-label">${he ? `${esc(p.bucket)} נוסעים` : `${esc(p.bucket)} pax`}</strong>
+                            <strong class="atc-rank-label" title="${esc(paxLabel)}">${esc(paxLabel)}</strong>
                             <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-                            <span class="atc-rank-metric">
-                              <span class="m6-num" dir="ltr">${cnt} (${p.share_pct || 0}%)</span>
-                              ${cnt > 0 ? `<span class="atc-zb-mini-pill" title="${he ? 'אחוז חיפושים ללא בונוס להרכב זה' : 'Zero-bonus rate'}"><span class="m6-num" dir="ltr">${zb}%</span> ${he ? 'אפס' : '0-bon'}</span>` : ''}
-                            </span>
+                            <span class="atc-rank-val m6-num" dir="ltr">${cnt} (${p.share_pct || 0}%)</span>
+                            ${pillCell}
                           </div>
                         `;
                       })
@@ -8454,11 +8461,12 @@
                       .map((b) => {
                         const v = Number(b.visits || 0);
                         const w = Math.round((v / maxBrowserV) * 100);
+                        const browserLabel = formatBrowserLabel(b.ua_family);
                         return `
                           <div class="atc-rank-row">
-                            <strong class="atc-rank-label">${esc(formatBrowserLabel(b.ua_family))}</strong>
+                            <strong class="atc-rank-label" title="${esc(browserLabel)}">${esc(browserLabel)}</strong>
                             <div class="atc-rank-track"><div class="atc-rank-fill" style="width:${w}%"></div></div>
-                            <span class="m6-num" dir="ltr">${v} (${b.share_pct || 0}%)</span>
+                            <span class="atc-rank-val m6-num" dir="ltr">${v} (${b.share_pct || 0}%)</span>
                           </div>
                         `;
                       })
@@ -9565,7 +9573,7 @@
                     <h3 class="atc-panel-title">${he ? 'יעדים מבוקשים (% המרה לאל על)' : 'Popular Destinations (Booking Conv.)'}${renderAtcTipBtn('dest_booking_conv', he)}</h3>
                     ${hasCrossFilter ? `<button type="button" class="atc-btn atc-btn-sm atc-clear-filter-btn" data-atc-clear-filter="1">${he ? 'נקה הדגשה ×' : 'Clear highlight ×'}</button>` : ''}
                   </div>
-                  <div class="atc-rank-list">${destHtml || `<div class="atc-panel-empty">${he ? 'אין נתונים בטווח זה.' : 'No data in range.'}</div>`}</div>
+                  <div class="atc-rank-list${hasDestConvPills ? ' has-pill-col' : ''}">${destHtml || `<div class="atc-panel-empty">${he ? 'אין נתונים בטווח זה.' : 'No data in range.'}</div>`}</div>
                 </div>
               </section>
 

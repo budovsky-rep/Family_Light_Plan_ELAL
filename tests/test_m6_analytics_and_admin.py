@@ -4324,6 +4324,199 @@ class TestM6AnalyticsBriefingAndTooltips(unittest.TestCase):
         self.assertIn("'script.google.com': 'Google Apps Script'", m6_js)
         self.assertIn("-script.googleusercontent.com", m6_js)
 
+    def test_admin_rank_list_subgrid_alignment_bidi_and_design_system_invariants(self) -> None:
+        """Admin rank-list charts enforce Subgrid column alignment, RTL/LTR BiDi isolation, 2-line mobile layout, and Design System tokens."""
+        repo_root = Path(__file__).resolve().parents[1]
+        m6_css = (repo_root / "frontend" / "src" / "styles" / "m6_features.css").read_text(encoding="utf-8")
+        m6_js = (repo_root / "frontend" / "src" / "m6_features.js").read_text(encoding="utf-8")
+        m6_css_clean = re.sub(r"/\*.*?\*/", "", m6_css, flags=re.DOTALL)
+
+        # 1. `.atc-rank-label > span` block isolates BiDi inline without `display: block`
+        label_span_block = _extract_js_brace_block(
+            m6_css_clean,
+            r"\.atc-rank-label\s*>\s*span\b[^{]*\{",
+        )
+        self.assertRegex(
+            label_span_block,
+            r"unicode-bidi\s*:\s*isolate\b",
+            "Expected `unicode-bidi: isolate` on `.atc-rank-label > span`",
+        )
+        self.assertRegex(
+            label_span_block,
+            r"display\s*:\s*inline\s*(?:;|\})",
+            "Expected `display: inline` on `.atc-rank-label > span`",
+        )
+        self.assertNotRegex(
+            label_span_block,
+            r"display\s*:\s*block\b",
+            "`.atc-rank-label > span` must NOT use `display: block` (breaks RTL start alignment)",
+        )
+
+        # 2. `formatReferrerDisplayLabel` uses `.atc-rank-bidi` with `dir="ltr"` and drops `m6-num`
+        ref_label_fn = _extract_js_brace_block(
+            m6_js,
+            r"(?:(?:const|let|var)\s+formatReferrerDisplayLabel\s*=\s*\([^)]*\)\s*=>|function\s+formatReferrerDisplayLabel\s*\([^)]*\))\s*\{",
+        )
+        self.assertIn(
+            'class="atc-rank-bidi" dir="ltr"',
+            ref_label_fn,
+            "formatReferrerDisplayLabel must wrap raw domains in `<span class=\"atc-rank-bidi\" dir=\"ltr\">`",
+        )
+        self.assertNotIn(
+            "m6-num",
+            ref_label_fn,
+            "formatReferrerDisplayLabel must NOT apply monospace `.m6-num` to referrer domain labels",
+        )
+
+        # 3. CSS Grid + Subgrid + dedicated value/pill slots + full-span footers/empties
+        rank_list_block = _extract_js_brace_block(m6_css_clean, r"\.atc-rank-list\s*\{")
+        self.assertRegex(rank_list_block, r"display\s*:\s*grid\b")
+        self.assertRegex(rank_list_block, r"grid-template-columns\s*:")
+
+        has_pill_col_block = _extract_js_brace_block(m6_css_clean, r"\.atc-rank-list\.has-pill-col\s*\{")
+        self.assertRegex(has_pill_col_block, r"grid-template-columns\s*:")
+
+        subgrid_block = _extract_js_brace_block(
+            m6_css_clean,
+            r"@supports\s*\(\s*grid-template-columns\s*:\s*subgrid\s*\)\s*\{",
+        )
+        self.assertRegex(subgrid_block, r"grid-template-columns\s*:\s*subgrid\b")
+        self.assertIn(".atc-rank-row", subgrid_block)
+
+        rank_val_block = _extract_js_brace_block(m6_css_clean, r"\.atc-rank-val\s*\{")
+        self.assertRegex(rank_val_block, r"justify-self\s*:\s*end\b")
+        self.assertRegex(rank_val_block, r"white-space\s*:\s*nowrap\b")
+
+        pill_slot_block = _extract_js_brace_block(m6_css_clean, r"\.atc-rank-pill-slot\s*\{")
+        self.assertRegex(pill_slot_block, r"justify-self\s*:\s*end\b")
+        self.assertRegex(pill_slot_block, r"white-space\s*:\s*nowrap\b")
+
+        anywhere_foot_block = _extract_js_brace_block(m6_css_clean, r"\.atc-anywhere-foot\s*\{")
+        self.assertRegex(anywhere_foot_block, r"border-block-start\s*:")
+
+        full_span_selectors = {
+            ".atc-anywhere-foot": False,
+            ".atc-panel-empty": False,
+            ".atc-empty-callout": False,
+        }
+        for m_rule in re.finditer(r"([^{}@;]+)\{", m6_css_clean):
+            sel_text = m_rule.group(1)
+            if not any(tok in sel_text for tok in full_span_selectors):
+                continue
+            rule_body = _extract_js_brace_block(m6_css_clean[m_rule.start() :], r"\{")
+            if re.search(r"grid-column\s*:\s*1\s*/\s*-1\b", rule_body):
+                for tok in full_span_selectors:
+                    if tok in sel_text:
+                        full_span_selectors[tok] = True
+        for tok, found in full_span_selectors.items():
+            self.assertTrue(
+                found,
+                f"Expected `grid-column: 1 / -1` rule covering `{tok}` in m6_features.css",
+            )
+
+        # 4. No ASCII `──` inside `.atc-anywhere-foot` in m6_features.js
+        anywhere_matches = re.findall(
+            r"<div\b[^>]*\batc-anywhere-foot\b[^>]*>.*?</div>",
+            m6_js,
+            flags=re.DOTALL,
+        )
+        self.assertGreaterEqual(len(anywhere_matches), 1, "Expected `.atc-anywhere-foot` markup in m6_features.js")
+        for snippet in anywhere_matches:
+            self.assertNotIn(
+                "──",
+                snippet,
+                "`.atc-anywhere-foot` must use CSS `border-block-start` instead of ASCII `──`",
+            )
+
+        # 5. JS rank-list tokens and all 7 `.atc-rank-list` charts using `.atc-rank-val`
+        for required_tok in (
+            "hasDestConvPills",
+            "hasPartyZbPills",
+            "has-pill-col",
+            "atc-rank-val",
+            "atc-rank-pill-slot",
+        ):
+            self.assertIn(required_tok, m6_js, f"Missing expected rank-list token {required_tok!r} in m6_features.js")
+
+        rank_list_containers = re.findall(r'<div\s+class="atc-rank-list\b', m6_js)
+        self.assertEqual(
+            len(rank_list_containers),
+            7,
+            f"Expected 7 `.atc-rank-list` chart containers in m6_features.js, found {len(rank_list_containers)}",
+        )
+
+        row_blocks: list[str] = []
+        div_tag_re = re.compile(r"<div\b|</div>")
+        for m_row in re.finditer(r'<div\s+class="atc-rank-row\b', m6_js):
+            depth = 0
+            end_pos = -1
+            for m_tag in div_tag_re.finditer(m6_js, m_row.start()):
+                if m_tag.group(0) == "</div>":
+                    depth -= 1
+                    if depth == 0:
+                        end_pos = m_tag.end()
+                        break
+                else:
+                    depth += 1
+            self.assertGreater(end_pos, m_row.start(), "Unclosed `.atc-rank-row` template in m6_features.js")
+            row_blocks.append(m6_js[m_row.start() : end_pos])
+
+        self.assertEqual(
+            len(row_blocks),
+            7,
+            f"Expected 7 `.atc-rank-row` templates matching the 7 `.atc-rank-list` charts, found {len(row_blocks)}",
+        )
+        for idx, row_tpl in enumerate(row_blocks, start=1):
+            self.assertIn(
+                "atc-rank-val",
+                row_tpl,
+                f"Rank chart #{idx} `.atc-rank-row` template must render `.atc-rank-val`",
+            )
+
+        # 6. Mobile `@media (max-width: 640px)` 2-line stacked layout & no `.atc-rank-row` in `max-width: 520px`
+        found_mobile_rank_layout = False
+        for m_media in re.finditer(r"@media\s+([^{]+)\{", m6_css_clean):
+            cond = re.sub(r"\s+", " ", m_media.group(1)).strip().lower()
+            block = _extract_js_brace_block(m6_css_clean[m_media.start() :], r"@media\s+[^{]+\{")
+            if "(max-width: 640px)" in cond and ".atc-rank-track" in block and ".atc-rank-pill-slot:empty" in block:
+                track_mobile_block = _extract_js_brace_block(block, r"\.atc-rank-track\s*\{")
+                has_track_row2 = bool(re.search(r"grid-row\s*:\s*2\b", track_mobile_block))
+                has_track_span = bool(re.search(r"grid-column\s*:\s*1\s*/\s*-1\b", track_mobile_block))
+                has_non_empty_pill = bool(
+                    re.search(r":has\(\s*>\s*\.atc-rank-pill-slot:not\(:empty\)\s*\)", block)
+                )
+                empty_pill_block = _extract_js_brace_block(block, r"\.atc-rank-pill-slot:empty\s*\{")
+                has_empty_pill_hide = bool(re.search(r"display\s*:\s*none\b", empty_pill_block))
+                if has_track_row2 and has_track_span and has_non_empty_pill and has_empty_pill_hide:
+                    found_mobile_rank_layout = True
+            if "(max-width: 520px)" in cond:
+                self.assertNotIn(
+                    ".atc-rank-row",
+                    block,
+                    "`@media (max-width: 520px)` must NOT override `.atc-rank-row`",
+                )
+        self.assertTrue(
+            found_mobile_rank_layout,
+            "Expected `@media (max-width: 640px)` 2-line stacked mobile rank layout "
+            "(`.atc-rank-track` at `grid-row: 2` / `grid-column: 1 / -1`, "
+            "`:has(> .atc-rank-pill-slot:not(:empty))`, and `.atc-rank-pill-slot:empty { display: none; }`)",
+        )
+
+        # 7. Zero forbidden colors/selectors per `bonusflights-design-system/SKILL.md`
+        forbidden_re = re.compile(
+            r"#1452A6|#0E3D7E|#F27D65|#062C3A|#0B5D69|#138D97|#0E7480|"
+            r"--thai-|brand-wordmark-cap|"
+            r"rgba\(\s*20\s*,\s*82\s*,\s*166\b|"
+            r"rgba\(\s*242\s*,\s*125\s*,\s*101\b",
+            re.IGNORECASE,
+        )
+        forbidden_hits = forbidden_re.findall(m6_css)
+        self.assertEqual(
+            forbidden_hits,
+            [],
+            f"Found forbidden design-system colors/selectors in m6_features.css: {forbidden_hits}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
